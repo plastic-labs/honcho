@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models, schemas
 from src.config import settings
+from src.crud.ingest_dry_run import end_dry_run
 from src.dependencies import service_db, tracked_db
 from src.dreamer.dream_scheduler import get_dream_scheduler
 from src.exceptions import ValidationException
@@ -73,6 +74,10 @@ async def enqueue(payload: list[dict[str, Any]], *, tenant_id: str | None) -> No
         tracked_db("message_enqueue", tenant_id=tenant_id) as db_session,
     ):
         try:
+            if payload and payload[0].get("workspace_name"):
+                # A message written through the regular routes ends an auto
+                # workspace's dry run, before its memory work is queued.
+                await end_dry_run(db_session, payload[0]["workspace_name"])
             await commit_with_retry(
                 db_session, lambda: stage_enqueue(db_session, payload)
             )

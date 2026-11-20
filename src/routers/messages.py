@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models, schemas
 from src.config import settings
+from src.crud.ingest_dry_run import end_dry_run
 from src.crud.message import CreateMessagesResult
 from src.db import tenant_context
 from src.dependencies import db, read_db
@@ -133,6 +134,9 @@ async def _create_and_enqueue(
     insert fails, the whole write fails. A deadlock or serialization failure
     reruns the transaction from the start.
     """
+    # A message written through the regular routes ends an auto workspace's
+    # dry run, in a transaction of its own, before its memory work is queued.
+    await end_dry_run(db, workspace_name)
     payloads: list[dict[str, Any]] = []
 
     async def stage() -> CreateMessagesResult:
