@@ -68,8 +68,18 @@ class DialecticConfiguration(BaseModel):
     custom_instructions: str | None = None
 
 
-class WorkspaceConfiguration(BaseModel):
-    """Workspace-level configuration options."""
+class OrganizerConfiguration(BaseModel):
+    """Configuration for the auto-workspace organizer (experimental)."""
+
+    model_config = ConfigDict(extra="forbid")  # pyright: ignore[reportUnannotatedClassAttribute]
+
+    model_stage: bool | None = None
+    """Whether a model judges the identity suggestions the rules leave at
+    `low`. Unset follows the server's setting."""
+
+
+class _SharedConfiguration(BaseModel):
+    """The options a workspace and a session configuration share."""
 
     model_config = ConfigDict(extra="forbid")  # pyright: ignore[reportUnannotatedClassAttribute]
 
@@ -81,7 +91,13 @@ class WorkspaceConfiguration(BaseModel):
     dialectic: DialecticConfiguration | None = None
 
 
-class SessionConfiguration(WorkspaceConfiguration):
+class WorkspaceConfiguration(_SharedConfiguration):
+    """Workspace-level configuration options."""
+
+    organizer: OrganizerConfiguration | None = None
+
+
+class SessionConfiguration(_SharedConfiguration):
     """Session-level configuration options."""
 
     pass
@@ -812,6 +828,10 @@ class IngestSuggestionCounts(BaseModel):
         default_factory=IngestSuggestionStageCounts
     )
     """Made by the identity rules."""
+    model: IngestSuggestionStageCounts = Field(
+        default_factory=IngestSuggestionStageCounts
+    )
+    """Made by the model stage, judging what the rules left at ``low``."""
     refreshing: bool = False
 
 
@@ -938,9 +958,10 @@ class IngestSuggestion(BaseModel):
 
     id: str
     kind: str
-    stage: Literal["rules"]
-    """What made it: ``rules``, the identity rules. With ``confidence``, it names a
-    group of suggestions, such as ``rules:high``."""
+    stage: Literal["rules", "model"]
+    """What made it: ``rules``, the identity rules, or ``model``, a model judging a
+    pair the rules left at ``low``. With ``confidence``, it names a group of
+    suggestions, such as ``rules:high`` or ``model:high``."""
     confidence: Literal["high", "low"]
     """``high``: evidence to accept at a glance. ``low``: needs a closer look."""
     score: float

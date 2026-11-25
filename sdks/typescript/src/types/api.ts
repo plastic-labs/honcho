@@ -729,6 +729,8 @@ export interface IngestStatus {
 export interface IngestSuggestionCounts {
   /** Made by the identity rules, by confidence. */
   rules: { high: number; low: number }
+  /** Made by the model stage, judging what the rules left at `low`. */
+  model: { high: number; low: number }
   refreshing: boolean
 }
 
@@ -804,7 +806,7 @@ export interface IngestSuggestionAccountResponse {
 export interface IngestSuggestionResponse {
   id: string
   kind: string
-  stage: 'rules'
+  stage: 'rules' | 'model'
   confidence: 'high' | 'low'
   score: number
   status: 'open' | 'accepted' | 'dismissed'
@@ -837,10 +839,11 @@ export interface IngestSuggestion {
   id: string
   kind: string
   /**
-   * What made it: `rules`, the identity rules. With `confidence`, it names a
-   * group of suggestions, such as `rules:high`.
+   * What made it: `rules`, the identity rules, or `model`, a model judging a
+   * pair the rules left at `low`. With `confidence`, it names a group of
+   * suggestions, such as `rules:high` or `model:high`.
    */
-  stage: 'rules'
+  stage: 'rules' | 'model'
   /** `high`: evidence to accept at a glance. `low`: needs a closer look. */
   confidence: 'high' | 'low'
   score: number

@@ -5148,16 +5148,16 @@
               "anyOf": [
                 {
                   "type": "string",
-                  "pattern": "^(rules)$"
+                  "pattern": "^(rules|model)$"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "description": "Only suggestions this stage made: `rules`",
+              "description": "Only suggestions this stage made: `rules` or `model`",
               "title": "Stage"
             },
-            "description": "Only suggestions this stage made: `rules`"
+            "description": "Only suggestions this stage made: `rules` or `model`"
           },
           {
             "name": "page",
@@ -9051,9 +9051,12 @@
           },
           "stage": {
             "type": "string",
-            "const": "rules",
+            "enum": [
+              "rules",
+              "model"
+            ],
             "title": "Stage",
-            "description": "What made it: `rules`, the identity rules. With `confidence`, it names a group of suggestions, such as `rules:high`"
+            "description": "What made it: `rules`, the identity rules, or `model`, a model judging a pair the rules left at `low`. With `confidence`, it names a group of suggestions, such as `rules:high` or `model:high`"
           },
           "confidence": {
             "type": "string",
@@ -9242,6 +9245,10 @@
             "$ref": "#/components/schemas/IngestSuggestionStageCounts",
             "description": "Made by the identity rules"
           },
+          "model": {
+            "$ref": "#/components/schemas/IngestSuggestionStageCounts",
+            "description": "Made by the model stage, judging what the rules left at `low`"
+          },
           "refreshing": {
             "type": "boolean",
             "title": "Refreshing",
@@ -9261,7 +9268,8 @@
               "names",
               "shared_work",
               "self_reference",
-              "conflict"
+              "conflict",
+              "model"
             ],
             "title": "Signal"
           },
@@ -9752,6 +9760,24 @@
         },
         "type": "object",
         "title": "MessageUpdate"
+      },
+      "OrganizerConfiguration": {
+        "properties": {
+          "model_stage": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Stage",
+            "description": "Whether a model judges the identity suggestions the rules leave at `low`, in an auto workspace (experimental). Unset follows the server's setting, on by default."
+          }
+        },
+        "type": "object",
+        "title": "OrganizerConfiguration"
       },
       "Page_Conclusion_": {
         "properties": {
@@ -11758,6 +11784,17 @@
               }
             ],
             "description": "Configuration for the dialectic chat endpoints."
+          },
+          "organizer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrganizerConfiguration"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Configuration for the auto-workspace organizer (experimental). Workspace-level only."
           }
         },
         "additionalProperties": true,

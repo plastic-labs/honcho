@@ -404,3 +404,103 @@ def test_a_dismissed_pair_neither_returns_nor_holds_others_to_low() -> None:
     found, _ = suggest_with(accounts, posts, retained=[], dismissed=[("d:1", "g:1")])
     assert _pairs(found) == {("d:2", "g:1")}
     assert _pairs(found, "high") == {("d:2", "g:1")}
+
+
+def test_a_model_judgment_relabels_only_what_the_rules_left_low() -> None:
+    from src.organizer.identity import Judgment, compare, suggest_from
+
+    accounts = [
+        discord("1", "Alex", handle="anguyen4821"),
+        github("1", "anguyen4821", handle="anguyen4821"),
+        discord("2", "Marianne", handle="thrialectics"),
+        github("2", "Marianne", handle="thrialectics"),
+    ]
+    comparison = compare(accounts, [])
+    low, high = ("d:1", "g:1"), ("d:2", "g:2")
+
+    def run(verdict: str) -> dict[tuple[str, str], Suggestion]:
+        found, _ = suggest_from(
+            comparison,
+            judgments={
+                low: Judgment(verdict, "a reason", 120),  # pyright: ignore[reportArgumentType]
+                high: Judgment("different", "ignored: the rules settled it"),
+            },
+        )
+        return {s.accounts: s for s in found}
+
+    same = run("same")
+    assert (same[low].stage, same[low].confidence, same[low].tokens) == (
+        "model",
+        "high",
+        120,
+    )
+    assert same[low].evidence[-1].signal == "model"
+    assert (same[high].stage, same[high].confidence) == ("rules", "high")
+    unsure = run("unsure")
+    assert (unsure[low].stage, unsure[low].confidence) == ("model", "low")
+    assert low not in run("different")
+
+
+def test_model_high_pairs_go_through_the_conflict_check() -> None:
+    from src.organizer.identity import Judgment, compare, suggest_from
+
+    # Two Discord accounts the rules leave at `low` with one GitHub account: one
+    # shares its handle, the other links its pull requests right away.
+    accounts = [
+        discord("1", "Alex", handle="anguyen4821"),
+        github("1", "anguyen4821", handle="anguyen4821"),
+        discord("2", "Sam", handle="samk"),
+    ]
+    posts = [
+        _pr("g:1", 1, 0),
+        _pr("g:1", 2, 10),
+        _share("d:2", 1, 30),
+        _share("d:2", 2, 40),
+    ]
+    comparison = compare(accounts, posts)
+    assert {c.accounts: c.rules for c in comparison.candidates} == {
+        ("d:1", "g:1"): "low",
+        ("d:2", "g:1"): "low",
+    }
+    found, _ = suggest_from(
+        comparison,
+        judgments={
+            pair: Judgment("same", "fits") for pair in (("d:1", "g:1"), ("d:2", "g:1"))
+        },
+    )
+    # Accepting both would make two Discord people one.
+    assert {s.accounts: (s.stage, s.confidence) for s in found} == {
+        ("d:1", "g:1"): ("model", "low"),
+        ("d:2", "g:1"): ("model", "low"),
+    }
+    assert all(s.evidence[-1].signal == "conflict" for s in found)
+
+
+def test_an_earlier_high_the_model_now_rejects_holds_nothing_back() -> None:
+    from src.organizer.identity import Judgment, compare, suggest_from
+
+    accounts = [
+        discord("1", "Alex", handle="anguyen4821"),
+        github("1", "anguyen4821", handle="anguyen4821"),
+        discord("2", "Sam", handle="samk"),
+    ]
+    posts = [
+        _pr("g:1", 1, 0),
+        _pr("g:1", 2, 10),
+        _share("d:2", 1, 30),
+        _share("d:2", 2, 40),
+    ]
+    found, demoted = suggest_from(
+        compare(accounts, posts),
+        # d:1 + g:1 was open and high from an earlier refresh; now the model
+        # finds it two people, and d:2 + g:1 one.
+        retained=[("d:1", "g:1")],
+        judgments={
+            ("d:1", "g:1"): Judgment("different", "two people"),
+            ("d:2", "g:1"): Judgment("same", "fits"),
+        },
+    )
+    assert {s.accounts: (s.stage, s.confidence) for s in found} == {
+        ("d:2", "g:1"): ("model", "high")
+    }
+    assert demoted == {}

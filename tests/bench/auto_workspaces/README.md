@@ -136,13 +136,61 @@ instances per case):
 
 | Split | Identity F0.5 | Precision | Recall | False merges | Review load (per 1,000 records) |
 | -- | -- | -- | -- | -- | -- |
-| dev | 0.878 | 1.000 | 0.589 | 0 | 20.0 |
-| held-out | 0.844 | 1.000 | 0.520 | 0 | 24.1 |
+| dev | 0.878 | 1.000 | 0.589 | 0 | 12.3 |
+| held-out | 0.844 | 1.000 | 0.520 | 0 | 12.6 |
 
 Its recall is lower than the baseline's: the baseline links any username
 shared across sources, which finds more true pairs and makes every false
 merge it has. What the rules leave out (a handle shared across platforms, a
-name match alone) is `low`, for a person or a later judge stage.
+name match alone) is `low`, for a person or the model stage.
+
+## Model stage
+
+`model_identity.py` (`--organizer model`) adds the server's model stage
+(`src/organizer/judge.py`): a model judges each pair the rules leave at `low`,
+reading both accounts' names and handles, how many other accounts share them,
+a few of their messages and what the rules found. `same` becomes `high`,
+`unsure` stays `low` and `different` is dropped; the conflict check then runs
+as for the rules. It calls the model set in `ORGANIZER_MODEL_CONFIG`, so it
+costs money. With Claude Haiku 5.5 on the synthetic data (seed 7, 30 instances
+per case):
+
+| Split | Identity F0.5 | Precision | Recall | False merges | Review load (per 1,000 records) |
+| -- | -- | -- | -- | -- | -- |
+| dev | 0.929 | 1.000 | 0.723 | 0 | 0.5 |
+| held-out | 0.892 | 1.000 | 0.622 | 0 | 0.0 |
+
+On held-out, recall reaches what the `low` pairs allow: every true pair among
+them is linked. The rest of the missing recall is pairs the rules compare and
+leave out (no suggestion at all), such as two accounts of one source with
+nothing but a name in common, and the `same_name` case, where the model
+rightly stays unsure.
+
+On one real team's Discord server and GitHub repositories (about 7M ingested
+tokens, with a hand-made list of who is who for 19 people), the stage judged 6
+pairs, linked 1 more person correctly, made no wrong link and left 5 for
+review, for about 2,200 model tokens per 1M ingested. It reads what the server
+gives it: each account's messages with a link or a source's name, and its
+latest 12 (`ORGANIZER_SAMPLE_MESSAGES`); with every message it linked 2. The
+synthetic cost (about 1.8M per 1M) means little: its records are about 10
+tokens each.
+
+### What else was tried
+
+`decisions.py` scores any judge on every pair the rules compare
+(`identity.candidates()`), not just the `low` ones; on the synthetic data the
+rules' candidates hold about 95% of the true pairs. Two judges didn't hold up:
+
+- **A scorer trained on the synthetic dev split** (logistic regression over
+  features of the pair) raised held-out F0.5 to about 0.91, but on the real
+  data it linked many teammates who are different people: it learned that
+  linking someone's work and being active at the same time means one person,
+  which on a real team it doesn't. The synthetic data can catch regressions;
+  it can't train a judge.
+- **Kev** (open System One decision models, 0.8B and 4B, without training on
+  our labels) ranked pairs no better than chance on the ones the rules don't
+  settle (AUC about 0.5, whatever the question's wording). `SystemOneJudge`
+  speaks the same API as Jev, for trying either once trained on real labels.
 
 ## Thresholds
 

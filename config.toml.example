@@ -231,6 +231,18 @@ model = "gpt-5.4-mini"
 # transport = "anthropic"
 # model = "claude-haiku-4-5"
 
+# Auto-workspace organizer (experimental): a model judges the identity
+# suggestions the rules leave at `low`.
+[organizer]
+MODEL_STAGE = true
+MAX_OUTPUT_TOKENS = 2000
+CONCURRENCY = 4
+SAMPLE_MESSAGES = 12  # each judged account's latest messages, read in full
+
+[organizer.model_config]
+transport = "openai"
+model = "gpt-5.4-mini"
+
 # Dream settings
 [dream]
 ENABLED = true

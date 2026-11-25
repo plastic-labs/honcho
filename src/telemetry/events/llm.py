@@ -37,6 +37,7 @@ class CallPurpose(str, Enum):
     DREAM_CARD_REFRESH = "dream.card_refresh"
     SUMMARY_SHORT = "summary.short"
     SUMMARY_LONG = "summary.long"
+    ORGANIZER_IDENTITY = "organizer.identity"
 
 
 class LLMCallCompletedEvent(BaseEvent):

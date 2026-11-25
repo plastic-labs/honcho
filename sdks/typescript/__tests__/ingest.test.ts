@@ -207,6 +207,7 @@ describe('ingest', () => {
     const status = await client.ingestStatus()
     expect(status.suggestions).toEqual({
       rules: { high: 0, low: 0 },
+      model: { high: 0, low: 0 },
       refreshing: true,
     })
     expect((await client.ingestSuggestions()).items).toEqual([])

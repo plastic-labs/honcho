@@ -1319,7 +1319,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         *,
         status: Literal["open", "accepted", "dismissed"] | None = "open",
         confidence: Literal["high", "low"] | None = None,
-        stage: Literal["rules"] | None = None,
+        stage: Literal["rules", "model"] | None = None,
         page: int = 1,
         size: int = 50,
     ) -> SyncPage[IngestSuggestion, IngestSuggestion]:
@@ -1331,7 +1331,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         Nothing is linked until a suggestion is accepted with
         ``ingest_accept_suggestion``. ``status=None`` lists every state;
         ``stage`` and ``confidence`` narrow it to one group, such as
-        ``stage="rules", confidence="high"``.
+        ``stage="model", confidence="high"``.
         """
         query: dict[str, Any] = {"page": page, "size": size, "status": status or "all"}
         if confidence is not None:

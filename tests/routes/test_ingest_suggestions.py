@@ -514,3 +514,175 @@ async def test_a_stored_high_suggestion_a_new_claim_conflicts_with_drops_to_low(
     [alex] = [s for s in _suggestions(client, workspace) if s["id"] == high["id"]]
     assert alex["confidence"] == "low"
     assert "conflict" in {e["signal"] for e in alex["evidence"]}
+
+
+def _answer(verdict: str, reason: str) -> Any:
+    from src.llm.types import HonchoLLMCallResponse
+    from src.organizer.judge import Answer
+
+    return HonchoLLMCallResponse(
+        content=Answer(verdict=verdict, reason=reason),  # pyright: ignore[reportArgumentType]
+        input_tokens=500,
+        output_tokens=50,
+        finish_reasons=["stop"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_model_stage_judges_what_the_rules_leave_low(
+    client: TestClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from src.config import settings
+
+    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", True)
+    workspace = _workspace(client)
+    _import(client, workspace)
+    call = AsyncMock(
+        return_value=_answer("same", "samwise on both, held by nobody else")
+    )
+    with patch("src.organizer.judge.honcho_llm_call", call):
+        await _refresh(client, workspace)
+
+    # Only the pair the rules left at `low` (Sam's shared handle) is judged.
+    assert call.await_count == 1
+    [judged] = _suggestions(client, workspace, stage="model")
+    assert judged["confidence"] == "high"
+    assert {a["handle"] for a in judged["accounts"]} == {"samwise"}
+    assert judged["evidence"][-1] == {
+        "signal": "model",
+        "level": "strong",
+        "detail": "samwise on both, held by nobody else",
+    }
+    [rules_high] = _suggestions(client, workspace, stage="rules")
+    assert rules_high["confidence"] == "high"
+    status = client.get(f"/v3/workspaces/{workspace}/ingest/status")
+    assert status.json()["suggestions"]["model"] == {"high": 1, "low": 0}
+    cost = await db_session.scalar(
+        select(models.IngestSuggestion.organizer_tokens).where(
+            models.IngestSuggestion.workspace_name == workspace,
+            models.IngestSuggestion.stage == "model",
+        )
+    )
+    assert cost == 550
+
+
+@pytest.mark.asyncio
+async def test_a_workspace_can_turn_the_model_stage_off(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from src.config import settings
+
+    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", True)
+    workspace = _workspace(client)
+    response = client.put(
+        f"/v3/workspaces/{workspace}",
+        json={"configuration": {"organizer": {"model_stage": False}}},
+    )
+    assert response.status_code == 200, response.text
+    _import(client, workspace)
+    call = AsyncMock(return_value=_answer("same", "unused"))
+    with patch("src.organizer.judge.honcho_llm_call", call):
+        await _refresh(client, workspace)
+
+    call.assert_not_awaited()
+    assert _suggestions(client, workspace, stage="model") == []
+    assert len(_suggestions(client, workspace, stage="rules", confidence="low")) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_model_reads_ordinary_messages_too(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from src.config import settings
+
+    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", True)
+    workspace = _workspace(client)
+    _import(client, workspace)
+    call = AsyncMock(return_value=_answer("unsure", "a handle alone"))
+    with patch("src.organizer.judge.honcho_llm_call", call):
+        await _refresh(client, workspace)
+
+    assert call.await_args is not None
+    # No link and no source's name: the rules don't read it, the model does.
+    assert "Pricing copy is done." in call.await_args.kwargs["prompt"]
+    [judged] = _suggestions(client, workspace, stage="model")
+    assert judged["confidence"] == "low"
+
+
+@pytest.mark.asyncio
+async def test_a_different_verdict_withdraws_the_open_suggestion(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from src.config import settings
+
+    workspace = _workspace(client)
+    _import(client, workspace)
+    await _refresh(client, workspace)  # the model stage is off: a rules:low pair
+    assert len(_suggestions(client, workspace, stage="rules", confidence="low")) == 1
+
+    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", True)
+    call = AsyncMock(return_value=_answer("different", "two people, two projects"))
+    with patch("src.organizer.judge.honcho_llm_call", call):
+        await _refresh(client, workspace)
+
+    assert call.await_count == 1
+    assert _suggestions(client, workspace, confidence="low") == []
+    assert len(_suggestions(client, workspace, confidence="high")) == 1
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_judged_after_a_reset(
+    client: TestClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from src.config import settings
+
+    workspace = _workspace(client)
+    _import(client, workspace)
+    await _refresh(client, workspace)
+    await _reset(client, db_session, workspace)
+
+    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", True)
+    call = AsyncMock(return_value=_answer("different", "nothing to read"))
+    with patch("src.organizer.judge.honcho_llm_call", call):
+        await _refresh(client, workspace)
+
+    call.assert_not_awaited()
+    assert len(_suggestions(client, workspace, stage="rules", confidence="low")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_pair_the_model_judged_same_drops_to_low_when_it_turns_unsure(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from src.config import settings
+
+    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", True)
+    workspace = _workspace(client)
+    _import(client, workspace)
+    same = AsyncMock(return_value=_answer("same", "samwise on both"))
+    with patch("src.organizer.judge.honcho_llm_call", same):
+        await _refresh(client, workspace)
+    [judged] = _suggestions(client, workspace, stage="model")
+    assert judged["confidence"] == "high"
+
+    unsure = AsyncMock(return_value=_answer("unsure", "a handle alone"))
+    with patch("src.organizer.judge.honcho_llm_call", unsure):
+        await _refresh(client, workspace)
+
+    # Accepting every high suggestion must not take a link the model no
+    # longer stands behind.
+    [judged] = _suggestions(client, workspace, stage="model")
+    assert judged["confidence"] == "low"
+    assert judged["evidence"][-1]["detail"] == "a handle alone"

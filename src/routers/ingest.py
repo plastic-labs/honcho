@@ -720,8 +720,8 @@ async def list_suggestions(
     ),
     stage: str | None = Query(
         None,
-        pattern="^(rules)$",
-        description="Only suggestions this stage made: `rules`",
+        pattern="^(rules|model)$",
+        description="Only suggestions this stage made: `rules` or `model`",
     ),
     params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,

@@ -1278,8 +1278,9 @@ REFRESH_POLL_SECONDS = 1
 REFRESH_WAIT_SECONDS = 300
 
 # A suggestion's label is the stage that made it and its confidence, such as
-# `rules:high`. Labels name groups to list or accept.
-SUGGESTION_STAGES = ("rules",)
+# `rules:high`, or `model:high` for a model's verdict on a pair the rules left at
+# `low`. Labels name groups to list or accept.
+SUGGESTION_STAGES = ("rules", "model")
 SUGGESTION_CONFIDENCES = ("high", "low")
 SUGGESTION_LABELS = tuple(
     f"{stage}:{confidence}"
@@ -1379,6 +1380,8 @@ def list_suggestions(
     importing, before a reset), then lists them numbered, strongest first. Each
     has a label: the stage that made it and its confidence. `rules:high` ones
     have evidence to accept at a glance; `rules:low` ones need a closer look.
+    Unless it's turned off, a model judges the `rules:low` ones first: `model:high`
+    when it finds them one person, `model:low` when it isn't sure.
     Nothing is linked until you accept one.
     """
     # Before any subcommand runs: `-w` here applies to `accept` and `dismiss` too.
