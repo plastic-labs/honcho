@@ -131,6 +131,20 @@ class Suggestion:
     evidence: tuple[Evidence, ...]
 
 
+@dataclass(frozen=True)
+class Candidate:
+    """Two accounts the rules compared, and everything they found."""
+
+    accounts: tuple[str, str]
+    evidence: tuple[Evidence, ...]
+    rules: Confidence | None
+    """What the rules alone make of the pair: None when they suggest nothing."""
+    score: float
+    same_instance: bool
+    talk: bool
+    """The two accounts address or reply to each other."""
+
+
 def email_digest(tenant_id: str, workspace_name: str, email: str) -> str:
     """What ingest keeps of an email address: a digest scoped to one workspace.
 
@@ -610,6 +624,36 @@ def suggest_with(
     people (each with why): they must drop to `low` as well. Each retained or
     dismissed pair is its two account keys in sorted order.
     """
+    found, people, talks = _compare(accounts, posts, dismissed)
+    suggestions = [
+        Suggestion(c.accounts, c.rules, c.score, c.evidence)
+        for c in found
+        if c.rules is not None
+    ]
+    suggestions, demoted = _without_conflicts(suggestions, people, talks, retained)
+    return sorted(suggestions, key=lambda s: (-s.score, s.accounts)), demoted
+
+
+def candidates(
+    accounts: Iterable[Account],
+    posts: Iterable[Post],
+    dismissed: Iterable[tuple[str, str]] = (),
+) -> list[Candidate]:
+    """Every pair the rules compare, with what they found, before the conflict check.
+
+    This is what a later stage judges: the pairs the rules make `high` or
+    `low`, and the ones they leave out (`rules` is None). Pairs on one peer
+    already, and pairs a person `dismissed`, aren't compared.
+    """
+    return _compare(accounts, posts, dismissed)[0]
+
+
+def _compare(
+    accounts: Iterable[Account],
+    posts: Iterable[Post],
+    dismissed: Iterable[tuple[str, str]],
+) -> tuple[list[Candidate], dict[str, Account], set[tuple[str, str]]]:
+    """Every pair worth comparing, with its evidence; the people; who talks to whom."""
     kept_apart = set(dismissed)
     by_key = {a.key: a for a in accounts}
     people = {k: a for k, a in by_key.items() if not a.bot and a.kind != "source"}
@@ -652,7 +696,7 @@ def suggest_with(
             if other != post.author:
                 talks.add((min(post.author, other), max(post.author, other)))
 
-    suggestions: list[Suggestion] = []
+    found: list[Candidate] = []
     for a_key, b_key in sorted(candidates):
         if (a_key, b_key) in kept_apart:
             continue
@@ -691,19 +735,24 @@ def suggest_with(
                     + f" {int(FRESH.total_seconds() // 3600)} h of their creation",
                 )
             )
-        if _instance(a) == _instance(b) and not any(
+        same_instance = _instance(a) == _instance(b)
+        rules = _confidence(evidence)
+        # Two accounts of one source instance need an email or a self-reference.
+        if same_instance and not any(
             e.signal in ("email", "self_reference") for e in evidence
         ):
-            continue
-        confidence = _confidence(evidence)
-        if confidence is None:
-            continue
-        score = sum(_WEIGHT.get((e.signal, e.level), 0.0) for e in evidence)
-        suggestions.append(
-            Suggestion((a_key, b_key), confidence, score, tuple(evidence))
+            rules = None
+        found.append(
+            Candidate(
+                accounts=(a_key, b_key),
+                evidence=tuple(evidence),
+                rules=rules,
+                score=sum(_WEIGHT.get((e.signal, e.level), 0.0) for e in evidence),
+                same_instance=same_instance,
+                talk=(a_key, b_key) in talks,
+            )
         )
-    suggestions, demoted = _without_conflicts(suggestions, people, talks, retained)
-    return sorted(suggestions, key=lambda s: (-s.score, s.accounts)), demoted
+    return found, people, talks
 
 
 def _label(account: Account) -> str:
