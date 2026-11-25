@@ -665,6 +665,7 @@ class TomlConfigSettingsSource(PydanticBaseSettingsSource):
         "SUMMARY": "summary",
         "WEBHOOK": "webhook",
         "DREAM": "dream",
+        "ORGANIZER": "organizer",
         "VECTOR_STORE": "vector_store",
         "METRICS": "metrics",
         "TELEMETRY": "telemetry",
@@ -1491,6 +1492,45 @@ class SurprisalSettings(BaseModel):
     INCLUDE_LEVELS: list[str] = ["explicit", "deductive"]
 
 
+class OrganizerSettings(HonchoSettings):
+    """The auto-workspace organizer's model stage (experimental)."""
+
+    model_config = SettingsConfigDict(  # pyright: ignore
+        env_prefix="ORGANIZER_", env_nested_delimiter="__", extra="ignore"
+    )
+
+    # A model judges the identity suggestions the rules leave at `low`. A
+    # workspace can turn it off with `organizer.model_stage` in its
+    # configuration.
+    MODEL_STAGE: bool = True
+    MAX_OUTPUT_TOKENS: Annotated[int, Field(default=2000, gt=0, le=16_000)] = 2000
+    # Model calls one refresh makes at a time.
+    CONCURRENCY: Annotated[int, Field(default=4, gt=0, le=32)] = 4
+    # Each judged account's latest messages read in full, to pick from.
+    SAMPLE_MESSAGES: Annotated[int, Field(default=12, gt=0, le=100)] = 12
+
+    @staticmethod
+    def _MODEL_CONFIG_DEFAULT() -> ConfiguredModelSettings:
+        # Minimal default: transport + model only, as for the deriver.
+        return ConfiguredModelSettings(
+            transport="openai",
+            model="gpt-5.4-mini",
+        )
+
+    MODEL_CONFIG: ConfiguredModelSettings = Field(default_factory=_MODEL_CONFIG_DEFAULT)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _merge_model_config_defaults(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            _fill_defaults_for_nested_field(
+                cast(dict[str, Any], data),
+                "MODEL_CONFIG",
+                cls._MODEL_CONFIG_DEFAULT,
+            )
+        return data  # pyright: ignore[reportUnknownVariableType]
+
+
 class DreamSettings(HonchoSettings):
     model_config = SettingsConfigDict(  # pyright: ignore
         env_prefix="DREAM_", env_nested_delimiter="__", extra="ignore"
@@ -1783,6 +1823,7 @@ class AppSettings(HonchoSettings):
     TELEMETRY: TelemetrySettings = Field(default_factory=TelemetrySettings)
     CACHE: CacheSettings = Field(default_factory=CacheSettings)
     DREAM: DreamSettings = Field(default_factory=DreamSettings)
+    ORGANIZER: OrganizerSettings = Field(default_factory=OrganizerSettings)
     VECTOR_STORE: VectorStoreSettings = Field(default_factory=VectorStoreSettings)
     TRACE_VIEWER: TraceViewerSettings = Field(default_factory=TraceViewerSettings)
 

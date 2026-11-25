@@ -27,7 +27,18 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, Select, case, func, or_, select, update
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    and_,
+    case,
+    delete,
+    func,
+    literal,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -313,6 +324,61 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
     return Inputs(accounts=accounts, posts=posts, snapshots=snapshots)
 
 
+async def sample_posts(
+    db: AsyncSession, workspace_name: str, keys: Iterable[str], per_account: int
+) -> dict[str, list[Post]]:
+    """Each account's latest `per_account` messages, with their full text.
+
+    `load_inputs` keeps only the text the rules use; the model stage reads
+    ordinary messages too, for the accounts it judges.
+    """
+    record, message = models.IngestRecord, models.Message
+    wanted = set(keys)
+    bound = sorted(k for k in wanted if not k.startswith(EXPLICIT))
+    explicit = sorted(
+        k.removeprefix(EXPLICIT) for k in wanted if k.startswith(EXPLICIT)
+    )
+    if not bound and not explicit:
+        return {}
+    author = case(
+        (record.author_binding_id.is_not(None), record.author_binding_id),
+        else_=literal(EXPLICIT) + message.peer_name,
+    )
+    ranked = (
+        _records_with_messages(workspace_name)
+        .add_columns(
+            author.label("author"),
+            message.created_at.label("at"),
+            message.content.label("content"),
+            func.row_number()
+            .over(
+                partition_by=author,
+                order_by=(message.created_at.desc(), message.id.desc()),
+            )
+            .label("n"),
+        )
+        .where(
+            or_(
+                record.author_binding_id.in_(bound),
+                and_(
+                    record.author_binding_id.is_(None),
+                    message.peer_name.in_(explicit),
+                ),
+            )
+        )
+        .subquery()
+    )
+    rows = await db.execute(
+        select(ranked.c.author, ranked.c.at, ranked.c.content).where(
+            ranked.c.n <= per_account
+        )
+    )
+    found: defaultdict[str, list[Post]] = defaultdict(list)
+    for key, at, content in rows.tuples():
+        found[key].append(Post(author=key, at=at, text=content or ""))
+    return dict(found)
+
+
 def subject_key(accounts: Sequence[str]) -> str:
     """Two accounts, in sorted order: the same pair is always the same suggestion."""
     return "|".join(sorted(accounts))
@@ -326,6 +392,7 @@ async def save_suggestions(
     snapshots: Mapping[str, dict[str, Any]],
     refreshed_at: datetime.datetime,
     demoted: Mapping[tuple[str, str], str] | None = None,
+    withdrawn: Iterable[tuple[str, str]] = (),
 ) -> int:
     """Store a refresh's suggestions; return how many rows it added or updated.
 
@@ -334,6 +401,8 @@ async def save_suggestions(
     and dismissed suggestions, and open ones this refresh didn't make, are
     left as they are. `demoted` names earlier open `high` suggestions this
     refresh found would now join two people: they drop to `low`, with why.
+    `withdrawn` names pairs the model stage judged to be two people: their open
+    suggestions are removed.
 
     Takes the shared workspace fence first, so workspace deletion can't
     interleave, then writes nothing unless the workspace is still the one the
@@ -353,9 +422,9 @@ async def save_suggestions(
                 {"signal": e.signal, "level": e.level, "detail": e.detail}
                 for e in s.evidence
             ],
-            "stage": "rules",
+            "stage": s.stage,
             "rules_version": RULES_VERSION,
-            "organizer_tokens": 0,
+            "organizer_tokens": s.tokens,
             "status": "open",
             "refreshed_at": refreshed_at,
         }
@@ -374,6 +443,19 @@ async def save_suggestions(
     rows.sort(key=lambda r: r["subject_key"])
     table = models.IngestSuggestion
     written = 0
+    if gone := sorted({subject_key(pair) for pair in withdrawn}):
+        result = await db.execute(
+            delete(table)
+            .where(
+                table.tenant_id == models.scoped_tenant_id(),
+                table.workspace_name == workspace_name,
+                table.kind == "same_person",
+                table.status == "open",
+                table.subject_key.in_(gone),
+            )
+            .returning(table.id)
+        )
+        written += len(result.all())
     for pair, reason in sorted((demoted or {}).items()):
         conflict = func.jsonb_build_array(
             func.jsonb_build_object(

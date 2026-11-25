@@ -371,12 +371,13 @@ async def _suggestions(
     counts = await suggestion_counts(db, workspace_name)
     key = construct_work_unit_key(workspace_name, create_organize_payload())
     refreshing = bool(await db.scalar(select(refreshing_clause(key))))
-    return schemas.IngestSuggestionCounts(
-        rules=schemas.IngestSuggestionStageCounts(
-            high=counts.get(("rules", "high"), 0), low=counts.get(("rules", "low"), 0)
-        ),
-        refreshing=refreshing,
-    )
+    by_stage = {
+        stage: schemas.IngestSuggestionStageCounts(
+            high=counts.get((stage, "high"), 0), low=counts.get((stage, "low"), 0)
+        )
+        for stage in ("rules", "model")
+    }
+    return schemas.IngestSuggestionCounts(**by_stage, refreshing=refreshing)
 
 
 __all__ = [

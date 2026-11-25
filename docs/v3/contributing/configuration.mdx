@@ -511,6 +511,19 @@ SUMMARY_MESSAGES_PER_LONG_SUMMARY=60
 
 `SUMMARY_MAX_INPUT_TOKENS` caps the whole summary prompt: instructions, previous summary and messages. The messages in a summary are chosen by count (`SUMMARY_MESSAGES_PER_*`), so long messages can add up to more than the model accepts. When they do, the oldest messages are left out of that summary, with a warning in the log, and a single message larger than the budget on its own is clipped. Keep it below the context window of the summary model and of its fallback. It must be at least twice the larger of `SUMMARY_MAX_TOKENS_SHORT` and `SUMMARY_MAX_TOKENS_LONG`, because the previous summary is always sent in full and messages need room beside it.
 
+**Auto-Workspace Organizer (experimental):**
+
+When an auto workspace's suggestions are refreshed, a model judges the identity suggestions the rules leave at `low` (see [Ingesting Source Records](/v3/contributing/experimental/ingest)). A workspace can turn it off with `{"organizer": {"model_stage": false}}` in its configuration.
+
+```bash
+ORGANIZER_MODEL_STAGE=true
+ORGANIZER_MODEL_CONFIG__TRANSPORT=openai
+ORGANIZER_MODEL_CONFIG__MODEL=gpt-5.4-mini
+ORGANIZER_MAX_OUTPUT_TOKENS=2000
+ORGANIZER_CONCURRENCY=4  # model calls one refresh makes at a time
+ORGANIZER_SAMPLE_MESSAGES=12  # each judged account's latest messages, read in full
+```
+
 **Dream Processing:**
 
 Dream processing consolidates and refines peer representations during idle periods.

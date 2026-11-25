@@ -763,6 +763,10 @@ class IngestSuggestionCounts(BaseModel):
         default_factory=IngestSuggestionStageCounts,
         description="Made by the identity rules",
     )
+    model: IngestSuggestionStageCounts = Field(
+        default_factory=IngestSuggestionStageCounts,
+        description="Made by the model stage, judging what the rules left at `low`",
+    )
     refreshing: bool = False
 
 
@@ -915,7 +919,9 @@ class IngestSuggestionAccount(BaseModel):
 class IngestSuggestionEvidence(BaseModel):
     """One reason for a suggestion."""
 
-    signal: Literal["email", "names", "shared_work", "self_reference", "conflict"]
+    signal: Literal[
+        "email", "names", "shared_work", "self_reference", "conflict", "model"
+    ]
     level: Literal["strong", "medium", "weak"]
     detail: str
 
@@ -925,10 +931,11 @@ class IngestSuggestion(BaseModel):
 
     id: str
     kind: Literal["same_person"]
-    stage: Literal["rules"] = Field(
+    stage: Literal["rules", "model"] = Field(
         ...,
-        description="What made it: `rules`, the identity rules. With `confidence`,"
-        + " it names a group of suggestions, such as `rules:high`",
+        description="What made it: `rules`, the identity rules, or `model`, a model"
+        + " judging a pair the rules left at `low`. With `confidence`, it names a"
+        + " group of suggestions, such as `rules:high` or `model:high`",
     )
     confidence: Literal["high", "low"] = Field(
         ...,

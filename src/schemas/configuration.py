@@ -135,12 +135,15 @@ class DialecticConfiguration(BaseModel):
     )
 
 
-class WorkspaceConfiguration(BaseModel):
-    """
-    The set of options that can be in a workspace DB-level configuration dictionary.
+class OrganizerConfiguration(BaseModel):
+    model_stage: bool | None = Field(
+        default=None,
+        description="Whether a model judges the identity suggestions the rules leave at `low`, in an auto workspace (experimental). Unset follows the server's setting, on by default.",
+    )
 
-    All fields are optional. Session-level configuration overrides workspace-level configuration, which overrides global configuration.
-    """
+
+class _SharedConfiguration(BaseModel):
+    """The options a workspace and a session configuration share."""
 
     model_config = ConfigDict(extra="allow")  # pyright: ignore
 
@@ -176,7 +179,20 @@ class WorkspaceConfiguration(BaseModel):
     )
 
 
-class SessionConfiguration(WorkspaceConfiguration):
+class WorkspaceConfiguration(_SharedConfiguration):
+    """
+    The set of options that can be in a workspace DB-level configuration dictionary.
+
+    All fields are optional. Session-level configuration overrides workspace-level configuration, which overrides global configuration.
+    """
+
+    organizer: OrganizerConfiguration | None = Field(
+        default=None,
+        description="Configuration for the auto-workspace organizer (experimental). Workspace-level only.",
+    )
+
+
+class SessionConfiguration(_SharedConfiguration):
     """
     The set of options that can be in a session DB-level configuration dictionary.
 

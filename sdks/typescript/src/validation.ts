@@ -144,6 +144,16 @@ export const DialecticConfigSchema = z
   .strict()
 
 /**
+ * Schema for the auto-workspace organizer's configuration (experimental).
+ * Used in workspace configuration only.
+ */
+export const OrganizerConfigSchema = z
+  .object({
+    modelStage: z.boolean().nullable().optional(),
+  })
+  .strict()
+
+/**
  * Schema for session configuration.
  * Includes reasoning, peer card, summary, and dream settings.
  */
@@ -939,9 +949,16 @@ export type DialecticConfigApi = {
 }
 
 /**
- * API format for workspace configuration (snake_case).
+ * API format for the organizer's config (snake_case).
  */
-export type WorkspaceConfigApi = {
+export type OrganizerConfigApi = {
+  model_stage?: boolean | null
+}
+
+/**
+ * API format for session configuration (snake_case).
+ */
+export type SessionConfigApi = {
   custom_instructions?: string | null
   reasoning?: ReasoningConfigApi | null
   peer_card?: PeerCardConfigApi | null
@@ -951,9 +968,12 @@ export type WorkspaceConfigApi = {
 }
 
 /**
- * API format for session configuration (same as workspace).
+ * API format for workspace configuration (snake_case): a session's options and
+ * the organizer's.
  */
-export type SessionConfigApi = WorkspaceConfigApi
+export type WorkspaceConfigApi = SessionConfigApi & {
+  organizer?: OrganizerConfigApi | null
+}
 
 /**
  * API format for message configuration (snake_case).
@@ -1117,6 +1137,28 @@ function dialecticConfigFromApi(
 }
 
 /**
+ * Transform organizer config to API format.
+ */
+function organizerConfigToApi(
+  config: OrganizerConfig | null | undefined
+): OrganizerConfigApi | null | undefined {
+  if (config === null) return null
+  if (config === undefined) return undefined
+  return { model_stage: config.modelStage }
+}
+
+/**
+ * Transform organizer config from API format.
+ */
+function organizerConfigFromApi(
+  config: OrganizerConfigApi | null | undefined
+): OrganizerConfig | null | undefined {
+  if (config === null) return null
+  if (config === undefined) return undefined
+  return { modelStage: config.model_stage }
+}
+
+/**
  * Transform workspace config to API format (camelCase to snake_case).
  */
 export function workspaceConfigToApi(
@@ -1130,6 +1172,7 @@ export function workspaceConfigToApi(
     summary: summaryConfigToApi(config.summary),
     dream: dreamConfigToApi(config.dream),
     dialectic: dialecticConfigToApi(config.dialectic),
+    organizer: organizerConfigToApi(config.organizer),
   }
 }
 
@@ -1148,6 +1191,7 @@ export function workspaceConfigFromApi(
     summary: summaryConfigFromApi(apiConfig.summary),
     dream: dreamConfigFromApi(apiConfig.dream),
     dialectic: dialecticConfigFromApi(apiConfig.dialectic),
+    organizer: organizerConfigFromApi(apiConfig.organizer),
   }
 }
 
@@ -1326,6 +1370,7 @@ export const WorkspaceConfigSchema = z
     summary: SummaryConfigSchema.nullable().optional(),
     dream: DreamConfigSchema.nullable().optional(),
     dialectic: DialecticConfigSchema.nullable().optional(),
+    organizer: OrganizerConfigSchema.nullable().optional(),
   })
   .strict()
 
@@ -1394,6 +1439,7 @@ export type ReasoningConfig = z.infer<typeof ReasoningConfigSchema>
 export type PeerCardConfig = z.infer<typeof PeerCardConfigSchema>
 export type SummaryConfig = z.infer<typeof SummaryConfigSchema>
 export type DreamConfig = z.infer<typeof DreamConfigSchema>
+export type OrganizerConfig = z.infer<typeof OrganizerConfigSchema>
 export type DialecticConfig = z.infer<typeof DialecticConfigSchema>
 export type MessageConfiguration = z.infer<typeof MessageConfigurationSchema>
 export type Limit = z.infer<typeof LimitSchema>

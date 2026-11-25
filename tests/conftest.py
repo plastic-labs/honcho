@@ -868,6 +868,18 @@ def mock_langfuse():
 
 
 @pytest.fixture(autouse=True)
+def organizer_model_stage_off(monkeypatch: pytest.MonkeyPatch):
+    """No model judges suggestions unless a test turns the stage on.
+
+    The stage is on by default in the server; a test that wants it sets
+    `settings.ORGANIZER.MODEL_STAGE` and fakes `src.organizer.judge.honcho_llm_call`.
+    """
+    from src.config import settings
+
+    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", False)
+
+
+@pytest.fixture(autouse=True)
 def no_llm_retry_backoff(monkeypatch: pytest.MonkeyPatch):
     """Retry LLM calls immediately instead of after the production backoff.
 

@@ -48,7 +48,7 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import combinations
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -56,7 +56,10 @@ from urllib.parse import urlsplit, urlunsplit
 RULES_VERSION = 1
 
 Confidence = Literal["high", "low"]
-Signal = Literal["email", "names", "shared_work", "self_reference", "conflict"]
+Stage = Literal["rules", "model"]
+"""What made a suggestion: the rules, or a model judging the rules' `low` ones."""
+Verdict = Literal["same", "different", "unsure"]
+Signal = Literal["email", "names", "shared_work", "self_reference", "conflict", "model"]
 Level = Literal["strong", "medium", "weak"]
 AccountKind = Literal["external", "provisional", "explicit", "source"]
 
@@ -129,6 +132,18 @@ class Suggestion:
     confidence: Confidence
     score: float
     evidence: tuple[Evidence, ...]
+    stage: Stage = "rules"
+    tokens: int = 0
+    """The model tokens it cost: 0 for the rules."""
+
+
+@dataclass(frozen=True)
+class Judgment:
+    """What a model made of a pair the rules left for a person."""
+
+    verdict: Verdict
+    reason: str
+    tokens: int = 0
 
 
 @dataclass(frozen=True)
@@ -593,11 +608,10 @@ def _without_conflicts(
         if groups.find(pair[0]) in broken
     }
     return [
-        Suggestion(
-            s.accounts,
-            "low",
-            s.score,
-            (*s.evidence, Evidence("conflict", "strong", reason)),
+        replace(
+            s,
+            confidence="low",
+            evidence=(*s.evidence, Evidence("conflict", "strong", reason)),
         )
         if s.confidence == "high" and (reason := broken.get(groups.find(s.accounts[0])))
         else s
@@ -624,14 +638,29 @@ def suggest_with(
     people (each with why): they must drop to `low` as well. Each retained or
     dismissed pair is its two account keys in sorted order.
     """
+    return suggest_from(compare(accounts, posts, dismissed), retained)
+
+
+@dataclass(frozen=True)
+class Comparison:
+    """The rules' comparison of a workspace's accounts."""
+
+    candidates: list[Candidate]
+    """Every pair compared, with what the rules found, before the conflict check."""
+    people: dict[str, Account]
+    talks: set[tuple[str, str]]
+    """Pairs of accounts that address or reply to each other."""
+
+
+def compare(
+    accounts: Iterable[Account],
+    posts: Iterable[Post],
+    dismissed: Iterable[tuple[str, str]] = (),
+) -> Comparison:
+    """Compare the accounts. Pairs on one peer already, and pairs a person
+    `dismissed`, aren't compared."""
     found, people, talks = _compare(accounts, posts, dismissed)
-    suggestions = [
-        Suggestion(c.accounts, c.rules, c.score, c.evidence)
-        for c in found
-        if c.rules is not None
-    ]
-    suggestions, demoted = _without_conflicts(suggestions, people, talks, retained)
-    return sorted(suggestions, key=lambda s: (-s.score, s.accounts)), demoted
+    return Comparison(found, people, talks)
 
 
 def candidates(
@@ -639,13 +668,63 @@ def candidates(
     posts: Iterable[Post],
     dismissed: Iterable[tuple[str, str]] = (),
 ) -> list[Candidate]:
-    """Every pair the rules compare, with what they found, before the conflict check.
+    """Every pair the rules compare: the ones they make `high` or `low`, and the
+    ones they leave out (`rules` is None)."""
+    return compare(accounts, posts, dismissed).candidates
 
-    This is what a later stage judges: the pairs the rules make `high` or
-    `low`, and the ones they leave out (`rules` is None). Pairs on one peer
-    already, and pairs a person `dismissed`, aren't compared.
+
+def to_judge(comparison: Comparison) -> list[Candidate]:
+    """The pairs a model judges: the ones the rules leave for a person (`low`)."""
+    return [c for c in comparison.candidates if c.rules == "low"]
+
+
+def suggest_from(
+    comparison: Comparison,
+    retained: Iterable[tuple[str, str]] = (),
+    judgments: Mapping[tuple[str, str], Judgment] | None = None,
+) -> tuple[list[Suggestion], dict[tuple[str, str], str]]:
+    """The suggestions from a comparison, best first, after the conflict check.
+
+    A pair the rules left at `low` and a model judged becomes the model's: `same`
+    is `high`, `unsure` stays `low`, and `different` is no suggestion. Model
+    `high` suggestions take part in the conflict check like the rules' own; a
+    `retained` pair the model now finds to be two people doesn't. Returns the
+    suggestions and the `retained` pairs that must drop to `low`.
     """
-    return _compare(accounts, posts, dismissed)[0]
+    judged = judgments or {}
+    retained = [
+        pair
+        for pair in retained
+        if (j := judged.get(pair)) is None or j.verdict != "different"
+    ]
+    suggestions: list[Suggestion] = []
+    for c in comparison.candidates:
+        if c.rules is None:
+            continue
+        judgment = judged.get(c.accounts) if c.rules == "low" else None
+        if judgment is None:
+            suggestions.append(Suggestion(c.accounts, c.rules, c.score, c.evidence))
+            continue
+        if judgment.verdict == "different":
+            continue
+        same = judgment.verdict == "same"
+        suggestions.append(
+            Suggestion(
+                c.accounts,
+                "high" if same else "low",
+                c.score,
+                (
+                    *c.evidence,
+                    Evidence("model", "strong" if same else "weak", judgment.reason),
+                ),
+                stage="model",
+                tokens=judgment.tokens,
+            )
+        )
+    suggestions, demoted = _without_conflicts(
+        suggestions, comparison.people, comparison.talks, retained
+    )
+    return sorted(suggestions, key=lambda s: (-s.score, s.accounts)), demoted
 
 
 def _compare(

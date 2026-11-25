@@ -6,8 +6,10 @@
     python -m tests.bench.auto_workspaces.run --write DIR        # save the fixtures
 
 `--organizer baseline` (the default) is the exact-rules baseline;
-`--organizer rules` is the identity rules (`rules_identity.py`). Another
-organizer plugs in as an `organize(dataset) -> Prediction`.
+`--organizer rules` is the identity rules (`rules_identity.py`);
+`--organizer model` adds the model stage (`model_identity.py`), which calls the
+configured model and costs money. Another organizer plugs in as an
+`organize(dataset) -> Prediction`.
 
 Each synthetic team (a fixture instance) is organized as its own workspace, as
 a deployment would see it: names from different teams never meet.
@@ -22,7 +24,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import get_args
 
-from tests.bench.auto_workspaces import baseline, fixtures, rules_identity
+from tests.bench.auto_workspaces import (
+    baseline,
+    fixtures,
+    model_identity,
+    rules_identity,
+)
 from tests.bench.auto_workspaces.model import Dataset, Prediction
 from tests.bench.auto_workspaces.scoring import Report, score
 from tests.bench.auto_workspaces.split import Split, missing_cases, select
@@ -30,6 +37,7 @@ from tests.bench.auto_workspaces.split import Split, missing_cases, select
 _ORGANIZERS: dict[str, Callable[[Dataset], Prediction]] = {
     "baseline": baseline.organize,
     "rules": rules_identity.organize,
+    "model": model_identity.organize,
 }
 
 
