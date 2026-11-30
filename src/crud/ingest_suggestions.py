@@ -399,7 +399,9 @@ async def save_suggestions(
         )
         written += len(result.all())
     # A refresh that read no records for a pair (after a reset) never rewrites
-    # an open suggestion, and never lowers a `high` one to `low`.
+    # its open suggestion. One that read records rewrites it, lowering a `high`
+    # one to `low` when the rules or the conflict check now say so: keeping a
+    # stale `high` would let accepting every `high` suggestion join two people.
     sighted: list[dict[str, Any]] = []
     blind: list[dict[str, Any]] = []
     for row in rows:
@@ -431,10 +433,7 @@ async def save_suggestions(
                 )
             },
             where=(table.status == "open")
-            & (table.refreshed_at < statement.excluded.refreshed_at)
-            & ~(
-                (table.confidence == "high") & (statement.excluded.confidence == "low")
-            ),
+            & (table.refreshed_at < statement.excluded.refreshed_at),
         ).returning(table.id)
         written += len((await db.execute(statement)).all())
     return written

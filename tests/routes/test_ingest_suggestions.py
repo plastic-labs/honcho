@@ -484,3 +484,33 @@ async def test_dismissing_one_of_two_claims_lets_the_other_be_high(
     await _refresh(client, workspace)
     [high] = _suggestions(client, workspace, confidence="high")
     assert handles(high) == {"alex_d", "alexdev"}
+
+
+@pytest.mark.asyncio
+async def test_a_stored_high_suggestion_a_new_claim_conflicts_with_drops_to_low(
+    client: TestClient,
+) -> None:
+    # Alex says they're alexdev on GitHub: high. Then Sam says the same, so
+    # accepting both would make Alex and Sam one person. The suggestion an
+    # earlier refresh stored as high drops to low with the conflict, so
+    # accepting every high one can't join them.
+    workspace = _workspace(client)
+    _import(client, workspace)
+    await _refresh(client, workspace)
+    [high] = _suggestions(client, workspace, confidence="high")
+    assert {a["handle"] for a in high["accounts"]} == {"alex_d", "alexdev"}
+
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={
+            "derive": "later",
+            "records": [_record(5, SAM, "I'm alexdev on GitHub")],
+        },
+    )
+    assert response.status_code == 200, response.text
+    await _refresh(client, workspace)
+
+    assert _suggestions(client, workspace, confidence="high") == []
+    [alex] = [s for s in _suggestions(client, workspace) if s["id"] == high["id"]]
+    assert alex["confidence"] == "low"
+    assert "conflict" in {e["signal"] for e in alex["evidence"]}
