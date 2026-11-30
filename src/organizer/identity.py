@@ -608,6 +608,7 @@ def _without_conflicts(
     accounts: Mapping[str, Account],
     talks: set[tuple[str, str]],
     retained: Iterable[tuple[str, str]] = (),
+    apart: Mapping[tuple[str, str], str] | None = None,
 ) -> tuple[list[Suggestion], dict[tuple[str, str], str]]:
     """Make `low` every `high` suggestion of a group accepting them would break.
 
@@ -615,7 +616,8 @@ def _without_conflicts(
     made now and the `retained` ones still open from earlier, together with
     the accounts that already share a peer. It breaks when it would hold two
     accounts of one source instance with no direct `high` suggestion or shared
-    peer between them, or two accounts that talk to each other.
+    peer between them, two accounts that talk to each other, or two accounts
+    known to be two people (`apart`: each pair with who found that).
 
     Returns the suggestions made now, and the retained pairs that must drop to
     `low` too, with why.
@@ -650,9 +652,13 @@ def _without_conflicts(
         root = groups.find(key)
         if root in members:
             members[root].append(key)
+    known_apart = apart or {}
     broken: dict[str, str] = {}
     for root, keys in members.items():
         for x, y in combinations(sorted(keys), 2):
+            if (who := known_apart.get((x, y))) is not None and not joined(x, y):
+                broken[root] = f"it would join two accounts {who} are two people"
+                break
             if (x, y) in talks:
                 broken[root] = "two of the accounts it would join talk to each other"
                 break
@@ -712,6 +718,8 @@ class Comparison:
     people: dict[str, Account]
     talks: set[tuple[str, str]]
     """Pairs of accounts that address or reply to each other."""
+    dismissed: frozenset[tuple[str, str]] = frozenset()
+    """Pairs a person said are two people."""
 
 
 def compare(
@@ -721,8 +729,9 @@ def compare(
 ) -> Comparison:
     """Compare the accounts. Pairs on one peer already, and pairs a person
     `dismissed`, aren't compared."""
+    dismissed = frozenset(dismissed)
     found, people, talks = _compare(accounts, posts, dismissed)
-    return Comparison(found, people, talks)
+    return Comparison(found, people, talks, dismissed)
 
 
 def candidates(
@@ -750,8 +759,10 @@ def suggest_from(
     A pair the rules left at `low` and a model judged becomes the model's: `same`
     is `high`, `unsure` stays `low`, and `different` is no suggestion. Model
     `high` suggestions take part in the conflict check like the rules' own; a
-    `retained` pair the model now finds to be two people doesn't. Returns the
-    suggestions and the `retained` pairs that must drop to `low`.
+    `retained` pair the model now finds to be two people doesn't. A pair the
+    model finds to be two people, or a person dismissed, can't be joined through
+    other accounts either: the check makes `low` the suggestions that would.
+    Returns the suggestions and the `retained` pairs that must drop to `low`.
     """
     judged = judgments or {}
     retained = [
@@ -783,8 +794,14 @@ def suggest_from(
                 tokens=judgment.tokens,
             )
         )
+    apart = dict.fromkeys(comparison.dismissed, "a person said")
+    apart.update(
+        (pair, "a model found")
+        for pair, j in judged.items()
+        if j.verdict == "different" and pair not in apart
+    )
     suggestions, demoted = _without_conflicts(
-        suggestions, comparison.people, comparison.talks, retained
+        suggestions, comparison.people, comparison.talks, retained, apart
     )
     return sorted(suggestions, key=lambda s: (-s.score, s.accounts)), demoted
 

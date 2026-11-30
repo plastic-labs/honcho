@@ -544,6 +544,92 @@ def test_an_earlier_high_the_model_now_rejects_holds_nothing_back() -> None:
     assert demoted == {}
 
 
+def _three_sources_linked_through_github(
+    rules: str, dismissed: frozenset[tuple[str, str]] = frozenset()
+):
+    """d:1 and l:1 each pair with g:1; d:1 + l:1 is compared only when not dismissed."""
+    from src.organizer.identity import Candidate, Comparison
+
+    accounts = {
+        a.key: a
+        for a in (
+            discord("1", "Alex"),
+            github("1", "Alex"),
+            _account(
+                "linear",
+                "acme",
+                "l:1",
+                ("Alex",),
+                handle=None,
+                email_digest=None,
+                bot=False,
+                peer=None,
+            ),  # fmt: skip
+        )
+    }
+    pairs = [("d:1", "g:1"), ("g:1", "l:1"), ("d:1", "l:1")]
+    return Comparison(
+        candidates=[
+            Candidate(pair, (), rules, 1.0, same_instance=False, talk=False)  # pyright: ignore[reportArgumentType]
+            for pair in pairs
+            if pair not in dismissed
+        ],
+        people=accounts,
+        talks=set(),
+        dismissed=dismissed,
+    )
+
+
+def test_a_pair_the_model_finds_two_people_is_not_joined_through_a_third() -> None:
+    from src.organizer.identity import Judgment, suggest_from
+
+    comparison = _three_sources_linked_through_github("low")
+    linked = {
+        ("d:1", "g:1"): Judgment("same", "fits"),
+        ("g:1", "l:1"): Judgment("same", "fits"),
+    }
+
+    def confidences(verdict: str) -> dict[tuple[str, str], str]:
+        found, _ = suggest_from(
+            comparison,
+            judgments={**linked, ("d:1", "l:1"): Judgment(verdict, "a reason")},  # pyright: ignore[reportArgumentType]
+        )
+        return {s.accounts: s.confidence for s in found}
+
+    assert confidences("unsure") == {
+        ("d:1", "g:1"): "high",
+        ("g:1", "l:1"): "high",
+        ("d:1", "l:1"): "low",
+    }
+    # Accepting both `high` pairs would make d:1 and l:1 one person.
+    found, _ = suggest_from(
+        comparison, judgments={**linked, ("d:1", "l:1"): Judgment("different", "no")}
+    )
+    assert {s.accounts: s.confidence for s in found} == {
+        ("d:1", "g:1"): "low",
+        ("g:1", "l:1"): "low",
+    }
+    assert all(
+        s.evidence[-1].signal == "conflict" and "a model found" in s.evidence[-1].detail
+        for s in found
+    )
+
+
+def test_a_dismissed_pair_is_not_joined_through_a_third() -> None:
+    from src.organizer.identity import suggest_from
+
+    found, _ = suggest_from(
+        _three_sources_linked_through_github(
+            "high", dismissed=frozenset({("d:1", "l:1")})
+        )
+    )
+    assert {s.accounts: s.confidence for s in found} == {
+        ("d:1", "g:1"): "low",
+        ("g:1", "l:1"): "low",
+    }
+    assert all("a person said" in s.evidence[-1].detail for s in found)
+
+
 def test_a_dismissed_email_pair_still_counts_as_two_people() -> None:
     # Two Discord people share an address, and a person said they're two
     # people: their name is held by two people in one source, so it's common.
