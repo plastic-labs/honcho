@@ -13,6 +13,8 @@ DERIVED = "live_sync_derived"
 DRY_RUN = "live_sync_dry_run"
 # Single-tenant queue rows carry no tenant: still evidence of work queued.
 QUEUED = "live_sync_queued"
+# A suggestion refresh runs during the dry run: it isn't derivation.
+ORGANIZED = "live_sync_organized"
 
 
 def _record(verifier: MigrationVerifier, workspace: str, derivation: str) -> None:
@@ -31,10 +33,10 @@ def _record(verifier: MigrationVerifier, workspace: str, derivation: str) -> Non
 @register_before_upgrade("c4d9e1a7b2f6")
 def prepare_live_sync(verifier: MigrationVerifier) -> None:
     """Auto workspaces with queued work, one with only a tenant-less queue row,
-    and one still in its dry run."""
+    one with only a suggestion refresh queued, and one still in its dry run."""
     verifier.assert_table_exists("ingest_sync_states", exists=False)
     verifier.assert_column_exists("workspaces", "ingest_derived_at", exists=False)
-    for name in (DERIVED, DRY_RUN, QUEUED):
+    for name in (DERIVED, DRY_RUN, QUEUED, ORGANIZED):
         verifier.conn.execute(
             text(
                 f'INSERT INTO "{verifier.schema}".workspaces (id, name, auto_enabled_at)'
@@ -51,6 +53,13 @@ def prepare_live_sync(verifier: MigrationVerifier) -> None:
         ),
         {"ws": QUEUED},
     )
+    verifier.conn.execute(
+        text(
+            f'INSERT INTO "{verifier.schema}".queue (work_unit_key, task_type,'
+            + " payload, workspace_name) VALUES ('o', 'organize', '{}', :ws)"
+        ),
+        {"ws": ORGANIZED},
+    )
 
 
 @register_after_upgrade("c4d9e1a7b2f6")
@@ -59,12 +68,12 @@ def verify_live_sync(verifier: MigrationVerifier) -> None:
     rows = verifier.conn.execute(
         text(
             f'SELECT name, ingest_derived_at IS NOT NULL FROM "{verifier.schema}"'
-            + ".workspaces WHERE name IN (:a, :b, :c)"
+            + ".workspaces WHERE name IN (:a, :b, :c, :d)"
         ),
-        {"a": DERIVED, "b": DRY_RUN, "c": QUEUED},
+        {"a": DERIVED, "b": DRY_RUN, "c": QUEUED, "d": ORGANIZED},
     ).all()
     marked = {name: is_set for name, is_set in rows}
-    assert marked == {DERIVED: True, DRY_RUN: False, QUEUED: True}
+    assert marked == {DERIVED: True, DRY_RUN: False, QUEUED: True, ORGANIZED: False}
 
     table = "ingest_sync_states"
     verifier.assert_table_exists(table)
