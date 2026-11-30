@@ -7,7 +7,7 @@ transaction of its own, so validating doesn't block writes. DDL only: there is
 nothing to backfill.
 
 Revision ID: 34f66b471abf
-Revises: b8c2e4f1a9d3
+Revises: c4d9e1a7b2f6
 Create Date: 2026-11-30
 """
 
@@ -25,7 +25,7 @@ from migrations.utils import (
 
 # revision identifiers, used by Alembic.
 revision: str = "34f66b471abf"
-down_revision: str | None = "b8c2e4f1a9d3"
+down_revision: str | None = "c4d9e1a7b2f6"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
