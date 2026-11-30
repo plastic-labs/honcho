@@ -6,6 +6,7 @@ import pytest
 from src.config import settings
 from src.crud.document import DocumentLevelSummary
 from src.dreamer.specialists import (
+    SEARCH_TOOL_NAMES,
     CardRefreshSpecialist,
     DeductionSpecialist,
     InductionSpecialist,
@@ -133,7 +134,10 @@ async def test_budget_wires_the_window(specialist: Any, write_tools: list[str]):
 async def test_card_refresh_gets_no_budget():
     _, kwargs = await _run(CardRefreshSpecialist())
     assert kwargs["budget_line"] is None
-    assert kwargs["final_call_tools"] is None
+    # Card refresh opts into a write-only final call without the working-memory
+    # budget (``final_write_call``), so its final call carries no search tools.
+    assert kwargs["final_call_tools"] is not None
+    assert not {t["name"] for t in kwargs["final_call_tools"]} & set(SEARCH_TOOL_NAMES)
     assert kwargs["handler_resolver"] is None
     assert "## BUDGET" not in kwargs["messages"][0]["content"]
 

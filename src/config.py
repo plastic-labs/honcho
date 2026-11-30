@@ -1528,7 +1528,8 @@ class DreamSettings(HonchoSettings):
     BRIEF_MAX_NEW_CONCLUSION_TOKENS: Annotated[
         int, Field(default=8000, ge=500, le=100_000)
     ] = 8000
-    # Cap on the working notes carried between dreams. Split evenly between deduction's and induction's own entries.
+    # Cap on the working notes carried between dreams. Split evenly between
+    # deduction's and induction's own entries.
     NOTES_MAX_TOKENS: Annotated[int, Field(default=3000, ge=100, le=20_000)] = 3000
     # Iterations reserved for writes at the end of a pass. Unset means 15% of
     # the specialist's limit, rounded, with a minimum of one, and at most one
