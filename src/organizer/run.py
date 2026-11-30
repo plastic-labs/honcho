@@ -18,7 +18,7 @@ from typing import Any, cast
 from sqlalchemy import select
 
 from src import models
-from src.config import settings
+from src.config import resolve_model_config, settings
 from src.crud.ingest_status import session_summaries, sessions_query
 from src.crud.ingest_suggestions import (
     decided_bots,
@@ -31,11 +31,28 @@ from src.crud.ingest_suggestions import (
     save_suggestions,
 )
 from src.dependencies import tracked_db
+from src.llm.credentials import default_transport_api_key, resolve_credentials
 from src.organizer import bots
 from src.organizer.identity import Judgment, compare, suggest_from, to_judge
 from src.organizer.judge import judge
 
 logger = logging.getLogger(__name__)
+
+
+def model_reachable() -> bool:
+    """Whether the organizer's model, or its fallback, can be called: its
+    transport has an API key, or its config names a base URL (a proxy or a
+    local server)."""
+    config = resolve_model_config(settings.ORGANIZER.MODEL_CONFIG)
+    credentials = resolve_credentials(config)
+    if credentials["api_key"] or credentials["api_base"]:
+        return True
+    fallback = config.fallback
+    return fallback is not None and bool(
+        fallback.api_key
+        or fallback.base_url
+        or default_transport_api_key(fallback.transport)
+    )
 
 
 def model_stage_on(configuration: dict[str, Any] | None) -> bool:
@@ -97,10 +114,16 @@ async def refresh_suggestions(workspace_name: str) -> None:
     # A pair is judged only while both accounts have records of their own: after
     # a reset there is nothing to read, and their suggestion stays as it was.
     authors = {p.author for p in inputs.posts}
+    stage_on = model_stage_on(configuration)
+    if stage_on and not (stage_on := model_reachable()):
+        logger.info(
+            "Model stage skipped for %s: no API key for the organizer's transport",
+            workspace_name,
+        )
     pairs = [
         c
         for c in to_judge(comparison)
-        if model_stage_on(configuration) and all(k in authors for k in c.accounts)
+        if stage_on and all(k in authors for k in c.accounts)
     ]
     judgments: dict[tuple[str, str], Judgment] = {}
     if pairs:

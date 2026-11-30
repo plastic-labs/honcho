@@ -239,9 +239,9 @@ MAX_OUTPUT_TOKENS = 2000
 CONCURRENCY = 4
 SAMPLE_MESSAGES = 12  # each judged account's latest messages, read in full
 
-[organizer.model_config]
-transport = "openai"
-model = "gpt-5.4-mini"
+[organizer.model_config]  # skipped while this transport has no API key
+transport = "anthropic"
+model = "claude-haiku-5-5"
 
 # Dream settings
 [dream]

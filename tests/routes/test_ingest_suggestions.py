@@ -918,3 +918,49 @@ async def test_a_framing_occasional_authors_share_is_not_a_template(
     await _refresh(client, workspace)
 
     assert _suggestions(client, workspace, kind="bot") == []
+
+
+@pytest.mark.asyncio
+async def test_the_model_stage_is_skipped_without_an_api_key(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from src.config import settings
+
+    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", True)
+    monkeypatch.setattr(settings.LLM, "ANTHROPIC_API_KEY", None)
+    workspace = _workspace(client)
+    _import(client, workspace)
+    call = AsyncMock(return_value=_answer("same", "unused"))
+    with patch("src.organizer.judge.honcho_llm_call", call):
+        await _refresh(client, workspace)
+
+    call.assert_not_awaited()
+    assert _suggestions(client, workspace, stage="model") == []
+    assert len(_suggestions(client, workspace, stage="rules", confidence="low")) == 1
+
+
+def test_a_fallback_with_a_key_keeps_the_model_stage_reachable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.config import ConfiguredModelSettings, settings
+    from src.organizer.run import model_reachable
+
+    monkeypatch.setattr(settings.LLM, "ANTHROPIC_API_KEY", None)
+    monkeypatch.setattr(settings.LLM, "OPENAI_API_KEY", "fake-openai-key")
+    monkeypatch.setattr(
+        settings.ORGANIZER,
+        "MODEL_CONFIG",
+        ConfiguredModelSettings.model_validate(
+            {
+                "transport": "anthropic",
+                "model": "claude-haiku-5-5",
+                "fallback": {"transport": "openai", "model": "gpt-5.4-mini"},
+            }
+        ),
+    )
+    assert model_reachable()
+
+    monkeypatch.setattr(settings.LLM, "OPENAI_API_KEY", None)
+    assert not model_reachable()
