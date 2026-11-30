@@ -52,6 +52,7 @@ async def ask(
     posts: Iterable[Post],
     samples: Mapping[str, Sequence[Post]] | None = None,
     *,
+    dismissed: Iterable[tuple[str, str]] = (),
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[tuple[str, str], Probability]:
     """The probability that each pair is one person, for the pairs that got an answer.
@@ -67,7 +68,7 @@ async def ask(
     posts_by: dict[str, list[Post]] = {}
     for post in posts:
         posts_by.setdefault(post.author, []).append(post)
-    held = holders(accounts)
+    held = holders(accounts, dismissed)
     headers = {"Authorization": f"Bearer {config.API_KEY}"} if config.API_KEY else {}
     limit = asyncio.Semaphore(settings.ORGANIZER.CONCURRENCY)
 

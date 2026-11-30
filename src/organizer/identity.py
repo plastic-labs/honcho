@@ -11,8 +11,10 @@ A pair of accounts gets at most one level of evidence from each family:
   specific name agrees, or a handle matches an initial and surname, or two
   handles share a stem (medium); only a short or common name, a first or last
   name, or the start of a name agrees (weak). A name, stem or initial and
-  surname is specific when it has at least 6 characters and no third account
-  holds it: full names repeat as much as first names do. An explicit peer ID equal to an account's username,
+  surname is specific when it has at least 6 characters and no two people
+  hold it in one source: full names repeat as much as first names do, and a
+  person has one account per source. People, not accounts, are counted:
+  accounts already on one peer, or with the same email, count once. An explicit peer ID equal to an account's username,
   case and all, is strong.
 - **shared work:** one account links, in another source, to records the other
   created there, within 6 hours of their creation: two or more distinct
@@ -49,7 +51,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from itertools import combinations
+from itertools import combinations, product
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
@@ -79,7 +81,10 @@ FRESH = datetime.timedelta(hours=6)
 """How soon after a record was created a link to it counts as sharing your own work."""
 
 MAX_BLOCK = 50
-"""A name held by more accounts than this tells nobody apart; it proposes no pairs."""
+"""A name held by more people than this tells nobody apart; it proposes no pairs."""
+
+MAX_BLOCK_PAIRS = MAX_BLOCK * (MAX_BLOCK - 1) // 2
+"""The most account pairs one name block may propose."""
 
 MAX_EMAIL_BLOCK = 3
 """An address held by more accounts than this is shared (a team inbox, a noreply
@@ -259,17 +264,23 @@ def _words(account: Account) -> set[str]:
 
 @dataclass(frozen=True)
 class _NameIndex:
-    """How many accounts hold each name form and word: a pair's own, or common."""
+    """How many people hold each name form and word: a pair's own, or common."""
 
     counts: Counter[str]
     words: Counter[str]
+    crowded: frozenset[str]
+    """Name forms two people hold in one source instance."""
 
     def distinctive(self, value: str) -> bool:
-        """At least 6 characters, not all digits, and held by these two accounts only."""
-        return len(value) >= 6 and not value.isdigit() and self.counts[value] <= 2
+        """At least 6 characters, not all digits, and no two people of one source hold it.
+
+        A person has one account per source, so one holder per source can be one
+        person; two in one source are two people, and the name is common.
+        """
+        return len(value) >= 6 and not value.isdigit() and value not in self.crowded
 
     def rare(self, *values: str) -> bool:
-        """Every value held by at most two accounts, as a name form or a word."""
+        """Every value held by at most two people, as a name form or a word."""
         return all(self.counts[v] <= 2 and self.words[v] <= 2 for v in values)
 
 
@@ -538,6 +549,43 @@ def _confidence(evidence: Sequence[Evidence]) -> Confidence | None:
     return None
 
 
+def known_people(
+    accounts: Iterable[Account], dismissed: Iterable[tuple[str, str]] = ()
+) -> dict[str, str]:
+    """Each person's account, keyed to one account standing for its person.
+
+    Accounts already on one peer are one person, and so are accounts with the
+    same email: not an address shared by more than `MAX_EMAIL_BLOCK`
+    accounts, such as a team inbox, nor one held by two accounts a person said
+    are two people (`dismissed`). Bots and source accounts are left out.
+    """
+    people = [a for a in accounts if not a.bot and a.kind != "source"]
+    shared = {
+        digest
+        for digest, n in Counter(
+            a.email_digest for a in people if a.email_digest
+        ).items()
+        if n > MAX_EMAIL_BLOCK
+    }
+    email_of = {a.key: a.email_digest for a in people if a.email_digest}
+    for x, y in dismissed:
+        if (digest := email_of.get(x)) is not None and digest == email_of.get(y):
+            shared.add(digest)
+    groups = _Groups()
+    first: dict[str, str] = {}
+    for account in people:
+        groups.find(account.key)
+        keys = [f"peer:{account.peer}"] if account.peer else []
+        if account.email_digest and account.email_digest not in shared:
+            keys.append(f"email:{account.email_digest}")
+        for key in keys:
+            if key in first:
+                groups.union(first[key], account.key)
+            else:
+                first[key] = account.key
+    return {a.key: groups.find(a.key) for a in people}
+
+
 class _Groups:
     def __init__(self) -> None:
         self.parent: dict[str, str] = {}
@@ -751,9 +799,23 @@ def _compare(
     by_key = {a.key: a for a in accounts}
     people = {k: a for k, a in by_key.items() if not a.bot and a.kind != "source"}
     post_list = [p for p in posts if p.author in by_key]
+    # Names and words are counted by person, not by account.
+    person = known_people(people.values(), kept_apart)
+    per_source: defaultdict[tuple[str, str, str], set[str]] = defaultdict(set)
+    for key, account in people.items():
+        for value in _name_values(account):
+            per_source[(value, account.source, account.instance)].add(person[key])
     index = _NameIndex(
-        counts=Counter(v for a in people.values() for v in _name_values(a)),
-        words=Counter(w for a in people.values() for w in _words(a)),
+        crowded=frozenset(v for (v, _, _), held in per_source.items() if len(held) > 1),
+        counts=Counter(
+            v
+            for v, _ in {
+                (v, person[k]) for k, a in people.items() for v in _name_values(a)
+            }
+        ),
+        words=Counter(
+            w for w, _ in {(w, person[k]) for k, a in people.items() for w in _words(a)}
+        ),
     )
 
     shared_emails = {
@@ -776,8 +838,22 @@ def _compare(
         if digest := email_of(account):
             blocks["e:" + digest].append(key)
     for block, keys in blocks.items():
-        if len(keys) <= MAX_BLOCK or block.startswith("e:"):
+        if block.startswith("e:"):
             candidates.update(combinations(sorted(set(keys)), 2))
+            continue
+        # A name block pairs accounts of different people only (one person's
+        # accounts are paired by their email block, or already one peer), and
+        # is skipped when it holds too many people, or too many pairs.
+        held: defaultdict[str, list[str]] = defaultdict(list)
+        for key in sorted(set(keys)):
+            held[person[key]].append(key)
+        sizes = [len(group) for group in held.values()]
+        pairs = (sum(sizes) ** 2 - sum(n * n for n in sizes)) // 2
+        if len(held) > MAX_BLOCK or pairs > MAX_BLOCK_PAIRS:
+            continue
+        for first, second in combinations(sorted(held), 2):
+            for x, y in product(held[first], held[second]):
+                candidates.add((min(x, y), max(x, y)))
     work = _shared_work(people, post_list)
     claims = _self_references(people, post_list)
     for x, y in (*work, *claims):
