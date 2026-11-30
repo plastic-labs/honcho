@@ -1533,10 +1533,12 @@ class OrganizerSettings(HonchoSettings):
 
     @staticmethod
     def _MODEL_CONFIG_DEFAULT() -> ConfiguredModelSettings:
-        # Claude Haiku 5.5: the model the judge prompt was validated with.
+        # Claude Sonnet 5.5: on real data it settled more of the pairs the rules
+        # can't than Claude Haiku 5.5 did, with no wrong link (see the
+        # benchmark README).
         return ConfiguredModelSettings(
             transport="anthropic",
-            model="claude-haiku-5-5",
+            model="claude-sonnet-5-5",
         )
 
     MODEL_CONFIG: ConfiguredModelSettings = Field(default_factory=_MODEL_CONFIG_DEFAULT)

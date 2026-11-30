@@ -35,7 +35,7 @@ from tests.bench.auto_workspaces.rules_identity import (
 ESCALATION_MODEL = ConfiguredModelSettings(
     transport="anthropic", model="claude-sonnet-5-5"
 )
-"""The model `--organizer cascade` asks about the pairs the first model is unsure of."""
+"""The model `--organizer cascade` asks about the pairs the configured one is unsure of."""
 
 
 def _judgments(

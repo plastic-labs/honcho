@@ -180,8 +180,9 @@ tokens each.
 With Claude Sonnet 5.5 in place of Haiku (`ORGANIZER_MODEL_CONFIG__MODEL`), the
 synthetic scores are the same (dev F0.5 0.929, held-out 0.892, no false merge),
 but Sonnet is unsure more often: the review load is 3.6 and 3.4 per 1,000
-records. `--organizer cascade` asks Haiku first and Sonnet only about the
-pairs Haiku is unsure of; it scores the same, with a review load of 0.0 and
+records. `--organizer cascade` asks the configured model first and Sonnet
+only about the pairs it is unsure of; run with Haiku first
+(`ORGANIZER_MODEL_CONFIG__MODEL=claude-haiku-5-5`), it scores the same, with a review load of 0.0 and
 1.1 (Haiku's answers vary a little from run to run).
 
 On the real data the order changes. Of the 6 pairs judged, 4 are one person.
@@ -189,7 +190,9 @@ Haiku linked 1 of them; Sonnet, and the cascade, linked all 4, with no wrong
 link and 2 pairs left for review, at about 1,700 (Sonnet) and 3,700 (cascade)
 model tokens per 1M ingested. Six pairs are too few to choose on, but they
 point the same way as the review loads: a stronger model settles more of the
-pairs the rules can't, and the synthetic data doesn't show it.
+pairs the rules can't, and the synthetic data doesn't show it. Sonnet is the
+organizer's default since: at list prices it costs about 15 to 20 times what
+Haiku does per pair, about 3 cents per refresh of this import.
 
 ### What else was tried
 

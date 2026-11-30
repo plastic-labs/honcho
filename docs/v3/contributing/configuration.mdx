@@ -513,12 +513,12 @@ SUMMARY_MESSAGES_PER_LONG_SUMMARY=60
 
 **Auto-Workspace Organizer (experimental):**
 
-When an auto workspace's suggestions are refreshed, a model judges the identity suggestions the rules leave at `low` (see [Ingesting Source Records](/v3/contributing/experimental/ingest)). A workspace can turn it off with `{"organizer": {"model_stage": false}}` in its configuration. The organizer has its own model setting, separate from the other agents': it defaults to Claude Haiku 5.5, the model its prompt was tested with, and the stage is skipped while that transport has no API key (`LLM_ANTHROPIC_API_KEY` for the default) and the model config sets no base URL.
+When an auto workspace's suggestions are refreshed, a model judges the identity suggestions the rules leave at `low` (see [Ingesting Source Records](/v3/contributing/experimental/ingest)). A workspace can turn it off with `{"organizer": {"model_stage": false}}` in its configuration. The organizer has its own model setting, separate from the other agents': it defaults to Claude Sonnet 5.5, which on real data settled more of the pairs the rules can't than Claude Haiku 5.5, at a few cents per refresh of a large import, and the stage is skipped while that transport has no API key (`LLM_ANTHROPIC_API_KEY` for the default) and the model config sets no base URL.
 
 ```bash
 ORGANIZER_MODEL_STAGE=true
 ORGANIZER_MODEL_CONFIG__TRANSPORT=anthropic
-ORGANIZER_MODEL_CONFIG__MODEL=claude-haiku-5-5
+ORGANIZER_MODEL_CONFIG__MODEL=claude-sonnet-5-5
 ORGANIZER_MAX_OUTPUT_TOKENS=2000
 ORGANIZER_CONCURRENCY=4  # model calls one refresh makes at a time
 ORGANIZER_SAMPLE_MESSAGES=12  # each judged account's latest messages, read in full
