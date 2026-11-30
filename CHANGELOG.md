@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Added
 
 - Each message write records a receipt of the background work it queued: one entry per representation it updates (each observer and observed peer) and per summary tier, each ending `applied` or `failed`. A failure that is retried keeps the entry pending, and a representation saved for some observers but not others fails only theirs. A summary that fell back and saved nothing fails its tier, though its queue item completes. Receipts aren't returned by the API yet. They are kept for `DERIVER_RECEIPT_RETENTION_SECONDS` (default 7 days). Migration `920fda077c7e` adds the `write_receipts` and `write_receipt_entries` tables and the nullable `queue.receipt_id` column (#1651)
+- Offset list pages carry two new fields. `total_kind` says how to read `total`: `exact`, `estimate` (a full count taken in the background), `at_least` (the `PAGINATION_COUNT_LIMIT` cap of 100,001, or one more than the page's last row while a next page exists) or `at_most`, so a display can show `950,040`, `~950,000` or `100,000+` instead of an exact-looking `100001`. `next_cursor` is the cursor-mode position after the page's last row: send it as `cursor` to read the rest of the list without offsets or counts. A walk that follows it does not skip or repeat rows while the list changes, which an offset walk does without the cache (2.6% of rows skipped in a 47,500-row walk with concurrent writes). Both fields are additive; installed SDKs ignore them
+- With the cache enabled, a list longer than `PAGINATION_COUNT_LIMIT` reports a full count instead of the limit plus one, so its `total` keeps growing past 100,000. The full count runs in the background after a response, at most once per `CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS` (default 600) per distinct list query, under a cache lock so one process counts at a time, and is abandoned after 30 seconds. While it is fresh, requests report it without running the capped count: page 1 of a 950,000-conclusion workspace went from a ~30 ms count to 7.9 ms in total in a local measurement
+
+### Changed
+
+- A page that ends its list (a non-empty page with no next page, or an empty page 1) reports the rows up to its end as `total` without running a count, so page 1 of a list that fits on one page runs one query instead of two
+
+### Fixed
+
+- A `total` that is too high (a cached count taken before rows were deleted, or a full count taken in the background) no longer walks SDK clients past the end of a list. The page that ends the list reports the rows up to its end, and an empty page after the first reports at most the rows before it, so a client paging while `page < pages` stops there; before, it fetched empty pages up to the stale `pages`
 
 ## [3.7.0] - 2026-11-24
 
