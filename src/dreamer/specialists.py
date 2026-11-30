@@ -304,9 +304,8 @@ class BaseSpecialist(ABC):
     peer_card_update_instruction: str = (
         "Only update this with durable identity markers via `update_peer_card`."
     )
-    # Whether the working-memory settings apply: DREAM.BRIEF_ENABLED (memory
-    # layout, counts, work list), DREAM.BUDGET_ENABLED (budget line, write
-    # window) and DREAM.NOTES_MODE (working notes).
+    # Whether the specialist gets working memory: the memory layout, counts and
+    # work list; the budget line and write window; and working notes.
     uses_working_memory: bool = True
 
     @abstractmethod
@@ -456,16 +455,11 @@ If you update it, send the full deduplicated list and remove stale entries.
         injected_instructions = custom_instructions_prompt(
             configuration, peer_card_enabled=peer_card_enabled
         )
-        brief_enabled = self.uses_working_memory and settings.DREAM.BRIEF_ENABLED
-        budget_enabled = self.uses_working_memory and settings.DREAM.BUDGET_ENABLED
+        working_memory = self.uses_working_memory
         max_iterations = self.get_max_iterations()
         window = write_window_size(max_iterations)
         # Notes need the dream number from the loaded state.
-        notes_enabled = (
-            self.uses_working_memory
-            and settings.DREAM.NOTES_MODE != "off"
-            and state is not None
-        )
+        notes_enabled = working_memory and state is not None
         work_list = state.work_list if state is not None else None
 
         try:
@@ -493,7 +487,7 @@ If you update it, send the full deduplicated list and remove stale entries.
                     )
 
                 memory_counts: str | None = None
-                if brief_enabled:
+                if working_memory:
                     memory_counts = format_memory_counts(
                         await crud.summarize_documents_by_level(
                             db, workspace_name, observer=observer, observed=observed
@@ -501,13 +495,7 @@ If you update it, send the full deduplicated list and remove stale entries.
                     )
             # DB session closed — LLM calls happen without holding a connection
 
-            # In shadow mode notes are written but never loaded, so a sample can
-            # be judged before they shape any dream.
-            if (
-                notes_enabled
-                and state is not None
-                and settings.DREAM.NOTES_MODE == "on"
-            ):
+            if notes_enabled and state is not None:
                 # Like the dream state, the notes are optional: a failure here
                 # runs the pass without them rather than failing it.
                 try:
@@ -530,15 +518,15 @@ If you update it, send the full deduplicated list and remove stale entries.
             system_prompt = self.build_system_prompt(
                 observed, peer_card_enabled=peer_card_enabled
             )
-            if brief_enabled:
+            if working_memory:
                 system_prompt += "\n\n" + memory_layout_section(
                     available_tools=(tool["name"] for tool in tools), cite_ids=True
                 )
-            if budget_enabled:
+            if working_memory:
                 system_prompt += "\n\n" + budget_system_section(max_iterations, window)
             if notes_enabled:
                 system_prompt += "\n\n" + notes_system_section(notes_share_tokens())
-            work_list_shown = brief_enabled and work_list is not None
+            work_list_shown = working_memory and work_list is not None
             user_prompt = self.build_user_prompt(
                 observed=observed,
                 hints=hints,
@@ -578,7 +566,7 @@ If you update it, send the full deduplicated list and remove stale entries.
                 ),
                 handler_resolver=(
                     _handler_resolver(
-                        max_iterations - window + 1 if budget_enabled else None,
+                        max_iterations - window + 1 if working_memory else None,
                         {
                             "update_notes": make_update_notes_handler(
                                 specialist=self.name,
@@ -590,7 +578,7 @@ If you update it, send the full deduplicated list and remove stale entries.
                         if notes_enabled and state is not None
                         else {},
                     )
-                    if budget_enabled or notes_enabled
+                    if working_memory
                     else None
                 ),
             )
@@ -621,10 +609,10 @@ If you update it, send the full deduplicated list and remove stale entries.
                 tool_choice=None,
                 tool_executor=tool_executor,
                 max_tool_iterations=max_iterations,
-                budget_line=dream_budget_line(window) if budget_enabled else None,
+                budget_line=dream_budget_line(window) if working_memory else None,
                 final_call_tools=(
                     [t for t in tools if t["name"] not in SEARCH_TOOL_NAMES]
-                    if budget_enabled
+                    if working_memory
                     else None
                 ),
                 messages=messages,
@@ -790,8 +778,8 @@ If you update it, send the full deduplicated list and remove stale entries.
                         error_class=specialist_error_class,
                         hit_iteration_limit=hit_iteration_limit,
                         iteration_limit=max_iterations,
-                        budget_line_enabled=budget_enabled,
-                        write_window_used=budget_enabled
+                        budget_line_enabled=working_memory,
+                        write_window_used=working_memory
                         and iterations >= max_iterations - window + 1,
                         refused_search_count=refused_search_count,
                         notes_added=notes_added,
@@ -808,12 +796,12 @@ If you update it, send the full deduplicated list and remove stale entries.
                         ),
                         new_conclusions_shown=(
                             len(work_list.items)
-                            if brief_enabled and work_list is not None
+                            if working_memory and work_list is not None
                             else 0
                         ),
                         new_conclusions_remaining=(
                             work_list.remaining
-                            if brief_enabled and work_list is not None
+                            if working_memory and work_list is not None
                             else 0
                         ),
                         # denormalized rollups (all 0 on the failure path)

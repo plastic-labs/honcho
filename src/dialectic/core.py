@@ -211,7 +211,7 @@ class DialecticAgent:
 
         Pair-scoped only: the workspace agent replaces the system prompt.
         """
-        return settings.DIALECTIC.BRIEF_ENABLED
+        return True
 
     def _pair_brief_enabled(self) -> bool:
         """Whether counts and the dreamer's map notes go in the first message.
@@ -219,10 +219,10 @@ class DialecticAgent:
         Both are drawn from every session of the pair, so a session allowlist
         rules them out: they would reach past the allowed sessions.
         """
-        return settings.DIALECTIC.BRIEF_ENABLED and self.session_allowlist is None
+        return self.session_allowlist is None
 
     async def _pair_brief(self) -> str | None:
-        """Counts and the dreamer's map notes for the first message, if enabled."""
+        """Counts and the dreamer's map notes for the first message, if allowed."""
         if not self._pair_brief_enabled():
             return None
         parts: list[str] = []
@@ -232,23 +232,20 @@ class DialecticAgent:
                     self.workspace_name, observer=self.observer, observed=self.observed
                 )
             )
-            if settings.DREAM.NOTES_MODE == "on":
-                entries = await load_map_entries(
-                    self.workspace_name, observer=self.observer, observed=self.observed
+            entries = await load_map_entries(
+                self.workspace_name, observer=self.observer, observed=self.observed
+            )
+            if entries:
+                parts.append(
+                    "## HOW THIS MEMORY IS ORGANIZED (dreamer's notes)\n"
+                    + "\n".join(f"- {entry.text}" for entry in entries)
                 )
-                if entries:
-                    parts.append(
-                        "## HOW THIS MEMORY IS ORGANIZED (dreamer's notes)\n"
-                        + "\n".join(f"- {entry.text}" for entry in entries)
-                    )
         except Exception:
             logger.warning("Failed to load the memory brief", exc_info=True)
         return "\n\n".join(parts) or None
 
     def _budget_line(self, level_settings: DialecticLevelSettings) -> BudgetLine | None:
-        """Budget line for this query, or None when off or the level is too small."""
-        if not settings.DIALECTIC.BUDGET_ENABLED:
-            return None
+        """Budget line for this query, or None when the level is too small."""
         if self._max_tool_iterations(level_settings) < MIN_ITERATIONS_FOR_BUDGET_LINE:
             return None
         return dialectic_budget_line

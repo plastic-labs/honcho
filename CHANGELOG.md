@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Changed
 
+- Dreamer working memory and the dialectic's budget line and memory brief are now always on, and their switches are removed: `DREAM_BRIEF_ENABLED`, `DREAM_BUDGET_ENABLED`, `DREAM_NOTES_MODE`, `DIALECTIC_BUDGET_ENABLED` and `DIALECTIC_BRIEF_ENABLED`. Self-hosted deployments that left them at their old defaults (off) now get the behaviour described in #1378. Setting the removed variables is ignored, so existing configs still boot. The tuning settings (`DREAM_BRIEF_MAX_NEW_CONCLUSIONS`, `DREAM_BRIEF_MAX_NEW_CONCLUSION_TOKENS`, `DREAM_NOTES_MAX_TOKENS`, `DREAM_WRITE_WINDOW_ITERATIONS`) are unchanged
 - A page that ends its list (a non-empty page with no next page, or an empty page 1) reports the rows up to its end as `total` without running a count, so page 1 of a list that fits on one page runs one query instead of two
 
 ### Fixed
