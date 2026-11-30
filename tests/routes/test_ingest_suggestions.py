@@ -686,3 +686,235 @@ async def test_a_pair_the_model_judged_same_drops_to_low_when_it_turns_unsure(
     [judged] = _suggestions(client, workspace, stage="model")
     assert judged["confidence"] == "low"
     assert judged["evidence"][-1]["detail"] == "a handle alone"
+
+
+DEPLOY_BOT = {"id": "b1", "name": "Deploy Bot", "handle": "deploy_bot"}
+
+
+def _alerts_records() -> list[dict[str, Any]]:
+    """12 templated alerts in one channel from an unflagged account, then a chat."""
+    records = [
+        {
+            **_record(n, DEPLOY_BOT, f"Deploy finished | **web-{n}** in {n} minutes"),
+            "container": {"id": "alerts", "name": "alerts"},
+        }
+        for n in range(1, 13)
+    ]
+    records += [
+        _record(20 + n, ALEX, text)
+        for n, text in enumerate(["Morning!", "Lunch?", "Reviewing the parser PR"])
+    ]
+    return records
+
+
+def _import_alerts(client: TestClient, workspace: str) -> None:
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={"derive": "later", "records": _alerts_records()},
+    )
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.asyncio
+async def test_an_unflagged_bot_and_its_channel_are_suggested_and_excluded(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client)
+    _import_alerts(client, workspace)
+    await _refresh(client, workspace)
+
+    [bot] = _suggestions(client, workspace, kind="bot")
+    assert bot["confidence"] == "high"
+    assert [a["handle"] for a in bot["accounts"]] == ["deploy_bot"]
+    # The records are a minute apart: a schedule too.
+    assert [e["signal"] for e in bot["evidence"]] == [
+        "bot_name",
+        "templated",
+        "schedule",
+    ]
+    assert bot["excluded"] is False
+    [noisy] = _suggestions(client, workspace, kind="noisy_session")
+    assert noisy["confidence"] == "low"  # every record, but fewer than 20
+    assert noisy["accounts"] == []
+    assert noisy["session"]["display_name"] == "alerts"
+    assert noisy["session"]["records"] == 12
+    status = client.get(f"/v3/workspaces/{workspace}/ingest/status").json()
+    assert status["suggestions"]["bots"] == {"high": 1, "low": 0}
+    assert status["suggestions"]["noisy_sessions"] == {"high": 0, "low": 1}
+    assert status["suggestions"]["rules"] == {"high": 0, "low": 0}
+
+    base = f"/v3/workspaces/{workspace}/ingest/suggestions"
+    refused = client.post(f"{base}/{bot['id']}/accept", json={"keep": "anyone"})
+    assert refused.status_code == 422, refused.text
+    accepted = client.post(f"{base}/{bot['id']}/accept")
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["link"] is None
+    assert accepted.json()["suggestion"]["excluded"] is True
+    people = client.get(f"/v3/workspaces/{workspace}/ingest/people").json()["items"]
+    [person] = [p for p in people if p["peer_id"] == bot["accounts"][0]["peer_id"]]
+    assert person["modeled"] is False
+
+    accepted = client.post(f"{base}/{noisy['id']}/accept")
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["suggestion"]["excluded"] is True
+    sessions = client.get(f"/v3/workspaces/{workspace}/ingest/sessions").json()
+    [session] = [
+        s
+        for s in sessions["items"]
+        if s["session_id"] == noisy["session"]["session_id"]
+    ]
+    assert session["modeled"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_dismissed_bot_suggestion_stays_dismissed(client: TestClient) -> None:
+    workspace = _workspace(client)
+    _import_alerts(client, workspace)
+    await _refresh(client, workspace)
+    [bot] = _suggestions(client, workspace, kind="bot")
+    base = f"/v3/workspaces/{workspace}/ingest/suggestions"
+    assert client.post(f"{base}/{bot['id']}/dismiss").status_code == 200
+
+    await _refresh(client, workspace)
+
+    assert _suggestions(client, workspace, kind="bot") == []
+    [dismissed] = _suggestions(client, workspace, kind="bot", status="dismissed")
+    assert dismissed["id"] == bot["id"]
+    people = client.get(f"/v3/workspaces/{workspace}/ingest/people").json()["items"]
+    assert all(p["modeled"] for p in people)
+
+
+@pytest.mark.asyncio
+async def test_an_accepted_bot_still_counts_toward_a_noisy_session(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client)
+    _import_alerts(client, workspace)
+    await _refresh(client, workspace)
+    [bot] = _suggestions(client, workspace, kind="bot")
+    base = f"/v3/workspaces/{workspace}/ingest/suggestions"
+    assert client.post(f"{base}/{bot['id']}/accept").status_code == 200
+
+    # The accepted bot is excluded now, so the rules no longer suggest it; its
+    # records still make the channel noisy as it grows.
+    more = [
+        {
+            **_record(n, DEPLOY_BOT, f"Deploy finished | **web-{n}** in {n} minutes"),
+            "container": {"id": "alerts", "name": "alerts"},
+        }
+        for n in range(40, 50)
+    ]
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest", json={"derive": "later", "records": more}
+    )
+    assert response.status_code == 200, response.text
+    await _refresh(client, workspace)
+
+    [noisy] = _suggestions(client, workspace, kind="noisy_session")
+    assert noisy["confidence"] == "high"
+    assert noisy["evidence"][0]["detail"] == "22 of its 22 records come from bots"
+
+
+@pytest.mark.asyncio
+async def test_a_bot_whose_person_holds_another_account_is_not_excluded(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client)
+    _import_alerts(client, workspace)
+    await _refresh(client, workspace)
+    [bot] = _suggestions(client, workspace, kind="bot")
+    # Alex's account is on the bot's person too, as a link would leave it.
+    await db_session.execute(
+        models.IngestPeerBinding.__table__.update()
+        .where(
+            models.IngestPeerBinding.workspace_name == workspace,
+            models.IngestPeerBinding.key_value == ALEX["id"],
+        )
+        .values(peer_name=bot["accounts"][0]["peer_id"])
+    )
+    await db_session.commit()
+
+    base = f"/v3/workspaces/{workspace}/ingest/suggestions"
+    refused = client.post(f"{base}/{bot['id']}/accept")
+
+    assert refused.status_code == 409, refused.text
+    [still] = _suggestions(client, workspace, kind="bot")
+    assert still["status"] == "open"
+    assert still["excluded"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_dismissed_bot_does_not_count_toward_a_noisy_session(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client)
+    _import_alerts(client, workspace)
+    await _refresh(client, workspace)
+    [bot] = _suggestions(client, workspace, kind="bot")
+    base = f"/v3/workspaces/{workspace}/ingest/suggestions"
+    assert client.post(f"{base}/{bot['id']}/dismiss").status_code == 200
+
+    more = [
+        {
+            **_record(n, DEPLOY_BOT, f"Deploy finished | **web-{n}** in {n} minutes"),
+            "container": {"id": "alerts", "name": "alerts"},
+        }
+        for n in range(40, 50)
+    ]
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest", json={"derive": "later", "records": more}
+    )
+    assert response.status_code == 200, response.text
+    await _refresh(client, workspace)
+
+    # Not raised to high on records a person said aren't a bot's.
+    [noisy] = _suggestions(client, workspace, kind="noisy_session")
+    assert noisy["confidence"] == "low"
+    assert noisy["evidence"][0]["detail"] == "12 of its 12 records come from bots"
+
+
+@pytest.mark.asyncio
+async def test_a_framing_occasional_authors_share_is_not_a_template(
+    client: TestClient,
+) -> None:
+    # One person writes six review comments; three others write one each, to
+    # them. Every comment opens with the connector's framing, which makes the
+    # person look templated unless the occasional authors count too.
+    maintainer = {"id": "m1", "name": "Robin", "handle": "robin"}
+    texts = [
+        "Looks good, merging",
+        "Can you add a test?",
+        "Nit: rename this",
+        "Thanks!",
+        "Rebased on main",
+        "Approved",
+    ]
+    records = [
+        {
+            **_record(n, maintainer, f"Comment on PR #{n}:\n{text}", "github"),
+            # Irregular times: a fixed interval would be a schedule.
+            "created_at": f"2026-11-04T{9 + n}:{(n * n * 7) % 60:02d}:00Z",
+        }
+        for n, text in enumerate(texts, start=1)
+    ]
+    for n, person in enumerate(
+        [ALEX_GITHUB, SAM_GITHUB, {"id": "g3", "name": "kimlee", "handle": "kimlee"}],
+        start=10,
+    ):
+        records.append(
+            {
+                **_record(
+                    n, person, f"Comment on PR #{n}:\n@robin please look", "github"
+                ),
+                "participants": [maintainer],
+            }
+        )
+    response = client.post(
+        f"/v3/workspaces/{_workspace(client)}/ingest",
+        json={"derive": "later", "records": records},
+    )
+    workspace = response.url.path.split("/")[3]
+    assert response.status_code == 200, response.text
+    await _refresh(client, workspace)
+
+    assert _suggestions(client, workspace, kind="bot") == []

@@ -131,7 +131,8 @@ self-reference naming the other source ("I'm alexdev on GitHub"), names only
 the two accounts share, and linking your own work in another source. It only
 suggests; the score accepts every `high` suggestion, as `honcho ingest
 suggestions accept rules:high` does, and counts the `low` ones as the review
-load. Bots and groups are the baseline's. On the synthetic data (seed 7, 30
+load. Groups are the baseline's, and bots too apart from the bot rules
+(below). On the synthetic data (seed 7, 30
 instances per case):
 
 | Split | Identity F0.5 | Precision | Recall | False merges | Review load (per 1,000 records) |
@@ -191,6 +192,30 @@ rules' candidates hold about 95% of the true pairs. Two judges didn't hold up:
   our labels) ranked pairs no better than chance on the ones the rules don't
   settle (AUC about 0.5, whatever the question's wording). `SystemOneJudge`
   speaks the same API as Jev, for trying either once trained on real labels.
+
+## Bot rules
+
+`--organizer rules` and `--organizer model` also run the bot rules
+(`src/organizer/bots.py`): an account its source doesn't flag is suggested as
+a bot from its name, from messages that open the same way, from posting at a
+fixed interval, or from being addressed without ever addressing anyone (only
+with another signal). Two signals make a `high` suggestion, which the score
+counts as accepted; one makes a `low` one, counted as review load. The
+behavior signals need 5 or more messages.
+
+On the synthetic data the bot scores don't move (dev precision 1.000, recall
+0.808; held-out 1.000 and 0.784), and no person is flagged: the unflagged
+webhook in the `bots` case posts twice, too few to show a pattern, and the
+rules aren't tuned to it.
+
+On one real team's Discord server and GitHub repositories, in an export taken
+before the Discord connector flagged webhooks, the rules made 10 `high` and 12
+`low` suggestions. 21 of the 22 are bots or webhooks (alerts, test reports,
+news feeds, integrations); the other is a contributor's account that an
+automation posts through. None is one of the 19 people in the hand-made list
+of who is who. Two accounts that relay meeting-note links were missed: they
+look like a person sharing links. One channel was suggested as noisy (`low`):
+89% of its records come from alert bots, and the rest are people.
 
 ## Thresholds
 

@@ -726,6 +726,23 @@ def _modeled(modeled: bool) -> Text:
     return Text("yes", style="green") if modeled else Text("no", style="yellow")
 
 
+def _open_suggestions(st: IngestStatusResponse) -> str:
+    """The open suggestions by kind, such as "2 same person · 1 bot"; "" for none."""
+    counts = st.suggestions
+    kinds = (
+        ("same person", (counts.rules, counts.model)),
+        ("bot", (counts.bots,)),
+        ("noisy session", (counts.noisy_sessions,)),
+    )
+    parts: list[str] = []
+    for name, groups in kinds:
+        total = sum(g.high + g.low for g in groups)
+        high = sum(g.high for g in groups)
+        if total:
+            parts.append(f"{total:,} {name} ({high:,} high)")
+    return " · ".join(parts)
+
+
 def _print_status(
     st: IngestStatusResponse, people: list[Any], sessions: list[Any]
 ) -> None:
@@ -739,6 +756,11 @@ def _print_status(
     if st.sessions_being_deleted:
         stdout_console.print(
             f"{st.sessions_being_deleted:,} sessions still being deleted by a reset"
+        )
+    if found := _open_suggestions(st):
+        stdout_console.print(
+            f"Open suggestions: {found}; review them with"
+            + " `honcho ingest suggestions --no-refresh`"
         )
 
     people_table = Table(
@@ -1270,7 +1292,8 @@ def unlink_account(
 
 suggestions_app = typer.Typer(
     cls=HonchoTyperGroup,
-    help="Experimental: accounts that look like one person, to accept or dismiss.",
+    help="Experimental: accounts that look like one person, bots and noisy"
+    + " sessions, to accept or dismiss.",
 )
 app.add_typer(suggestions_app, name="suggestions")
 
@@ -1287,6 +1310,22 @@ SUGGESTION_LABELS = tuple(
     for stage in SUGGESTION_STAGES
     for confidence in SUGGESTION_CONFIDENCES
 )
+# What a suggestion is about: two accounts that look like one person, an
+# account that looks like a bot its source didn't flag, or a session whose
+# records come mostly from bots.
+SUGGESTION_KINDS = ("same_person", "bot", "noisy_session")
+
+
+def _parse_kind(value: str | None) -> str | None:
+    """A kind, or None; exits on one that isn't a kind."""
+    if value is not None and value not in SUGGESTION_KINDS:
+        print_error(
+            "INVALID_ARGUMENT",
+            f"Unknown suggestion kind {value!r}: use one of "
+            + ", ".join(SUGGESTION_KINDS),
+        )
+        raise typer.Exit(1)
+    return value
 
 
 def _suggestion_label(suggestion: Any) -> str:
@@ -1326,31 +1365,47 @@ def _account_label(account: Any) -> str:
     return f"{account.source} {name}{handle}"
 
 
+def _subject(suggestion: Any) -> str:
+    """What a suggestion is about: its accounts, or its session."""
+    if suggestion.kind == "noisy_session" and suggestion.session is not None:
+        session = suggestion.session
+        name = session.display_name or session.session_id
+        return f"session {name} ({session.records:,} records)"
+    return " + ".join(_account_label(a) for a in suggestion.accounts)
+
+
 def _print_suggestions(found: list[Any], total: int) -> None:
-    table = Table(
-        title=f"Suggested links ({total})", show_header=True, header_style="bold"
-    )
+    table = Table(title=f"Suggestions ({total})", show_header=True, header_style="bold")
     table.add_column("#", justify="right", style="dim")
     table.add_column("label")
-    table.add_column("accounts", overflow="fold")
+    table.add_column("kind")
+    table.add_column("about", overflow="fold")
     table.add_column("why", overflow="fold")
     for number, s in enumerate(found, start=1):
         label = Text(
             _suggestion_label(s), style="green" if s.confidence == "high" else "yellow"
         )
-        accounts = " + ".join(_account_label(a) for a in s.accounts)
+        about = _subject(s)
         if s.linked:
-            accounts += " (already one person)"
+            about += " (already one person)"
+        if s.excluded:
+            about += " (already excluded)"
         why = "; ".join(e.detail for e in s.evidence)
-        table.add_row(str(number), label, accounts, why)
+        table.add_row(str(number), label, s.kind.replace("_", " "), about, why)
     stdout_console.print(table)
-    if found:
+    if any(s.kind == "same_person" for s in found):
         status(
-            "Accept with `honcho ingest suggestions accept N --reset` (or a label,"
-            + " such as `accept rules:high --reset`), dismiss with"
-            + " `honcho ingest suggestions dismiss N`, then run `honcho ingest"
+            "Accept links with `honcho ingest suggestions accept N --reset` (or a"
+            + " label, such as `accept rules:high --reset`), then run `honcho ingest"
             + " import` again."
         )
+    if any(s.kind != "same_person" for s in found):
+        status(
+            "Accepting a bot or a noisy session stops modeling it:"
+            + " `honcho ingest suggestions accept N`."
+        )
+    if found:
+        status("Dismiss with `honcho ingest suggestions dismiss N`.")
 
 
 @suggestions_app.callback(invoke_without_command=True)
@@ -1367,6 +1422,11 @@ def list_suggestions(
         "--only",
         help="Only suggestions with this label: " + ", ".join(SUGGESTION_LABELS),
     ),
+    kind: str | None = typer.Option(
+        None,
+        "--kind",
+        help="Only suggestions of this kind: " + ", ".join(SUGGESTION_KINDS),
+    ),
     state: str = typer.Option(
         "open", "--status", help="open (default), accepted, dismissed or all"
     ),
@@ -1374,21 +1434,25 @@ def list_suggestions(
     workspace: str | None = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
-    """Accounts from different sources that look like one person, with the evidence.
+    """What the organizer noticed about the imports, with the evidence.
 
     Refreshes the suggestions from the imported records first (run it after
     importing, before a reset), then lists them numbered, strongest first. Each
-    has a label: the stage that made it and its confidence. `rules:high` ones
-    have evidence to accept at a glance; `rules:low` ones need a closer look.
-    Unless it's turned off, a model judges the `rules:low` ones first: `model:high`
-    when it finds them one person, `model:low` when it isn't sure.
-    Nothing is linked until you accept one.
+    has a kind: `same_person` (accounts from different sources that look like
+    one person), `bot` (an account that looks like a bot its source didn't
+    flag) or `noisy_session` (a session whose records come mostly from bots).
+    Each has a label too: the stage that made it and its confidence. `rules:high`
+    ones have evidence to accept at a glance; `rules:low` ones need a closer
+    look. Unless it's turned off, a model judges the `rules:low` same-person ones
+    first: `model:high` when it finds them one person, `model:low` when it isn't
+    sure. Nothing changes until you accept one.
     """
     # Before any subcommand runs: `-w` here applies to `accept` and `dismiss` too.
     handle_cmd_flags(json_output=json_output, workspace=workspace)
     if ctx.invoked_subcommand is not None:
         return
     stage, confidence = _parse_label(only) if only else (None, None)
+    kind = _parse_kind(kind)
     if state not in ("open", "accepted", "dismissed", "all"):
         print_error(
             "INVALID_ARGUMENT", "--status must be open, accepted, dismissed or all"
@@ -1408,6 +1472,7 @@ def list_suggestions(
             status=None if state == "all" else state,  # pyright: ignore[reportArgumentType]
             confidence=confidence,  # pyright: ignore[reportArgumentType]
             stage=stage,  # pyright: ignore[reportArgumentType]
+            kind=kind,  # pyright: ignore[reportArgumentType]
             size=min(limit, 100),
         )
         found = _first(page, limit)
@@ -1444,23 +1509,32 @@ def accept_suggestions(
         help="The peer to keep (one suggestion only). By default an explicit peer,"
         + " else the account with more records",
     ),
+    kind: str = typer.Option(
+        "same_person",
+        "--kind",
+        help="The kind a label accepts: " + ", ".join(SUGGESTION_KINDS)
+        + " (same_person by default: a bot or noisy session is accepted by name)",
+    ),
     reset: bool = typer.Option(
         False,
         "--reset",
         help="Reset the import first (deletes the imported sessions and waits):"
-        + " accepting links the people, which needs them without imported records",
+        + " accepting a link needs the people without imported records",
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before --reset"),
     workspace: str | None = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
-    """Accept suggestions: link each one's two accounts into one person.
+    """Accept suggestions.
 
     Name them by number, by ID, or by label: `rules:high` accepts every open
-    suggestion with that label. Accepting is `honcho ingest link` for the
-    suggestion's two people, so it applies from the next import on: reset first
-    (`--reset`), accept, then run `honcho ingest import` again. The suggestions
-    are found before the reset, so their numbers stay right.
+    same-person suggestion with that label (`--kind bot` for bots). Accepting a
+    same-person suggestion is `honcho ingest link` for its two people, so it
+    applies from the next import on: reset first (`--reset`), accept, then run
+    `honcho ingest import` again. The suggestions are found before the reset, so
+    their numbers stay right. Accepting a bot stops modeling the account's
+    person, as `honcho peer exclude` does; accepting a noisy session stops
+    reasoning about it, as `honcho session exclude` does.
     """
     handle_cmd_flags(json_output=json_output, workspace=workspace)
     if not refs:
@@ -1475,6 +1549,7 @@ def accept_suggestions(
     if keep and (labels or len(named) != 1):
         print_error("INVALID_ARGUMENT", "--keep goes with exactly one suggestion.")
         raise typer.Exit(1)
+    _parse_kind(kind)
     client, config = get_client()
     wid = config.workspace_id
     ids = _suggestion_ids(client, wid, named)
@@ -1486,9 +1561,10 @@ def accept_suggestions(
                     status="open",
                     stage=stage,  # pyright: ignore[reportArgumentType]
                     confidence=confidence,  # pyright: ignore[reportArgumentType]
+                    kind=kind,  # pyright: ignore[reportArgumentType]
                     size=100,
                 )
-                if not s.linked
+                if not s.linked and not s.excluded
             ]
         except Exception as e:
             _ingest_error(e, wid)
@@ -1496,7 +1572,9 @@ def accept_suggestions(
     if not ids:
         print_error(
             "NOTHING_TO_ACCEPT",
-            "No open suggestions with "
+            "No open "
+            + ("" if kind == "same_person" else f"{kind} ")
+            + "suggestions with "
             + " or ".join(f"{stage}:{confidence}" for stage, confidence in labels)
             + ".",
         )
@@ -1515,11 +1593,12 @@ def accept_suggestions(
             continue
         accepted.append(result.model_dump(mode="json"))
         if not use_json():
-            if result.link is None:
-                stdout_console.print(
-                    "Already one person: "
-                    + " + ".join(_account_label(a) for a in result.suggestion.accounts)
-                )
+            if result.suggestion.kind == "bot":
+                stdout_console.print(f"Not modeled: {_subject(result.suggestion)}")
+            elif result.suggestion.kind == "noisy_session":
+                stdout_console.print(f"Not reasoned about: {_subject(result.suggestion)}")
+            elif result.link is None:
+                stdout_console.print(f"Already one person: {_subject(result.suggestion)}")
             else:
                 accounts = ", ".join(
                     f"{a.source} {a.display_name or a.id}" for a in result.link.accounts
@@ -1530,7 +1609,7 @@ def accept_suggestions(
     else:
         for failure in failed:
             print_error("ACCEPT_REFUSED", f"{failure['suggestion']}: {failure['reason']}")
-        if accepted:
+        if any(a["suggestion"]["kind"] == "same_person" for a in accepted):
             status("Run `honcho ingest import` again: linked records go to one person.")
     if failed:
         raise typer.Exit(1)
@@ -1545,7 +1624,7 @@ def dismiss_suggestions(
     workspace: str | None = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
-    """Dismiss suggestions: the accounts stay apart, and a refresh won't bring them back."""
+    """Dismiss suggestions: nothing changes, and a refresh won't bring them back."""
     handle_cmd_flags(json_output=json_output, workspace=workspace)
     client, config = get_client()
     wid = config.workspace_id
@@ -1559,9 +1638,7 @@ def dismiss_suggestions(
             continue
         dismissed.append(result.model_dump(mode="json"))
         if not use_json():
-            stdout_console.print(
-                "Dismissed: " + " + ".join(_account_label(a) for a in result.accounts)
-            )
+            stdout_console.print(f"Dismissed: {_subject(result)}")
     if use_json():
         print_json({"dismissed": dismissed, "failed": failed})
     else:

@@ -1,11 +1,15 @@
-"""Suggested identity links for an import: read what the rules need, store what they say.
+"""Suggestions about an import: read what the rules need, store what they say.
 
 The organizer (`src/organizer/run.py`) reads a workspace's imported accounts
-and records here, runs the rules (`src/organizer/identity.py`) with no
-session held, and stores the result here. A person then lists the
-suggestions, accepts one (which links the two accounts' people through
-`crud.ingest_link.link_peers`, exactly as `POST /ingest/link` does) or
-dismisses it.
+and records here, runs the rules (`src/organizer/identity.py` for accounts
+that are one person, `src/organizer/bots.py` for bots and noisy sessions)
+with no session held, and stores the result here. A person then lists the
+suggestions and accepts one or dismisses it. Accepting a `same_person`
+suggestion links the two accounts' people through
+`crud.ingest_link.link_peers`, exactly as `POST /ingest/link` does; a `bot`
+one stops modeling the account's person (`observe_me` off) and a
+`noisy_session` one stops reasoning about the session, as excluding them by
+hand does.
 
 An account is a peer binding ingest trusts (it created the binding's peer, or
 a person confirmed it), keyed by the binding's ID, or an explicit `peer_id`
@@ -23,9 +27,9 @@ named only in joins, where the ORM tenant hook doesn't reach.
 
 import datetime
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from sqlalchemy import (
     ColumnElement,
@@ -39,13 +43,19 @@ from sqlalchemy import (
     select,
     update,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models, schemas
 from src.crud.ingest_fence import take_workspace_fence
 from src.crud.ingest_link import link_peers
-from src.exceptions import ConflictException, ResourceNotFoundException
+from src.exceptions import (
+    ConflictException,
+    ResourceNotFoundException,
+    ValidationException,
+)
+from src.organizer.bots import BOT_RULES_VERSION, Finding
 from src.organizer.identity import (
     RULES_VERSION,
     Account,
@@ -53,6 +63,7 @@ from src.organizer.identity import (
     Post,
     Suggestion,
 )
+from src.utils.config_helpers import get_configuration
 
 _KINDS: dict[str, AccountKind] = {
     "external_id": "external",
@@ -305,6 +316,7 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
             message.h_metadata["url"].astext,
             record.participant_binding_ids,
             text,
+            message.session_name,
         )
     )
     posts = [
@@ -318,8 +330,11 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
                 for p in (participants if isinstance(participants, list) else [])  # pyright: ignore[reportUnknownVariableType]
                 if isinstance(p, str)
             ),
+            session=session_name,
         )
-        for author, peer_name, at, url, participants, content in post_rows.tuples()
+        for author, peer_name, at, url, participants, content, session_name in (
+            post_rows.tuples()
+        )
     ]
     return Inputs(accounts=accounts, posts=posts, snapshots=snapshots)
 
@@ -379,6 +394,74 @@ async def sample_posts(
     return dict(found)
 
 
+async def excluded_peers(db: AsyncSession, workspace_name: str) -> set[str]:
+    """The workspace's peers with `observe_me` off: nothing is derived about them."""
+    peer = models.Peer
+    return set(
+        await db.scalars(
+            select(peer.name).where(
+                peer.tenant_id == models.scoped_tenant_id(),
+                peer.workspace_name == workspace_name,
+                peer.configuration["observe_me"].as_boolean().is_(False),
+            )
+        )
+    )
+
+
+async def decided_bots(
+    db: AsyncSession, workspace_name: str
+) -> tuple[set[str], set[str]]:
+    """The accounts a person accepted as bots, and those they said aren't."""
+    table = models.IngestSuggestion
+    rows = await db.execute(
+        select(table.subject_key, table.status).where(
+            table.tenant_id == models.scoped_tenant_id(),
+            table.workspace_name == workspace_name,
+            table.kind == "bot",
+            table.status.in_(("accepted", "dismissed")),
+        )
+    )
+    accepted: set[str] = set()
+    dismissed: set[str] = set()
+    for subject, status in rows.tuples():
+        (accepted if status == "accepted" else dismissed).add(subject)
+    return accepted, dismissed
+
+
+def finding_rows(
+    workspace_name: str,
+    kind: Literal["bot", "noisy_session"],
+    findings: Iterable[Finding],
+    snapshots: Mapping[str, dict[str, Any]],
+    refreshed_at: datetime.datetime,
+) -> list[dict[str, Any]]:
+    """Rows for `save_suggestions` from the bot rules' findings.
+
+    `snapshots` shows each subject: an account (`load_inputs`), or for a
+    noisy session the session itself.
+    """
+    return [
+        {
+            "workspace_name": workspace_name,
+            "kind": kind,
+            "subject_key": f.subject,
+            "accounts": [snapshots[f.subject]],
+            "confidence": f.confidence,
+            "score": f.score,
+            "evidence": [
+                {"signal": e.signal, "level": e.level, "detail": e.detail}
+                for e in f.evidence
+            ],
+            "stage": "rules",
+            "rules_version": BOT_RULES_VERSION,
+            "organizer_tokens": 0,
+            "status": "open",
+            "refreshed_at": refreshed_at,
+        }
+        for f in findings
+    ]
+
+
 def subject_key(accounts: Sequence[str]) -> str:
     """Two accounts, in sorted order: the same pair is always the same suggestion."""
     return "|".join(sorted(accounts))
@@ -393,6 +476,7 @@ async def save_suggestions(
     refreshed_at: datetime.datetime,
     demoted: Mapping[tuple[str, str], str] | None = None,
     withdrawn: Iterable[tuple[str, str]] = (),
+    others: Iterable[dict[str, Any]] = (),
 ) -> int:
     """Store a refresh's suggestions; return how many rows it added or updated.
 
@@ -402,7 +486,8 @@ async def save_suggestions(
     left as they are. `demoted` names earlier open `high` suggestions this
     refresh found would now join two people: they drop to `low`, with why.
     `withdrawn` names pairs the model stage judged to be two people: their open
-    suggestions are removed.
+    suggestions are removed. `others` are the bot and noisy-session
+    suggestions (`finding_rows`), stored the same way.
 
     Takes the shared workspace fence first, so workspace deletion can't
     interleave, then writes nothing unless the workspace is still the one the
@@ -430,6 +515,7 @@ async def save_suggestions(
         }
         for s in found
     ]
+    rows += others
     await take_workspace_fence(db, workspace_name, mode="shared")
     current = await db.scalar(
         select(models.Workspace.id).where(
@@ -440,7 +526,7 @@ async def save_suggestions(
     )
     if current != workspace_id:
         return 0
-    rows.sort(key=lambda r: r["subject_key"])
+    rows.sort(key=lambda r: (r["kind"], r["subject_key"]))
     table = models.IngestSuggestion
     written = 0
     if gone := sorted({subject_key(pair) for pair in withdrawn}):
@@ -571,6 +657,7 @@ def suggestions_query(
     status: str | None,
     confidence: str | None,
     stage: str | None = None,
+    kind: str | None = None,
 ) -> Select[tuple[models.IngestSuggestion]]:
     """A workspace's suggestions, best first."""
     table = models.IngestSuggestion
@@ -584,6 +671,8 @@ def suggestions_query(
         query = query.where(table.confidence == confidence)
     if stage is not None:
         query = query.where(table.stage == stage)
+    if kind is not None:
+        query = query.where(table.kind == kind)
     return query.order_by(table.score.desc(), table.id)
 
 
@@ -608,33 +697,106 @@ async def current_peers(
 
 
 def to_schema(
-    row: models.IngestSuggestion, peers: Mapping[str, str]
+    row: models.IngestSuggestion,
+    peers: Mapping[str, str],
+    excluded: Collection[str] = (),
 ) -> schemas.IngestSuggestion:
-    accounts = [
-        schemas.IngestSuggestionAccount(
-            source=a["source"],
-            source_instance=a["source_instance"],
-            id=a.get("id"),
-            display_name=a.get("display_name"),
-            handle=a.get("handle"),
-            peer_id=peers.get(a["subject"]),
-            records=a.get("records", 0),
+    """A stored suggestion as the API shows it.
+
+    `peers` maps each account to the person it maps to now (`current_peers`).
+    `excluded` names the subjects of bot and noisy-session suggestions that
+    aren't modeled now (`excluded_subjects`).
+    """
+    accounts: list[schemas.IngestSuggestionAccount] = []
+    session: schemas.IngestSuggestionSession | None = None
+    if row.kind == "noisy_session":
+        snapshot = row.accounts[0]
+        session = schemas.IngestSuggestionSession(
+            session_id=snapshot["subject"],
+            display_name=snapshot.get("display_name"),
+            source=snapshot.get("source"),
+            source_instance=snapshot.get("source_instance"),
+            records=snapshot.get("records", 0),
         )
-        for a in row.accounts
-    ]
+    else:
+        accounts = [
+            schemas.IngestSuggestionAccount(
+                source=a["source"],
+                source_instance=a["source_instance"],
+                id=a.get("id"),
+                display_name=a.get("display_name"),
+                handle=a.get("handle"),
+                peer_id=peers.get(a["subject"]),
+                records=a.get("records", 0),
+            )
+            for a in row.accounts
+        ]
     now = [peers.get(a["subject"]) for a in row.accounts]
     return schemas.IngestSuggestion(
         id=row.id,
-        kind="same_person",
+        kind=row.kind,  # pyright: ignore[reportArgumentType]
         confidence=row.confidence,  # pyright: ignore[reportArgumentType]
         score=row.score,
         status=row.status,  # pyright: ignore[reportArgumentType]
-        linked=None not in now and len(set(now)) == 1,
+        linked=row.kind == "same_person" and None not in now and len(set(now)) == 1,
+        excluded=row.kind != "same_person" and row.subject_key in excluded,
         accounts=accounts,
+        session=session,
         evidence=[schemas.IngestSuggestionEvidence(**e) for e in row.evidence],
         stage=row.stage,  # pyright: ignore[reportArgumentType]
         refreshed_at=row.refreshed_at,
     )
+
+
+async def _peers_not_modeled(
+    db: AsyncSession, workspace_name: str, names: Iterable[str]
+) -> set[str]:
+    peer = models.Peer
+    return set(
+        await db.scalars(
+            select(peer.name).where(
+                peer.tenant_id == models.scoped_tenant_id(),
+                peer.workspace_name == workspace_name,
+                peer.name.in_(sorted(set(names))),
+                peer.configuration["observe_me"].as_boolean().is_(False),
+            )
+        )
+    )
+
+
+async def excluded_subjects(
+    db: AsyncSession,
+    workspace: models.Workspace,
+    rows: Iterable[models.IngestSuggestion],
+) -> set[str]:
+    """The subjects of bot and noisy-session suggestions that aren't modeled now.
+
+    A bot's person has `observe_me` off. A session's reasoning is off as
+    `utils.config_helpers.get_configuration` resolves it (the session's
+    setting, else the workspace's, else the server default).
+    """
+    rows = list(rows)
+    found: set[str] = set()
+    if bots := [r.subject_key for r in rows if r.kind == "bot"]:
+        peers = await current_peers(db, workspace.name, bots)
+        off = await _peers_not_modeled(db, workspace.name, peers.values())
+        found |= {subject for subject in bots if peers.get(subject) in off}
+    if sessions := sorted({r.subject_key for r in rows if r.kind == "noisy_session"}):
+        table = models.Session
+        configured = await db.execute(
+            select(table.name, table.configuration).where(
+                table.tenant_id == models.scoped_tenant_id(),
+                table.workspace_name == workspace.name,
+                table.name.in_(sessions),
+            )
+        )
+        for name, configuration in configured.tuples():
+            resolved = get_configuration(
+                None, models.Session(configuration=configuration or {}), workspace
+            )
+            if not resolved.reasoning.enabled:
+                found.add(name)
+    return found
 
 
 async def _locked(
@@ -709,42 +871,137 @@ async def _kept(
     return list(dict.fromkeys(peers[a["subject"]] for a in ordered))
 
 
+async def _exclude_account(
+    db: AsyncSession, workspace_name: str, row: models.IngestSuggestion
+) -> None:
+    """Turn `observe_me` off for a bot suggestion's person.
+
+    Only a person the import created for this account and holding no other
+    account: an explicit peer, one made by hand, or one an account was linked
+    into may be someone else too, and excluding it would stop modeling them.
+    """
+    peers = await current_peers(db, workspace_name, [row.subject_key])
+    if (peer_name := peers.get(row.subject_key)) is None:
+        raise ResourceNotFoundException(
+            f"The account of suggestion {row.id} no longer exists"
+        )
+    binding = models.IngestPeerBinding
+    others = await db.scalar(
+        select(func.count(binding.id)).where(
+            binding.tenant_id == models.scoped_tenant_id(),
+            binding.workspace_name == workspace_name,
+            binding.peer_name == peer_name,
+            binding.id != row.subject_key,
+        )
+    )
+    peer = models.Peer
+    created_for = await db.scalar(
+        select(peer.internal_metadata["ingest"]["binding_id"].astext).where(
+            peer.tenant_id == models.scoped_tenant_id(),
+            peer.workspace_name == workspace_name,
+            peer.name == peer_name,
+        )
+    )
+    if others or created_for != row.subject_key:
+        raise ConflictException(
+            f"{peer_name} may be someone else too; take this account out with"
+            + " POST /ingest/unlink first."
+        )
+    await db.execute(
+        update(peer)
+        .where(
+            peer.tenant_id == models.scoped_tenant_id(),
+            peer.workspace_name == workspace_name,
+            peer.name == peer_name,
+        )
+        .values(
+            configuration=func.coalesce(peer.configuration, literal({}, JSONB)).op(
+                "||"
+            )(literal({"observe_me": False}, JSONB))
+        )
+    )
+
+
+async def _exclude_session(
+    db: AsyncSession, workspace_name: str, row: models.IngestSuggestion
+) -> None:
+    """Turn reasoning off for a noisy-session suggestion's session; summaries go on."""
+    table = models.Session
+    where = (
+        table.tenant_id == models.scoped_tenant_id(),
+        table.workspace_name == workspace_name,
+        table.name == row.subject_key,
+        table.is_active.is_(True),
+    )
+    found = (
+        await db.execute(select(table.configuration).where(*where).with_for_update())
+    ).one_or_none()
+    if found is None:
+        raise ResourceNotFoundException(
+            f"The session of suggestion {row.id} no longer exists"
+        )
+    configuration: dict[str, Any] = dict(found[0] or {})
+    reasoning = configuration.get("reasoning")
+    configuration["reasoning"] = {
+        **(cast(dict[str, Any], reasoning) if isinstance(reasoning, dict) else {}),
+        "enabled": False,
+    }
+    await db.execute(update(table).where(*where).values(configuration=configuration))
+
+
 async def accept_suggestion(
     db: AsyncSession, workspace_name: str, suggestion_id: str, keep: str | None
 ) -> tuple[models.IngestSuggestion, schemas.IngestLinkResult | None]:
-    """Link the suggestion's two accounts into one person, and mark it accepted.
+    """Act on a suggestion, and mark it accepted.
 
-    Takes the exclusive workspace fence before any row lock, as link does. A
-    pair already on one person is marked accepted with nothing to link.
+    A `same_person` suggestion links its two accounts into one person (a pair
+    already on one person has nothing to link); a `bot` one turns `observe_me`
+    off for the account's person; a `noisy_session` one turns reasoning off
+    for the session. Takes the exclusive workspace fence before any row lock,
+    as link does.
 
     Raises:
-        ResourceNotFoundException: no such suggestion, or an account is gone.
-        ConflictException: it was dismissed, `keep` isn't one of its people, or
-            the link is refused (the people have imported messages: reset first).
+        ResourceNotFoundException: no such suggestion, or its account or session
+            is gone.
+        ConflictException: it was dismissed, `keep` isn't one of its people, the
+            link is refused (the people have imported messages: reset first),
+            or a bot's person holds other accounts too.
+        ValidationException: `keep` given for a suggestion that links no one.
     """
     await take_workspace_fence(db, workspace_name, mode="exclusive")
     row = await _locked(db, workspace_name, suggestion_id)
     if row.status == "dismissed":
+        instead = {
+            "same_person": "link the people with POST /ingest/link instead.",
+            "bot": "turn observe_me off for the person instead.",
+            "noisy_session": "turn reasoning off for the session instead.",
+        }
         raise ConflictException(
-            f"Suggestion {suggestion_id} was dismissed; link the people with"
-            + " POST /ingest/link instead."
+            f"Suggestion {suggestion_id} was dismissed; {instead[row.kind]}"
         )
-    subjects = [a["subject"] for a in row.accounts]
-    peers = await current_peers(db, workspace_name, subjects)
-    if missing := [s for s in subjects if s not in peers]:
-        raise ResourceNotFoundException(
-            f"An account of suggestion {suggestion_id} no longer exists: {missing}"
-        )
-    order = await _kept(db, workspace_name, row, peers)
+    if keep is not None and row.kind != "same_person":
+        raise ValidationException("keep applies only to a same_person suggestion")
     result: schemas.IngestLinkResult | None = None
-    if len(order) > 1:
-        if keep is not None:
-            if keep not in order:
-                raise ConflictException(
-                    f"Keep one of the suggestion's people: {', '.join(order)}"
-                )
-            order = [keep, *(p for p in order if p != keep)]
-        result = await link_peers(db, workspace_name, order)
+    if row.kind == "bot":
+        await _exclude_account(db, workspace_name, row)
+    elif row.kind == "noisy_session":
+        await _exclude_session(db, workspace_name, row)
+    else:
+        subjects = [a["subject"] for a in row.accounts]
+        peers = await current_peers(db, workspace_name, subjects)
+        if missing := [s for s in subjects if s not in peers]:
+            raise ResourceNotFoundException(
+                f"An account of suggestion {suggestion_id} no longer exists: {missing}"
+            )
+        order = await _kept(db, workspace_name, row, peers)
+        if len(order) > 1:
+            if keep is not None:
+                if keep not in order:
+                    raise ConflictException(
+                        f"Keep one of the suggestion's people: {', '.join(order)}"
+                    )
+                order = [keep, *(p for p in order if p != keep)]
+            result = await link_peers(db, workspace_name, order)
     if row.status != "accepted":
         await db.execute(
             update(models.IngestSuggestion)
@@ -770,9 +1027,13 @@ async def dismiss_suggestion(
     await take_workspace_fence(db, workspace_name, mode="shared")
     row = await _locked(db, workspace_name, suggestion_id)
     if row.status == "accepted":
+        undo = {
+            "same_person": "take an account back out with POST /ingest/unlink.",
+            "bot": "turn observe_me back on for the person to model them again.",
+            "noisy_session": "turn reasoning back on for the session instead.",
+        }
         raise ConflictException(
-            f"Suggestion {suggestion_id} was accepted; take an account back out"
-            + " with POST /ingest/unlink."
+            f"Suggestion {suggestion_id} was accepted; {undo[row.kind]}"
         )
     if row.status == "open":
         await db.execute(
@@ -789,21 +1050,21 @@ async def dismiss_suggestion(
 
 async def suggestion_counts(
     db: AsyncSession, workspace_name: str
-) -> dict[tuple[str, str], int]:
-    """Open suggestions by (stage, confidence)."""
+) -> dict[tuple[str, str, str], int]:
+    """Open suggestions by (kind, stage, confidence)."""
     table = models.IngestSuggestion
-    counts: defaultdict[tuple[str, str], int] = defaultdict(int)
+    counts: defaultdict[tuple[str, str, str], int] = defaultdict(int)
     rows = await db.execute(
-        select(table.stage, table.confidence, func.count(table.id))
+        select(table.kind, table.stage, table.confidence, func.count(table.id))
         .where(
             table.tenant_id == models.scoped_tenant_id(),
             table.workspace_name == workspace_name,
             table.status == "open",
         )
-        .group_by(table.stage, table.confidence)
+        .group_by(table.kind, table.stage, table.confidence)
     )
-    for stage, confidence, n in rows.tuples():
-        counts[(stage, confidence)] = n
+    for kind, stage, confidence, n in rows.tuples():
+        counts[(kind, stage, confidence)] = n
     return dict(counts)
 
 

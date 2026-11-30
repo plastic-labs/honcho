@@ -238,6 +238,40 @@ await honcho.ingest(records, { derive: 'later' });
 ```
 </CodeGroup>
 
+### Suggested bots and noisy sessions
+
+The same refresh suggests what not to model. A source's own bot flag already keeps a bot out of memory; these suggestions catch the bots a source doesn't flag, such as a webhook or an integration posting through an ordinary account. Each suggestion has a `kind`: `same_person` for the links above, `bot` for an account, and `noisy_session` for a session. `ingest_suggestions(kind="bot")` lists one kind.
+
+An account gets a `bot` suggestion from these signals:
+
+- **Its name:** a word of its name or handle says it's automated (`bot`, `alert`, `webhook`, `feed`), names a well-known integration (Sentry, Grafana, Dependabot), or it is named for a followed channel (`Some Server #announcements`).
+- **Templated messages:** at least 70% of its latest messages open the same way once numbers, links and ids are blanked. An opening that many accounts share is the source's own framing, such as "Comment on PR #12:", and doesn't count.
+- **A schedule:** its latest messages come at a fixed interval.
+- **Never replying:** others address it and it addresses no one. This counts only with another signal, because someone who files an issue looks the same.
+
+The behavior signals need 5 or more messages. Two signals make a suggestion `rules:high`, and one makes it `rules:low`. A session gets a `noisy_session` suggestion when at least 80% of its records, and 10 or more, come from bots: accounts the source flags, people already excluded, and accounts suggested as bots at `rules:high`. At 95% and 20 records it is `rules:high`.
+
+Every bot and noisy-session suggestion waits for a person: calling a person a bot costs more than missing a bot. Accepting a `bot` suggestion turns `observe_me` off for the account's person, as excluding it by hand does; it is refused when that person holds other accounts too. Accepting a `noisy_session` suggestion turns reasoning off for the session; its summaries go on. Neither needs a reset. `excluded` says whether the account's person or the session is already out of what is modeled.
+
+<CodeGroup>
+```python Python
+bots = list(honcho.ingest_suggestions(kind="bot"))
+for s in bots:
+    print(s.confidence, s.accounts[0].display_name, [e.detail for e in s.evidence])
+for s in honcho.ingest_suggestions(kind="noisy_session"):
+    print(s.confidence, s.session.display_name, s.session.records)
+honcho.ingest_accept_suggestion(bots[0].id)  # observe_me off for its person
+```
+
+```typescript TypeScript
+const bots = await honcho.ingestSuggestions({ kind: 'bot' });
+for (const s of bots.items) console.log(s.confidence, s.accounts[0].displayName);
+const noisy = await honcho.ingestSuggestions({ kind: 'noisy_session' });
+for (const s of noisy.items) console.log(s.session?.displayName, s.session?.records);
+await honcho.ingestAcceptSuggestion(bots.items[0].id);
+```
+</CodeGroup>
+
 ## From the CLI
 
 The [Honcho CLI](/v3/documentation/reference/cli) runs the same flow on a connector's `records.jsonl`. These commands are experimental, so they run only with `HONCHO_EXPERIMENTAL=1` set:
@@ -248,9 +282,11 @@ honcho workspace create acme --auto
 honcho ingest import records.jsonl -w acme
 honcho ingest import edits.jsonl -w acme         # edits and deletes, during the dry run
 honcho ingest status -w acme                     # also lists synced sources
-honcho ingest suggestions -w acme                # accounts that look like one person
+honcho ingest suggestions -w acme                # one person, bots, noisy sessions
 honcho ingest suggestions accept 1 --reset -w acme   # links them: resets the import
-honcho ingest suggestions accept rules:high --reset -w acme   # every rules:high one
+honcho ingest suggestions accept rules:high --reset -w acme   # every rules:high link
+honcho ingest suggestions --kind bot -w acme     # only the bots
+honcho ingest suggestions accept 3 -w acme       # a bot: stops modeling it, no reset
 honcho ingest link 1 2 --reset -w acme          # or link two people yourself
 honcho ingest import records.jsonl -w acme       # their records now go to one person
 honcho ingest status -w acme                     # numbers change after a reset
@@ -258,5 +294,7 @@ honcho peer exclude "Usage Stats" -w acme
 honcho session exclude 12 -w acme                # after the last reset: a reset deletes sessions
 honcho ingest derive -w acme --watch
 ```
+
+A label such as `rules:high` accepts same-person suggestions only; `--kind bot` or `--kind noisy_session` accepts that kind instead, so a bot is never accepted along with the links by accident.
 
 `honcho ingest import FILE --check` validates a file without a workspace or credentials and sends nothing. Installed connectors run straight from the CLI: `honcho ingest from` lists them, and `honcho ingest from github --repo OWNER/NAME --token-file FILE -w acme` reads and imports in one step, holding back unanswered bot records the same way. To write your own exporter or connector, see [Writing an Exporter](/v3/contributing/experimental/ingest-exporters).

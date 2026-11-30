@@ -964,10 +964,11 @@ class HonchoAio(AsyncMetadataConfigMixin):
         status: Literal["open", "accepted", "dismissed"] | None = "open",
         confidence: Literal["high", "low"] | None = None,
         stage: Literal["rules", "model"] | None = None,
+        kind: Literal["same_person", "bot", "noisy_session"] | None = None,
         page: int = 1,
         size: int = 50,
     ) -> AsyncPage[IngestSuggestion, IngestSuggestion]:
-        """Accounts that look like one person, asynchronously.
+        """What the organizer noticed about the imports, asynchronously.
 
         Experimental: ingest may change or stop working without notice.
 
@@ -978,6 +979,8 @@ class HonchoAio(AsyncMetadataConfigMixin):
             query["confidence"] = confidence
         if stage is not None:
             query["stage"] = stage
+        if kind is not None:
+            query["kind"] = kind
 
         async def fetch(next_page: int) -> dict[str, Any]:
             return await self._honcho._async_http_client.get(

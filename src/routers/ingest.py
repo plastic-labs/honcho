@@ -51,6 +51,7 @@ from src.crud.ingest_suggestions import (
     accept_suggestion,
     current_peers,
     dismiss_suggestion,
+    excluded_subjects,
     suggestions_query,
     to_schema,
 )
@@ -657,12 +658,17 @@ async def forget_sync(
 _SUGGESTION_RESPONSES: dict[int | str, dict[str, Any]] = {
     404: {
         "model": schemas.ErrorResponse,
-        "description": "Workspace, suggestion or one of its accounts not found",
+        "description": "Workspace, suggestion, or its account or session not found",
     },
     409: {
         "model": schemas.ErrorResponse,
         "description": "Not an auto workspace; the suggestion was already decided the"
-        + " other way; or the people have imported messages: reset the import first",
+        + " other way; the people have imported messages (reset the import first);"
+        + " or a bot's person holds other accounts too",
+    },
+    422: {
+        "model": schemas.ErrorResponse,
+        "description": "`keep` given for a suggestion that links no one",
     },
     503: _LINK_RESPONSES[503],
 }
@@ -723,26 +729,35 @@ async def list_suggestions(
         pattern="^(rules|model)$",
         description="Only suggestions this stage made: `rules` or `model`",
     ),
+    kind: str | None = Query(
+        None,
+        pattern="^(same_person|bot|noisy_session)$",
+        description="Only this kind: `same_person`, `bot` or `noisy_session`",
+    ),
     params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
 ):
-    """Accounts that look like one person, strongest first, with the evidence.
+    """What the organizer noticed about the imports, strongest first, with the evidence.
 
-    Each suggestion names its two accounts as they were when it was made and
-    the person each maps to now (`linked` once they're one). Nothing is linked
-    until a suggestion is accepted. The evidence can reveal that two accounts
-    are one person, so only workspace and admin keys may call it.
+    A `same_person` suggestion names two accounts that look like one person,
+    as they were when it was made, and the person each maps to now (`linked`
+    once they're one). A `bot` one names an account that looks like a bot its
+    source didn't flag, and a `noisy_session` one a session whose records come
+    mostly from bots (`excluded` once they're no longer modeled). Nothing
+    changes until a suggestion is accepted. The evidence can reveal that two
+    accounts are one person, so only workspace and admin keys may call it.
 
     Experimental: ingest may change or stop working without notice.
     """
-    await require_auto_workspace(db, workspace_id)
+    workspace = await require_auto_workspace(db, workspace_id)
 
     async def resolve(
         rows: list[models.IngestSuggestion],
     ) -> list[schemas.IngestSuggestion]:
         subjects = {a["subject"] for row in rows for a in row.accounts}
         peers = await current_peers(db, workspace_id, subjects)
-        return [to_schema(row, peers) for row in rows]
+        excluded = await excluded_subjects(db, workspace, rows)
+        return [to_schema(row, peers, excluded) for row in rows]
 
     return await paginate_offset_or_cursor(
         db,
@@ -751,6 +766,7 @@ async def list_suggestions(
             status=None if status == "all" else status,
             confidence=confidence,
             stage=stage,
+            kind=kind,
         ),
         params,
         transformer=resolve,
@@ -771,14 +787,17 @@ async def accept(
     ),
     db: AsyncSession = db,
 ) -> schemas.IngestSuggestionAccepted:
-    """Accept a suggestion: link its two accounts into one person.
+    """Accept a suggestion.
 
-    This is `POST /ingest/link` for the suggestion's two people, keeping an
-    explicit peer, else the one with more records (or `keep`), and it is
-    refused the same way: the people must have no imported messages yet, so
-    reset the import first, accept, then import again. Accepting a pair that
-    is already one person just marks it accepted. Only workspace and admin keys
-    may call it.
+    A `same_person` suggestion is `POST /ingest/link` for its two people,
+    keeping an explicit peer, else the one with more records (or `keep`), and
+    it is refused the same way: the people must have no imported messages
+    yet, so reset the import first, accept, then import again. Accepting a pair
+    that is already one person just marks it accepted. A `bot` suggestion
+    turns `observe_me` off for the account's person, refused when that person
+    holds other accounts too; a `noisy_session` one turns reasoning off for
+    the session. Both apply to records derived from then on, as excluding them
+    by hand does. Only workspace and admin keys may call it.
 
     Experimental: ingest may change or stop working without notice.
     """
@@ -788,14 +807,21 @@ async def accept(
         workspace_id,
         lambda: accept_suggestion(db, workspace_id, suggestion_id, body.keep),
     )
+    # Read again: a retry's rollback expired what was read before it.
+    workspace = await require_auto_workspace(db, workspace_id)
     peers = await current_peers(db, workspace_id, [a["subject"] for a in row.accounts])
-    accepted = to_schema(row, peers)
+    accepted = to_schema(row, peers, await excluded_subjects(db, workspace, [row]))
     await db.commit()
-    touched = {*peers.values(), *(a["subject"] for a in row.accounts)}
-    if link_result is not None:
-        touched.update((link_result.peer_id, *link_result.merged))
-    for name in touched:
-        await safe_cache_delete(peer_cache_key(workspace_id, name))
+    if row.kind == "noisy_session":
+        await safe_cache_delete(session_cache_key(workspace_id, row.subject_key))
+    else:
+        touched = {*peers.values()}
+        if row.kind == "same_person":
+            touched.update(a["subject"] for a in row.accounts)
+        if link_result is not None:
+            touched.update((link_result.peer_id, *link_result.merged))
+        for name in touched:
+            await safe_cache_delete(peer_cache_key(workspace_id, name))
     return schemas.IngestSuggestionAccepted(suggestion=accepted, link=link_result)
 
 
@@ -810,7 +836,7 @@ async def dismiss(
     suggestion_id: str = Path(..., description="ID of the suggestion"),
     db: AsyncSession = db,
 ) -> schemas.IngestSuggestion:
-    """Dismiss a suggestion: the accounts stay apart, and a refresh won't bring it back.
+    """Dismiss a suggestion: nothing changes, and a refresh won't bring it back.
 
     Only workspace and admin keys may call it.
 
@@ -820,7 +846,9 @@ async def dismiss(
     row = await _with_retries(
         db, workspace_id, lambda: dismiss_suggestion(db, workspace_id, suggestion_id)
     )
+    # Read again: a retry's rollback expired what was read before it.
+    workspace = await require_auto_workspace(db, workspace_id)
     peers = await current_peers(db, workspace_id, [a["subject"] for a in row.accounts])
-    dismissed = to_schema(row, peers)
+    dismissed = to_schema(row, peers, await excluded_subjects(db, workspace, [row]))
     await db.commit()
     return dismissed

@@ -5089,7 +5089,7 @@
           "ingest"
         ],
         "summary": "List Suggestions",
-        "description": "Accounts that look like one person, strongest first, with the evidence.\n\nEach suggestion names its two accounts as they were when it was made and\nthe person each maps to now (`linked` once they're one). Nothing is linked\nuntil a suggestion is accepted. The evidence can reveal that two accounts\nare one person, so only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "What the organizer noticed about the imports, strongest first, with the evidence.\n\nA `same_person` suggestion names two accounts that look like one person,\nas they were when it was made, and the person each maps to now (`linked`\nonce they're one). A `bot` one names an account that looks like a bot its\nsource didn't flag, and a `noisy_session` one a session whose records come\nmostly from bots (`excluded` once they're no longer modeled). Nothing\nchanges until a suggestion is accepted. The evidence can reveal that two\naccounts are one person, so only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "list_suggestions_v3_workspaces__workspace_id__ingest_suggestions_get",
         "security": [
           {
@@ -5158,6 +5158,25 @@
               "title": "Stage"
             },
             "description": "Only suggestions this stage made: `rules` or `model`"
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(same_person|bot|noisy_session)$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this kind: `same_person`, `bot` or `noisy_session`",
+              "title": "Kind"
+            },
+            "description": "Only this kind: `same_person`, `bot` or `noisy_session`"
           },
           {
             "name": "page",
@@ -5264,7 +5283,7 @@
           "ingest"
         ],
         "summary": "Accept",
-        "description": "Accept a suggestion: link its two accounts into one person.\n\nThis is `POST /ingest/link` for the suggestion's two people, keeping an\nexplicit peer, else the one with more records (or `keep`), and it is\nrefused the same way: the people must have no imported messages yet, so\nreset the import first, accept, then import again. Accepting a pair that\nis already one person just marks it accepted. Only workspace and admin keys\nmay call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Accept a suggestion.\n\nA `same_person` suggestion is `POST /ingest/link` for its two people,\nkeeping an explicit peer, else the one with more records (or `keep`), and\nit is refused the same way: the people must have no imported messages\nyet, so reset the import first, accept, then import again. Accepting a pair\nthat is already one person just marks it accepted. A `bot` suggestion\nturns `observe_me` off for the account's person, refused when that person\nholds other accounts too; a `noisy_session` one turns reasoning off for\nthe session. Both apply to records derived from then on, as excluding them\nby hand does. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "accept_v3_workspaces__workspace_id__ingest_suggestions__suggestion_id__accept_post",
         "security": [
           {
@@ -5316,7 +5335,7 @@
             }
           },
           "404": {
-            "description": "Workspace, suggestion or one of its accounts not found",
+            "description": "Workspace, suggestion, or its account or session not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -5326,7 +5345,17 @@
             }
           },
           "409": {
-            "description": "Not an auto workspace; the suggestion was already decided the other way; or the people have imported messages: reset the import first",
+            "description": "Not an auto workspace; the suggestion was already decided the other way; the people have imported messages (reset the import first); or a bot's person holds other accounts too",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`keep` given for a suggestion that links no one",
             "content": {
               "application/json": {
                 "schema": {
@@ -5344,16 +5373,6 @@
                 }
               }
             }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
           }
         }
       }
@@ -5364,7 +5383,7 @@
           "ingest"
         ],
         "summary": "Dismiss",
-        "description": "Dismiss a suggestion: the accounts stay apart, and a refresh won't bring it back.\n\nOnly workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Dismiss a suggestion: nothing changes, and a refresh won't bring it back.\n\nOnly workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "dismiss_v3_workspaces__workspace_id__ingest_suggestions__suggestion_id__dismiss_post",
         "security": [
           {
@@ -5407,7 +5426,7 @@
             }
           },
           "404": {
-            "description": "Workspace, suggestion or one of its accounts not found",
+            "description": "Workspace, suggestion, or its account or session not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -5417,7 +5436,17 @@
             }
           },
           "409": {
-            "description": "Not an auto workspace; the suggestion was already decided the other way; or the people have imported messages: reset the import first",
+            "description": "Not an auto workspace; the suggestion was already decided the other way; the people have imported messages (reset the import first); or a bot's person holds other accounts too",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`keep` given for a suggestion that links no one",
             "content": {
               "application/json": {
                 "schema": {
@@ -5432,16 +5461,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -9046,8 +9065,13 @@
           },
           "kind": {
             "type": "string",
-            "const": "same_person",
-            "title": "Kind"
+            "enum": [
+              "same_person",
+              "bot",
+              "noisy_session"
+            ],
+            "title": "Kind",
+            "description": "`same_person`: two accounts that look like one person. `bot`: an account that looks like a bot its source didn't flag. `noisy_session`: a session whose records come mostly from bots"
           },
           "stage": {
             "type": "string",
@@ -9084,14 +9108,32 @@
           "linked": {
             "type": "boolean",
             "title": "Linked",
-            "description": "The two accounts map to one person now, however it happened"
+            "description": "For `same_person`: the two accounts map to one person now, however it happened"
+          },
+          "excluded": {
+            "type": "boolean",
+            "title": "Excluded",
+            "description": "For `bot`: the account's person isn't modeled now. For `noisy_session`: the session isn't reasoned about now",
+            "default": false
           },
           "accounts": {
             "items": {
               "$ref": "#/components/schemas/IngestSuggestionAccount"
             },
             "type": "array",
-            "title": "Accounts"
+            "title": "Accounts",
+            "description": "The two accounts of `same_person`, or the one account of `bot`"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IngestSuggestionSession"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The session of `noisy_session`"
           },
           "evidence": {
             "items": {
@@ -9121,7 +9163,7 @@
           "refreshed_at"
         ],
         "title": "IngestSuggestion",
-        "description": "Two accounts that look like one person, and why. Nothing is linked until accepted."
+        "description": "Something the organizer noticed about an import, and why.\n\nNothing changes until a person accepts it."
       },
       "IngestSuggestionAccept": {
         "properties": {
@@ -9136,12 +9178,12 @@
               }
             ],
             "title": "Keep",
-            "description": "The peer to keep. By default an explicit peer, else the account with more records when the suggestion was made"
+            "description": "For `same_person` only: the peer to keep. By default an explicit peer, else the account with more records when the suggestion was made"
           }
         },
         "type": "object",
         "title": "IngestSuggestionAccept",
-        "description": "Which person to keep when accepting a suggestion."
+        "description": "Which person to keep when accepting a `same_person` suggestion."
       },
       "IngestSuggestionAccepted": {
         "properties": {
@@ -9165,7 +9207,7 @@
           "link"
         ],
         "title": "IngestSuggestionAccepted",
-        "description": "The accepted suggestion and the link it made (null when already one person)."
+        "description": "The accepted suggestion and the link it made.\n\n`link` is null for a pair already on one person, and for bot and\nnoisy-session suggestions, which link no one."
       },
       "IngestSuggestionAccount": {
         "properties": {
@@ -9243,11 +9285,19 @@
         "properties": {
           "rules": {
             "$ref": "#/components/schemas/IngestSuggestionStageCounts",
-            "description": "Made by the identity rules"
+            "description": "Accounts that look like one person, by the identity rules"
           },
           "model": {
             "$ref": "#/components/schemas/IngestSuggestionStageCounts",
-            "description": "Made by the model stage, judging what the rules left at `low`"
+            "description": "Accounts that look like one person, by the model stage judging what the rules left at `low`"
+          },
+          "bots": {
+            "$ref": "#/components/schemas/IngestSuggestionStageCounts",
+            "description": "Accounts that look like bots their source didn't flag"
+          },
+          "noisy_sessions": {
+            "$ref": "#/components/schemas/IngestSuggestionStageCounts",
+            "description": "Sessions whose records come mostly from bots"
           },
           "refreshing": {
             "type": "boolean",
@@ -9257,7 +9307,7 @@
         },
         "type": "object",
         "title": "IngestSuggestionCounts",
-        "description": "The workspace's open suggestions by stage, and whether a refresh is under way."
+        "description": "The workspace's open suggestions by kind and stage, and whether a refresh is under way."
       },
       "IngestSuggestionEvidence": {
         "properties": {
@@ -9269,7 +9319,12 @@
               "shared_work",
               "self_reference",
               "conflict",
-              "model"
+              "model",
+              "bot_name",
+              "templated",
+              "schedule",
+              "never_replies",
+              "mostly_bots"
             ],
             "title": "Signal"
           },
@@ -9295,6 +9350,59 @@
         ],
         "title": "IngestSuggestionEvidence",
         "description": "One reason for a suggestion."
+      },
+      "IngestSuggestionSession": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "source_instance": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Instance"
+          },
+          "records": {
+            "type": "integer",
+            "title": "Records",
+            "description": "Records it held when the suggestion was made"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "records"
+        ],
+        "title": "IngestSuggestionSession",
+        "description": "The session of a `noisy_session` suggestion, as it was when the suggestion was made."
       },
       "IngestSuggestionStageCounts": {
         "properties": {

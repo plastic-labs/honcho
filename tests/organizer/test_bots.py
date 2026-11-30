@@ -1,0 +1,172 @@
+"""The bot rules: which accounts look like bots, and which sessions are noise."""
+
+import datetime
+
+from src.organizer.bots import find_bots, noisy_sessions
+from src.organizer.identity import Account, Post
+
+T0 = datetime.datetime(2026, 11, 1, 9, tzinfo=datetime.UTC)
+
+
+def _account(key: str, name: str, **kwargs: object) -> Account:
+    return Account(
+        key=key,
+        source="discord",
+        instance="acme",
+        names=(name,),
+        handle=name.casefold().replace(" ", "_"),
+        peer=f"peer-{key}",
+        **kwargs,  # pyright: ignore[reportArgumentType]
+    )
+
+
+def _posts(
+    author: str,
+    texts: list[str],
+    *,
+    every: datetime.timedelta | None = None,
+    session: str = "general",
+    participants: tuple[str, ...] = (),
+) -> list[Post]:
+    posts: list[Post] = []
+    for i, text in enumerate(texts):
+        # Irregular gaps unless `every` is given.
+        offset = every * i if every else datetime.timedelta(minutes=7 * i * i + 3 * i)
+        posts.append(
+            Post(
+                author=author,
+                at=T0 + offset,
+                text=text,
+                session=session,
+                participants=participants,
+            )
+        )
+    return posts
+
+
+def _run(
+    accounts: list[Account], posts: list[Post], excluded: tuple[str, ...] = ()
+) -> dict[str, tuple[str, list[str]]]:
+    samples: dict[str, list[Post]] = {}
+    for post in posts:
+        samples.setdefault(post.author, []).append(post)
+    return {
+        f.subject: (f.confidence, [e.signal for e in f.evidence])
+        for f in find_bots(accounts, posts, samples, excluded)
+    }
+
+
+ALERTS = [f"Tenant stuck in pending | **t{i}** for {i} minutes" for i in range(8)]
+CHAT = [
+    "Morning! Pushed the parser fix.",
+    "Can someone review the onboarding PR?",
+    "Lunch?",
+    "The deploy looks good on staging",
+    "I'll take the flaky test",
+    "Thanks, merging now",
+]
+
+
+def test_a_templated_account_named_like_a_bot_is_high() -> None:
+    accounts = [_account("a", "Deploy Bot"), _account("p", "Alex Doe")]
+    posts = _posts("a", ALERTS) + _posts("p", CHAT)
+
+    assert _run(accounts, posts) == {"a": ("high", ["bot_name", "templated"])}
+
+
+def test_one_signal_is_low_and_never_replies_alone_is_nothing() -> None:
+    accounts = [
+        _account("named", "Readwise Bot"),
+        _account("templated", "Tracker"),
+        _account("quiet", "Sam Roe"),
+        _account("p1", "Alex Doe"),
+        _account("p2", "Kim Lee"),
+    ]
+    # Sam is addressed by two people and never addresses anyone: an issue
+    # reporter looks the same, so that alone suggests nothing.
+    posts = (
+        _posts("named", ["hi"])
+        + _posts("templated", ALERTS)
+        + _posts("quiet", CHAT)
+        + _posts("p1", CHAT[:3], participants=("quiet",))
+        + _posts("p2", CHAT[:3], participants=("quiet",))
+    )
+
+    assert _run(accounts, posts) == {
+        "named": ("low", ["bot_name"]),
+        "templated": ("low", ["templated"]),
+    }
+
+
+def test_never_replies_makes_another_signal_high() -> None:
+    accounts = [
+        _account("hook", "Tracker"),
+        _account("p1", "Alex Doe"),
+        _account("p2", "Kim Lee"),
+    ]
+    posts = (
+        _posts("hook", ALERTS)
+        + _posts("p1", CHAT[:3], participants=("hook",))
+        + _posts("p2", CHAT[:3], participants=("hook",))
+    )
+
+    assert _run(accounts, posts)["hook"] == ("high", ["templated", "never_replies"])
+
+
+def test_an_opening_many_accounts_share_is_the_sources_framing() -> None:
+    # Every account's records open with the connector's "Comment on PR #N:".
+    people = [_account(f"p{i}", f"Person {i}") for i in range(4)]
+    posts = [
+        post
+        for i, person in enumerate(people)
+        for post in _posts(
+            person.key, [f"Comment on PR #{n}:\n{CHAT[n % 6]} {i}" for n in range(6)]
+        )
+    ]
+
+    assert _run(people, posts) == {}
+
+
+def test_a_fixed_interval_is_a_schedule() -> None:
+    accounts = [_account("cron", "Nightly Report")]
+    posts = _posts(
+        "cron",
+        [f"{CHAT[i % 6]} {i}" for i in range(8)],
+        every=datetime.timedelta(hours=24),
+    )
+
+    assert _run(accounts, posts) == {"cron": ("low", ["schedule"])}
+
+
+def test_flagged_explicit_and_excluded_accounts_get_nothing() -> None:
+    accounts = [
+        _account("flagged", "Alerts Bot", bot=True),
+        _account("explicit", "Webhook", kind="explicit"),
+        _account("excluded", "Status Bot"),
+    ]
+    posts = [p for a in accounts for p in _posts(a.key, ALERTS)]
+
+    assert _run(accounts, posts, excluded=("peer-excluded",)) == {}
+
+
+def test_a_session_mostly_from_bots_is_noisy() -> None:
+    posts = (
+        _posts("bot", ALERTS * 3, session="alerts")  # 24 of 25
+        + _posts("p", CHAT[:1], session="alerts")
+        + _posts("bot", ALERTS, session="devops")  # 8 of 10
+        + _posts("p", CHAT[:2], session="devops")
+        + _posts("bot", ALERTS[:5], session="general")  # 5 of 11
+        + _posts("p", CHAT, session="general")
+        + _posts("bot", ALERTS * 3, session="off")
+    )
+    sessions = {"alerts": True, "devops": True, "general": True, "off": False}
+
+    found = {
+        f.subject: (f.confidence, f.evidence[0].detail)
+        for f in noisy_sessions(sessions, posts, {"bot"})
+    }
+
+    assert found == {
+        "alerts": ("high", "24 of its 25 records come from bots"),
+        "devops": ("low", "8 of its 10 records come from bots"),
+    }

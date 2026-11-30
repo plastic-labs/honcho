@@ -331,7 +331,7 @@ honcho ingest status
 </ParamField>
 </Accordion>
 <Accordion title="suggestions">
-Experimental: accounts that look like one person, to accept or dismiss.
+Experimental: accounts that look like one person, bots and noisy sessions, to accept or dismiss.
 
 ```bash
 honcho ingest suggestions
@@ -342,6 +342,9 @@ honcho ingest suggestions
 </ParamField>
 <ParamField path="--only" type="string">
   Only suggestions with this label: rules:high, rules:low, model:high, model:low.
+</ParamField>
+<ParamField path="--kind" type="string">
+  Only suggestions of this kind: same_person, bot, noisy_session.
 </ParamField>
 <ParamField path="--status" type="string" default="open">
   open (default), accepted, dismissed or all.

@@ -32,6 +32,7 @@ import type {
   IngestStatusResponse,
   IngestSuggestion,
   IngestSuggestionAccepted,
+  IngestSuggestionKind,
   IngestSuggestionResponse,
   IngestSyncSource,
   IngestSyncSourceResponse,
@@ -131,6 +132,16 @@ function ingestSuggestionFromApi(
     score: s.score,
     status: s.status,
     linked: s.linked,
+    excluded: s.excluded ?? false,
+    session: s.session
+      ? {
+          sessionId: s.session.session_id,
+          displayName: s.session.display_name ?? undefined,
+          source: s.session.source ?? undefined,
+          sourceInstance: s.session.source_instance ?? undefined,
+          records: s.session.records,
+        }
+      : undefined,
     accounts: s.accounts.map((a) => ({
       source: a.source,
       sourceInstance: a.source_instance,
@@ -1569,6 +1580,8 @@ export class Honcho {
       suggestions: {
         rules: s.suggestions?.rules ?? { high: 0, low: 0 },
         model: s.suggestions?.model ?? { high: 0, low: 0 },
+        bots: s.suggestions?.bots ?? { high: 0, low: 0 },
+        noisySessions: s.suggestions?.noisy_sessions ?? { high: 0, low: 0 },
         refreshing: s.suggestions?.refreshing ?? false,
       },
       sources: (s.sources ?? []).map(ingestSyncSourceFromApi),
@@ -1687,12 +1700,15 @@ export class Honcho {
   }
 
   /**
-   * Accounts that look like one person, strongest first, with the evidence.
+   * What the organizer noticed about the imports, strongest first, with the
+   * evidence.
    *
-   * Nothing is linked until a suggestion is accepted with
-   * `ingestAcceptSuggestion`. `status: null` lists every state; `stage` and
-   * `confidence` narrow it to one group, such as `{ stage: 'model',
-   * confidence: 'high' }`.
+   * Each suggestion's `kind` says what it is: `same_person` (two accounts that
+   * look like one person), `bot` (an account that looks like a bot its source
+   * didn't flag) or `noisy_session` (a session whose records come mostly from
+   * bots). Nothing changes until a suggestion is accepted with
+   * `ingestAcceptSuggestion`. `status: null` lists every state; `kind`, `stage`
+   * and `confidence` narrow it, such as `{ stage: 'model', confidence: 'high' }`.
    *
    * @experimental Ingest may change or stop working without notice.
    */
@@ -1700,6 +1716,7 @@ export class Honcho {
     status?: 'open' | 'accepted' | 'dismissed' | null
     confidence?: 'high' | 'low'
     stage?: 'rules' | 'model'
+    kind?: IngestSuggestionKind
     page?: number
     size?: number
   }): Promise<Page<IngestSuggestion, IngestSuggestionResponse>> {
@@ -1717,6 +1734,7 @@ export class Honcho {
             status: status ?? 'all',
             ...(options?.confidence ? { confidence: options.confidence } : {}),
             ...(options?.stage ? { stage: options.stage } : {}),
+            ...(options?.kind ? { kind: options.kind } : {}),
           },
         }
       )
@@ -1728,11 +1746,15 @@ export class Honcho {
   }
 
   /**
-   * Accept a suggestion: link its two accounts into one person.
+   * Accept a suggestion.
    *
-   * It is `ingestLink` for the suggestion's two people, keeping an explicit
-   * peer, else the one with more records (or `keep`), and it is refused the
-   * same way: call `ingestReset()` first, accept, then import again.
+   * For `same_person` it is `ingestLink` for the suggestion's two people,
+   * keeping an explicit peer, else the one with more records (or `keep`), and
+   * it is refused the same way: call `ingestReset()` first, accept, then import
+   * again. For `bot` it turns `observeMe` off for the account's person
+   * (refused when that person holds other accounts too); for `noisy_session`
+   * it turns reasoning off for the session. `keep` applies to `same_person`
+   * only.
    *
    * @experimental Ingest may change or stop working without notice.
    */
@@ -1760,8 +1782,7 @@ export class Honcho {
   }
 
   /**
-   * Dismiss a suggestion: the accounts stay apart, and a refresh won't bring
-   * it back.
+   * Dismiss a suggestion: nothing changes, and a refresh won't bring it back.
    *
    * @experimental Ingest may change or stop working without notice.
    */

@@ -393,17 +393,24 @@ async def get_ingest_status(
 async def _suggestions(
     db: AsyncSession, workspace_name: str
 ) -> schemas.IngestSuggestionCounts:
-    """Open suggestions by stage and confidence, and whether a refresh is under way."""
+    """Open suggestions by kind, stage and confidence, and whether a refresh is under way."""
     counts = await suggestion_counts(db, workspace_name)
     key = construct_work_unit_key(workspace_name, create_organize_payload())
     refreshing = bool(await db.scalar(select(refreshing_clause(key))))
-    by_stage = {
-        stage: schemas.IngestSuggestionStageCounts(
-            high=counts.get((stage, "high"), 0), low=counts.get((stage, "low"), 0)
+
+    def made(kind: str, stage: str) -> schemas.IngestSuggestionStageCounts:
+        return schemas.IngestSuggestionStageCounts(
+            high=counts.get((kind, stage, "high"), 0),
+            low=counts.get((kind, stage, "low"), 0),
         )
-        for stage in ("rules", "model")
-    }
-    return schemas.IngestSuggestionCounts(**by_stage, refreshing=refreshing)
+
+    return schemas.IngestSuggestionCounts(
+        rules=made("same_person", "rules"),
+        model=made("same_person", "model"),
+        bots=made("bot", "rules"),
+        noisy_sessions=made("noisy_session", "rules"),
+        refreshing=refreshing,
+    )
 
 
 __all__ = [

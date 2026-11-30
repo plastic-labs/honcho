@@ -2,9 +2,10 @@
 
 Queued by `POST /ingest/suggestions/refresh` and run by the deriver, so a large
 import never ties up a request. It reads the import in a read-only window, runs
-the rules with no session held, has a model judge the pairs the rules leave at
-`low` (the model stage, unless the workspace or the server turns it off), then
-writes the suggestions in one short transaction (`crud.ingest_suggestions`). A
+the identity rules with no session held, has a model judge the pairs they leave
+at `low` (the model stage, unless the workspace or the server turns it off),
+runs the bot rules over a sample of each account's latest messages, then writes
+the suggestions in one short transaction (`crud.ingest_suggestions`). A
 workspace that is gone or isn't an auto workspace has nothing to organize.
 Experimental.
 """
@@ -18,14 +19,19 @@ from sqlalchemy import select
 
 from src import models
 from src.config import settings
+from src.crud.ingest_status import session_summaries, sessions_query
 from src.crud.ingest_suggestions import (
+    decided_bots,
     dismissed_pairs,
+    excluded_peers,
+    finding_rows,
     load_inputs,
     open_high_pairs,
     sample_posts,
     save_suggestions,
 )
 from src.dependencies import tracked_db
+from src.organizer import bots
 from src.organizer.identity import Judgment, compare, suggest_from, to_judge
 from src.organizer.judge import judge
 
@@ -64,6 +70,27 @@ async def refresh_suggestions(workspace_name: str) -> None:
         inputs = await load_inputs(db, workspace_name)
         retained = await open_high_pairs(db, workspace_name)
         dismissed = await dismissed_pairs(db, workspace_name)
+        excluded = await excluded_peers(db, workspace_name)
+        accepted, not_bots = await decided_bots(db, workspace_name)
+        sessions = session_summaries(
+            (await db.execute(sessions_query(workspace_name))).all(),
+            models.Workspace(configuration=configuration or {}),
+        )
+        # Every author's, not only those with enough messages to judge: an
+        # opening many authors share is the source's framing.
+        written_by = {p.author for p in inputs.posts}
+        bot_samples = await sample_posts(
+            db,
+            workspace_name,
+            {
+                a.key
+                for a in inputs.accounts
+                if not a.bot
+                and a.kind in ("external", "provisional")
+                and a.key in written_by
+            },
+            bots.SAMPLE_MESSAGES,
+        )
 
     clock = time.monotonic()
     comparison = compare(inputs.accounts, inputs.posts, dismissed)
@@ -91,6 +118,35 @@ async def refresh_suggestions(workspace_name: str) -> None:
     # accepting them all must not join two people either.
     found, demoted = suggest_from(comparison, retained, judgments)
     withdrawn = [pair for pair, j in judgments.items() if j.verdict == "different"]
+
+    found_bots = bots.find_bots(inputs.accounts, inputs.posts, bot_samples, excluded)
+    bot_authors = (
+        {a.key for a in inputs.accounts if a.bot}
+        | accepted
+        | {f.subject for f in found_bots if f.confidence == "high"}
+    ) - not_bots
+    noisy = bots.noisy_sessions(
+        {s.session_id: s.modeled for s in sessions}, inputs.posts, bot_authors
+    )
+    session_snapshots = {
+        s.session_id: {
+            "subject": s.session_id,
+            "kind": "session",
+            "source": s.source,
+            "source_instance": s.source_instance,
+            "id": None,
+            "display_name": s.display_name,
+            "handle": None,
+            "records": s.messages,
+        }
+        for s in sessions
+    }
+    others = [
+        *finding_rows(workspace_name, "bot", found_bots, inputs.snapshots, started),
+        *finding_rows(
+            workspace_name, "noisy_session", noisy, session_snapshots, started
+        ),
+    ]
     elapsed = time.monotonic() - clock
 
     async with tracked_db("organize_write") as db:
@@ -103,16 +159,20 @@ async def refresh_suggestions(workspace_name: str) -> None:
             started,
             demoted,
             withdrawn,
+            others,
         )
         await db.commit()
     logger.info(
         "Organized %s: %d accounts, %d records, %d suggestions (%d written),"
+        + " %d bots, %d noisy sessions,"
         + " %d judged by a model for %d tokens, in %.1fs",
         workspace_name,
         len(inputs.accounts),
         len(inputs.posts),
         len(found),
         written,
+        len(found_bots),
+        len(noisy),
         len(judgments),
         sum(j.tokens for j in judgments.values()),
         elapsed,

@@ -208,6 +208,8 @@ describe('ingest', () => {
     expect(status.suggestions).toEqual({
       rules: { high: 0, low: 0 },
       model: { high: 0, low: 0 },
+      bots: { high: 0, low: 0 },
+      noisySessions: { high: 0, low: 0 },
       refreshing: true,
     })
     expect((await client.ingestSuggestions()).items).toEqual([])

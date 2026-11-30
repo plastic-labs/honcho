@@ -4,14 +4,17 @@ It reads what an organizer may read: records and account profiles, never the
 truth. People are linked as if a person accepted every `high` suggestion and
 nothing else, which is what "accept all high" does in one step. The review
 load counts the `low` suggestions, the ones a person looks at one by one;
-`high_suggestions` reports the others. Bots and groups are the baseline's:
-these rules only suggest who is who.
+`high_suggestions` reports the others. The bot rules (`src.organizer.bots`)
+add to the baseline's bots the same way: their `high` suggestions count as
+accepted and their `low` ones as review load. Groups are the baseline's.
 """
 
 import datetime
 import hashlib
+from collections import defaultdict
 from typing import Any
 
+from src.organizer.bots import SAMPLE_MESSAGES, Finding, find_bots
 from src.organizer.identity import Account, AccountKind, Post, suggest
 from tests.bench.auto_workspaces import baseline
 from tests.bench.auto_workspaces.model import (
@@ -95,10 +98,24 @@ def posts_of(dataset: Dataset) -> list[Post]:
     return posts
 
 
+def bot_findings(accounts: list[Account], posts: list[Post]) -> list[Finding]:
+    """The bot rules over each account's latest messages, as the server samples them."""
+    by_author: defaultdict[str, list[Post]] = defaultdict(list)
+    for post in posts:
+        by_author[post.author].append(post)
+    samples = {
+        key: sorted(written, key=lambda p: p.at)[-SAMPLE_MESSAGES:]
+        for key, written in by_author.items()
+    }
+    return find_bots(accounts, posts, samples)
+
+
 def organize(dataset: Dataset) -> Prediction:
-    """Accept every `high` suggestion; keep the baseline's bots and groups."""
+    """Accept every `high` suggestion; keep the baseline's groups."""
     accounts = accounts_of(dataset)
-    found = suggest(accounts, posts_of(dataset))
+    posts = posts_of(dataset)
+    found = suggest(accounts, posts)
+    bots = bot_findings(accounts, posts)
     groups = baseline._UnionFind()  # pyright: ignore[reportPrivateUsage]
     for account in accounts:
         groups.find(account.key)
@@ -109,9 +126,10 @@ def organize(dataset: Dataset) -> Prediction:
     return Prediction(
         person_of={a.key: groups.find(a.key) for a in accounts},
         groups_of=rest.groups_of,
-        bots=rest.bots,
+        bots=rest.bots | {f.subject for f in bots if f.confidence == "high"},
         organizer_tokens=0,
-        suggestions=sum(1 for s in found if s.confidence == "low"),
+        suggestions=sum(1 for s in found if s.confidence == "low")
+        + sum(1 for f in bots if f.confidence == "low"),
     )
 
 
