@@ -101,6 +101,24 @@ def test_an_unanswered_bot_record_is_dropped_once_the_window_has_passed():
     assert _sent(ingest) == []
 
 
+def test_an_edit_of_a_bot_record_let_in_is_sent_after_its_reply_has_aged_out():
+    sink, ingest, _ = _sink()
+    sink.record(_rec(1, 0, bot=True))
+    sink.record(_rec(2, 1, metadata={"reply_to": "m1"}))
+    sink.flush(live=False)
+    sink.record(_rec(3, 120))
+    sink.flush(live=False)
+    assert _sent(ingest) == ["m1", "m2", "m3"]
+
+    edited = (T0 + datetime.timedelta(minutes=125)).isoformat()
+    sink.record(_rec(1, 0, bot=True, revised_at=edited, content="edited"))
+    sink.record(_rec(4, 2, bot=True, revised_at=edited, content="never let in"))
+    flushed = sink.flush(live=False)
+    assert _sent(ingest) == ["m1", "m2", "m3", "m1"]
+    assert flushed.settled == {"m1", "m4"}
+    assert sink.held_back == 1
+
+
 def test_context_is_never_sent_but_counts_for_the_bot_filter():
     sink, ingest, _ = _sink()
     sink.context(_rec(0, 0))
@@ -206,6 +224,45 @@ def test_a_first_save_has_no_revision_and_a_race_is_a_conflict():
     with pytest.raises(FollowConflict, match="another runner"):
         sink.save_position("g1", {"messages": {}})
     assert save.call_args.kwargs["revision"] is None
+
+
+def _at(revision: str, position: dict) -> IngestSyncState:
+    return _state(revision).model_copy(update={"position": position})
+
+
+def test_a_save_whose_answer_was_lost_is_not_a_conflict():
+    # The save lands, its answer is lost, and the retry finds the revision moved.
+    mine = {"messages": {"c1": "6"}}
+    save = MagicMock(side_effect=[ConflictError("changed"), _state("r3")])
+    read = MagicMock(side_effect=[_state("r1"), _at("r2", mine)])
+    sink, _, _ = _sink(ingest_sync_state=read, ingest_save_sync_state=save)
+    sink.position("g1")
+    assert sink.save_position("g1", mine)
+    assert [c.kwargs["revision"] for c in save.call_args_list] == ["r1", "r2"]
+
+    # Or the save gave up after landing: the next one finds that position saved.
+    earlier, later = {"messages": {"c1": "7"}}, {"messages": {"c1": "8"}}
+    save.side_effect = [
+        ServerError("down", status=502),
+        ConflictError("changed"),
+        _state("r5"),
+    ]
+    read.side_effect = [_at("r4", earlier)]
+    assert sink.save_position("g1", earlier) is False
+    assert sink.save_position("g1", later)
+    assert [c.kwargs["revision"] for c in save.call_args_list][2:] == ["r3", "r3", "r4"]
+
+
+def test_a_position_someone_else_saved_is_still_a_conflict():
+    save = MagicMock(side_effect=ConflictError("changed"))
+    read = MagicMock(
+        side_effect=[_state("r1"), _at("r2", {"messages": {"c1": "elsewhere"}})]
+    )
+    sink, _, _ = _sink(ingest_sync_state=read, ingest_save_sync_state=save)
+    sink.position("g1")
+    with pytest.raises(FollowConflict, match="another runner"):
+        sink.save_position("g1", {"messages": {"c1": "6"}})
+    assert save.call_count == 1
 
 
 def test_a_save_that_may_work_later_says_so():

@@ -15,8 +15,10 @@ sink. On top of ``container(name)`` and ``record(record)`` it offers:
   to start from the beginning. The sink remembers the revision it read.
 * ``save_position(instance, position, ...)``: save it with that revision, so a
   second runner, or a reset that forgot the state, is noticed
-  (``FollowConflict``). It's not a lock: two first runs both start. Returns
-  False when the save failed in a way that may pass; the next one carries on.
+  (``FollowConflict``). It's not a lock: two first runs both start. A save
+  whose answer was lost isn't a conflict: when the state holds a position this
+  runner sent, the sink takes its revision and saves again. Returns False when
+  the save failed in a way that may pass; the next one carries on.
 * ``window``: how long a bot record waits for a person (``--bot-window``); a
   source reads that much history before its position as context.
 * ``stop``: set when the user asks to stop (Ctrl-C, SIGTERM). The source
@@ -27,7 +29,10 @@ container's recent records (people's too) and runs the bot filter over it at
 every flush. A person's record is sent at once and stays as context; a bot's is
 sent once a person replies to it or mentions the bot, and dropped once the
 window has passed: by source time (a newer record in its container is more than
-the window newer), or, while following live, after waiting the window.
+the window newer), or, while following live, after waiting the window. A bot
+record sent once is remembered by its source id, so its edits are sent too after
+the reply that let it in has left the window (in this run; a restarted follower
+knows only the window it reads as context).
 Experimental, like the rest of ingest.
 """
 
@@ -54,6 +59,12 @@ from pydantic import ValidationError
 
 BATCH = 100
 """Records per request: the most the ingest route takes at once."""
+
+_ADMITTED_MAX = 100_000
+"""Bot records remembered as sent, so their edits are sent too; the oldest go first."""
+
+_UNCONFIRMED_MAX = 100
+"""Positions sent without an answer that are still recognized as this runner's."""
 
 _TRANSIENT = (HonchoConnectionError, HonchoTimeoutError, RateLimitError, ServerError)
 """Failures that may pass: the follower keeps what's pending and tries again."""
@@ -131,6 +142,8 @@ class FollowSink:
         self._deletes: list[IngestRecordDelete] = []
         self._context: defaultdict[str, list[_Entry]] = defaultdict(list)
         self._revisions: dict[str, str | None] = {}
+        self._unconfirmed: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
+        self._admitted: dict[tuple[str, str, str], None] = {}
 
     # The batch sink's two methods -------------------------------------------------
 
@@ -182,8 +195,13 @@ class FollowSink:
             newest = max(_utc(e.record.created_at) for e in entries)
             for entry in pending:
                 key = _key(entry.record)
-                if entry.kept or id(entry.record) in kept:
+                if (
+                    entry.kept
+                    or id(entry.record) in kept
+                    or self._identity(entry.record) in self._admitted
+                ):
                     entry.kept = True
+                    self._admit(entry.record)
                     sending.append(entry)
                     continue
                 expired = newest - _utc(entry.record.created_at) > self.window or (
@@ -232,6 +250,22 @@ class FollowSink:
         )
         return {id(r) for r in kept}
 
+    @staticmethod
+    def _identity(record: IngestRecord) -> tuple[str, str, str] | None:
+        if not record.source_id:
+            return None
+        return (record.source, record.source_instance, record.source_id)
+
+    def _admit(self, record: IngestRecord) -> None:
+        """Remember a record the filter let in, so a later revision gets in too."""
+        identity = self._identity(record)
+        if identity is None:
+            return
+        self._admitted.pop(identity, None)
+        self._admitted[identity] = None
+        while len(self._admitted) > _ADMITTED_MAX:
+            del self._admitted[next(iter(self._admitted))]
+
     def _prune(self) -> None:
         """Keep each container's last window of records, by source time."""
         for container, entries in list(self._context.items()):
@@ -262,25 +296,46 @@ class FollowSink:
     ) -> bool:
         """Save the position (and health) with the revision read.
 
-        Raises FollowConflict when the state changed since it was read. Returns
+        Raises FollowConflict when the state changed since it was read, by
+        anything but a save of this runner's whose answer was lost. Returns
         False when the save failed in a way that may pass.
         """
+        sent = self._unconfirmed[instance]
+        sent.append(position)
+        del sent[:-_UNCONFIRMED_MAX]
+        for attempt in range(2):
+            try:
+                state = self.client.ingest_save_sync_state(
+                    self.source,
+                    instance,
+                    position,
+                    revision=self._revisions.get(instance),
+                    last_record_at=last_record_at,
+                    error=error,
+                )
+            except ConflictError:
+                if attempt == 0 and self._own_save(instance):
+                    continue
+                raise FollowConflict(
+                    f"The sync state of {self.source}/{instance} changed since it was"
+                    + " read: another runner is following it, or a reset forgot it."
+                    + " Stop the other runner, then start again."
+                ) from None
+            except _TRANSIENT:
+                return False
+            self._revisions[instance] = state.revision
+            sent.clear()
+            return True
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _own_save(self, instance: str) -> bool:
+        """Whether the state now holds a position this runner sent and didn't
+        hear back about; if so, take its revision."""
         try:
-            state = self.client.ingest_save_sync_state(
-                self.source,
-                instance,
-                position,
-                revision=self._revisions.get(instance),
-                last_record_at=last_record_at,
-                error=error,
-            )
-        except ConflictError:
-            raise FollowConflict(
-                f"The sync state of {self.source}/{instance} changed since it was read:"
-                + " another runner is following it, or a reset forgot it. Stop the"
-                + " other runner, then start again."
-            ) from None
+            state = self.client.ingest_sync_state(self.source, instance)
         except _TRANSIENT:
+            return False
+        if state is None or state.position not in self._unconfirmed[instance]:
             return False
         self._revisions[instance] = state.revision
         return True
