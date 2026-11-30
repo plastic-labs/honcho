@@ -1834,15 +1834,19 @@ class IngestPeerBinding(Base, TenantPartitioned):
 
 @final
 class IngestSuggestion(Base, TenantPartitioned):
-    """A suggestion about an import for a person to confirm: two accounts look like one person.
+    """A suggestion about an import for a person to confirm.
 
-    `subject_key` names the two accounts (peer-binding IDs, or `peer:<name>` for
-    an explicit peer) in sorted order, so a refresh updates a suggestion rather
-    than adding it twice. `accounts` keeps how each account looked when the
+    `kind` says what it suggests: `same_person`, two accounts that look like
+    one person; `bot`, an account that looks like a bot its source didn't
+    flag; or `noisy_session`, a session whose records come mostly from bots.
+    `subject_key` names what it is about, so a refresh updates a suggestion
+    rather than adding it twice: the two accounts (peer-binding IDs, or
+    `peer:<name>` for an explicit peer) in sorted order, the one account, or
+    the session's name. `accounts` keeps how each subject looked when the
     suggestion was last made, including how many records it had: a reset
-    deletes the records, not the suggestion. A refresh changes only `open`
-    suggestions and never deletes one; `accepted` and `dismissed` stay as the
-    person left them.
+    deletes the records, not the suggestion. For a noisy session it holds the
+    session. A refresh changes only `open` suggestions; `accepted` and
+    `dismissed` stay as the person left them.
     """
 
     __tablename__: str = "ingest_suggestions"
@@ -1888,7 +1892,9 @@ class IngestSuggestion(Base, TenantPartitioned):
             "subject_key",
             name="uq_ingest_suggestions_subject",
         ),
-        CheckConstraint("kind IN ('same_person')", name="kind_valid"),
+        CheckConstraint(
+            "kind IN ('same_person', 'bot', 'noisy_session')", name="kind_valid"
+        ),
         CheckConstraint("confidence IN ('high', 'low')", name="confidence_valid"),
         CheckConstraint(
             "status IN ('open', 'accepted', 'dismissed')", name="status_valid"

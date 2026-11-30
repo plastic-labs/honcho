@@ -258,6 +258,8 @@ def test_an_empty_auto_workspace_has_an_empty_status(client: TestClient) -> None
         "suggestions": {
             "rules": {"high": 0, "low": 0},
             "model": {"high": 0, "low": 0},
+            "bots": {"high": 0, "low": 0},
+            "noisy_sessions": {"high": 0, "low": 0},
             "refreshing": False,
         },
     }

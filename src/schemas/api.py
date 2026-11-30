@@ -757,15 +757,24 @@ class IngestSuggestionStageCounts(BaseModel):
 
 
 class IngestSuggestionCounts(BaseModel):
-    """The workspace's open suggestions by stage, and whether a refresh is under way."""
+    """The workspace's open suggestions by kind and stage, and whether a refresh is under way."""
 
     rules: IngestSuggestionStageCounts = Field(
         default_factory=IngestSuggestionStageCounts,
-        description="Made by the identity rules",
+        description="Accounts that look like one person, by the identity rules",
     )
     model: IngestSuggestionStageCounts = Field(
         default_factory=IngestSuggestionStageCounts,
-        description="Made by the model stage, judging what the rules left at `low`",
+        description="Accounts that look like one person, by the model stage judging"
+        + " what the rules left at `low`",
+    )
+    bots: IngestSuggestionStageCounts = Field(
+        default_factory=IngestSuggestionStageCounts,
+        description="Accounts that look like bots their source didn't flag",
+    )
+    noisy_sessions: IngestSuggestionStageCounts = Field(
+        default_factory=IngestSuggestionStageCounts,
+        description="Sessions whose records come mostly from bots",
     )
     refreshing: bool = False
 
@@ -920,17 +929,47 @@ class IngestSuggestionEvidence(BaseModel):
     """One reason for a suggestion."""
 
     signal: Literal[
-        "email", "names", "shared_work", "self_reference", "conflict", "model"
+        "email",
+        "names",
+        "shared_work",
+        "self_reference",
+        "conflict",
+        "model",
+        "bot_name",
+        "templated",
+        "schedule",
+        "never_replies",
+        "mostly_bots",
     ]
     level: Literal["strong", "medium", "weak"]
     detail: str
 
 
+class IngestSuggestionSession(BaseModel):
+    """The session of a `noisy_session` suggestion, as it was when the suggestion was made."""
+
+    session_id: str
+    display_name: str | None = None
+    source: str | None = None
+    source_instance: str | None = None
+    records: int = Field(
+        ..., description="Records it held when the suggestion was made"
+    )
+
+
 class IngestSuggestion(BaseModel):
-    """Two accounts that look like one person, and why. Nothing is linked until accepted."""
+    """Something the organizer noticed about an import, and why.
+
+    Nothing changes until a person accepts it.
+    """
 
     id: str
-    kind: Literal["same_person"]
+    kind: Literal["same_person", "bot", "noisy_session"] = Field(
+        ...,
+        description="`same_person`: two accounts that look like one person."
+        + " `bot`: an account that looks like a bot its source didn't flag."
+        + " `noisy_session`: a session whose records come mostly from bots",
+    )
     stage: Literal["rules", "model"] = Field(
         ...,
         description="What made it: `rules`, the identity rules, or `model`, a model"
@@ -945,9 +984,22 @@ class IngestSuggestion(BaseModel):
     score: float = Field(..., description="Orders suggestions; higher is stronger")
     status: Literal["open", "accepted", "dismissed"]
     linked: bool = Field(
-        ..., description="The two accounts map to one person now, however it happened"
+        ...,
+        description="For `same_person`: the two accounts map to one person now,"
+        + " however it happened",
     )
-    accounts: list[IngestSuggestionAccount]
+    excluded: bool = Field(
+        default=False,
+        description="For `bot`: the account's person isn't modeled now. For"
+        + " `noisy_session`: the session isn't reasoned about now",
+    )
+    accounts: list[IngestSuggestionAccount] = Field(
+        ...,
+        description="The two accounts of `same_person`, or the one account of `bot`",
+    )
+    session: IngestSuggestionSession | None = Field(
+        default=None, description="The session of `noisy_session`"
+    )
     evidence: list[IngestSuggestionEvidence]
     refreshed_at: datetime.datetime = Field(
         ..., description="When a refresh last made it"
@@ -955,18 +1007,23 @@ class IngestSuggestion(BaseModel):
 
 
 class IngestSuggestionAccept(BaseModel):
-    """Which person to keep when accepting a suggestion."""
+    """Which person to keep when accepting a `same_person` suggestion."""
 
     keep: str | None = Field(
         default=None,
         max_length=512,
-        description="The peer to keep. By default an explicit peer, else the account"
-        + " with more records when the suggestion was made",
+        description="For `same_person` only: the peer to keep. By default an"
+        + " explicit peer, else the account with more records when the suggestion"
+        + " was made",
     )
 
 
 class IngestSuggestionAccepted(BaseModel):
-    """The accepted suggestion and the link it made (null when already one person)."""
+    """The accepted suggestion and the link it made.
+
+    `link` is null for a pair already on one person, and for bot and
+    noisy-session suggestions, which link no one.
+    """
 
     suggestion: IngestSuggestion
     link: IngestLinkResult | None

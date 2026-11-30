@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
+- Ingest (experimental): `ingestSuggestions({ kind })` lists one kind: `same_person`, `bot` (an account that looks like a bot its source didn't flag) or `noisy_session` (a session whose records come mostly from bots). `IngestSuggestion` gains `excluded` and `session`, and `IngestSuggestionCounts` gains `bots` and `noisySessions`. New types `IngestSuggestionKind` and `IngestSuggestionSession`. Accepting a bot or noisy-session suggestion with `ingestAcceptSuggestion()` stops modeling it
 - `joinedAt` on a session-peer configuration (an ISO 8601 string) sets when a peer joined a session, in `honcho.session(id, { peers })`, `session.addPeers()`, `session.setPeers()` and `session.setPeerConfiguration()`. Set it when importing messages with their original dates: a search with `peer_perspective` only returns messages created at or after the peer's join time. Write-only, so `getPeerConfiguration()` does not return it. Requires a Honcho release after v3.6.1
 
 ## [2.9.0] - 2026-11-05

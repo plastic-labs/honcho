@@ -78,6 +78,8 @@ export type {
   IngestSuggestionAccepted,
   IngestSuggestionAccount,
   IngestSuggestionCounts,
+  IngestSuggestionKind,
+  IngestSuggestionSession,
   IngestUnlinkResult,
   MessageResponse,
   PageResponse,

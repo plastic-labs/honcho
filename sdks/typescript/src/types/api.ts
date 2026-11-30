@@ -625,7 +625,7 @@ export interface IngestStatusResponse {
   sessions: number
   sessions_not_modeled: number
   sessions_being_deleted?: number
-  suggestions?: IngestSuggestionCounts
+  suggestions?: IngestSuggestionCountsResponse
 }
 
 export interface IngestAccountResponse {
@@ -668,17 +668,35 @@ export interface IngestStatus {
   sessionsNotModeled: number
   /** Sessions a reset is still deleting; 0 once it has finished. */
   sessionsBeingDeleted: number
-  /** Open suggested links by stage, and whether a refresh is under way. */
+  /** Open suggestions by kind and stage, and whether a refresh is under way. */
   suggestions: IngestSuggestionCounts
 }
 
-/** Open suggested links by stage, and whether a refresh is under way. */
+/** Open suggestions by kind and stage, and whether a refresh is under way. */
 export interface IngestSuggestionCounts {
-  /** Made by the identity rules, by confidence. */
+  /** Accounts that look like one person, by the identity rules, by confidence. */
   rules: { high: number; low: number }
-  /** Made by the model stage, judging what the rules left at `low`. */
+  /**
+   * Accounts that look like one person, by the model stage judging what the
+   * rules left at `low`.
+   */
   model: { high: number; low: number }
+  /** Accounts that look like bots their source didn't flag. */
+  bots: { high: number; low: number }
+  /** Sessions whose records come mostly from bots. */
+  noisySessions: { high: number; low: number }
   refreshing: boolean
+}
+
+/** The kind of a suggestion. */
+export type IngestSuggestionKind = 'same_person' | 'bot' | 'noisy_session'
+
+export interface IngestSuggestionCountsResponse {
+  rules?: { high: number; low: number }
+  model?: { high: number; low: number }
+  bots?: { high: number; low: number }
+  noisy_sessions?: { high: number; low: number }
+  refreshing?: boolean
 }
 
 /** One source account mapped to a peer. */
@@ -750,15 +768,25 @@ export interface IngestSuggestionAccountResponse {
   records: number
 }
 
+export interface IngestSuggestionSessionResponse {
+  session_id: string
+  display_name?: string | null
+  source?: string | null
+  source_instance?: string | null
+  records: number
+}
+
 export interface IngestSuggestionResponse {
   id: string
-  kind: string
+  kind: IngestSuggestionKind
   stage: 'rules' | 'model'
   confidence: 'high' | 'low'
   score: number
   status: 'open' | 'accepted' | 'dismissed'
   linked: boolean
+  excluded?: boolean
   accounts: IngestSuggestionAccountResponse[]
+  session?: IngestSuggestionSessionResponse | null
   evidence: { signal: string; level: string; detail: string }[]
   refreshed_at: string
 }
@@ -776,15 +804,30 @@ export interface IngestSuggestionAccount {
   records: number
 }
 
+/** The session of a `noisy_session` suggestion, as it was when it was made. */
+export interface IngestSuggestionSession {
+  sessionId: string
+  displayName?: string
+  source?: string
+  sourceInstance?: string
+  /** Records it held when the suggestion was made. */
+  records: number
+}
+
 /**
- * Two accounts that look like one person, and why. Nothing is linked until
- * the suggestion is accepted.
+ * Something the organizer noticed about an import, and why. Nothing changes
+ * until the suggestion is accepted.
  *
  * @experimental Ingest may change or stop working without notice.
  */
 export interface IngestSuggestion {
   id: string
-  kind: string
+  /**
+   * `same_person`: two accounts that look like one person. `bot`: an account
+   * that looks like a bot its source didn't flag. `noisy_session`: a session
+   * whose records come mostly from bots.
+   */
+  kind: IngestSuggestionKind
   /**
    * What made it: `rules`, the identity rules, or `model`, a model judging a
    * pair the rules left at `low`. With `confidence`, it names a group of
@@ -795,14 +838,25 @@ export interface IngestSuggestion {
   confidence: 'high' | 'low'
   score: number
   status: 'open' | 'accepted' | 'dismissed'
-  /** The two accounts map to one person now, however it happened. */
+  /** For `same_person`: the two accounts map to one person now, however it happened. */
   linked: boolean
+  /**
+   * For `bot`: the account's person isn't modeled now. For `noisy_session`:
+   * the session isn't reasoned about now.
+   */
+  excluded: boolean
+  /** The two accounts of `same_person`, or the one account of `bot`. */
   accounts: IngestSuggestionAccount[]
+  /** The session of `noisy_session`. */
+  session?: IngestSuggestionSession
   evidence: { signal: string; level: string; detail: string }[]
   refreshedAt: string
 }
 
-/** The accepted suggestion, and the link it made (undefined when already one person). */
+/**
+ * The accepted suggestion, and the link it made: undefined for a pair already
+ * on one person, and for bot and noisy-session suggestions, which link no one.
+ */
 export interface IngestSuggestionAccepted {
   suggestion: IngestSuggestion
   link?: IngestLinkResult

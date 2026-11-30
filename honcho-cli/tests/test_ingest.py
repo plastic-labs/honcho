@@ -22,6 +22,7 @@ from honcho.api_types import (
     IngestSuggestion,
     IngestSuggestionAccepted,
     IngestSuggestionCounts,
+    IngestSuggestionSession,
     IngestSuggestionStageCounts,
     PeerConfig,
     QueueStatusResponse,
@@ -1325,3 +1326,124 @@ def test_a_workspace_given_before_the_subcommand_applies_to_it(cfg, runner):
     assert result.exit_code == 0, result.stderr
     assert seen == ["target"]
     dismiss.assert_called_once_with("sg1")
+
+
+def _bot_suggestion(**changes) -> IngestSuggestion:
+    data = {
+        "id": "sgb", "kind": "bot", "confidence": "high", "score": 2.0,
+        "status": "open", "linked": False, "excluded": False,
+        "accounts": [
+            {"source": "discord", "source_instance": "g1", "id": "b1",
+             "display_name": "Deploy Bot", "handle": "deploy_bot",
+             "peer_id": "deploy-bot", "records": 12},
+        ],
+        "evidence": [
+            {"signal": "bot_name", "level": "medium",
+             "detail": "its name says it's automated: bot"},
+        ],
+        "stage": "rules",
+        "refreshed_at": "2026-11-30T20:00:00Z",
+    }  # fmt: skip
+    data.update(changes)
+    return IngestSuggestion.model_validate(data)
+
+
+def _noisy_suggestion(**changes) -> IngestSuggestion:
+    return _bot_suggestion(
+        id="sgn",
+        kind="noisy_session",
+        confidence="low",
+        accounts=[],
+        session=IngestSuggestionSession(
+            session_id="alerts-1", display_name="#alerts", records=40
+        ),
+        evidence=[
+            {"signal": "mostly_bots", "level": "medium",
+             "detail": "36 of its 40 records come from bots"},
+        ],  # fmt: skip
+        **changes,
+    )
+
+
+def test_suggestions_show_bots_and_noisy_sessions_and_filter_by_kind(
+    cfg, runner, monkeypatch
+):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    client = _suggestions_client()
+    client.ingest_suggestions = MagicMock(
+        return_value=_Page([SUGGESTIONS[0], _bot_suggestion(), _noisy_suggestion()])
+    )
+    result = _invoke(runner, client, "--no-refresh", "--kind", "bot")
+
+    assert result.exit_code == 0, result.stderr
+    assert client.ingest_suggestions.call_args.kwargs["kind"] == "bot"
+    # The table folds long cells: check the words, not whole lines.
+    for words in ("Deploy Bot", "(deploy_bot)", "#alerts", "(40", "noisy", "bot"):
+        assert words in result.stdout
+
+    result = _invoke(runner, _suggestions_client(), "--no-refresh", "--kind", "bots")
+    assert result.exit_code == 1
+    assert "same_person, bot, noisy_session" in result.stderr
+
+
+def test_a_label_accepts_same_person_only_unless_kind_says_otherwise(cfg, runner):
+    accept = MagicMock(
+        return_value=IngestSuggestionAccepted(suggestion=_bot_suggestion(), link=None)
+    )
+    client = _suggestions_client(ingest_accept_suggestion=accept)
+    client.ingest_suggestions = MagicMock(return_value=_Page([SUGGESTIONS[0]]))
+    result = _invoke(runner, client, "accept", "rules:high", "--json")
+
+    assert result.exit_code == 0, result.stderr
+    assert client.ingest_suggestions.call_args.kwargs["kind"] == "same_person"
+
+    # With --kind bot, a bot already excluded by hand is left alone.
+    client.ingest_suggestions = MagicMock(
+        return_value=_Page([_bot_suggestion(), _bot_suggestion(id="sgx", excluded=True)])
+    )
+    accept.reset_mock()
+    result = _invoke(runner, client, "accept", "rules:high", "--kind", "bot", "--json")
+
+    assert result.exit_code == 0, result.stderr
+    assert client.ingest_suggestions.call_args.kwargs["kind"] == "bot"
+    assert [c.args[0] for c in accept.call_args_list] == ["sgb"]
+
+
+def test_accepting_a_bot_says_it_is_not_modeled(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    accept = MagicMock(
+        return_value=IngestSuggestionAccepted(
+            suggestion=_bot_suggestion(status="accepted", excluded=True), link=None
+        )
+    )
+    result = _invoke(
+        runner, _suggestions_client(ingest_accept_suggestion=accept), "accept", "sgb"
+    )
+
+    assert result.exit_code == 0, result.stderr
+    assert "Not modeled: discord Deploy Bot (deploy_bot)" in " ".join(
+        result.stdout.split()
+    )
+    assert "ingest import` again" not in result.stderr
+
+
+def test_status_counts_open_suggestions_by_kind(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    counted = STATUS.model_copy(
+        update={
+            "suggestions": IngestSuggestionCounts(
+                rules=IngestSuggestionStageCounts(high=1, low=1),
+                bots=IngestSuggestionStageCounts(high=1),
+                noisy_sessions=IngestSuggestionStageCounts(low=2),
+            )
+        }
+    )
+    client = _review_client()
+    client.ingest_status = MagicMock(return_value=counted)
+    result = _status(runner, client)
+
+    assert result.exit_code == 0, result.stderr
+    assert (
+        "Open suggestions: 2 same person (1 high) · 1 bot (1 high) · 2 noisy"
+        + " session (0 high)"
+    ) in " ".join(result.stdout.split())

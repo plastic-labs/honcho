@@ -778,16 +778,25 @@ class IngestSuggestionStageCounts(BaseModel):
 
 
 class IngestSuggestionCounts(BaseModel):
-    """Open suggested links by stage, and whether a refresh is under way."""
+    """Open suggestions by kind and stage, and whether a refresh is under way."""
 
     rules: IngestSuggestionStageCounts = Field(
         default_factory=IngestSuggestionStageCounts
     )
-    """Made by the identity rules."""
+    """Accounts that look like one person, by the identity rules."""
     model: IngestSuggestionStageCounts = Field(
         default_factory=IngestSuggestionStageCounts
     )
-    """Made by the model stage, judging what the rules left at ``low``."""
+    """Accounts that look like one person, by the model stage judging what the
+    rules left at ``low``."""
+    bots: IngestSuggestionStageCounts = Field(
+        default_factory=IngestSuggestionStageCounts
+    )
+    """Accounts that look like bots their source didn't flag."""
+    noisy_sessions: IngestSuggestionStageCounts = Field(
+        default_factory=IngestSuggestionStageCounts
+    )
+    """Sessions whose records come mostly from bots."""
     refreshing: bool = False
 
 
@@ -808,7 +817,7 @@ class IngestStatusResponse(BaseModel):
     sessions_being_deleted: int = 0
     """Sessions a reset is still deleting; 0 once it has finished."""
     suggestions: IngestSuggestionCounts = Field(default_factory=IngestSuggestionCounts)
-    """Open suggested links between accounts."""
+    """Open suggestions about the imports."""
 
 
 class IngestAccount(BaseModel):
@@ -879,14 +888,30 @@ class IngestSuggestionEvidence(BaseModel):
     detail: str
 
 
+class IngestSuggestionSession(BaseModel):
+    """The session of a ``noisy_session`` suggestion, as it was when it was made."""
+
+    session_id: str
+    display_name: str | None = None
+    source: str | None = None
+    source_instance: str | None = None
+    records: int
+    """Records it held when the suggestion was made."""
+
+
 class IngestSuggestion(BaseModel):
-    """Two accounts that look like one person, and why. Nothing is linked until accepted.
+    """Something the organizer noticed about an import, and why.
+
+    Nothing changes until it is accepted.
 
     Experimental: ingest may change or stop working without notice.
     """
 
     id: str
-    kind: str
+    kind: Literal["same_person", "bot", "noisy_session"]
+    """``same_person``: two accounts that look like one person. ``bot``: an
+    account that looks like a bot its source didn't flag. ``noisy_session``: a
+    session whose records come mostly from bots."""
     stage: Literal["rules", "model"]
     """What made it: ``rules``, the identity rules, or ``model``, a model judging a
     pair the rules left at ``low``. With ``confidence``, it names a group of
@@ -896,14 +921,25 @@ class IngestSuggestion(BaseModel):
     score: float
     status: Literal["open", "accepted", "dismissed"]
     linked: bool
-    """The two accounts map to one person now, however it happened."""
+    """For ``same_person``: the two accounts map to one person now, however it
+    happened."""
+    excluded: bool = False
+    """For ``bot``: the account's person isn't modeled now. For
+    ``noisy_session``: the session isn't reasoned about now."""
     accounts: list[IngestSuggestionAccount]
+    """The two accounts of ``same_person``, or the one account of ``bot``."""
+    session: IngestSuggestionSession | None = None
+    """The session of ``noisy_session``."""
     evidence: list[IngestSuggestionEvidence]
     refreshed_at: datetime.datetime
 
 
 class IngestSuggestionAccepted(BaseModel):
-    """The accepted suggestion, and the link it made (None when already one person)."""
+    """The accepted suggestion, and the link it made.
+
+    ``link`` is None for a pair already on one person, and for bot and
+    noisy-session suggestions, which link no one.
+    """
 
     suggestion: IngestSuggestion
     link: IngestLinkResponse | None = None

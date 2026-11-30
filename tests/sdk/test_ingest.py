@@ -319,3 +319,44 @@ async def test_link_after_a_reset_puts_both_accounts_on_one_person(
         people["Alex"], source="github", source_instance="acme", account_id="g1"
     )
     assert unlinked.peer_id == people["alexdev"]
+
+
+def _alerts() -> list[dict[str, Any]]:
+    """12 templated alerts in one channel from an account the source doesn't flag."""
+    return [
+        {
+            "source": "discord",
+            "source_instance": "acme",
+            "source_id": f"alert-{n}",
+            "created_at": f"2026-11-04T10:{n:02d}:00Z",
+            "container": {"id": "alerts", "name": "alerts"},
+            "author": {"id": "b1", "name": "Deploy Bot", "handle": "deploy_bot"},
+            "content": f"Deploy finished | **web-{n}** in {n} minutes",
+        }
+        for n in range(1, 13)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_bot_and_noisy_session_suggestions(client: TestClient) -> None:
+    from src.organizer.run import refresh_suggestions
+
+    sdk = _sdk(client, _name(), auto=True)
+    sdk.ingest(_alerts(), derive="later")
+    assert sdk.ingest_refresh_suggestions()
+    await refresh_suggestions(sdk.workspace_id)
+
+    [bot] = list(sdk.ingest_suggestions(kind="bot"))
+    [noisy] = list(sdk.ingest_suggestions(kind="noisy_session"))
+    counts = sdk.ingest_status().suggestions
+
+    assert (bot.kind, bot.confidence, bot.excluded) == ("bot", "high", False)
+    assert [a.handle for a in bot.accounts] == ["deploy_bot"]
+    assert noisy.accounts == [] and noisy.session is not None
+    assert (noisy.session.display_name, noisy.session.records) == ("alerts", 12)
+    assert (counts.bots.high, counts.noisy_sessions.low) == (1, 1)
+    assert (counts.rules.high, counts.rules.low) == (0, 0)
+
+    accepted = sdk.ingest_accept_suggestion(bot.id)
+    assert accepted.link is None and accepted.suggestion.excluded
+    assert not any(p.modeled for p in sdk.ingest_people())

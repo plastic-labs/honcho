@@ -1240,17 +1240,22 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         status: Literal["open", "accepted", "dismissed"] | None = "open",
         confidence: Literal["high", "low"] | None = None,
         stage: Literal["rules", "model"] | None = None,
+        kind: Literal["same_person", "bot", "noisy_session"] | None = None,
         page: int = 1,
         size: int = 50,
     ) -> SyncPage[IngestSuggestion, IngestSuggestion]:
         """
-        Accounts that look like one person, strongest first, with the evidence.
+        What the organizer noticed about the imports, strongest first, with the
+        evidence.
 
         Experimental: ingest may change or stop working without notice.
 
-        Nothing is linked until a suggestion is accepted with
-        ``ingest_accept_suggestion``. ``status=None`` lists every state;
-        ``stage`` and ``confidence`` narrow it to one group, such as
+        Each suggestion's ``kind`` says what it is: ``same_person`` (two
+        accounts that look like one person), ``bot`` (an account that looks
+        like a bot its source didn't flag) or ``noisy_session`` (a session whose
+        records come mostly from bots). Nothing changes until a suggestion is
+        accepted with ``ingest_accept_suggestion``. ``status=None`` lists every
+        state; ``kind``, ``stage`` and ``confidence`` narrow it, such as
         ``stage="model", confidence="high"``.
         """
         query: dict[str, Any] = {"page": page, "size": size, "status": status or "all"}
@@ -1258,6 +1263,8 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             query["confidence"] = confidence
         if stage is not None:
             query["stage"] = stage
+        if kind is not None:
+            query["kind"] = kind
 
         def fetch(next_page: int) -> dict[str, Any]:
             return self._http.get(
@@ -1274,14 +1281,18 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         self, suggestion_id: str, *, keep: str | PeerBase | None = None
     ) -> IngestSuggestionAccepted:
         """
-        Accept a suggestion: link its two accounts into one person.
+        Accept a suggestion.
 
         Experimental: ingest may change or stop working without notice.
 
-        It is ``ingest_link`` for the suggestion's two people, keeping an
-        explicit peer, else the one with more records (or ``keep``), and it is
-        refused the same way: call ``ingest_reset()`` first, accept, then
-        import again (``ConflictError`` otherwise).
+        For ``same_person`` it is ``ingest_link`` for the suggestion's two
+        people, keeping an explicit peer, else the one with more records (or
+        ``keep``), and it is refused the same way: call ``ingest_reset()``
+        first, accept, then import again (``ConflictError`` otherwise). For
+        ``bot`` it turns ``observe_me`` off for the account's person
+        (``ConflictError`` when that person holds other accounts too); for
+        ``noisy_session`` it turns reasoning off for the session. ``keep``
+        applies to ``same_person`` only.
         """
         body: dict[str, Any] = {}
         if keep is not None:
@@ -1297,7 +1308,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
     def ingest_dismiss_suggestion(self, suggestion_id: str) -> IngestSuggestion:
         """
-        Dismiss a suggestion: the accounts stay apart, and a refresh won't bring it back.
+        Dismiss a suggestion: nothing changes, and a refresh won't bring it back.
 
         Experimental: ingest may change or stop working without notice.
         """

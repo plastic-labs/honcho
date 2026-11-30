@@ -59,7 +59,19 @@ Confidence = Literal["high", "low"]
 Stage = Literal["rules", "model"]
 """What made a suggestion: the rules, or a model judging the rules' `low` ones."""
 Verdict = Literal["same", "different", "unsure"]
-Signal = Literal["email", "names", "shared_work", "self_reference", "conflict", "model"]
+Signal = Literal[
+    "email",
+    "names",
+    "shared_work",
+    "self_reference",
+    "conflict",
+    "model",
+    "bot_name",
+    "templated",
+    "schedule",
+    "never_replies",
+    "mostly_bots",
+]
 Level = Literal["strong", "medium", "weak"]
 AccountKind = Literal["external", "provisional", "explicit", "source"]
 
@@ -113,6 +125,8 @@ class Post:
     """The record's own address in its source, such as a pull request's URL."""
     participants: tuple[str, ...] = ()
     """Accounts it addresses, mentions or replies to."""
+    session: str | None = None
+    """The session it was imported into."""
 
 
 @dataclass(frozen=True)
