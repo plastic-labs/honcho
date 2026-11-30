@@ -17,7 +17,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from src.config import settings
+from src.config import ConfiguredModelSettings, settings
 from src.llm import honcho_llm_call
 from src.llm.types import LLMTelemetryContext
 from src.organizer.identity import (
@@ -179,10 +179,11 @@ async def judge(
     accounts: Iterable[Account],
     posts: Iterable[Post],
     samples: Mapping[str, Sequence[Post]] | None = None,
+    model_config: ConfiguredModelSettings | None = None,
 ) -> dict[tuple[str, str], Judgment]:
     """A judgment for each pair the model answered. A pair whose call fails has none,
     so it keeps what the rules made of it. `samples` are messages to show
-    beyond `posts` (see `prompt`)."""
+    beyond `posts` (see `prompt`). `model_config` defaults to the organizer's."""
     if not pairs:
         return {}
     accounts = list(accounts)
@@ -198,7 +199,7 @@ async def judge(
         async with limit:
             try:
                 response = await honcho_llm_call(
-                    model_config=settings.ORGANIZER.MODEL_CONFIG,
+                    model_config=model_config or settings.ORGANIZER.MODEL_CONFIG,
                     prompt=prompt(candidate, a, b, posts_by, held, samples),
                     max_tokens=settings.ORGANIZER.MAX_OUTPUT_TOKENS,
                     response_model=Answer,

@@ -964,3 +964,75 @@ def test_a_fallback_with_a_key_keeps_the_model_stage_reachable(
 
     monkeypatch.setattr(settings.LLM, "OPENAI_API_KEY", None)
     assert not model_reachable()
+
+
+@pytest.mark.asyncio
+async def test_a_confident_decision_model_spares_the_llm(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from src.config import DecisionModelSettings, settings
+    from src.organizer.decision import Probability
+
+    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", True)
+    monkeypatch.setattr(
+        settings.ORGANIZER,
+        "DECISION_MODEL",
+        DecisionModelSettings(BASE_URL="http://kev.test"),
+    )
+    workspace = _workspace(client)
+    _import(client, workspace)
+
+    async def confident(pairs: Any, *_args: Any, **_kwargs: Any) -> Any:
+        return {c.accounts: Probability(same=0.98, tokens=90) for c in pairs}
+
+    llm = AsyncMock(return_value=_answer("unsure", "unused"))
+    with (
+        patch("src.organizer.decision.ask", side_effect=confident),
+        patch("src.organizer.judge.honcho_llm_call", llm),
+    ):
+        await _refresh(client, workspace)
+
+    llm.assert_not_awaited()
+    [judged] = _suggestions(client, workspace, stage="model")
+    assert judged["confidence"] == "high"
+    assert "decision model" in judged["evidence"][-1]["detail"]
+
+
+@pytest.mark.asyncio
+async def test_a_pair_the_decision_model_passes_on_costs_both_calls(
+    client: TestClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from src.config import DecisionModelSettings, settings
+    from src.organizer.decision import Probability
+
+    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", True)
+    monkeypatch.setattr(
+        settings.ORGANIZER,
+        "DECISION_MODEL",
+        DecisionModelSettings(BASE_URL="http://kev.test"),
+    )
+    workspace = _workspace(client)
+    _import(client, workspace)
+
+    async def unsure(pairs: Any, *_args: Any, **_kwargs: Any) -> Any:
+        return {c.accounts: Probability(same=0.5, tokens=90) for c in pairs}
+
+    llm = AsyncMock(return_value=_answer("same", "samwise on both"))
+    with (
+        patch("src.organizer.decision.ask", side_effect=unsure),
+        patch("src.organizer.judge.honcho_llm_call", llm),
+    ):
+        await _refresh(client, workspace)
+
+    assert llm.await_count == 1
+    cost = await db_session.scalar(
+        select(models.IngestSuggestion.organizer_tokens).where(
+            models.IngestSuggestion.workspace_name == workspace,
+            models.IngestSuggestion.stage == "model",
+        )
+    )
+    assert cost == 90 + 550
