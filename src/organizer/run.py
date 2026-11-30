@@ -13,6 +13,7 @@ Experimental.
 import datetime
 import logging
 import time
+from dataclasses import replace
 from typing import Any, cast
 
 from sqlalchemy import select
@@ -32,7 +33,7 @@ from src.crud.ingest_suggestions import (
 )
 from src.dependencies import tracked_db
 from src.llm.credentials import default_transport_api_key, resolve_credentials
-from src.organizer import bots
+from src.organizer import bots, decision
 from src.organizer.identity import Judgment, compare, suggest_from, to_judge
 from src.organizer.judge import judge
 
@@ -115,7 +116,8 @@ async def refresh_suggestions(workspace_name: str) -> None:
     # a reset there is nothing to read, and their suggestion stays as it was.
     authors = {p.author for p in inputs.posts}
     stage_on = model_stage_on(configuration)
-    if stage_on and not (stage_on := model_reachable()):
+    llm_on = stage_on and model_reachable()
+    if stage_on and not llm_on and not decision.configured():
         logger.info(
             "Model stage skipped for %s: no API key for the organizer's transport",
             workspace_name,
@@ -123,7 +125,8 @@ async def refresh_suggestions(workspace_name: str) -> None:
     pairs = [
         c
         for c in to_judge(comparison)
-        if stage_on and all(k in authors for k in c.accounts)
+        if (llm_on or (stage_on and decision.configured()))
+        and all(k in authors for k in c.accounts)
     ]
     judgments: dict[tuple[str, str], Judgment] = {}
     if pairs:
@@ -134,9 +137,24 @@ async def refresh_suggestions(workspace_name: str) -> None:
                 {k for c in pairs for k in c.accounts},
                 settings.ORGANIZER.SAMPLE_MESSAGES,
             )
-        judgments = await judge(
-            workspace_name, pairs, inputs.accounts, inputs.posts, samples
-        )
+        # A decision model, when configured, settles the pairs it's confident
+        # about; the LLM judges the rest.
+        asked: dict[tuple[str, str], decision.Probability] = {}
+        if decision.configured():
+            asked = await decision.ask(pairs, inputs.accounts, inputs.posts, samples)
+            judgments = decision.settled(asked)
+        rest = [c for c in pairs if c.accounts not in judgments]
+        if rest and llm_on:
+            judged = await judge(
+                workspace_name, rest, inputs.accounts, inputs.posts, samples
+            )
+            # A pair the decision model passed on cost both calls.
+            judgments |= {
+                pair: replace(
+                    j, tokens=j.tokens + (asked[pair].tokens if pair in asked else 0)
+                )
+                for pair, j in judged.items()
+            }
     # Checked with the `high` suggestions still open from earlier refreshes:
     # accepting them all must not join two people either.
     found, demoted = suggest_from(comparison, retained, judgments)

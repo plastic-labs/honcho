@@ -1492,6 +1492,27 @@ class SurprisalSettings(BaseModel):
     INCLUDE_LEVELS: list[str] = ["explicit", "deductive"]
 
 
+class DecisionModelSettings(BaseModel):
+    """A decision model (Jev, or a self-hosted Kev) over the System One API."""
+
+    # Off while unset: the System One server, such as http://localhost:8009.
+    BASE_URL: str | None = None
+    MODEL: str = "kev-latest"
+    API_KEY: str | None = None
+    # A pair at or above SAME_ABOVE is one person, at or below DIFFERENT_BELOW
+    # two; the rest go to the LLM judge. Set them from the model's calibrated
+    # probabilities on your own labeled pairs.
+    SAME_ABOVE: Annotated[float, Field(default=0.95, gt=0.0, le=1.0)] = 0.95
+    DIFFERENT_BELOW: Annotated[float, Field(default=0.05, ge=0.0, lt=1.0)] = 0.05
+    TIMEOUT_SECONDS: Annotated[float, Field(default=30.0, gt=0.0)] = 30.0
+
+    @model_validator(mode="after")
+    def _thresholds_apart(self) -> "DecisionModelSettings":
+        if self.DIFFERENT_BELOW >= self.SAME_ABOVE:
+            raise ValueError("DIFFERENT_BELOW must be below SAME_ABOVE")
+        return self
+
+
 class OrganizerSettings(HonchoSettings):
     """The auto-workspace organizer's model stage (experimental)."""
 
@@ -1519,6 +1540,8 @@ class OrganizerSettings(HonchoSettings):
         )
 
     MODEL_CONFIG: ConfiguredModelSettings = Field(default_factory=_MODEL_CONFIG_DEFAULT)
+    # Asked first, when configured: it settles the pairs it is confident about.
+    DECISION_MODEL: DecisionModelSettings = Field(default_factory=DecisionModelSettings)
 
     @model_validator(mode="before")
     @classmethod

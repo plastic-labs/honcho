@@ -524,6 +524,17 @@ ORGANIZER_CONCURRENCY=4  # model calls one refresh makes at a time
 ORGANIZER_SAMPLE_MESSAGES=12  # each judged account's latest messages, read in full
 ```
 
+A decision model, such as Jev or a self-hosted [Kev](https://github.com/jaredpalmer/kev), can look at those pairs first, through the System One API. It is off until `ORGANIZER_DECISION_MODEL__BASE_URL` is set. A pair it puts at or above `SAME_ABOVE` is judged one person, at or below `DIFFERENT_BELOW` two people, and the model above judges the rest. Set the thresholds from the decision model's calibrated probabilities on your own labeled pairs: no decision model has been validated on this question yet.
+
+```bash
+ORGANIZER_DECISION_MODEL__BASE_URL=http://localhost:8009
+ORGANIZER_DECISION_MODEL__MODEL=kev-latest
+# ORGANIZER_DECISION_MODEL__API_KEY=
+ORGANIZER_DECISION_MODEL__SAME_ABOVE=0.95
+ORGANIZER_DECISION_MODEL__DIFFERENT_BELOW=0.05
+ORGANIZER_DECISION_MODEL__TIMEOUT_SECONDS=30
+```
+
 **Dream Processing:**
 
 Dream processing consolidates and refines peer representations during idle periods.
