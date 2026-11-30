@@ -1501,7 +1501,8 @@ class OrganizerSettings(HonchoSettings):
 
     # A model judges the identity suggestions the rules leave at `low`. A
     # workspace can turn it off with `organizer.model_stage` in its
-    # configuration.
+    # configuration. It is skipped while its model's transport has no API key
+    # and no base URL.
     MODEL_STAGE: bool = True
     MAX_OUTPUT_TOKENS: Annotated[int, Field(default=2000, gt=0, le=16_000)] = 2000
     # Model calls one refresh makes at a time.
@@ -1511,10 +1512,10 @@ class OrganizerSettings(HonchoSettings):
 
     @staticmethod
     def _MODEL_CONFIG_DEFAULT() -> ConfiguredModelSettings:
-        # Minimal default: transport + model only, as for the deriver.
+        # Claude Haiku 5.5: the model the judge prompt was validated with.
         return ConfiguredModelSettings(
-            transport="openai",
-            model="gpt-5.4-mini",
+            transport="anthropic",
+            model="claude-haiku-5-5",
         )
 
     MODEL_CONFIG: ConfiguredModelSettings = Field(default_factory=_MODEL_CONFIG_DEFAULT)
@@ -1880,6 +1881,7 @@ class AppSettings(HonchoSettings):
             self.DREAM.DEDUCTION_MODEL_CONFIG,
             self.DREAM.INDUCTION_MODEL_CONFIG,
             *(level.MODEL_CONFIG for level in self.DIALECTIC.LEVELS.values()),
+            self.ORGANIZER.MODEL_CONFIG,
         ]
         transports = {config.transport for config in model_configs}
         transports.update(
