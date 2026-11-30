@@ -17,6 +17,7 @@ from src import schemas
 from src.cache.client import cache as cache_client
 from src.config import ConfiguredModelSettings, settings
 from src.crud.session import session_cache_key
+from src.crud.write_receipt import SUMMARY_LONG, SUMMARY_SHORT, apply_summary_entry
 from src.dependencies import tracked_db
 from src.exceptions import EmptySummaryError, ResourceNotFoundException
 from src.llm import HonchoLLMCallResponse, honcho_llm_call
@@ -113,6 +114,10 @@ SUMMARY_TARGET_RATIO = 0.6
 class SummaryType(Enum):
     SHORT = "honcho_chat_summary_short"
     LONG = "honcho_chat_summary_long"
+
+
+# The write-receipt entry kind each summary tier applies.
+_RECEIPT_KIND = {SummaryType.SHORT: SUMMARY_SHORT, SummaryType.LONG: SUMMARY_LONG}
 
 
 # Degeneration guard (#899). A model that loops until the output cap emits non-empty
@@ -365,6 +370,7 @@ async def summarize_if_needed(
     configuration: schemas.ResolvedConfiguration,
     *,
     queue_item_id: int | None = None,
+    receipt_id: str | None = None,
 ) -> None:
     """
     Create short/long summaries if thresholds met.
@@ -380,6 +386,8 @@ async def summarize_if_needed(
         message_public_id: The public ID of the message
         configuration: The resolved configuration for the message
         queue_item_id: Queue row that triggered this summary, when available.
+        receipt_id: The write receipt of that queue row, if it has one. Each
+            summary applies the receipt's entry for its tier when it saves.
     """
     if configuration.summary.enabled is False:
         return
@@ -412,6 +420,7 @@ async def summarize_if_needed(
                 summary_type=SummaryType.LONG,
                 configuration=configuration,
                 queue_item_id=queue_item_id,
+                receipt_id=receipt_id,
                 catch_up=catch_up,
             )
             accumulate_metric(
@@ -431,6 +440,7 @@ async def summarize_if_needed(
                 summary_type=SummaryType.SHORT,
                 configuration=configuration,
                 queue_item_id=queue_item_id,
+                receipt_id=receipt_id,
                 catch_up=catch_up,
             )
             accumulate_metric(
@@ -470,6 +480,7 @@ async def summarize_if_needed(
                 summary_type=SummaryType.LONG,
                 configuration=configuration,
                 queue_item_id=queue_item_id,
+                receipt_id=receipt_id,
                 catch_up=catch_up,
             )
             accumulate_metric(
@@ -488,6 +499,7 @@ async def summarize_if_needed(
                 summary_type=SummaryType.SHORT,
                 configuration=configuration,
                 queue_item_id=queue_item_id,
+                receipt_id=receipt_id,
                 catch_up=catch_up,
             )
             accumulate_metric(
@@ -632,6 +644,7 @@ async def _create_and_save_summary(
     summary_type: SummaryType,
     configuration: schemas.ResolvedConfiguration,
     queue_item_id: int | None = None,
+    receipt_id: str | None = None,
     catch_up: bool = False,
 ) -> None:
     """
@@ -647,6 +660,10 @@ async def _create_and_save_summary(
     instead, however many, in chunks, oldest first, folding each into the
     summary and saving it before the next, so a retry resumes where a failure
     stopped. A short summary behind the long one starts from the long one.
+
+    With `receipt_id`, the receipt's entry for this tier is applied in the
+    transaction that saves a summary covering it, or at once when the latest
+    summary already covers this message.
     """
 
     logger.debug("Creating new %s summary", summary_type.name)
@@ -683,6 +700,15 @@ async def _create_and_save_summary(
             latest_summary_message_id = latest_summary["message_id"]
             # Skip if latest summary already covers message.
             if latest_summary_message_id >= message_id:
+                if receipt_id is not None:
+                    await apply_summary_entry(
+                        db,
+                        receipt_id=receipt_id,
+                        kind=_RECEIPT_KIND[summary_type],
+                        summaries_key=SUMMARIES_KEY,
+                        summary_label=summary_type.value,
+                    )
+                    await db.commit()
                 return
 
         previous_summary_text = latest_summary["content"] if latest_summary else None
@@ -779,6 +805,7 @@ async def _create_and_save_summary(
             metric_key=f"summary_{workspace_name}_{message_id}",
             summary_start=summary_start,
             queue_item_id=queue_item_id,
+            receipt_id=receipt_id,
             raise_errors=catch_up,
         )
         if catch_up and saved is None:
@@ -845,6 +872,7 @@ async def _create_and_save_summary(
                 # Each chunk is timed on its own.
                 summary_start=time.perf_counter(),
                 queue_item_id=queue_item_id,
+                receipt_id=receipt_id,
                 # A failed call reaches the queue and leaves the checkpoint at
                 # the last saved chunk, where a retry or the next summary
                 # resumes; only a bad answer (a refusal, an empty one) skips.
@@ -905,13 +933,15 @@ async def _summarize_window(
     metric_key: str,
     summary_start: float,
     queue_item_id: int | None,
+    receipt_id: str | None = None,
     raise_errors: bool = False,
 ) -> "Summary | None":
     """Summarize one window of messages onto the previous summary, and save it.
 
     Returns the saved summary, or None when the result was a fallback, which
     is never saved. With `raise_errors`, a failed call is raised instead of
-    becoming a fallback.
+    becoming a fallback. With `receipt_id`, the save applies the receipt's
+    entry for this tier if the summary covers it.
     """
     messages_tokens = window.tokens
     input_tokens = messages_tokens + previous_summary_tokens
@@ -972,6 +1002,14 @@ async def _summarize_window(
                 workspace_name,
                 session_name,
             )
+            if receipt_id is not None:
+                await apply_summary_entry(
+                    db,
+                    receipt_id=receipt_id,
+                    kind=_RECEIPT_KIND[summary_type],
+                    summaries_key=SUMMARIES_KEY,
+                    summary_label=summary_type.value,
+                )
             await db.commit()
             await summary_write.post_commit()
 

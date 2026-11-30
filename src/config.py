@@ -994,6 +994,10 @@ class DeriverSettings(HonchoSettings):
     QUEUE_ERROR_RETENTION_SECONDS: Annotated[
         int, Field(default=30 * 24 * 3600, gt=0)
     ] = 30 * 24 * 3600  # 30 days default
+    # How long a message write's receipt and its outcomes are kept, from the write
+    RECEIPT_RETENTION_SECONDS: Annotated[int, Field(default=7 * 24 * 3600, gt=0)] = (
+        7 * 24 * 3600
+    )  # 7 days default
 
     @staticmethod
     def _MODEL_CONFIG_DEFAULT() -> ConfiguredModelSettings:

@@ -1,7 +1,8 @@
 """
 Queue cleanup job.
 
-This module provides a periodic cleanup job that removes old processed queue items.
+This module provides a periodic cleanup job that removes old processed queue items
+and expired write receipts.
 """
 
 import logging
@@ -12,6 +13,7 @@ from sqlalchemy import CursorResult, delete, select
 
 from src import models
 from src.config import settings
+from src.crud.write_receipt import delete_expired_receipts
 from src.dependencies import service_db
 
 logger = logging.getLogger(__name__)
@@ -62,3 +64,35 @@ async def cleanup_queue_items() -> int:
         deleted_count = result.rowcount
         logger.info("Queue cleanup completed, deleted %d items", deleted_count)
         return deleted_count
+
+
+# Receipts deleted per transaction, so one cleanup never holds a long transaction.
+_RECEIPT_CLEANUP_BATCH = 5000
+
+
+async def cleanup_write_receipts() -> int:
+    """Delete write receipts older than DERIVER.RECEIPT_RETENTION_SECONDS.
+
+    Deletes in batches, each in its own transaction, until a batch comes back
+    short. A receipt deleted while its work is still pending stops being
+    tracked; its work still runs.
+
+    Returns:
+        The number of receipts deleted.
+    """
+    created_before = datetime.now(UTC) - timedelta(
+        seconds=settings.DERIVER.RECEIPT_RETENTION_SECONDS
+    )
+    deleted = 0
+    while True:
+        async with service_db("cleanup_write_receipts") as db:
+            batch = await delete_expired_receipts(
+                db, created_before=created_before, limit=_RECEIPT_CLEANUP_BATCH
+            )
+            await db.commit()
+        deleted += batch
+        if batch < _RECEIPT_CLEANUP_BATCH:
+            break
+    if deleted:
+        logger.info("Write receipt cleanup deleted %d receipts", deleted)
+    return deleted

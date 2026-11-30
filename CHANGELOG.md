@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Each message write records a receipt of the background work it queued: one entry per representation it updates (each observer and observed peer) and per summary tier, each ending `applied` or `failed`. A failure that is retried keeps the entry pending, and a representation saved for some observers but not others fails only theirs. A summary that fell back and saved nothing fails its tier, though its queue item completes. Receipts aren't returned by the API yet. They are kept for `DERIVER_RECEIPT_RETENTION_SECONDS` (default 7 days). Migration `920fda077c7e` adds the `write_receipts` and `write_receipt_entries` tables and the nullable `queue.receipt_id` column
+
 ## [3.7.0] - 2026-11-24
 
 ### Added
