@@ -19,12 +19,26 @@ from src.llm.request_builder import (
 from src.llm.structured_output import (
     StructuredOutputError,
     empty_structured_output,
+    note_attempt_usage,
     repair_response_model_json,
     validate_structured_output,
 )
 from src.utils.representation import PromptRepresentation
 
 logger = logging.getLogger(__name__)
+
+
+def _note_usage(usage: Any) -> None:
+    """Note what a response was billed before parsing it, as `_normalize_response`
+    would report it."""
+    cache_creation, cache_read = extract_openai_cache_tokens(usage)
+    note_attempt_usage(
+        (usage.prompt_tokens or 0) if usage else 0,
+        (usage.completion_tokens or 0) if usage else 0,
+        cache_read=cache_read,
+        cache_creation=cache_creation,
+    )
+
 
 # extra_body keys that request thinking from an OpenAI-compatible proxy.
 _EXTRA_BODY_THINKING_KEYS = ("reasoning", "reasoning_effort", "thinking")
@@ -251,6 +265,7 @@ class OpenAIBackend:
                 # Truncated output: repair the partial content directly. Invalid
                 # PromptRepresentation payloads raise a safe, digest-bearing error.
                 truncated = exc.completion
+                _note_usage(getattr(truncated, "usage", None))
                 raw_content = truncated.choices[0].message.content or ""
                 content = repair_response_model_json(
                     raw_content,
@@ -726,6 +741,7 @@ class OpenAIBackend:
         graceful empty so a loose provider can't crash the call, while json_schema
         raises so the retry/fallback chain engages on a junk response.
         """
+        _note_usage(getattr(response, "usage", None))
         message = response.choices[0].message
         raw_content = message.content or ""
         if raw_content:

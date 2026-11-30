@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from contextvars import ContextVar
 from hashlib import sha256
 from typing import cast
 
@@ -11,6 +12,43 @@ from src.utils.json_parser import validate_and_repair_json
 from src.utils.representation import PromptRepresentation
 
 logger = logging.getLogger(__name__)
+
+
+_attempt_usage: ContextVar[tuple[int, int, int, int] | None] = ContextVar(
+    "honcho_llm_attempt_usage", default=None
+)
+
+
+def note_attempt_usage(
+    input_tokens: int | None,
+    output_tokens: int | None,
+    *,
+    cache_read: int | None = 0,
+    cache_creation: int | None = 0,
+) -> None:
+    """Record the tokens a provider billed for the response a backend just received.
+
+    Backends call it before parsing the response, so an attempt whose output
+    can't be parsed or repaired still has its tokens counted: the executor takes
+    them with `take_attempt_usage` whether the attempt returns or raises. The
+    counts are the ones the backend reports for a parsed response.
+    """
+    _attempt_usage.set(
+        (
+            int(input_tokens or 0),
+            int(output_tokens or 0),
+            int(cache_read or 0),
+            int(cache_creation or 0),
+        )
+    )
+
+
+def take_attempt_usage() -> tuple[int, int, int, int] | None:
+    """The tokens noted for the current attempt, and clear them: input, output,
+    cache read and cache creation."""
+    usage = _attempt_usage.get()
+    _attempt_usage.set(None)
+    return usage
 
 
 class StructuredOutputError(ValueError):
