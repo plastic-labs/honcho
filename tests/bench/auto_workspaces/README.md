@@ -176,6 +176,22 @@ latest 12 (`ORGANIZER_SAMPLE_MESSAGES`); with every message it linked 2. The
 synthetic cost (about 1.8M per 1M) means little: its records are about 10
 tokens each.
 
+### A larger model, and a cascade
+
+With Claude Sonnet 5.5 in place of Haiku (`ORGANIZER_MODEL_CONFIG__MODEL`), the
+synthetic scores are the same (dev F0.5 0.929, held-out 0.892, no false merge),
+but Sonnet is unsure more often: the review load is 3.6 and 3.4 per 1,000
+records. `--organizer cascade` asks Haiku first and Sonnet only about the
+pairs Haiku is unsure of; it scores the same, with a review load of 0.0 and
+1.1 (Haiku's answers vary a little from run to run).
+
+On the real data the order changes. Of the 6 pairs judged, 4 are one person.
+Haiku linked 1 of them; Sonnet, and the cascade, linked all 4, with no wrong
+link and 2 pairs left for review, at about 1,700 (Sonnet) and 3,700 (cascade)
+model tokens per 1M ingested. Six pairs are too few to choose on, but they
+point the same way as the review loads: a stronger model settles more of the
+pairs the rules can't, and the synthetic data doesn't show it.
+
 ### What else was tried
 
 `decisions.py` scores any judge on every pair the rules compare
