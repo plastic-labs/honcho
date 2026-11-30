@@ -43,10 +43,28 @@ def test_the_prompt_says_who_else_holds_each_name() -> None:
     ]
     text = prompt(pair, ALEX, ALEX_GH, {}, holders(accounts))
 
-    assert "Alex (1 other account here holds it)" in text
+    assert "Alex (1 other person here holds it)" in text
     assert "alex_d (only these two accounts hold it)" in text
-    assert "Alex Doe (no other account here holds it)" in text
+    assert "Alex Doe (no one else here holds it)" in text
     assert text.endswith("Are A and B the same person?")
+
+
+def test_one_person_s_other_accounts_count_once() -> None:
+    # The same person's Linear and Granola accounts share an email and their
+    # full name: the name is still held by no one else.
+    linear = Account(
+        "l:1", "linear", "pl", names=("Alex Doe",), email_digest="e1", peer="l:1"
+    )
+    granola = Account(
+        "n:1", "granola", "pl", names=("Alex Doe",), email_digest="e1", peer="n:1"
+    )
+    accounts = [ALEX, ALEX_GH, linear, granola]
+    [pair] = [
+        c for c in compare(accounts, []).candidates if c.accounts == ("d:1", "g:1")
+    ]
+    text = prompt(pair, ALEX, ALEX_GH, {}, holders(accounts))
+
+    assert "Alex Doe (1 other person here holds it)" in text
 
 
 def test_the_prompt_shows_the_writer_s_own_words_only() -> None:
@@ -115,3 +133,23 @@ def test_a_sample_adds_messages_to_pick_from_once_each() -> None:
     assert "records: 2" in text  # how much it wrote comes from all its records
     assert text.count("github.com/acme/web/pull/1") == 1
     assert "working on the billing export" in text
+
+
+def test_dismissed_accounts_stay_two_people_in_the_prompt() -> None:
+    from src.organizer.identity import normalize
+
+    first = Account(
+        "d:5", "discord", "g1", names=("Alex Nguyen",), email_digest="e", peer="d:5"
+    )
+    second = Account(
+        "d:6", "discord", "g1", names=("Alex Nguyen",), email_digest="e", peer="d:6"
+    )
+    other = Account(
+        "g:5", "github", "gh", names=("Alex Nguyen",), handle="anguyen", peer="g:5"
+    )
+
+    together = holders([first, second, other])
+    apart = holders([first, second, other], dismissed=[("d:5", "d:6")])
+
+    assert len(together.people[normalize("Alex Nguyen")]) == 2
+    assert len(apart.people[normalize("Alex Nguyen")]) == 3

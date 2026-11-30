@@ -13,6 +13,7 @@ import datetime
 import logging
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -25,6 +26,7 @@ from src.organizer.identity import (
     Candidate,
     Judgment,
     Post,
+    known_people,
     normalize,
     own_words,
 )
@@ -32,7 +34,7 @@ from src.telemetry.events.llm import CallPurpose
 
 logger = logging.getLogger(__name__)
 
-INSTRUCTIONS = """You decide whether two accounts in one team's workspace belong to the same person. The workspace imports several tools (chat, code review, meeting notes, coding-agent sessions), each with its own accounts, so one person can have an account in each tool. Each account comes with its names and handles, how much it wrote and when, and a few of its messages. A name or handle that other accounts here also hold says how many do; one that only these two accounts hold says so.
+INSTRUCTIONS = """You decide whether two accounts in one team's workspace belong to the same person. The workspace imports several tools (chat, code review, meeting notes, coding-agent sessions), each with its own accounts, so one person can have an account in each tool. Each account comes with its names and handles, how much it wrote and when, and a few of its messages. A name or handle that other people here also hold says how many do (one person's several accounts count once); one that only these two accounts hold says so.
 
 Evidence for one person:
 - a message where one account says which account it uses elsewhere;
@@ -43,7 +45,7 @@ Not enough on its own:
 - the same handle on two tools: a username is free on each tool separately;
 - one account linking the other's work, even quickly: teammates post each other's pull requests;
 - working on the same projects: teammates share projects;
-- a name or handle that other accounts here also hold;
+- a name or handle that other people here also hold;
 - a first name, or a first name that fits a handle's initial.
 
 Evidence for two people: different full names; each working on their own projects with no overlap; messages that show two people; the two accounts replying to each other. Two peer IDs an application sent that differ only in letter case are two peers it keeps apart. A difference in the kind of writing (chat against code review, tone, length) is expected between tools and is not evidence either way.
@@ -66,28 +68,43 @@ def _values(account: Account) -> list[str]:
     return [v for v in dict.fromkeys(seen) if v]
 
 
-def holders(accounts: Iterable[Account]) -> dict[str, set[str]]:
-    """Each normalized name or handle, and the people's accounts that hold it."""
+@dataclass(frozen=True)
+class Holders:
+    """Who holds each normalized name or handle, counted by person."""
+
+    people: Mapping[str, set[str]]
+    """Each value, and the people holding it (as `identity.known_people` names them)."""
+    person: Mapping[str, str]
+    """Each account's person."""
+
+
+def holders(
+    accounts: Iterable[Account], dismissed: Iterable[tuple[str, str]] = ()
+) -> Holders:
+    """Each normalized name or handle, and the people who hold it.
+
+    One person's accounts (already one peer, or sharing an email) count once,
+    as `identity.known_people` groups them, the `dismissed` pairs kept apart.
+    """
+    accounts = [a for a in accounts if not a.bot and a.kind != "source"]
+    person = known_people(accounts, dismissed)
     held: defaultdict[str, set[str]] = defaultdict(set)
     for account in accounts:
-        if account.bot or account.kind == "source":
-            continue
         for value in _values(account):
-            held[normalize(value)].add(account.key)
-    return dict(held)
+            held[normalize(value)].add(person[account.key])
+    return Holders(people=dict(held), person=person)
 
 
-def _value_line(
-    value: str, a: Account, b: Account, held: Mapping[str, set[str]]
-) -> str:
-    others = len(held.get(normalize(value), set()) - {a.key, b.key})
+def _value_line(value: str, a: Account, b: Account, held: Holders) -> str:
+    pair = {held.person.get(a.key, a.key), held.person.get(b.key, b.key)}
+    others = len(held.people.get(normalize(value), set()) - pair)
     if others == 1:
-        return f"{value} (1 other account here holds it)"
+        return f"{value} (1 other person here holds it)"
     if others:
-        return f"{value} ({others} other accounts here hold it)"
+        return f"{value} ({others} other people here hold it)"
     if all(any(normalize(v) == normalize(value) for v in _values(x)) for x in (a, b)):
         return f"{value} (only these two accounts hold it)"
-    return f"{value} (no other account here holds it)"
+    return f"{value} (no one else here holds it)"
 
 
 def _messages(posts: Sequence[Post]) -> list[tuple[Post, str]]:
@@ -112,7 +129,7 @@ def _account(
     other: Account,
     posts: Sequence[Post],
     texts: Sequence[Post],
-    held: Mapping[str, set[str]],
+    held: Holders,
 ) -> str:
     """One account: its names, how much it wrote and when (`posts`, all of its
     records), and a few of its messages (picked from `texts`)."""
@@ -147,7 +164,7 @@ def prompt(
     a: Account,
     b: Account,
     posts_by: Mapping[str, Sequence[Post]],
-    held: Mapping[str, set[str]],
+    held: Holders,
     samples: Mapping[str, Sequence[Post]] | None = None,
 ) -> str:
     """What the model reads about one pair, after its instructions.
@@ -180,6 +197,7 @@ async def judge(
     posts: Iterable[Post],
     samples: Mapping[str, Sequence[Post]] | None = None,
     model_config: ConfiguredModelSettings | None = None,
+    dismissed: Iterable[tuple[str, str]] = (),
 ) -> dict[tuple[str, str], Judgment]:
     """A judgment for each pair the model answered. A pair whose call fails has none,
     so it keeps what the rules made of it. `samples` are messages to show
@@ -191,7 +209,7 @@ async def judge(
     posts_by: defaultdict[str, list[Post]] = defaultdict(list)
     for post in posts:
         posts_by[post.author].append(post)
-    held = holders(accounts)
+    held = holders(accounts, dismissed)
     limit = asyncio.Semaphore(settings.ORGANIZER.CONCURRENCY)
 
     async def one(candidate: Candidate) -> tuple[tuple[str, str], Judgment] | None:

@@ -119,6 +119,44 @@ def test_a_name_a_third_account_holds_is_not_specific() -> None:
     assert suggest(accounts, []) == []
 
 
+def test_a_name_held_once_per_source_stays_specific() -> None:
+    # One person's Linear and Granola accounts (one email) carry their full
+    # name too; no source has two people holding it, so it still tells them apart.
+    linear = _account(
+        "linear",
+        "pl",
+        "l:1",
+        ("Alex Nguyen",),
+        handle=None,
+        email_digest="e1",
+        bot=False,
+        peer=None,
+    )
+    granola = _account(
+        "granola",
+        "pl",
+        "n:1",
+        ("Alex Nguyen",),
+        handle=None,
+        email_digest="e1",
+        bot=False,
+        peer=None,
+    )
+    accounts = [
+        discord("1", "Alex Nguyen"),
+        github("1", "Alex Nguyen", handle="ax9"),
+        linear,
+        granola,
+    ]
+
+    found = suggest(accounts, [])
+
+    pairs = {s.accounts: s for s in found}
+    discord_github = [s for k, s in pairs.items() if {k[0][0], k[1][0]} == {"d", "g"}]
+    assert discord_github
+    assert all(any(e.signal == "names" for e in s.evidence) for s in discord_github)
+
+
 def test_the_same_email_is_high_and_says_so() -> None:
     found = suggest(
         [
@@ -504,3 +542,32 @@ def test_an_earlier_high_the_model_now_rejects_holds_nothing_back() -> None:
         ("d:2", "g:1"): ("model", "high")
     }
     assert demoted == {}
+
+
+def test_a_dismissed_email_pair_still_counts_as_two_people() -> None:
+    # Two Discord people share an address, and a person said they're two
+    # people: their name is held by two people in one source, so it's common.
+    first = discord("1", "Alex Nguyen", email_digest="shared")
+    second = discord("2", "Alex Nguyen", email_digest="shared")
+    accounts = [first, second, github("1", "Alex Nguyen", handle="anguyen")]
+
+    found = suggest_with(accounts, [], retained=(), dismissed=[("d:1", "d:2")])[0]
+
+    assert not any(
+        e.signal == "names" and e.level != "weak" for s in found for e in s.evidence
+    )
+
+
+def test_one_person_s_many_linked_accounts_propose_nothing_quickly() -> None:
+    import time
+
+    accounts = [
+        discord(str(i), "Alex Nguyen", handle=f"alex{i}", peer="alex")
+        for i in range(2000)
+    ]
+
+    start = time.monotonic()
+    found = suggest(accounts, [])
+
+    assert found == []
+    assert time.monotonic() - start < 1.0

@@ -141,12 +141,19 @@ async def refresh_suggestions(workspace_name: str) -> None:
         # about; the LLM judges the rest.
         asked: dict[tuple[str, str], decision.Probability] = {}
         if decision.configured():
-            asked = await decision.ask(pairs, inputs.accounts, inputs.posts, samples)
+            asked = await decision.ask(
+                pairs, inputs.accounts, inputs.posts, samples, dismissed=dismissed
+            )
             judgments = decision.settled(asked)
         rest = [c for c in pairs if c.accounts not in judgments]
         if rest and llm_on:
             judged = await judge(
-                workspace_name, rest, inputs.accounts, inputs.posts, samples
+                workspace_name,
+                rest,
+                inputs.accounts,
+                inputs.posts,
+                samples,
+                dismissed=dismissed,
             )
             # A pair the decision model passed on cost both calls.
             judgments |= {

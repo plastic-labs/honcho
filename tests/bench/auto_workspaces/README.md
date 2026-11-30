@@ -194,6 +194,18 @@ pairs the rules can't, and the synthetic data doesn't show it. Sonnet is the
 organizer's default since: at list prices it costs about 15 to 20 times what
 Haiku does per pair, about 3 cents per refresh of this import.
 
+### More sources
+
+Adding the same team's Linear issues and Granola meeting notes (four sources,
+98 true pairs among 69 labeled accounts) first showed a flaw: names were
+counted by account, so one person's own Linear and Granola accounts made
+their name look shared, and the rules never suggested 61 of the true pairs.
+Names are now counted by person (accounts on one peer, or with one email,
+count once), and a full name or handle is common only when two people hold
+it in one source. The rules then link 25 true pairs and the model stage
+(Sonnet) 34, with no wrong link either way and 32 pairs left for review, at
+about 7,900 model tokens per 1M ingested. The synthetic scores don't change.
+
 ### What else was tried
 
 `decisions.py` scores any judge on every pair the rules compare
