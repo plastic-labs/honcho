@@ -16,8 +16,10 @@ sink. On top of ``container(name)`` and ``record(record)`` it offers:
 * ``save_position(instance, position, ...)``: save it with that revision, so a
   second runner, or a reset that forgot the state, is noticed
   (``FollowConflict``). It's not a lock: two first runs both start. A save
-  whose answer was lost isn't a conflict: when the state holds a position this
-  runner sent, the sink takes its revision and saves again. Returns False when
+  whose answer was lost isn't a conflict: each save carries a random tag in
+  the position (``_SAVE_TAG``, stripped before a source sees it), and when the
+  state holds a tag this runner sent, the sink takes its revision and saves
+  again. Returns False when
   the save failed in a way that may pass; the next one carries on.
 * ``window``: how long a bot record waits for a person (``--bot-window``); a
   source reads that much history before its position as context.
@@ -40,6 +42,7 @@ from __future__ import annotations
 
 import datetime
 import threading
+import uuid
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -63,8 +66,11 @@ BATCH = 100
 _ADMITTED_MAX = 100_000
 """Bot records remembered as sent, so their edits are sent too; the oldest go first."""
 
+_SAVE_TAG = "_follow_save"
+"""The position key that tells one save from another, even at the same position."""
+
 _UNCONFIRMED_MAX = 100
-"""Positions sent without an answer that are still recognized as this runner's."""
+"""Saves sent without an answer that are still recognized as this runner's."""
 
 _TRANSIENT = (HonchoConnectionError, HonchoTimeoutError, RateLimitError, ServerError)
 """Failures that may pass: the follower keeps what's pending and tries again."""
@@ -142,7 +148,7 @@ class FollowSink:
         self._deletes: list[IngestRecordDelete] = []
         self._context: defaultdict[str, list[_Entry]] = defaultdict(list)
         self._revisions: dict[str, str | None] = {}
-        self._unconfirmed: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
+        self._unconfirmed: defaultdict[str, list[str]] = defaultdict(list)
         self._admitted: dict[tuple[str, str, str], None] = {}
 
     # The batch sink's two methods -------------------------------------------------
@@ -284,7 +290,9 @@ class FollowSink:
         """The saved position for this source instance; None to start afresh."""
         state = self.client.ingest_sync_state(self.source, instance)
         self._revisions[instance] = state.revision if state else None
-        return state.position if state else None
+        if state is None:
+            return None
+        return {k: v for k, v in state.position.items() if k != _SAVE_TAG}
 
     def save_position(
         self,
@@ -300,15 +308,17 @@ class FollowSink:
         anything but a save of this runner's whose answer was lost. Returns
         False when the save failed in a way that may pass.
         """
+        tag = uuid.uuid4().hex
+        tagged = {**position, _SAVE_TAG: tag}
         sent = self._unconfirmed[instance]
-        sent.append(position)
+        sent.append(tag)
         del sent[:-_UNCONFIRMED_MAX]
         for attempt in range(2):
             try:
                 state = self.client.ingest_save_sync_state(
                     self.source,
                     instance,
-                    position,
+                    tagged,
                     revision=self._revisions.get(instance),
                     last_record_at=last_record_at,
                     error=error,
@@ -329,13 +339,17 @@ class FollowSink:
         raise AssertionError("unreachable")  # pragma: no cover
 
     def _own_save(self, instance: str) -> bool:
-        """Whether the state now holds a position this runner sent and didn't
-        hear back about; if so, take its revision."""
+        """Whether the state now holds a save this runner sent and didn't hear
+        back about (by its tag, not its position: two runners reach the same
+        position); if so, take its revision."""
         try:
             state = self.client.ingest_sync_state(self.source, instance)
         except _TRANSIENT:
             return False
-        if state is None or state.position not in self._unconfirmed[instance]:
+        if (
+            state is None
+            or state.position.get(_SAVE_TAG) not in self._unconfirmed[instance]
+        ):
             return False
         self._revisions[instance] = state.revision
         return True

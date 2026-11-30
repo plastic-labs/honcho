@@ -127,7 +127,7 @@ A source that can follow its source as it changes sets `follows = True`. `honcho
 |---|---|
 | `sink.position(instance)` | The position saved for this source instance, or `None` the first time |
 | `sink.flush()` | Sends what's pending (records are sent with `derive="auto"`) and returns which `source_id`s are `settled` (answered, or a bot record dropped) and which are `held` (a bot record waiting for a person). A failure that may pass is in `error`; what wasn't sent stays pending |
-| `sink.save_position(instance, position, last_record_at=..., error=...)` | Saves the position, refused if another runner saved since (the CLI stops with a clear error; a save of its own whose answer was lost isn't a conflict) |
+| `sink.save_position(instance, position, last_record_at=..., error=...)` | Saves the position, refused if another runner saved since (the CLI stops with a clear error; a save of its own whose answer was lost isn't a conflict). The position key `_follow_save` is the CLI's own |
 | `sink.context(record)` | A record read again only as context for the bot filter; it's never sent |
 | `sink.stop` | A `threading.Event` set on Ctrl-C or SIGTERM: send, save and return |
 | `sink.window` | How long a bot record waits for a person (`--bot-window`); once one is let in, its edits are sent too |

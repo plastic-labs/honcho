@@ -230,39 +230,64 @@ def _at(revision: str, position: dict) -> IngestSyncState:
     return _state(revision).model_copy(update={"position": position})
 
 
+def _sent_position(save: MagicMock, n: int = -1) -> dict:
+    return save.call_args_list[n].args[2]
+
+
 def test_a_save_whose_answer_was_lost_is_not_a_conflict():
     # The save lands, its answer is lost, and the retry finds the revision moved.
     mine = {"messages": {"c1": "6"}}
     save = MagicMock(side_effect=[ConflictError("changed"), _state("r3")])
-    read = MagicMock(side_effect=[_state("r1"), _at("r2", mine)])
+    read = MagicMock(
+        side_effect=_calls([_state("r1"), lambda: _at("r2", _sent_position(save, 0))])
+    )
     sink, _, _ = _sink(ingest_sync_state=read, ingest_save_sync_state=save)
     sink.position("g1")
     assert sink.save_position("g1", mine)
     assert [c.kwargs["revision"] for c in save.call_args_list] == ["r1", "r2"]
+    assert {k: v for k, v in _sent_position(save).items() if k != "_follow_save"} == mine
 
-    # Or the save gave up after landing: the next one finds that position saved.
+    # Or the save gave up after landing: the next one finds that save stored.
     earlier, later = {"messages": {"c1": "7"}}, {"messages": {"c1": "8"}}
     save.side_effect = [
         ServerError("down", status=502),
         ConflictError("changed"),
         _state("r5"),
     ]
-    read.side_effect = [_at("r4", earlier)]
+    read.side_effect = _calls([lambda: _at("r4", _sent_position(save, 2))])
     assert sink.save_position("g1", earlier) is False
     assert sink.save_position("g1", later)
     assert [c.kwargs["revision"] for c in save.call_args_list][2:] == ["r3", "r3", "r4"]
 
 
-def test_a_position_someone_else_saved_is_still_a_conflict():
+def test_another_runner_s_save_is_a_conflict_even_at_the_same_position():
+    # Both runners read r1 and reached the same position; the other saved first.
+    position = {"messages": {"c1": "6"}}
+    theirs = {**position, "_follow_save": "their-tag"}
     save = MagicMock(side_effect=ConflictError("changed"))
-    read = MagicMock(
-        side_effect=[_state("r1"), _at("r2", {"messages": {"c1": "elsewhere"}})]
-    )
+    read = MagicMock(side_effect=[_state("r1"), _at("r2", theirs)])
     sink, _, _ = _sink(ingest_sync_state=read, ingest_save_sync_state=save)
     sink.position("g1")
     with pytest.raises(FollowConflict, match="another runner"):
-        sink.save_position("g1", {"messages": {"c1": "6"}})
+        sink.save_position("g1", position)
     assert save.call_count == 1
+
+
+def test_a_read_position_has_no_save_tag():
+    stored = {"messages": {"c1": "5"}, "_follow_save": "a-tag"}
+    sink, _, _ = _sink(ingest_sync_state=MagicMock(return_value=_at("r1", stored)))
+    assert sink.position("g1") == {"messages": {"c1": "5"}}
+
+
+def _calls(effects: list):
+    """A side_effect list where a callable is called for its value."""
+    it = iter(effects)
+
+    def next_effect(*_args, **_kwargs):
+        effect = next(it)
+        return effect() if callable(effect) else effect
+
+    return next_effect
 
 
 def test_a_save_that_may_work_later_says_so():
