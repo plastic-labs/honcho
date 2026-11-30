@@ -195,7 +195,9 @@ def test_cursor_iteration_ends_at_a_null_next_page_and_keeps_the_transform():
     assert first.total_kind == "estimate"
 
 
-def test_an_offset_answer_to_a_cursor_request_is_an_error():
+def test_an_offset_answer_to_a_cursor_request_is_an_error_before_its_items():
+    """An older server answers the cursor request with offset page 1 again; none of
+    its items reach the caller."""
     first = SyncPage(
         _offset_data(1, 2, next_cursor="c1"),
         _Item,
@@ -204,8 +206,27 @@ def test_an_offset_answer_to_a_cursor_request_is_an_error():
         lambda _cursor: _offset_data(1, 2),
     )
 
+    seen: list[str] = []
     with pytest.raises(RuntimeError, match="cursor-mode"):
-        list(first)
+        for item in first:
+            seen.append(item.id)
+    assert seen == ["p1"]
+
+
+@pytest.mark.asyncio
+async def test_an_async_offset_answer_to_a_cursor_request_is_an_error_before_its_items():
+    async def fetch_cursor(_cursor: str) -> dict[str, Any]:
+        return _offset_data(1, 2)
+
+    first = AsyncPage(
+        _offset_data(1, 2, next_cursor="c1"), _Item, None, None, fetch_cursor
+    )
+
+    seen: list[str] = []
+    with pytest.raises(RuntimeError, match="cursor-mode"):
+        async for item in first:
+            seen.append(item.id)
+    assert seen == ["p1"]
 
 
 @pytest.mark.parametrize(

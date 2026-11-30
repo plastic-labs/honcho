@@ -114,9 +114,9 @@ class SyncPage(Generic[T, U]):
             cursor = self.next_cursor
             while cursor is not None:
                 data = self._fetch_cursor(cursor)
+                cursor = _cursor_after(data)
                 for raw in data.get("items", []):
                     yield self._item_type.model_validate(raw)
-                cursor = _cursor_after(data)
             return
         page = self.get_next_page()
         while page is not None:
@@ -277,9 +277,9 @@ class AsyncPage(Generic[T, U]):
             cursor = self.next_cursor
             while cursor is not None:
                 data = await self._fetch_cursor(cursor)
+                cursor = _cursor_after(data)
                 for raw in data.get("items", []):
                     yield self._item_type.model_validate(raw)
-                cursor = _cursor_after(data)
             return
         page = await self.get_next_page()
         while page is not None:
