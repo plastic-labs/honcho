@@ -137,7 +137,9 @@ def email_digest(tenant_id: str, workspace_name: str, email: str) -> str:
     The address is trimmed and casefolded first, so `Alex@Example.com ` and
     `alex@example.com` match. The tenant and workspace go into the digest, so the
     same address digests differently in two workspaces and digests can't be
-    compared across them. `v1` names the scheme, so it can change later.
+    compared across them. It isn't keyed with a secret, so someone who can
+    read it can check a guessed address against it. `v1` names the scheme, so
+    it can change later.
     """
     scope = f"{len(tenant_id)}:{tenant_id}:{len(workspace_name)}:{workspace_name}"
     value = f"honcho-ingest-email:v1:{scope}:{email.strip().casefold()}"

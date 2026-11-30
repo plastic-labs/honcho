@@ -598,7 +598,9 @@ class IngestParticipant(BaseModel):
         default=None,
         description="The account's email address. Ingest keeps only a digest of it,"
         + " scoped to the workspace, to suggest which accounts are one person; the"
-        + " address itself is not stored. A value that isn't an address is ignored.",
+        + " address itself is not stored. The digest isn't keyed with a secret, so"
+        + " someone who can read it can check a guessed address against it. A value"
+        + " that isn't an address is ignored.",
     )
     bot: bool = Field(
         default=False,
