@@ -18,7 +18,7 @@ from src.llm import capture, executor, registry
 from src.llm.backend import CompletionResult
 from src.llm.capture import CapturedLLMCall
 from src.llm.runtime import AttemptPlan
-from src.llm.structured_output import StructuredOutputError
+from src.llm.structured_output import StructuredOutputError, note_attempt_usage
 from src.telemetry.events import BaseEvent, LLMCallCompletedEvent
 
 
@@ -158,3 +158,132 @@ async def test_accepted_response_is_recorded_as_success(
     [call] = calls
     assert call.outcome == "success"
     assert call.output_content == "ok"
+
+
+def _billed_then_unparseable(
+    input_tokens: int, output_tokens: int, cache_read: int = 0, cache_creation: int = 0
+) -> AsyncMock:
+    """A backend that received a billed response, then couldn't parse it."""
+
+    async def run(*_args: Any, **_kwargs: Any) -> CompletionResult:
+        note_attempt_usage(
+            input_tokens,
+            output_tokens,
+            cache_read=cache_read,
+            cache_creation=cache_creation,
+        )
+        raise StructuredOutputError("structured output failed")
+
+    return AsyncMock(side_effect=run)
+
+
+@pytest.mark.asyncio
+async def test_an_unparseable_attempt_still_reports_its_billed_tokens(
+    recorded: tuple[list[BaseEvent], list[CapturedLLMCall]],
+) -> None:
+    events, _ = recorded
+
+    with (
+        patch.object(
+            executor,
+            "execute_completion",
+            new=_billed_then_unparseable(1210, 40, 1000, 200),
+        ),
+        pytest.raises(StructuredOutputError),
+    ):
+        await executor.honcho_llm_call_inner(
+            "anthropic",
+            "claude-sonnet-4-5",
+            "hello",
+            max_tokens=128,
+            plan=_plan(),
+            telemetry=None,
+        )
+
+    [event] = events
+    assert isinstance(event, LLMCallCompletedEvent)
+    assert (event.provider_input_tokens, event.provider_output_tokens) == (1210, 40)
+    assert (event.cache_read_tokens, event.cache_creation_tokens) == (1000, 200)
+
+
+@pytest.mark.asyncio
+async def test_usage_noted_by_an_earlier_attempt_is_not_counted_again(
+    recorded: tuple[list[BaseEvent], list[CapturedLLMCall]],
+) -> None:
+    events, _ = recorded
+    note_attempt_usage(999, 999)  # left over from somewhere else
+
+    with (
+        patch.object(
+            executor,
+            "execute_completion",
+            new=AsyncMock(side_effect=StructuredOutputError("no response")),
+        ),
+        pytest.raises(StructuredOutputError),
+    ):
+        await executor.honcho_llm_call_inner(
+            "anthropic",
+            "claude-sonnet-4-5",
+            "hello",
+            max_tokens=128,
+            plan=_plan(),
+            telemetry=None,
+        )
+
+    [event] = events
+    assert isinstance(event, LLMCallCompletedEvent)
+    assert (event.provider_input_tokens, event.provider_output_tokens) == (0, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("recorded")
+async def test_every_organizer_attempt_counts_toward_its_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from prometheus_client import REGISTRY
+
+    from src.llm.types import LLMTelemetryContext
+    from src.telemetry.events import CallPurpose
+
+    namespace = "organizer-attempts-test"
+    monkeypatch.setattr("src.config.settings.METRICS.ENABLED", True)
+    monkeypatch.setattr("src.config.settings.METRICS.NAMESPACE", namespace)
+
+    def spent(token_type: str) -> float:
+        labels = {
+            "namespace": namespace,
+            "tenant_id": "",
+            "decision": "identity",
+            "token_type": token_type,
+        }
+        return (
+            REGISTRY.get_sample_value("organizer_tokens_processed_total", labels) or 0.0
+        )
+
+    telemetry = LLMTelemetryContext(
+        workspace_name="ws", call_purpose=CallPurpose.ORGANIZER_IDENTITY.value
+    )
+    attempts = [
+        _billed_then_unparseable(300, 40),
+        AsyncMock(
+            return_value=CompletionResult(
+                content="ok", input_tokens=300, output_tokens=40, finish_reason="stop"
+            )
+        ),
+    ]
+    with (
+        patch.object(executor, "execute_completion", new=attempts[0]),
+        pytest.raises(StructuredOutputError),
+    ):
+        await executor.honcho_llm_call_inner(
+            "anthropic", "claude-haiku-5-5", "hello", max_tokens=128,
+            plan=_plan(), telemetry=telemetry,
+        )  # fmt: skip
+    with patch.object(executor, "execute_completion", new=attempts[1]):
+        await executor.honcho_llm_call_inner(
+            "anthropic", "claude-haiku-5-5", "hello", max_tokens=128,
+            plan=_plan(), telemetry=telemetry,
+        )  # fmt: skip
+
+    # The unparseable attempt counts as much as the one that worked.
+    assert (spent("input"), spent("output")) == (600, 80)
