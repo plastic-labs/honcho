@@ -241,7 +241,7 @@ SAMPLE_MESSAGES = 12  # each judged account's latest messages, read in full
 
 [organizer.model_config]  # skipped while this transport has no API key
 transport = "anthropic"
-model = "claude-haiku-5-5"
+model = "claude-sonnet-5-5"
 
 # A decision model (Jev, or a self-hosted Kev) asked first; off while BASE_URL is unset.
 [organizer.decision_model]
