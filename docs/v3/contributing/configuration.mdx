@@ -588,7 +588,7 @@ EMBEDDING_MAX_TOKENS_PER_REQUEST=300000
 NAMESPACE=honcho
 ```
 
-`PAGINATION_COUNT_LIMIT` caps the rows a list endpoint counts for `total`. Up to the limit `total` is exact; beyond it, `total` is the limit plus one (`100001` by default), raised just past the current page while a next page exists, so `pages` still carries a client to the end of the list. Cursor pagination (`?cursor=`) never counts.
+`PAGINATION_COUNT_LIMIT` caps the rows a list endpoint counts for `total`. Up to the limit `total` is exact; beyond it, `total` is the limit plus one (`100001` by default), raised just past the current page while a next page exists, so `pages` still carries a client to the end of the list. With the cache enabled, a list past the limit reports its last full count instead, taken in the background (see below). `total_kind` says how to read `total`: `exact`, `estimate` (the background full count), `at_least` (the limit plus one, or one more than the current page's last row), or `at_most` (an empty page after the first), so a display can show it as `950,040`, `~950,000`, or `100,000+`. Every offset page also carries `next_cursor`: send it as `cursor` to read the rest of the list in cursor mode, which never counts and does not skip or repeat rows when the list changes during the walk.
 
 **Optional Integrations:**
 ```bash
@@ -631,6 +631,10 @@ DB_SQL_DEBUG=false
 # Per-connection establish timeout (seconds) so a single connection attempt
 # fails fast instead of hanging when the server/pooler is unreachable.
 DB_CONNECT_TIMEOUT_SECONDS=2
+# Time budget for each message search and grep (milliseconds; 0 disables).
+# Covers the whole search; a search that runs out returns 504. A lower
+# statement_timeout already set on the database or role is kept.
+DB_SEARCH_STATEMENT_TIMEOUT_MS=60000
 # Seconds a migrator waits for another migrator's lock before failing
 DB_MIGRATION_LOCK_WAIT_SECONDS=300
 ```
@@ -658,10 +662,13 @@ CACHE_DEFAULT_LOCK_TTL_SECONDS=5  # Cache stampede prevention
 
 With the cache enabled, offset-paginated list requests (`?page=N`) are also served faster: after each page, Honcho remembers where it ended, so the next page seeks straight to it instead of scanning past every earlier row. Responses are unchanged, except that `total` on pages after the first may be up to `CACHE_PAGINATION_COUNT_TTL_SECONDS` old.
 
+A list longer than `PAGINATION_COUNT_LIMIT` reports a full count instead of the limit plus one, so its `total` keeps growing past the limit. The full count runs in the background after a response, at most once per `CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS` for each distinct list query, so that `total` may be up to that old. Until the first full count lands, the list reports the limit plus one. While a full count is fresh, requests report it without running the capped count.
+
 ```bash
 CACHE_PAGINATION_OFFSET_SHIM=true
 CACHE_PAGINATION_POSITION_TTL_SECONDS=600
 CACHE_PAGINATION_COUNT_TTL_SECONDS=60
+CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS=600
 ```
 
 List endpoints also accept a `cursor` query parameter (empty for the first page, then each response's `next_page`), which pages by cursor with no count at all, with or without the cache.
@@ -672,6 +679,23 @@ List endpoints also accept a `cursor` query parameter (empty for the first page,
 WEBHOOK_SECRET=your-webhook-signing-secret
 WEBHOOK_MAX_WORKSPACE_LIMIT=10
 ```
+
+### Conclusion Graph
+
+`GET /v3/workspaces/{workspace_id}/graph` refuses a graph with more conclusions than this limit. The error asks the caller to filter by observer or observed, and `GET /v3/workspaces/{workspace_id}/graph/overview` lists each observer and observed pair with its count.
+
+```bash
+GRAPH_MAX_CONCLUSIONS=150000
+```
+
+While it builds a graph, the API process holds about 1 KB per conclusion, and each process builds one graph at a time. Other requests on that process wait for most of the build: on an M4 laptop, about 280 ms at 150,000 conclusions and 760 ms at 400,000. The default keeps that wait under the 500 ms p95 the shared pool is held to. It is provisional until it's measured on the shared pool itself. A deployment that runs one tenant per process can raise the limit, as long as 1 KB times the limit fits in the memory the process has free when idle.
+
+These metrics show whether the limit fits:
+
+- `graph_conclusions`: how many conclusions each served graph had. Many graphs close to the limit mean callers are filtering to get under it.
+- `graph_refused`: requests the limit turned away.
+- `graph_stage_seconds`: seconds per stage, including `wait`, the time a request waited for another graph build in the same process.
+- `process_resident_memory_bytes`: the API process's memory. Peaks close to the container's memory limit mean the limit is too high.
 
 ### Vector Store
 
@@ -891,6 +915,9 @@ model = "gpt-5.4-mini"
 
 [webhook]
 MAX_WORKSPACE_LIMIT = 10
+
+[graph]
+MAX_CONCLUSIONS = 150000
 
 [metrics]
 ENABLED = false
