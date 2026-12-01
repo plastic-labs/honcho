@@ -9,7 +9,7 @@ peers or workspaces: workspace deletion removes its rows explicitly. DDL only:
 there is nothing to backfill.
 
 Revision ID: b8c2e4f1a9d3
-Revises: 7dbf160eb7c9
+Revises: b7c1d9e4a2f6
 Create Date: 2026-11-19
 """
 
@@ -23,7 +23,7 @@ from migrations.utils import get_schema, table_exists
 
 # revision identifiers, used by Alembic.
 revision: str = "b8c2e4f1a9d3"
-down_revision: str | None = "7dbf160eb7c9"
+down_revision: str | None = "b7c1d9e4a2f6"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
