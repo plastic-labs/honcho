@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Changed
 
-- Requires `honcho-ai` 2.10.0 or later
+- Requires `honcho-ai` 2.11.0 or later
 
 ### Fixed
 
