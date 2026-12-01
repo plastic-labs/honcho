@@ -1233,6 +1233,65 @@ async def test_workspace_prefetch_failure_degrades_to_none(
     assert result is None
 
 
+@pytest.mark.asyncio
+async def test_workspace_prefetch_slow_query_times_out(
+    monkeypatch: pytest.MonkeyPatch,
+    sample_data: tuple[Workspace, Peer],
+) -> None:
+    """A prefetch query slower than the statement timeout is cancelled by
+    Postgres, and the agent proceeds with no prefetched block (DEV-3501)."""
+    from sqlalchemy import text
+
+    from src.config import settings
+    from src.dialectic.workspace import WorkspaceDialecticAgent
+
+    workspace, _ = sample_data
+    monkeypatch.setattr(
+        settings.DIALECTIC, "WORKSPACE_PREFETCH_STATEMENT_TIMEOUT_MS", 200
+    )
+
+    async def slow_stats(db: AsyncSession, *args: Any, **kwargs: Any) -> Any:
+        _ = (args, kwargs)
+        await db.execute(text("SELECT pg_sleep(10)"))
+        raise AssertionError("pg_sleep should have been cancelled")
+
+    monkeypatch.setattr("src.dialectic.workspace.crud.get_workspace_stats", slow_stats)
+
+    agent = WorkspaceDialecticAgent(
+        workspace_name=workspace.name, session_allowlist=["s1"]
+    )
+    started = asyncio.get_running_loop().time()
+    result = await agent._prefetch_relevant_observations("q")  # pyright: ignore[reportPrivateUsage]
+    elapsed = asyncio.get_running_loop().time() - started
+
+    assert result is None
+    assert elapsed < 5
+
+
+@pytest.mark.asyncio
+async def test_workspace_prefetch_statement_timeout_does_not_leak(
+    sample_data: tuple[Workspace, Peer],
+) -> None:
+    """The timeout is SET LOCAL: the prefetch still returns an overview, and
+    the next session on the pool sees the server's own statement_timeout."""
+    from sqlalchemy import text
+
+    from src.dependencies import tracked_db
+    from src.dialectic.workspace import WorkspaceDialecticAgent
+
+    workspace, _ = sample_data
+    async with tracked_db("test.before") as db:
+        before = await db.scalar(text("SHOW statement_timeout"))
+
+    agent = WorkspaceDialecticAgent(workspace_name=workspace.name)
+    result = await agent._prefetch_relevant_observations("q")  # pyright: ignore[reportPrivateUsage]
+    assert result is not None
+
+    async with tracked_db("test.after") as db:
+        after = await db.scalar(text("SHOW statement_timeout"))
+    assert after == before
+
+
 class TestWorkspaceChatPrompt:
     def test_teaches_honcho_world_without_sibling_agent(self) -> None:
         from src.dialectic.prompts import workspace_agent_system_prompt

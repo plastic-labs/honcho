@@ -18,8 +18,11 @@ current DialecticAgent seams instead of a base-class extraction.
 """
 
 import logging
+import time
 from collections.abc import Callable
 from typing import Any
+
+from sqlalchemy import func, select
 
 from src import crud
 from src.config import DialecticLevelSettings, ReasoningLevel, settings
@@ -109,8 +112,26 @@ class WorkspaceDialecticAgent(DialecticAgent):
         # Like the base agent, prefetch failure degrades to no prefetched
         # block rather than failing the whole request (the caller in
         # _prepare_query does not guard this).
+        started = time.perf_counter()
         try:
-            async with tracked_db("dialectic.workspace_prefetch", read_only=True) as db:
+            # region ai
+            # A transaction, not the AUTOCOMMIT read engine: SET LOCAL needs one
+            # to attach to (on the read engine it is a silent no-op), and it ends
+            # with the transaction, so it never reaches the next user of the
+            # pooled connection. Same reasoning as search_db in src/utils/search.
+            # Under a large session allowlist these aggregates have run for over
+            # a minute in prod (DEV-3501) before the agent's first model call.
+            # endregion
+            async with tracked_db("dialectic.workspace_prefetch") as db:
+                timeout_ms = settings.DIALECTIC.WORKSPACE_PREFETCH_STATEMENT_TIMEOUT_MS
+                if timeout_ms:
+                    await db.execute(
+                        select(
+                            func.set_config(
+                                "statement_timeout", f"{timeout_ms}ms", True
+                            )
+                        )
+                    )
                 stats = await crud.get_workspace_stats(
                     db,
                     self.workspace_name,
@@ -142,8 +163,11 @@ class WorkspaceDialecticAgent(DialecticAgent):
                             cards[peer.name] = card
         except Exception:
             logger.warning(
-                "Failed to prefetch workspace overview for workspace=%s",
+                "Failed to prefetch workspace overview for workspace=%s "
+                + "allowlist_sessions=%s after %.0f ms",
                 self.workspace_name,
+                None if self.session_allowlist is None else len(self.session_allowlist),
+                (time.perf_counter() - started) * 1000,
                 exc_info=True,
             )
             return None
