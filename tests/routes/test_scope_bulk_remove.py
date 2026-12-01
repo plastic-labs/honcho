@@ -14,6 +14,11 @@ from src.config import settings
 from src.models import Peer, Workspace
 from src.security import JWTParams, create_admin_jwt, create_jwt
 from src.utils.scopes import scope_peer_name
+from src.utils.work_unit import (
+    construct_work_unit_key,
+    parse_work_unit_key,
+    tenant_id_for_work_unit_key,
+)
 
 # By module path: the `src.deriver` package exports an `enqueue` function that
 # shadows the submodule's attribute name.
@@ -338,3 +343,104 @@ async def test_bulk_remove_rejects_archived_sessions(
 
     assert _remove(client, ws, scope_name, members).status_code == 404
     assert await _removal_tasks(db_session, ws, scope_name) == []
+
+
+async def test_removals_of_one_scope_share_a_work_unit(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+):
+    """A scope's removals queue under one work unit, so a worker runs them in turn.
+
+    Every removal updates the same collection rows of its scope. In separate
+    work units they run in parallel and only wait on each other's row locks.
+    """
+    test_workspace, _ = sample_data
+    ws = test_workspace.name
+    scope_name, members, _ = _setup(client, ws, 3)
+    other_scope, _, _ = _setup(client, ws, 0)
+    response = client.post(
+        f"/v3/workspaces/{ws}/scopes/{other_scope}/sessions",
+        json={"session_ids": members[:1]},
+    )
+    assert response.status_code == 204, response.text
+
+    assert _remove(client, ws, scope_name, members).status_code == 204
+    assert _remove(client, ws, other_scope, members[:1]).status_code == 204
+
+    rows = (
+        await db_session.execute(
+            select(models.QueueItem.work_unit_key, models.QueueItem.payload)
+            .where(models.QueueItem.workspace_name == ws)
+            .where(models.QueueItem.task_type == "scope_removal")
+        )
+    ).all()
+    keys_by_scope: dict[str, set[str]] = {}
+    for work_unit_key, payload in rows:
+        keys_by_scope.setdefault(payload["scope_peer"], set()).add(work_unit_key)
+    assert len(rows) == 4
+    # One key per scope, and a different one for each scope.
+    assert {len(keys) for keys in keys_by_scope.values()} == {1}
+    (key,) = keys_by_scope[scope_peer_name(scope_name)]
+    assert key != next(iter(keys_by_scope[scope_peer_name(other_scope)]))
+
+    parsed = parse_work_unit_key(key)
+    assert parsed.task_type == "scope_removal"
+    assert parsed.workspace_name == ws
+    assert parsed.observer == scope_peer_name(scope_name)
+    assert parsed.session_name is None
+
+
+def test_a_per_session_removal_key_still_parses():
+    """Queued rows can carry a key that names its session; the deriver reads both."""
+    parsed = parse_work_unit_key("scope_removal:ws:scope.x:session-1")
+    assert parsed.observer == "scope.x"
+    assert parsed.session_name == "session-1"
+    backfill = construct_work_unit_key(
+        "ws",
+        {"task_type": "scope_backfill", "scope_peer": "scope.x", "session_name": "s"},
+        tenant_id="tenant",
+    )
+    assert parse_work_unit_key(backfill).session_name == "s"
+
+
+async def test_removal_dedup_is_per_session_while_the_scope_unit_runs(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+):
+    """A claimed scope unit drops no other session's removal, and repeats none.
+
+    The work unit key identifies the scope, not a session, so neither a claim
+    on the unit nor another session's pending task counts as "already queued".
+    """
+    test_workspace, _ = sample_data
+    ws = test_workspace.name
+    scope_name, (first, second), _ = _setup(client, ws, 2)
+
+    assert _remove(client, ws, scope_name, [first]).status_code == 204
+    key = await db_session.scalar(
+        select(models.QueueItem.work_unit_key)
+        .where(models.QueueItem.workspace_name == ws)
+        .where(models.QueueItem.task_type == "scope_removal")
+    )
+    assert key is not None
+    # A worker holds the scope's unit, with the first removal still unprocessed.
+    db_session.add(
+        models.ActiveQueueSession(
+            work_unit_key=key, tenant_id=tenant_id_for_work_unit_key(key)
+        )
+    )
+    await db_session.commit()
+
+    assert _remove(client, ws, scope_name, [second]).status_code == 204
+    assert await _removal_tasks(db_session, ws, scope_name) == sorted([first, second])
+
+    # Re-add and remove the first session again: its unprocessed task covers it.
+    response = client.post(
+        f"/v3/workspaces/{ws}/scopes/{scope_name}/sessions",
+        json={"session_ids": [first]},
+    )
+    assert response.status_code == 204, response.text
+    assert _remove(client, ws, scope_name, [first]).status_code == 204
+    assert await _removal_tasks(db_session, ws, scope_name) == sorted([first, second])
