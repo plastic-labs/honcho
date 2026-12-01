@@ -1180,6 +1180,23 @@ def test_suggestions_without_refresh_show_the_label_and_evidence(cfg, runner):
     assert "alexdev on github as its own" in result.stdout
 
 
+def test_the_suggestions_table_shows_a_status_column_for_all(cfg, capfd):
+    from honcho_cli.commands.ingest import _print_suggestions
+    from honcho_cli.output import stdout_console
+
+    found = [_suggestion(1), _suggestion(2, status="dismissed")]
+    with stdout_console.capture() as shown:
+        _print_suggestions(found, 2, show_status=True)
+    assert "status" in shown.get()
+    assert "dismissed" in shown.get()
+    # The hint for a dismissed pair goes to stderr, and may wrap.
+    assert "honcho ingest link" in " ".join(capfd.readouterr().err.split())
+
+    with stdout_console.capture() as plain:
+        _print_suggestions(found, 2)
+    assert "status" not in plain.get()
+
+
 def test_an_unknown_label_is_refused(cfg, runner):
     result = _invoke(runner, _suggestions_client(), "--no-refresh", "--only", "high")
     assert result.exit_code == 1

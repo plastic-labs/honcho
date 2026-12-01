@@ -1172,12 +1172,14 @@ def _account_label(account: Any) -> str:
     return f"{account.source} {name}{handle}"
 
 
-def _print_suggestions(found: list[Any], total: int) -> None:
+def _print_suggestions(found: list[Any], total: int, *, show_status: bool = False) -> None:
     table = Table(
         title=f"Suggested links ({total})", show_header=True, header_style="bold"
     )
     table.add_column("#", justify="right", style="dim")
     table.add_column("label")
+    if show_status:
+        table.add_column("status")
     table.add_column("accounts", overflow="fold")
     table.add_column("why", overflow="fold")
     for number, s in enumerate(found, start=1):
@@ -1188,8 +1190,16 @@ def _print_suggestions(found: list[Any], total: int) -> None:
         if s.linked:
             accounts += " (already one person)"
         why = "; ".join(e.detail for e in s.evidence)
-        table.add_row(str(number), label, accounts, why)
+        row = [str(number), label]
+        if show_status:
+            row.append(s.status)
+        table.add_row(*row, accounts, why)
     stdout_console.print(table)
+    if show_status and any(s.status == "dismissed" for s in found):
+        status(
+            "A dismissed suggestion can't be accepted; to link that pair anyway, use"
+            + " `honcho ingest link`."
+        )
     if found:
         status(
             "Accept with `honcho ingest suggestions accept N --reset` (or a label,"
@@ -1264,7 +1274,7 @@ def list_suggestions(
             [{**s.model_dump(mode="json"), "label": _suggestion_label(s)} for s in found]
         )
         return
-    _print_suggestions(found, total)
+    _print_suggestions(found, total, show_status=state == "all")
 
 
 def _suggestion_ids(client: Honcho, wid: str, refs: list[str]) -> list[str]:
