@@ -19,11 +19,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 - A page that ends its list (a non-empty page with no next page, or an empty page 1) reports the rows up to its end as `total` without running a count, so page 1 of a list that fits on one page runs one query instead of two (#1619)
 - Peer card entries may cover durable work facts: ongoing roles and responsibilities, projects, things the peer owns or maintains, and the tools and environments it works in. The rule was that anything likely to change within six months stayed off the card, which kept rebuilt cards to a few lines. Entries carry no pronouns for the peer, and the dreamer never infers them (#1618)
+- Migration `b7c1d9e4a2f6` drops the `tenants.tier` column, which nothing has read since 3.7.0 stopped returning it. Rolling back to 3.7.0 stays safe (#1657)
 
 ### Fixed
 
 - A `total` that is too high (a cached count taken before rows were deleted, or a full count taken in the background) no longer walks SDK clients past the end of a list. The page that ends the list reports the rows up to its end, and an empty page after the first reports at most the rows before it, so a client paging while `page < pages` stops there; before, it fetched empty pages up to the stale `pages` (#1619)
 - Listing sessions with `in_no_scope` no longer slows down with the square of the workspace's size. Postgres could plan the filter to read every session membership in the workspace once per session, for both the page and its total, so one request on a large workspace could run for a very long time. The filter now matches each session to the workspace's scope memberships by equality, which Postgres runs as a single hash anti join (#1620)
+- Removing many sessions from a scope at once no longer times out. Each removal ran as its own deriver task, and the tasks updated the same rows in parallel, so they waited on each other's locks until statements timed out, and adding sessions back to the scope timed out behind them. All removals from one scope now run in order on one worker (#1658)
 
 ## [3.7.0] - 2026-11-24
 
