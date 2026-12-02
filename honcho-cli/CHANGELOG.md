@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `honcho ingest suggestions`: refreshes and lists, numbered, the accounts across sources that look like one person, with the evidence. each is labelled with the stage that made it and its confidence (`rules:high`, `rules:low`; `--only` filters by label). `accept` links each suggestion's accounts the way `ingest link` does, by number or by label (`accept rules:high`), with `--reset` and `--keep`, and `dismiss` keeps them apart for good. The table shows the person accepting keeps (`keeps`), and with `--status all`, each suggestion's status
+
 ## [0.7.0] - 2026-12-01
 
 ### Added

@@ -20,7 +20,7 @@ from sqlalchemy import (
     select,
     union_all,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, TEXT
+from sqlalchemy.dialects.postgresql import ARRAY, TEXT, aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql import ColumnElement
@@ -412,12 +412,20 @@ async def get_graph_columns(
 
 async def get_graph_text(
     db: AsyncSession, workspace_name: str, ids: list[str]
-) -> list[tuple[str, str, str | None]]:
+) -> list[tuple[str, str, str | None, list[str] | None]]:
+    """Text, session and cited message ids (None when uncited) of live conclusions."""
     D = models.Document
+    M = models.ConclusionSourceMessage
+    cited = (
+        select(func.array_agg(aggregate_order_by(M.message_id, M.position)))
+        .where(M.tenant_id == D.tenant_id, M.conclusion_id == D.id)
+        .correlate(D)
+        .scalar_subquery()
+    )
     rows = await db.execute(
-        select(D.id, D.content, D.session_name).where(
+        select(D.id, D.content, D.session_name, cited).where(
             live_document_row(workspace_name),
             D.id == any_(bindparam("ids", ids, type_=ARRAY(TEXT))),
         )
     )
-    return [(r.id, r.content, r.session_name) for r in rows]
+    return [(r[0], r[1], r[2], r[3]) for r in rows]
