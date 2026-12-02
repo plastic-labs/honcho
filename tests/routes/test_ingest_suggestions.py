@@ -620,32 +620,64 @@ def _answer(verdict: str, reason: str) -> Any:
     )
 
 
+def _roster(*groups: list[tuple[str, str]]) -> Any:
+    """A fake roster call grouping accounts by (source, handle), 1,100 tokens a call."""
+    from src.llm.types import HonchoLLMCallResponse
+    from src.organizer.roster import Group, Groups
+
+    async def reply(**kwargs: Any) -> Any:
+        listing = kwargs["prompt"].split("Accounts:\n", 1)[1]
+        numbers: dict[tuple[str, str], int] = {}
+        for line in listing.splitlines():
+            if line.startswith(" "):
+                continue
+            number, source, names = line.split(" | ")[:3]
+            for name in names.split(", "):
+                numbers[(source, name)] = int(number)
+        found = [
+            Group(ids=[numbers[k] for k in group], reason="one person")
+            for group in groups
+            if all(k in numbers for k in group)
+        ]
+        return HonchoLLMCallResponse(
+            content=Groups(groups=found),
+            input_tokens=1000,
+            output_tokens=100,
+            finish_reasons=["stop"],
+        )
+
+    return reply
+
+
+SAMS = [("discord", "samwise"), ("github", "samwise")]
+
+
 @pytest.mark.asyncio
-async def test_the_model_stage_judges_what_the_rules_leave_low(
+async def test_the_roster_links_a_pair_the_rules_leave_low(
     client: TestClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from unittest.mock import AsyncMock, patch
 
     from src.config import settings
 
-    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", True)
+    monkeypatch.setattr(settings.ORGANIZER, "LEVEL", "medium")
     workspace = _workspace(client)
     _import(client, workspace)
-    call = AsyncMock(
-        return_value=_answer("same", "samwise on both, held by nobody else")
-    )
-    with patch("src.organizer.judge.honcho_llm_call", call):
+    call = AsyncMock(side_effect=_roster(SAMS))
+    with patch("src.organizer.roster.honcho_llm_call", call):
         await _refresh(client, workspace)
 
-    # Only the pair the rules left at `low` (Sam's shared handle) is judged.
+    # One call reads every account; the model is the medium one.
     assert call.await_count == 1
+    assert call.await_args is not None
+    assert call.await_args.kwargs["model_config"].model == "claude-sonnet-5-5"
     [judged] = _suggestions(client, workspace, stage="model")
     assert judged["confidence"] == "high"
     assert {a["handle"] for a in judged["accounts"]} == {"samwise"}
     assert judged["evidence"][-1] == {
         "signal": "model",
         "level": "strong",
-        "detail": "samwise on both, held by nobody else",
+        "detail": "one person",
     }
     [rules_high] = _suggestions(client, workspace, stage="rules")
     assert rules_high["confidence"] == "high"
@@ -657,27 +689,103 @@ async def test_the_model_stage_judges_what_the_rules_leave_low(
             models.IngestSuggestion.stage == "model",
         )
     )
-    assert cost == 550
+    assert cost == 1100
 
 
 @pytest.mark.asyncio
-async def test_a_workspace_can_turn_the_model_stage_off(
+async def test_the_roster_finds_a_pair_the_rules_never_compared(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from unittest.mock import AsyncMock, patch
 
     from src.config import settings
 
-    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", True)
+    monkeypatch.setattr(settings.ORGANIZER, "LEVEL", "medium")
+    workspace = _workspace(client)
+    robin = {"id": "u7", "name": "Robin", "handle": "robin_q"}
+    rq = {"id": "g7", "name": "rq77", "handle": "rq77"}
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={
+            "derive": "later",
+            "records": [
+                _record(1, robin, "Shipping the parser today"),
+                _record(2, rq, "PR: parser rewrite", "github"),
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    with patch(
+        "src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=_roster())
+    ):
+        await _refresh(client, workspace)
+    assert _suggestions(client, workspace) == []  # nothing for the rules or the model
+
+    call = AsyncMock(side_effect=_roster([("discord", "robin_q"), ("github", "rq77")]))
+    with patch("src.organizer.roster.honcho_llm_call", call):
+        await _refresh(client, workspace)
+
+    [found] = _suggestions(client, workspace)
+    assert (found["stage"], found["confidence"]) == ("model", "high")
+    assert [e["signal"] for e in found["evidence"]] == ["model"]
+
+    # A later pass that no longer groups them leaves nothing behind it.
+    with patch(
+        "src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=_roster())
+    ):
+        await _refresh(client, workspace)
+    assert _suggestions(client, workspace) == []
+
+
+@pytest.mark.asyncio
+async def test_a_model_alone_never_links_two_accounts_of_one_source(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from src.config import settings
+
+    monkeypatch.setattr(settings.ORGANIZER, "LEVEL", "medium")
+    workspace = _workspace(client)
+    casey = {"id": "u8", "name": "Casey", "handle": "casey_7"}
+    casey2 = {"id": "u9", "name": "Casey", "handle": "Casey_7"}
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={
+            "derive": "later",
+            "records": [_record(1, casey, "Morning"), _record(2, casey2, "Hi all")],
+        },
+    )
+    assert response.status_code == 200, response.text
+    call = AsyncMock(
+        side_effect=_roster([("discord", "casey_7"), ("discord", "Casey_7")])
+    )
+    with patch("src.organizer.roster.honcho_llm_call", call):
+        await _refresh(client, workspace)
+
+    [found] = _suggestions(client, workspace)
+    assert (found["stage"], found["confidence"]) == ("model", "low")
+    assert found["evidence"][-1]["signal"] == "conflict"
+
+
+@pytest.mark.asyncio
+async def test_a_workspace_can_turn_the_model_work_off(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from src.config import settings
+
+    monkeypatch.setattr(settings.ORGANIZER, "LEVEL", "medium")
     workspace = _workspace(client)
     response = client.put(
         f"/v3/workspaces/{workspace}",
-        json={"configuration": {"organizer": {"model_stage": False}}},
+        json={"configuration": {"organizer": {"level": "off"}}},
     )
     assert response.status_code == 200, response.text
     _import(client, workspace)
-    call = AsyncMock(return_value=_answer("same", "unused"))
-    with patch("src.organizer.judge.honcho_llm_call", call):
+    call = AsyncMock(side_effect=_roster(SAMS))
+    with patch("src.organizer.roster.honcho_llm_call", call):
         await _refresh(client, workspace)
 
     call.assert_not_awaited()
@@ -686,29 +794,72 @@ async def test_a_workspace_can_turn_the_model_stage_off(
 
 
 @pytest.mark.asyncio
-async def test_the_model_reads_ordinary_messages_too(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+async def test_low_reads_the_roster_with_the_smaller_model(
+    client: TestClient,
 ) -> None:
     from unittest.mock import AsyncMock, patch
 
-    from src.config import settings
-
-    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", True)
     workspace = _workspace(client)
+    response = client.put(
+        f"/v3/workspaces/{workspace}",
+        json={"configuration": {"organizer": {"level": "low"}}},
+    )
+    assert response.status_code == 200, response.text
     _import(client, workspace)
-    call = AsyncMock(return_value=_answer("unsure", "a handle alone"))
-    with patch("src.organizer.judge.honcho_llm_call", call):
+    call = AsyncMock(side_effect=_roster(SAMS))
+    with patch("src.organizer.roster.honcho_llm_call", call):
         await _refresh(client, workspace)
 
     assert call.await_args is not None
-    # No link and no source's name: the rules don't read it, the model does.
-    assert "Pricing copy is done." in call.await_args.kwargs["prompt"]
-    [judged] = _suggestions(client, workspace, stage="model")
-    assert judged["confidence"] == "low"
+    assert call.await_args.kwargs["model_config"].model == "claude-haiku-5-5"
+    assert len(_suggestions(client, workspace, stage="model", confidence="high")) == 1
 
 
 @pytest.mark.asyncio
-async def test_a_different_verdict_withdraws_the_open_suggestion(
+async def test_at_high_the_judge_settles_what_the_passes_disagree_on(
+    client: TestClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from src.config import settings
+
+    monkeypatch.setattr(settings.ORGANIZER, "LEVEL", "high")
+    workspace = _workspace(client)
+    _import(client, workspace)
+    answers = iter([_roster(SAMS), _roster()])
+
+    async def one_each(**kwargs: Any) -> Any:
+        return await next(answers)(**kwargs)
+
+    passes = AsyncMock(side_effect=one_each)
+    judge = AsyncMock(return_value=_answer("same", "samwise on both"))
+    with (
+        patch("src.organizer.roster.honcho_llm_call", passes),
+        patch("src.organizer.judge.honcho_llm_call", judge),
+    ):
+        await _refresh(client, workspace)
+
+    assert passes.await_count == 2
+    # Only one pass grouped Sam's accounts: the judge decides, reading
+    # ordinary messages the roster doesn't show.
+    assert judge.await_count == 1
+    assert judge.await_args is not None
+    assert "Pricing copy is done." in judge.await_args.kwargs["prompt"]
+    [judged] = _suggestions(client, workspace, stage="model")
+    assert judged["confidence"] == "high"
+    assert judged["evidence"][-1]["detail"] == "samwise on both"
+    cost = await db_session.scalar(
+        select(models.IngestSuggestion.organizer_tokens).where(
+            models.IngestSuggestion.workspace_name == workspace,
+            models.IngestSuggestion.stage == "model",
+        )
+    )
+    # Both roster passes' share, and the judge's call.
+    assert cost == 2200 + 550
+
+
+@pytest.mark.asyncio
+async def test_at_high_a_different_verdict_withdraws_the_open_suggestion(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from unittest.mock import AsyncMock, patch
@@ -717,21 +868,26 @@ async def test_a_different_verdict_withdraws_the_open_suggestion(
 
     workspace = _workspace(client)
     _import(client, workspace)
-    await _refresh(client, workspace)  # the model stage is off: a rules:low pair
+    await _refresh(client, workspace)  # model work off: a rules:low pair
     assert len(_suggestions(client, workspace, stage="rules", confidence="low")) == 1
 
-    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", True)
-    call = AsyncMock(return_value=_answer("different", "two people, two projects"))
-    with patch("src.organizer.judge.honcho_llm_call", call):
+    monkeypatch.setattr(settings.ORGANIZER, "LEVEL", "high")
+    # Neither pass groups Sam's accounts, so the judge reads the rules' low pair.
+    passes = AsyncMock(side_effect=_roster())
+    judge = AsyncMock(return_value=_answer("different", "two people, two projects"))
+    with (
+        patch("src.organizer.roster.honcho_llm_call", passes),
+        patch("src.organizer.judge.honcho_llm_call", judge),
+    ):
         await _refresh(client, workspace)
 
-    assert call.await_count == 1
+    assert judge.await_count == 1
     assert _suggestions(client, workspace, confidence="low") == []
     assert len(_suggestions(client, workspace, confidence="high")) == 1
 
 
 @pytest.mark.asyncio
-async def test_nothing_is_judged_after_a_reset(
+async def test_nothing_is_read_after_a_reset(
     client: TestClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from unittest.mock import AsyncMock, patch
@@ -743,41 +899,42 @@ async def test_nothing_is_judged_after_a_reset(
     await _refresh(client, workspace)
     await _reset(client, db_session, workspace)
 
-    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", True)
-    call = AsyncMock(return_value=_answer("different", "nothing to read"))
-    with patch("src.organizer.judge.honcho_llm_call", call):
+    monkeypatch.setattr(settings.ORGANIZER, "LEVEL", "high")
+    passes = AsyncMock(side_effect=_roster(SAMS))
+    with patch("src.organizer.roster.honcho_llm_call", passes):
         await _refresh(client, workspace)
 
-    call.assert_not_awaited()
+    passes.assert_not_awaited()
     assert len(_suggestions(client, workspace, stage="rules", confidence="low")) == 1
 
 
 @pytest.mark.asyncio
-async def test_a_pair_the_model_judged_same_drops_to_low_when_it_turns_unsure(
+async def test_a_pair_the_roster_no_longer_groups_drops_to_low(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from unittest.mock import AsyncMock, patch
 
     from src.config import settings
 
-    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", True)
+    monkeypatch.setattr(settings.ORGANIZER, "LEVEL", "medium")
     workspace = _workspace(client)
     _import(client, workspace)
-    same = AsyncMock(return_value=_answer("same", "samwise on both"))
-    with patch("src.organizer.judge.honcho_llm_call", same):
+    with patch(
+        "src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=_roster(SAMS))
+    ):
         await _refresh(client, workspace)
     [judged] = _suggestions(client, workspace, stage="model")
     assert judged["confidence"] == "high"
 
-    unsure = AsyncMock(return_value=_answer("unsure", "a handle alone"))
-    with patch("src.organizer.judge.honcho_llm_call", unsure):
+    with patch(
+        "src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=_roster())
+    ):
         await _refresh(client, workspace)
 
     # Accepting every high suggestion must not take a link the model no
     # longer stands behind.
-    [judged] = _suggestions(client, workspace, stage="model")
-    assert judged["confidence"] == "low"
-    assert judged["evidence"][-1]["detail"] == "a handle alone"
+    [sam] = [s for s in _suggestions(client, workspace) if s["id"] == judged["id"]]
+    assert sam["confidence"] == "low"
 
 
 DEPLOY_BOT = {"id": "b1", "name": "Deploy Bot", "handle": "deploy_bot"}
@@ -1013,19 +1170,19 @@ async def test_a_framing_occasional_authors_share_is_not_a_template(
 
 
 @pytest.mark.asyncio
-async def test_the_model_stage_is_skipped_without_an_api_key(
+async def test_the_model_work_is_skipped_without_an_api_key(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from unittest.mock import AsyncMock, patch
 
     from src.config import settings
 
-    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", True)
+    monkeypatch.setattr(settings.ORGANIZER, "LEVEL", "medium")
     monkeypatch.setattr(settings.LLM, "ANTHROPIC_API_KEY", None)
     workspace = _workspace(client)
     _import(client, workspace)
-    call = AsyncMock(return_value=_answer("same", "unused"))
-    with patch("src.organizer.judge.honcho_llm_call", call):
+    call = AsyncMock(side_effect=_roster(SAMS))
+    with patch("src.organizer.roster.honcho_llm_call", call):
         await _refresh(client, workspace)
 
     call.assert_not_awaited()
@@ -1033,7 +1190,7 @@ async def test_the_model_stage_is_skipped_without_an_api_key(
     assert len(_suggestions(client, workspace, stage="rules", confidence="low")) == 1
 
 
-def test_a_fallback_with_a_key_keeps_the_model_stage_reachable(
+def test_a_fallback_with_a_key_keeps_the_model_reachable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from src.config import ConfiguredModelSettings, settings
@@ -1041,25 +1198,21 @@ def test_a_fallback_with_a_key_keeps_the_model_stage_reachable(
 
     monkeypatch.setattr(settings.LLM, "ANTHROPIC_API_KEY", None)
     monkeypatch.setattr(settings.LLM, "OPENAI_API_KEY", "fake-openai-key")
-    monkeypatch.setattr(
-        settings.ORGANIZER,
-        "MODEL_CONFIG",
-        ConfiguredModelSettings.model_validate(
-            {
-                "transport": "anthropic",
-                "model": "claude-haiku-5-5",
-                "fallback": {"transport": "openai", "model": "gpt-5.4-mini"},
-            }
-        ),
+    config = ConfiguredModelSettings.model_validate(
+        {
+            "transport": "anthropic",
+            "model": "claude-haiku-5-5",
+            "fallback": {"transport": "openai", "model": "gpt-5.4-mini"},
+        }
     )
-    assert model_reachable()
+    assert model_reachable(config)
 
     monkeypatch.setattr(settings.LLM, "OPENAI_API_KEY", None)
-    assert not model_reachable()
+    assert not model_reachable(config)
 
 
 @pytest.mark.asyncio
-async def test_a_confident_decision_model_spares_the_llm(
+async def test_at_high_a_confident_decision_model_spares_the_llm(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from unittest.mock import AsyncMock, patch
@@ -1067,7 +1220,7 @@ async def test_a_confident_decision_model_spares_the_llm(
     from src.config import DecisionModelSettings, settings
     from src.organizer.decision import Probability
 
-    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", True)
+    monkeypatch.setattr(settings.ORGANIZER, "LEVEL", "high")
     monkeypatch.setattr(
         settings.ORGANIZER,
         "DECISION_MODEL",
@@ -1081,6 +1234,7 @@ async def test_a_confident_decision_model_spares_the_llm(
 
     llm = AsyncMock(return_value=_answer("unsure", "unused"))
     with (
+        patch("src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=_roster())),
         patch("src.organizer.decision.ask", side_effect=confident),
         patch("src.organizer.judge.honcho_llm_call", llm),
     ):
@@ -1093,7 +1247,7 @@ async def test_a_confident_decision_model_spares_the_llm(
 
 
 @pytest.mark.asyncio
-async def test_a_pair_the_decision_model_passes_on_costs_both_calls(
+async def test_at_high_a_pair_the_decision_model_passes_on_costs_both_calls(
     client: TestClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from unittest.mock import AsyncMock, patch
@@ -1101,7 +1255,7 @@ async def test_a_pair_the_decision_model_passes_on_costs_both_calls(
     from src.config import DecisionModelSettings, settings
     from src.organizer.decision import Probability
 
-    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", True)
+    monkeypatch.setattr(settings.ORGANIZER, "LEVEL", "high")
     monkeypatch.setattr(
         settings.ORGANIZER,
         "DECISION_MODEL",
@@ -1115,6 +1269,7 @@ async def test_a_pair_the_decision_model_passes_on_costs_both_calls(
 
     llm = AsyncMock(return_value=_answer("same", "samwise on both"))
     with (
+        patch("src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=_roster())),
         patch("src.organizer.decision.ask", side_effect=unsure),
         patch("src.organizer.judge.honcho_llm_call", llm),
     ):
@@ -1128,3 +1283,165 @@ async def test_a_pair_the_decision_model_passes_on_costs_both_calls(
         )
     )
     assert cost == 90 + 550
+
+
+@pytest.mark.asyncio
+async def test_a_model_suggestion_whose_accounts_have_nothing_to_read_stays(
+    client: TestClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from src.config import settings
+
+    monkeypatch.setattr(settings.ORGANIZER, "LEVEL", "medium")
+    workspace = _workspace(client)
+    robin = {"id": "u7", "name": "Robin", "handle": "robin_q"}
+    rq = {"id": "g7", "name": "rq77", "handle": "rq77"}
+    first = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={
+            "derive": "later",
+            "records": [
+                _record(1, robin, "Shipping the parser today"),
+                _record(2, rq, "PR: parser rewrite", "github"),
+            ],
+        },
+    )
+    assert first.status_code == 200, first.text
+    pair = [("discord", "robin_q"), ("github", "rq77")]
+    with patch(
+        "src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=_roster(pair))
+    ):
+        await _refresh(client, workspace)
+    [found] = _suggestions(client, workspace)
+
+    # After a reset, only someone else's record comes back: the roster runs,
+    # but Robin's accounts have nothing to read, so their suggestion stays.
+    await _reset(client, db_session, workspace)
+    other = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={"derive": "later", "records": [_record(3, SAM, "Pricing copy is done.")]},
+    )
+    assert other.status_code == 200, other.text
+    passes = AsyncMock(side_effect=_roster())
+    with patch("src.organizer.roster.honcho_llm_call", passes):
+        await _refresh(client, workspace)
+    assert passes.await_count == 1
+    assert [s["id"] for s in _suggestions(client, workspace)] == [found["id"]]
+
+
+@pytest.mark.asyncio
+async def test_at_high_the_judge_never_reads_a_pair_the_rules_make_high(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from src.config import settings
+
+    workspace = _workspace(client)
+    _import(client, workspace)
+    await _refresh(client, workspace)  # model work off
+    [alex] = _suggestions(client, workspace, confidence="high")
+
+    monkeypatch.setattr(settings.ORGANIZER, "LEVEL", "high")
+    alexes = [("discord", "alex_d"), ("github", "alexdev")]
+    answers = iter([_roster(alexes), _roster()])
+
+    async def one_each(**kwargs: Any) -> Any:
+        return await next(answers)(**kwargs)
+
+    judge = AsyncMock(return_value=_answer("different", "two people"))
+    with (
+        patch("src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=one_each)),
+        patch("src.organizer.judge.honcho_llm_call", judge),
+    ):
+        await _refresh(client, workspace)
+
+    # The passes disagree on Alex's pair, but the rules make it high: only
+    # Sam's low pair is judged, and Alex's suggestion keeps its row.
+    assert judge.await_count == 1
+    assert judge.await_args is not None
+    assert "samwise" in judge.await_args.kwargs["prompt"]
+    assert [s["id"] for s in _suggestions(client, workspace, confidence="high")] == [
+        alex["id"]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_participant_only_pair_a_later_pass_drops_is_withdrawn(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from src.config import settings
+
+    monkeypatch.setattr(settings.ORGANIZER, "LEVEL", "medium")
+    workspace = _workspace(client)
+    notes = {
+        **_record(1, {"id": "notes", "name": "Notes"}, "Sync notes", "granola"),
+        "participants": [{"name": "Riley O"}],
+    }
+    riley = {"id": "u5", "name": "Riley", "handle": "riley_x"}
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={"derive": "later", "records": [notes, _record(2, riley, "Shipping")]},
+    )
+    assert response.status_code == 200, response.text
+    pair = [("granola", "Riley O"), ("discord", "riley_x")]
+    with patch(
+        "src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=_roster(pair))
+    ):
+        await _refresh(client, workspace)
+    [found] = _suggestions(client, workspace, stage="model")
+
+    # Riley O only ever appears as a participant, but is still in the records.
+    with patch(
+        "src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=_roster())
+    ):
+        await _refresh(client, workspace)
+    assert found["id"] not in {s["id"] for s in _suggestions(client, workspace)}
+
+
+@pytest.mark.asyncio
+async def test_a_pair_of_participants_only_drops_to_low_when_the_passes_disagree(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from src.config import settings
+
+    monkeypatch.setattr(settings.ORGANIZER, "LEVEL", "medium")
+    workspace = _workspace(client)
+    notes = {
+        **_record(1, {"id": "notes", "name": "Notes"}, "Sync notes", "granola"),
+        "participants": [{"name": "Riley O"}],
+    }
+    issue = {
+        **_record(2, SAM, "Filed the parser bug", "linear"),
+        "participants": [{"id": "l9", "name": "Riley Quinn"}],
+    }
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={"derive": "later", "records": [notes, issue]},
+    )
+    assert response.status_code == 200, response.text
+    rileys = [("granola", "Riley O"), ("linear", "Riley Quinn")]
+    with patch(
+        "src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=_roster(rileys))
+    ):
+        await _refresh(client, workspace)
+    [found] = _suggestions(client, workspace, stage="model")
+    assert found["confidence"] == "high"
+
+    # Neither account wrote a record, but both are in the records: a later
+    # refresh that no longer stands behind the pair lowers it.
+    monkeypatch.setattr(settings.ORGANIZER, "LEVEL", "high")
+    answers = iter([_roster(rileys), _roster()])
+
+    async def one_each(**kwargs: Any) -> Any:
+        return await next(answers)(**kwargs)
+
+    with patch("src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=one_each)):
+        await _refresh(client, workspace)
+    [again] = [s for s in _suggestions(client, workspace) if s["id"] == found["id"]]
+    assert again["confidence"] == "low"

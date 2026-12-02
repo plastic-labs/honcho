@@ -513,18 +513,29 @@ SUMMARY_MESSAGES_PER_LONG_SUMMARY=60
 
 **Auto-Workspace Organizer (experimental):**
 
-When an auto workspace's suggestions are refreshed, a model judges the identity suggestions the rules leave at `low` (see [Ingesting Source Records](/v3/contributing/experimental/ingest)). A workspace can turn it off with `{"organizer": {"model_stage": false}}` in its configuration. The organizer has its own model setting, separate from the other agents': it defaults to Claude Sonnet 5.5, which on real data settled more of the pairs the rules can't than Claude Haiku 5.5, at a few cents per refresh of a large import, and the stage is skipped while that transport has no API key (`LLM_ANTHROPIC_API_KEY` for the default) and the model config sets no base URL.
+When an auto workspace's suggestions are refreshed, the organizer works out who is who past the identity rules (see [Ingesting Source Records](/v3/contributing/experimental/ingest)). How much model work it does is its level, `ORGANIZER_LEVEL`, which a workspace can set for itself with `{"organizer": {"level": "..."}}` in its configuration:
+
+- `off`: the identity rules only, no model calls.
+- `low`: one model call reads the workspace's roster (every account's tool, names and handle, an email marker, how much it wrote and a few messages that link elsewhere) and groups the accounts that are one person, with `ORGANIZER_LOW_MODEL_CONFIG` (Claude Haiku 5.5 by default). It's cheap, but on a large roster its answers vary from run to run.
+- `medium` (the default): the same call with `ORGANIZER_MODEL_CONFIG` (Claude Sonnet 5.5 by default).
+- `high`: two such calls. A pair both make is linked; a pair only one makes, and a pair the rules leave at `low` that neither makes, goes to a model that judges that one pair, reading more of both accounts' messages.
+
+A model's pairs go through the same check as the rules': accepting every `high` suggestion never joins two accounts of one source instance (those stay `low` for a person to decide), two accounts that talk to each other, or two that a person or a model said are two people. A level whose model has no API key for its transport (`LLM_ANTHROPIC_API_KEY` for the defaults) and no base URL runs as `off`. On one team's real data (four sources, about 7M ingested tokens), `medium` costs about 8,000 model tokens per million ingested, a few cents per refresh. A roster longer than `ORGANIZER_ROSTER_MAX_TOKENS` is read in overlapping batches, sorted by name.
 
 ```bash
-ORGANIZER_MODEL_STAGE=true
+ORGANIZER_LEVEL=medium  # off, low, medium or high
 ORGANIZER_MODEL_CONFIG__TRANSPORT=anthropic
 ORGANIZER_MODEL_CONFIG__MODEL=claude-sonnet-5-5
-ORGANIZER_MAX_OUTPUT_TOKENS=2000
+ORGANIZER_LOW_MODEL_CONFIG__TRANSPORT=anthropic
+ORGANIZER_LOW_MODEL_CONFIG__MODEL=claude-haiku-5-5
+ORGANIZER_ROSTER_MAX_TOKENS=100000  # longer rosters are read in batches
+ORGANIZER_ROSTER_MAX_OUTPUT_TOKENS=16000
 ORGANIZER_CONCURRENCY=4  # model calls one refresh makes at a time
-ORGANIZER_SAMPLE_MESSAGES=12  # each judged account's latest messages, read in full
+ORGANIZER_MAX_OUTPUT_TOKENS=2000  # high: each judged pair's answer
+ORGANIZER_SAMPLE_MESSAGES=12  # high: each judged account's latest messages, read in full
 ```
 
-A decision model, such as Jev or a self-hosted [Kev](https://github.com/jaredpalmer/kev), can look at those pairs first, through the System One API. It is off until `ORGANIZER_DECISION_MODEL__BASE_URL` is set. A pair it puts at or above `SAME_ABOVE` is judged one person, at or below `DIFFERENT_BELOW` two people, and the model above judges the rest. Set the thresholds from the decision model's calibrated probabilities on your own labeled pairs: no decision model has been validated on this question yet.
+At `high`, a decision model, such as Jev or a self-hosted [Kev](https://github.com/jaredpalmer/kev), can look at the pairs to judge first, through the System One API. It is off until `ORGANIZER_DECISION_MODEL__BASE_URL` is set. A pair it puts at or above `SAME_ABOVE` is judged one person, at or below `DIFFERENT_BELOW` two people, and the model judges the rest. Set the thresholds from the decision model's calibrated probabilities on your own labeled pairs: no decision model has been validated on this question yet.
 
 ```bash
 ORGANIZER_DECISION_MODEL__BASE_URL=http://localhost:8009

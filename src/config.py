@@ -1532,35 +1532,61 @@ class DecisionModelSettings(BaseModel):
         return self
 
 
+OrganizerLevel = Literal["off", "low", "medium", "high"]
+
+
 class OrganizerSettings(HonchoSettings):
-    """The auto-workspace organizer's model stage (experimental)."""
+    """How much model work the auto-workspace organizer does (experimental)."""
 
     model_config = SettingsConfigDict(  # pyright: ignore
         env_prefix="ORGANIZER_", env_nested_delimiter="__", extra="ignore"
     )
 
-    # A model judges the identity suggestions the rules leave at `low`. A
-    # workspace can turn it off with `organizer.model_stage` in its
-    # configuration. It is skipped while its model's transport has no API key
-    # and no base URL.
-    MODEL_STAGE: bool = True
+    # How hard the organizer works out who is who, past the identity rules. A
+    # workspace can set its own with `organizer.level` in its configuration.
+    #   off: the rules only.
+    #   low: one model call over the workspace's roster, with LOW_MODEL_CONFIG.
+    #   medium: the same with MODEL_CONFIG.
+    #   high: two roster calls with MODEL_CONFIG; a pair only one of them makes,
+    #     and a pair the rules leave at `low` that neither makes, goes to the
+    #     per-pair judge (the decision model first, when configured).
+    # A level whose model's transport has no API key and no base URL runs as off.
+    LEVEL: OrganizerLevel = "medium"
+    # Output budget of one roster call: it lists every group it finds, and a
+    # smaller model's reasons run long (Claude Haiku 5.5 needed more than 8,000
+    # on a 700-account roster).
+    ROSTER_MAX_OUTPUT_TOKENS: Annotated[int, Field(default=16_000, gt=0, le=64_000)] = (
+        16_000
+    )
+    # A roster longer than this is read in overlapping batches, by name.
+    ROSTER_MAX_TOKENS: Annotated[int, Field(default=100_000, ge=1_000)] = 100_000
     MAX_OUTPUT_TOKENS: Annotated[int, Field(default=2000, gt=0, le=16_000)] = 2000
     # Model calls one refresh makes at a time.
     CONCURRENCY: Annotated[int, Field(default=4, gt=0, le=32)] = 4
-    # Each judged account's latest messages read in full, to pick from.
+    # At `high`, each judged account's latest messages read in full, to pick from.
     SAMPLE_MESSAGES: Annotated[int, Field(default=12, gt=0, le=100)] = 12
 
     @staticmethod
     def _MODEL_CONFIG_DEFAULT() -> ConfiguredModelSettings:
-        # Claude Sonnet 5.5: on real data it settled more of the pairs the rules
-        # can't than Claude Haiku 5.5 did, with no wrong link (see the
-        # benchmark README).
+        # Claude Sonnet 5.5: on real data its roster linked 88 to 91 of 98 true
+        # pairs with no wrong link, where Claude Haiku 5.5 varied from run to
+        # run (see the benchmark README).
         return ConfiguredModelSettings(
             transport="anthropic",
             model="claude-sonnet-5-5",
         )
 
+    @staticmethod
+    def _LOW_MODEL_CONFIG_DEFAULT() -> ConfiguredModelSettings:
+        return ConfiguredModelSettings(
+            transport="anthropic",
+            model="claude-haiku-5-5",
+        )
+
     MODEL_CONFIG: ConfiguredModelSettings = Field(default_factory=_MODEL_CONFIG_DEFAULT)
+    LOW_MODEL_CONFIG: ConfiguredModelSettings = Field(
+        default_factory=_LOW_MODEL_CONFIG_DEFAULT
+    )
     # Asked first, when configured: it settles the pairs it is confident about.
     DECISION_MODEL: DecisionModelSettings = Field(default_factory=DecisionModelSettings)
 
@@ -1572,6 +1598,11 @@ class OrganizerSettings(HonchoSettings):
                 cast(dict[str, Any], data),
                 "MODEL_CONFIG",
                 cls._MODEL_CONFIG_DEFAULT,
+            )
+            _fill_defaults_for_nested_field(
+                cast(dict[str, Any], data),
+                "LOW_MODEL_CONFIG",
+                cls._LOW_MODEL_CONFIG_DEFAULT,
             )
         return data  # pyright: ignore[reportUnknownVariableType]
 
@@ -1927,6 +1958,7 @@ class AppSettings(HonchoSettings):
             self.DREAM.INDUCTION_MODEL_CONFIG,
             *(level.MODEL_CONFIG for level in self.DIALECTIC.LEVELS.values()),
             self.ORGANIZER.MODEL_CONFIG,
+            self.ORGANIZER.LOW_MODEL_CONFIG,
         ]
         transports = {config.transport for config in model_configs}
         transports.update(

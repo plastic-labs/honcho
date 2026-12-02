@@ -347,7 +347,7 @@ async def sample_posts(
 ) -> dict[str, list[Post]]:
     """Each account's latest `per_account` messages, with their full text.
 
-    `load_inputs` keeps only the text the rules use; the model stage reads
+    `load_inputs` keeps only the text the rules use; the per-pair judge reads
     ordinary messages too, for the accounts it judges.
     """
     record, message = models.IngestRecord, models.Message
@@ -480,6 +480,7 @@ async def save_suggestions(
     demoted: Mapping[tuple[str, str], str] | None = None,
     withdrawn: Iterable[tuple[str, str]] = (),
     others: Iterable[dict[str, Any]] = (),
+    present: Collection[str] = (),
 ) -> int:
     """Store a refresh's suggestions; return how many rows it added or updated.
 
@@ -488,9 +489,12 @@ async def save_suggestions(
     and dismissed suggestions, and open ones this refresh didn't make, are
     left as they are. `demoted` names earlier open `high` suggestions this
     refresh found would now join two people: they drop to `low`, with why.
-    `withdrawn` names pairs the model stage judged to be two people: their open
-    suggestions are removed. `others` are the bot and noisy-session
-    suggestions (`finding_rows`), stored the same way.
+    `withdrawn` names pairs whose open suggestions are removed: ones a model
+    judged to be two people, and ones a model made earlier that this refresh's
+    model work didn't make again. `others` are the bot and noisy-session
+    suggestions (`finding_rows`), stored the same way. `present` names the
+    accounts the refresh read in records, as writer or participant: a pair
+    with one of them is rewritten even if neither account wrote a record.
 
     Takes the shared workspace fence first, so workspace deletion can't
     interleave, then writes nothing unless the workspace is still the one the
@@ -573,11 +577,13 @@ async def save_suggestions(
     # its open suggestion. One that read records rewrites it, lowering a `high`
     # one to `low` when the rules or the conflict check now say so: keeping a
     # stale `high` would let accepting every `high` suggestion join two people.
+    # An account read only as a participant counts as read.
     sighted: list[dict[str, Any]] = []
     blind: list[dict[str, Any]] = []
+    shown = set(present)
     for row in rows:
         accounts = cast(list[Mapping[str, Any]], row["accounts"])
-        seen = any(a.get("records") for a in accounts)
+        seen = any(a.get("records") or a.get("subject") in shown for a in accounts)
         (sighted if seen else blind).append(row)
     for start in range(0, len(blind), 500):
         statement = pg_insert(table).values(blind[start : start + 500])
@@ -617,6 +623,16 @@ async def open_high_pairs(
     table = models.IngestSuggestion
     return await _same_person_pairs(
         db, workspace_name, table.status == "open", table.confidence == "high"
+    )
+
+
+async def open_model_pairs(
+    db: AsyncSession, workspace_name: str
+) -> list[tuple[str, str]]:
+    """The account pairs of the workspace's open suggestions a model made."""
+    table = models.IngestSuggestion
+    return await _same_person_pairs(
+        db, workspace_name, table.status == "open", table.stage == "model"
     )
 
 

@@ -143,69 +143,80 @@ instances per case):
 Its recall is lower than the baseline's: the baseline links any username
 shared across sources, which finds more true pairs and makes every false
 merge it has. What the rules leave out (a handle shared across platforms, a
-name match alone) is `low`, for a person or the model stage.
+name match alone) is `low`, for a person or the organizer's model work.
 
-## Model stage
+## Model work
 
-`model_identity.py` (`--organizer model`) adds the server's model stage
-(`src/organizer/judge.py`): a model judges each pair the rules leave at `low`,
-reading both accounts' names and handles, how many other accounts share them,
-a few of their messages and what the rules found. `same` becomes `high`,
-`unsure` stays `low` and `different` is dropped; the conflict check then runs
-as for the rules. It calls the model set in `ORGANIZER_MODEL_CONFIG`, so it
-costs money. With Claude Haiku 5.5 on the synthetic data (seed 7, 30 instances
-per case):
+`model_identity.py` runs the organizer's model work after the rules, through
+the server's own code (`src/organizer/run.py`), at a level:
+`--organizer model-low`, `model` (`medium`, the default) or `model-high`. It
+calls the models in `ORGANIZER_LOW_MODEL_CONFIG` and `ORGANIZER_MODEL_CONFIG`,
+so it costs money.
 
-| Split | Identity F0.5 | Precision | Recall | False merges | Review load (per 1,000 records) |
-| -- | -- | -- | -- | -- | -- |
-| dev | 0.929 | 1.000 | 0.723 | 0 | 0.5 |
-| held-out | 0.892 | 1.000 | 0.622 | 0 | 0.0 |
+- **Roster** (`src/organizer/roster.py`, `low` and `medium`): one model call
+  reads every account (its tool, names and handle, an email marker, how many
+  records it wrote and when, and a few of its messages that link somewhere or
+  name a source) and groups the accounts that are one person. No rule has to
+  nominate a pair first, so nothing in it is specific to a source.
+- **`high`**: two roster passes. A pair both make is linked; a pair only one
+  makes, and a pair the rules leave at `low` that neither makes, goes to the
+  per-pair judge (`src/organizer/judge.py`), which reads both accounts' latest
+  messages and what the rules found.
 
-On held-out, recall reaches what the `low` pairs allow: every true pair among
-them is linked. The rest of the missing recall is pairs the rules compare and
-leave out (no suggestion at all), such as two accounts of one source with
-nothing but a name in common, and the `same_name` case, where the model
-rightly stays unsure.
+A model's pairs go through the rules' conflict check, and two accounts of one
+source instance are never linked by a model alone: they stay `low`. Without
+that, a roster pass on the synthetic data grouped two explicit peer IDs that
+differ only in letter case.
 
-On one real team's Discord server and GitHub repositories (about 7M ingested
-tokens, with a hand-made list of who is who for 19 people), the stage judged 6
-pairs, linked 1 more person correctly, made no wrong link and left 5 for
-review, for about 2,200 model tokens per 1M ingested. It reads what the server
-gives it: each account's messages with a link or a source's name, and its
-latest 12 (`ORGANIZER_SAMPLE_MESSAGES`); with every message it linked 2. The
-synthetic cost (about 1.8M per 1M) means little: its records are about 10
-tokens each.
+On the synthetic data (seed 7, 30 instances per case, each team its own
+workspace), with no false merge at any level:
 
-### A larger model, and a cascade
+| Organizer | dev F0.5 | held-out F0.5 | held-out recall |
+| -- | -- | -- | -- |
+| rules | 0.878 | 0.844 | 0.520 |
+| rules + per-pair judge on their `low` pairs (Haiku, before the roster) | 0.929 | 0.892 | 0.622 |
+| `low` (Claude Haiku 5.5) | | 0.908 | 0.663 |
+| `medium` (Claude Sonnet 5.5) | 0.943 | 0.912 | 0.673 |
+| `high` | | 0.908 | 0.663 |
 
-With Claude Sonnet 5.5 in place of Haiku (`ORGANIZER_MODEL_CONFIG__MODEL`), the
-synthetic scores are the same (dev F0.5 0.929, held-out 0.892, no false merge),
-but Sonnet is unsure more often: the review load is 3.6 and 3.4 per 1,000
-records. `--organizer cascade` asks the configured model first and Sonnet
-only about the pairs it is unsure of; run with Haiku first
-(`ORGANIZER_MODEL_CONFIG__MODEL=claude-haiku-5-5`), it scores the same, with a review load of 0.0 and
-1.1 (Haiku's answers vary a little from run to run).
+The synthetic records are about 10 tokens each, so their cost per ingested
+token means little, and the levels barely differ there: each team is a few
+people. The real data tells them apart.
 
-On the real data the order changes. Of the 6 pairs judged, 4 are one person.
-Haiku linked 1 of them; Sonnet, and the cascade, linked all 4, with no wrong
-link and 2 pairs left for review, at about 1,700 (Sonnet) and 3,700 (cascade)
-model tokens per 1M ingested. Six pairs are too few to choose on, but they
-point the same way as the review loads: a stronger model settles more of the
-pairs the rules can't, and the synthetic data doesn't show it. Sonnet is the
-organizer's default since: at list prices it costs about 15 to 20 times what
-Haiku does per pair, about 3 cents per refresh of this import.
+On one real team's Discord, GitHub, Linear and Granola history (about 7M
+ingested tokens; a hand-made list of who is who gives 98 true pairs among 69
+labeled accounts), counting pairs joined once every `high` suggestion is
+accepted:
 
-### More sources
+| Organizer | True pairs linked | Wrong | Model tokens per 1M ingested |
+| -- | -- | -- | -- |
+| rules | 28 | 0 | — |
+| rules + per-pair judge on their `low` pairs (Sonnet, before the roster) | 45 | 0 | ~7,900 |
+| `low` | 54 | 0 | ~9,300 |
+| `medium`, five runs | 74, 85, 88, 88, 94 | 0 | ~8,600 |
+| `high`, two runs | 85, 89 | 0 | ~18,000 to 19,500 |
 
-Adding the same team's Linear issues and Granola meeting notes (four sources,
-98 true pairs among 69 labeled accounts) first showed a flaw: names were
-counted by account, so one person's own Linear and Granola accounts made
-their name look shared, and the rules never suggested 61 of the true pairs.
-Names are now counted by person (accounts on one peer, or with one email,
-count once), and a full name or handle is common only when two people hold
-it in one source. The rules then link 25 true pairs and the model stage
-(Sonnet) 34, with no wrong link either way and 32 pairs left for review, at
-about 7,900 model tokens per 1M ingested. The synthetic scores don't change.
+`high` costs about twice `medium` and, here, links no more: its two passes
+agree on most pairs, and the judge settles the few they don't. It narrows
+the spread between runs somewhat; whether that is worth twice the cost
+depends on the workspace.
+
+The roster sees pairs the rules never compare: most true pairs here are one
+person's accounts in tools where they use a different name or handle. The
+team is public on GitHub, so the model may know some of its people; on the
+synthetic data, which it can't know, the roster still matches or beats the
+rules plus the judge. Claude Haiku 5.5 writes longer reasons and needed more
+than 8,000 output tokens on this 700-account roster
+(`ORGANIZER_ROSTER_MAX_OUTPUT_TOKENS` is 16,000); it links fewer pairs than
+Sonnet and varies more from run to run. A roster longer than
+`ORGANIZER_ROSTER_MAX_TOKENS` is read in overlapping batches, sorted by name;
+the real roster (about 50k tokens) fit in one call.
+
+Before the roster, the model stage was the per-pair judge alone, on the pairs
+the rules left at `low`: it could only settle what the rules nominated.
+Judging pairs from the roster with no rule evidence linked 19 of the 98 real
+pairs: without the rules' evidence the judge doesn't see a shared email, and
+it stays unsure.
 
 ### What else was tried
 

@@ -27,8 +27,9 @@ A pair of accounts gets at most one level of evidence from each family:
 
 A `high` suggestion has evidence a person can accept at a glance: an email, a
 self-reference, two agreeing names, a specific name plus shared work, or a
-rare first name plus strong shared work. A `low` one needs a closer look; a
-later judge stage reviews those. Nothing is applied here.
+rare first name plus strong shared work. A `low` one needs a closer look;
+the organizer's model work (`roster.py`, `judge.py`) reviews those, and finds
+pairs the rules never compared. Nothing is applied here.
 
 What keeps two people apart:
 
@@ -59,7 +60,7 @@ RULES_VERSION = 1
 
 Confidence = Literal["high", "low"]
 Stage = Literal["rules", "model"]
-"""What made a suggestion: the rules, or a model judging the rules' `low` ones."""
+"""What made a suggestion: the rules, or a model (`roster`, `judge`)."""
 Verdict = Literal["same", "different", "unsure"]
 Signal = Literal[
     "email",
@@ -98,6 +99,8 @@ _WEIGHT: dict[tuple[Signal, Level], float] = {
     ("names", "weak"): 0.5,
     ("shared_work", "strong"): 2.0,
     ("shared_work", "weak"): 1.0,
+    ("model", "strong"): 2.0,
+    ("model", "weak"): 0.5,
 }
 
 
@@ -158,7 +161,7 @@ class Suggestion:
 
 @dataclass(frozen=True)
 class Judgment:
-    """What a model made of a pair the rules left for a person."""
+    """What a model made of a pair: one the rules left for a person, or one it found."""
 
     verdict: Verdict
     reason: str
@@ -749,6 +752,44 @@ def to_judge(comparison: Comparison) -> list[Candidate]:
     return [c for c in comparison.candidates if c.rules == "low"]
 
 
+def _model_suggestion(
+    pair: tuple[str, str],
+    judgment: Judgment,
+    evidence: tuple[Evidence, ...],
+    score: float,
+    same_instance: Account | None,
+) -> Suggestion | None:
+    """A pair as a model judged it: `same` is `high`, `unsure` is `low`, and
+    `different` is no suggestion. A model alone never makes two accounts of one
+    source instance (`same_instance`) `high`: a person decides those."""
+    if judgment.verdict == "different":
+        return None
+    same = judgment.verdict == "same"
+    noted = (
+        *evidence,
+        Evidence("model", "strong" if same else "weak", judgment.reason),
+    )
+    confidence: Confidence = "high" if same else "low"
+    if same and same_instance is not None:
+        confidence = "low"
+        noted = (
+            *noted,
+            Evidence(
+                "conflict",
+                "strong",
+                f"two {same_instance.source} accounts: a person decides",
+            ),
+        )
+    return Suggestion(
+        pair,
+        confidence,
+        score + _WEIGHT[("model", "strong" if same else "weak")],
+        noted,
+        stage="model",
+        tokens=judgment.tokens,
+    )
+
+
 def suggest_from(
     comparison: Comparison,
     retained: Iterable[tuple[str, str]] = (),
@@ -756,9 +797,11 @@ def suggest_from(
 ) -> tuple[list[Suggestion], dict[tuple[str, str], str]]:
     """The suggestions from a comparison, best first, after the conflict check.
 
-    A pair the rules left at `low` and a model judged becomes the model's: `same`
-    is `high`, `unsure` stays `low`, and `different` is no suggestion. Model
-    `high` suggestions take part in the conflict check like the rules' own; a
+    A model's judgment decides any pair the rules don't make `high`: one they
+    left at `low` or left out, or one they never compared (a pair the roster
+    found). `same` is `high`, `unsure` is `low`, and `different` is no
+    suggestion; two accounts of one source instance stay `low`. Model `high`
+    suggestions take part in the conflict check like the rules' own; a
     `retained` pair the model now finds to be two people doesn't. A pair the
     model finds to be two people, or a person dismissed, can't be joined through
     other accounts either: the check makes `low` the suggestions that would.
@@ -770,30 +813,36 @@ def suggest_from(
         for pair in retained
         if (j := judged.get(pair)) is None or j.verdict != "different"
     ]
+    people = comparison.people
     suggestions: list[Suggestion] = []
+    compared: set[tuple[str, str]] = set()
     for c in comparison.candidates:
-        if c.rules is None:
-            continue
-        judgment = judged.get(c.accounts) if c.rules == "low" else None
+        compared.add(c.accounts)
+        judgment = judged.get(c.accounts) if c.rules != "high" else None
         if judgment is None:
-            suggestions.append(Suggestion(c.accounts, c.rules, c.score, c.evidence))
+            if c.rules is not None:
+                suggestions.append(Suggestion(c.accounts, c.rules, c.score, c.evidence))
             continue
-        if judgment.verdict == "different":
-            continue
-        same = judgment.verdict == "same"
-        suggestions.append(
-            Suggestion(
-                c.accounts,
-                "high" if same else "low",
-                c.score,
-                (
-                    *c.evidence,
-                    Evidence("model", "strong" if same else "weak", judgment.reason),
-                ),
-                stage="model",
-                tokens=judgment.tokens,
-            )
+        made = _model_suggestion(
+            c.accounts,
+            judgment,
+            c.evidence,
+            c.score,
+            people[c.accounts[0]] if c.same_instance else None,
         )
+        if made is not None:
+            suggestions.append(made)
+    for pair, judgment in sorted(judged.items()):
+        if pair in compared or pair in comparison.dismissed:
+            continue
+        a, b = people.get(pair[0]), people.get(pair[1])
+        if a is None or b is None or (a.peer is not None and a.peer == b.peer):
+            continue
+        made = _model_suggestion(
+            pair, judgment, (), 0.0, a if _instance(a) == _instance(b) else None
+        )
+        if made is not None:
+            suggestions.append(made)
     apart = dict.fromkeys(comparison.dismissed, "a person said")
     apart.update(
         (pair, "a model found")

@@ -7,9 +7,9 @@
 
 `--organizer baseline` (the default) is the exact-rules baseline;
 `--organizer rules` is the identity rules (`rules_identity.py`);
-`--organizer model` adds the model stage (`model_identity.py`), and
-`--organizer cascade` a second model for what the first is unsure of; both call
-models and cost money. Another organizer plugs in as an
+`--organizer model` adds the organizer's model work at its default level,
+`medium` (`model_identity.py`), and `model-low` and `model-high` the other
+levels; they call models and cost money. Another organizer plugs in as an
 `organize(dataset) -> Prediction`.
 
 Each synthetic team (a fixture instance) is organized as its own workspace, as
@@ -39,7 +39,8 @@ _ORGANIZERS: dict[str, Callable[[Dataset], Prediction]] = {
     "baseline": baseline.organize,
     "rules": rules_identity.organize,
     "model": model_identity.organize,
-    "cascade": model_identity.organize_cascade,
+    "model-low": model_identity.organizer("low"),
+    "model-high": model_identity.organizer("high"),
 }
 
 

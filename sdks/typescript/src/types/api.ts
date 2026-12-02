@@ -730,8 +730,8 @@ export interface IngestSuggestionCounts {
   /** Accounts that look like one person, by the identity rules, by confidence. */
   rules: { high: number; low: number }
   /**
-   * Accounts that look like one person, by the model stage judging what the
-   * rules left at `low`.
+   * Accounts that look like one person, by a model: the roster stage, or at the
+   * `high` level the per-pair judge.
    */
   model: { high: number; low: number }
   /** Accounts that look like bots their source didn't flag. */

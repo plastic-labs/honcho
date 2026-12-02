@@ -73,9 +73,12 @@ class OrganizerConfiguration(BaseModel):
 
     model_config = ConfigDict(extra="forbid")  # pyright: ignore[reportUnannotatedClassAttribute]
 
-    model_stage: bool | None = None
-    """Whether a model judges the identity suggestions the rules leave at
-    `low`. Unset follows the server's setting."""
+    level: Literal["off", "low", "medium", "high"] | None = None
+    """How much model work the organizer does to tell who is who: ``off`` (the
+    identity rules only), ``low`` and ``medium`` (one model call over the
+    workspace's accounts, with a smaller or larger model), or ``high`` (two such
+    calls, and a model judging each pair they disagree on). Unset follows the
+    server's setting, ``medium`` by default."""
 
 
 class _SharedConfiguration(BaseModel):
@@ -831,8 +834,8 @@ class IngestSuggestionCounts(BaseModel):
     model: IngestSuggestionStageCounts = Field(
         default_factory=IngestSuggestionStageCounts
     )
-    """Accounts that look like one person, by the model stage judging what the
-    rules left at ``low``."""
+    """Accounts that look like one person, by a model: the roster stage, or at the
+    ``high`` level the per-pair judge."""
     bots: IngestSuggestionStageCounts = Field(
         default_factory=IngestSuggestionStageCounts
     )

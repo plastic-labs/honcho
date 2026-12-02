@@ -829,8 +829,8 @@ class IngestSuggestionCounts(BaseModel):
     )
     model: IngestSuggestionStageCounts = Field(
         default_factory=IngestSuggestionStageCounts,
-        description="Accounts that look like one person, by the model stage judging"
-        + " what the rules left at `low`",
+        description="Accounts that look like one person, by a model: the roster"
+        + " stage, or at the `high` level the per-pair judge",
     )
     bots: IngestSuggestionStageCounts = Field(
         default_factory=IngestSuggestionStageCounts,

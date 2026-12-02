@@ -1,11 +1,11 @@
-"""The organizer's model stage: a model judges the pairs the rules leave for a person.
+"""The per-pair judge: at the `high` level, a model judges single pairs of accounts.
 
-The rules settle the clear cases. A pair they leave at `low` goes to a model,
-which reads both accounts (their names and handles, how many other accounts
-share them, when they wrote and a few of their messages) and what the rules
-found, and answers `same`, `different` or `unsure`, with a reason. Pure apart
-from the model call: the caller holds no database session while it runs.
-Experimental.
+It reads the pairs the two roster passes (`roster.py`) disagree on, and the
+ones the rules leave at `low` that neither pass grouped: both accounts (their
+names and handles, how many other accounts share them, when they wrote and a
+few of their messages) and what the rules found. It answers `same`,
+`different` or `unsure`, with a reason. Pure apart from the model call: the
+caller holds no database session while it runs. Experimental.
 """
 
 import asyncio

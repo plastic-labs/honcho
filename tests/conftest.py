@@ -871,15 +871,22 @@ def mock_langfuse():
 
 
 @pytest.fixture(autouse=True)
-def organizer_model_stage_off(monkeypatch: pytest.MonkeyPatch):
-    """No model judges suggestions unless a test turns the stage on.
+def organizer_model_work_off():
+    """The organizer makes no model calls unless a test sets a level.
 
-    The stage is on by default in the server; a test that wants it sets
-    `settings.ORGANIZER.MODEL_STAGE` and fakes `src.organizer.judge.honcho_llm_call`.
+    The server's default is `medium`; a test that wants model work sets
+    `settings.ORGANIZER.LEVEL` (or a workspace's `organizer.level`) and fakes
+    `src.organizer.roster.honcho_llm_call`, and at `high`
+    `src.organizer.judge.honcho_llm_call` too. Set by hand, not with
+    `monkeypatch`: requesting it here would move its teardown after other
+    autouse fixtures', which some tests' cleanup depends on.
     """
     from src.config import settings
 
-    monkeypatch.setattr(settings.ORGANIZER, "MODEL_STAGE", False)
+    previous = settings.ORGANIZER.LEVEL
+    settings.ORGANIZER.LEVEL = "off"
+    yield
+    settings.ORGANIZER.LEVEL = previous
 
 
 @pytest.fixture(autouse=True)

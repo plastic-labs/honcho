@@ -142,7 +142,7 @@ def test_unused_provider_keys_warn_without_exposing_values(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Run against the built-in workload defaults (all openai, but for the
-    # organizer, set to openai here): drop workload overrides from env (.env is
+    # organizer's two models, set to openai here): drop workload overrides from env (.env is
     # already loaded into it) and config.toml.
     monkeypatch.setattr("src.config.TOML_CONFIG", {})
     for name in list(os.environ):
@@ -152,6 +152,8 @@ def test_unused_provider_keys_warn_without_exposing_values(
             monkeypatch.delenv(name)
     monkeypatch.setenv("ORGANIZER_MODEL_CONFIG__TRANSPORT", "openai")
     monkeypatch.setenv("ORGANIZER_MODEL_CONFIG__MODEL", "gpt-5.4-mini")
+    monkeypatch.setenv("ORGANIZER_LOW_MODEL_CONFIG__TRANSPORT", "openai")
+    monkeypatch.setenv("ORGANIZER_LOW_MODEL_CONFIG__MODEL", "gpt-5.4-mini")
 
     with caplog.at_level(logging.WARNING, logger="src.config"):
         AppSettings(
@@ -184,6 +186,7 @@ def test_unused_provider_keys_warn_without_exposing_values(
             for level in ("minimal", "low", "medium", "high", "max")
         ],
         {"EMBEDDING": {"MODEL_CONFIG": {"transport": "gemini"}}},
+        {"ORGANIZER": {"LOW_MODEL_CONFIG": {"transport": "gemini"}}},
         {
             "DERIVER": {
                 "MODEL_CONFIG": {

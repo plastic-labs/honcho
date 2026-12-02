@@ -240,7 +240,7 @@ ORGANIZER_DECISIONS = ("identity",)
 
 organizer_tokens_processed_counter = TenantScopedCounter(
     "organizer_tokens_processed",
-    "Total tokens the auto-workspace organizer's model stage spent, every call counted",
+    "Total tokens the auto-workspace organizer's models spent, every call counted",
     ["namespace", "tenant_id", "decision", "token_type"],
 )
 

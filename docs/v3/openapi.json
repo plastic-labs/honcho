@@ -9520,7 +9520,7 @@
           },
           "model": {
             "$ref": "#/components/schemas/IngestSuggestionStageCounts",
-            "description": "Accounts that look like one person, by the model stage judging what the rules left at `low`"
+            "description": "Accounts that look like one person, by a model: the roster stage, or at the `high` level the per-pair judge"
           },
           "bots": {
             "$ref": "#/components/schemas/IngestSuggestionStageCounts",
@@ -10102,17 +10102,23 @@
       },
       "OrganizerConfiguration": {
         "properties": {
-          "model_stage": {
+          "level": {
             "anyOf": [
               {
-                "type": "boolean"
+                "type": "string",
+                "enum": [
+                  "off",
+                  "low",
+                  "medium",
+                  "high"
+                ]
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Model Stage",
-            "description": "Whether a model judges the identity suggestions the rules leave at `low`, in an auto workspace (experimental). Unset follows the server's setting, on by default."
+            "title": "Level",
+            "description": "How much model work the organizer does to tell who is who in an auto workspace (experimental): `off` (the identity rules only), `low` and `medium` (one model call over the workspace's accounts, with a smaller or larger model), or `high` (two such calls, and a model judging each pair they disagree on). Unset follows the server's setting, `medium` by default."
           }
         },
         "type": "object",

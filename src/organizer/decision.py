@@ -4,9 +4,9 @@ Decision models (Jev, or a self-hosted Kev) answer a typed question with a
 probability and write no text, through the System One API
 (`POST /v1/systemone`). When one is configured (`ORGANIZER_DECISION_MODEL`),
 it goes first: a pair it puts at or above `SAME_ABOVE` is judged `same`, at
-or below `DIFFERENT_BELOW` `different`, and the rest go on to the model
-stage's LLM judge (`src/organizer/judge.py`), or stay `unsure` when that
-can't run. Set the thresholds from the model's calibrated probabilities on
+or below `DIFFERENT_BELOW` `different`, and the rest go on to the per-pair
+LLM judge (`src/organizer/judge.py`). It runs at the organizer's `high`
+level only, before the judge. Set the thresholds from the model's calibrated probabilities on
 your own labeled pairs. A failed call leaves the pair to the next stage.
 Experimental: no decision model has been validated on this question yet.
 """

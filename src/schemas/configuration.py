@@ -6,7 +6,7 @@ the fully-resolved variants used at runtime.
 
 import datetime
 from enum import Enum
-from typing import Annotated, Any, Self, cast
+from typing import Annotated, Any, Literal, Self, cast
 
 from pydantic import (
     AfterValidator,
@@ -136,9 +136,9 @@ class DialecticConfiguration(BaseModel):
 
 
 class OrganizerConfiguration(BaseModel):
-    model_stage: bool | None = Field(
+    level: Literal["off", "low", "medium", "high"] | None = Field(
         default=None,
-        description="Whether a model judges the identity suggestions the rules leave at `low`, in an auto workspace (experimental). Unset follows the server's setting, on by default.",
+        description="How much model work the organizer does to tell who is who in an auto workspace (experimental): `off` (the identity rules only), `low` and `medium` (one model call over the workspace's accounts, with a smaller or larger model), or `high` (two such calls, and a model judging each pair they disagree on). Unset follows the server's setting, `medium` by default.",
     )
 
 

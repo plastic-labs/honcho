@@ -1,4 +1,4 @@
-"""The model stage: what the model reads about a pair, and what its answers become."""
+"""The per-pair judge (the `high` level): what the model reads about a pair, and what its answers become."""
 
 import datetime
 from unittest.mock import AsyncMock, patch
