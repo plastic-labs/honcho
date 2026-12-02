@@ -876,6 +876,9 @@ class IngestSuggestion(BaseModel):
     status: Literal["open", "accepted", "dismissed"]
     linked: bool
     """The two accounts map to one person now, however it happened."""
+    keeps: str | None = None
+    """The person accepting it keeps, whose name and configuration stay (unless
+    ``keep`` names the other). ``None`` when accepting links nothing."""
     accounts: list[IngestSuggestionAccount]
     evidence: list[IngestSuggestionEvidence]
     refreshed_at: datetime.datetime

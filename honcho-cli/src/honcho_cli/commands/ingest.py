@@ -1172,7 +1172,9 @@ def _account_label(account: Any) -> str:
     return f"{account.source} {name}{handle}"
 
 
-def _print_suggestions(found: list[Any], total: int, *, show_status: bool = False) -> None:
+def _print_suggestions(
+    found: list[Any], total: int, *, show_status: bool = False
+) -> None:
     table = Table(
         title=f"Suggested links ({total})", show_header=True, header_style="bold"
     )
@@ -1181,6 +1183,7 @@ def _print_suggestions(found: list[Any], total: int, *, show_status: bool = Fals
     if show_status:
         table.add_column("status")
     table.add_column("accounts", overflow="fold")
+    table.add_column("keeps", overflow="fold")
     table.add_column("why", overflow="fold")
     for number, s in enumerate(found, start=1):
         label = Text(
@@ -1193,7 +1196,7 @@ def _print_suggestions(found: list[Any], total: int, *, show_status: bool = Fals
         row = [str(number), label]
         if show_status:
             row.append(s.status)
-        table.add_row(*row, accounts, why)
+        table.add_row(*row, accounts, s.keeps or "", why)
     stdout_console.print(table)
     if show_status and any(s.status == "dismissed" for s in found):
         status(
@@ -1203,7 +1206,8 @@ def _print_suggestions(found: list[Any], total: int, *, show_status: bool = Fals
     if found:
         status(
             "Accept with `honcho ingest suggestions accept N --reset` (or a label,"
-            + " such as `accept rules:high --reset`), dismiss with"
+            + " such as `accept rules:high --reset`; it keeps the person under"
+            + " `keeps`, or pass `--keep`), dismiss with"
             + " `honcho ingest suggestions dismiss N`, then run `honcho ingest"
             + " import` again."
         )
@@ -1295,8 +1299,8 @@ def accept_suggestions(
     keep: str | None = typer.Option(
         None,
         "--keep",
-        help="The peer to keep (one suggestion only). By default an explicit peer,"
-        + " else the account with more records",
+        help="The peer to keep (one suggestion only). By default the one the"
+        + " suggestions list shows under `keeps`",
     ),
     reset: bool = typer.Option(
         False,

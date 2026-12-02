@@ -108,6 +108,7 @@ function ingestSuggestionFromApi(
     score: s.score,
     status: s.status,
     linked: s.linked,
+    keeps: s.keeps ?? undefined,
     accounts: s.accounts.map((a) => ({
       source: a.source,
       sourceInstance: a.source_instance,
@@ -1670,9 +1671,9 @@ export class Honcho {
   /**
    * Accept a suggestion: link its two accounts into one person.
    *
-   * It is `ingestLink` for the suggestion's two people, keeping an explicit
-   * peer, else the one with more records (or `keep`), and it is refused the
-   * same way: call `ingestReset()` first, accept, then import again.
+   * It is `ingestLink` for the suggestion's two people, keeping the one in
+   * its `keeps` (or `keep`), and it is refused the same way: call
+   * `ingestReset()` first, accept, then import again.
    *
    * @experimental Ingest may change or stop working without notice.
    */

@@ -168,7 +168,7 @@ await honcho.ingest(records, { derive: 'later' });
 
 ### Suggested links
 
-Honcho can suggest which accounts are one person, with the evidence: the same email, an account that gives its handle on another source as its own ("I'm alexdev on GitHub"), names only those two accounts share, or someone linking their own pull requests right after opening them. `ingest_refresh_suggestions()` queues a refresh that reads the imported records, so run it after importing and before a reset. `ingest_suggestions()` lists them, strongest first. Each has a `stage`, what made it (`rules`, the identity rules), and a `confidence`; together they name a group, such as `rules:high`. `rules:high` ones have evidence to accept at a glance, `rules:low` ones need a closer look. Accepting one is a link, refused the same way while the people have imported messages; a dismissed one never comes back. Nothing is linked until you accept. A walkthrough with two sources is in [One Workspace from Several Sources](/v3/contributing/experimental/ingest-sources).
+Honcho can suggest which accounts are one person, with the evidence: the same email, an account that gives its handle on another source as its own ("I'm alexdev on GitHub"), names only those two accounts share, or someone linking their own pull requests right after opening them. `ingest_refresh_suggestions()` queues a refresh that reads the imported records, so run it after importing and before a reset. `ingest_suggestions()` lists them, strongest first. Each has a `stage`, what made it (`rules`, the identity rules), and a `confidence`; together they name a group, such as `rules:high`. `rules:high` ones have evidence to accept at a glance, `rules:low` ones need a closer look. Accepting one is a link, refused the same way while the people have imported messages; a dismissed one never comes back. Each suggestion's `keeps` names the person accepting it keeps, whose name and configuration stay: a peer a link can't merge away, else the account with the most complete name ("Alex Kim" over "alexk"), then the one with more records. Pass `keep` to keep the other. Nothing is linked until you accept. A walkthrough with two sources is in [One Workspace from Several Sources](/v3/contributing/experimental/ingest-sources).
 
 <CodeGroup>
 ```python Python
@@ -176,7 +176,7 @@ honcho.ingest_refresh_suggestions()
 # ... wait until ingest_status().suggestions.refreshing is False ...
 high = list(honcho.ingest_suggestions(stage="rules", confidence="high"))
 for s in high:
-    print([a.display_name for a in s.accounts], [e.detail for e in s.evidence])
+    print([a.display_name for a in s.accounts], s.keeps, [e.detail for e in s.evidence])
 honcho.ingest_reset()
 # ... wait for the reset ...
 for s in high:

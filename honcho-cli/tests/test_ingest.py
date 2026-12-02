@@ -1197,6 +1197,17 @@ def test_the_suggestions_table_shows_a_status_column_for_all(cfg, capfd):
     assert "status" not in plain.get()
 
 
+def test_the_suggestions_table_shows_who_accepting_keeps(cfg):
+    from honcho_cli.commands.ingest import _print_suggestions
+    from honcho_cli.output import stdout_console
+
+    with stdout_console.capture() as shown:
+        _print_suggestions([_suggestion(1, keeps="alex-1")], 1)
+    lines = shown.get().splitlines()
+    assert "keeps" in next(line for line in lines if "accounts" in line)
+    assert "alex-1" in next(line for line in lines if "rules:high" in line)
+
+
 def test_an_unknown_label_is_refused(cfg, runner):
     result = _invoke(runner, _suggestions_client(), "--no-refresh", "--only", "high")
     assert result.exit_code == 1

@@ -940,6 +940,14 @@ class IngestSuggestion(BaseModel):
     linked: bool = Field(
         ..., description="The two accounts map to one person now, however it happened"
     )
+    keeps: str | None = Field(
+        default=None,
+        description="The person accepting it keeps, whose name and configuration"
+        + " stay (unless `keep` names the other): a peer a link can't merge away,"
+        + " else the account with the most complete name, then the one with more"
+        + " records. Null when accepting links nothing: dismissed, an account is"
+        + " gone, or they're one person already",
+    )
     accounts: list[IngestSuggestionAccount]
     evidence: list[IngestSuggestionEvidence]
     refreshed_at: datetime.datetime = Field(
@@ -953,8 +961,7 @@ class IngestSuggestionAccept(BaseModel):
     keep: str | None = Field(
         default=None,
         max_length=512,
-        description="The peer to keep. By default an explicit peer, else the account"
-        + " with more records when the suggestion was made",
+        description="The peer to keep. By default the suggestion's `keeps`",
     )
 
 

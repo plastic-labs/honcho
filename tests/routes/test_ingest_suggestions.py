@@ -146,9 +146,14 @@ async def test_a_dismissed_suggestion_stays_dismissed(client: TestClient) -> Non
     [low] = _suggestions(client, workspace, confidence="low")
     base = f"/v3/workspaces/{workspace}/ingest/suggestions/{low['id']}"
 
+    assert low["keeps"] in {a["peer_id"] for a in low["accounts"]}
     dismissed = client.post(f"{base}/dismiss")
     assert dismissed.status_code == 200, dismissed.text
     assert dismissed.json()["status"] == "dismissed"
+    # Accepting a dismissed suggestion is refused, so it keeps no one.
+    assert dismissed.json()["keeps"] is None
+    [listed] = _suggestions(client, workspace, status="dismissed")
+    assert listed["keeps"] is None
     await _refresh(client, workspace)
     assert _suggestions(client, workspace, confidence="low") == []
     assert client.post(f"{base}/accept").status_code == 409
@@ -172,6 +177,91 @@ async def test_keep_chooses_the_person_and_must_be_one_of_them(
     accepted = client.post(url, json={"keep": github})
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["link"]["peer_id"] == github
+
+
+@pytest.mark.asyncio
+async def test_accepting_keeps_the_most_complete_name_and_says_so_first(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    """A full name is kept over a handle, even with fewer records."""
+    workspace = _workspace(client)
+    discord_alex = {"id": "u7", "name": "Alex Kim", "handle": "alexk"}
+    github_alex = {"id": "g7", "name": "alexkim", "handle": "alexkim"}
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={
+            "derive": "later",
+            "records": [
+                _record(1, discord_alex, "I'm alexkim on GitHub."),
+                *(_record(10 + n, github_alex, f"PR {n}", "github") for n in range(3)),
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    await _refresh(client, workspace)
+    [high] = _suggestions(client, workspace, confidence="high")
+    peers = {a["source"]: a["peer_id"] for a in high["accounts"]}
+    assert peers["discord"].startswith("alex-kim-")
+    assert high["keeps"] == peers["discord"]
+
+    await _reset(client, db_session, workspace)
+    url = f"/v3/workspaces/{workspace}/ingest/suggestions/{high['id']}/accept"
+    accepted = client.post(url)
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["link"]["peer_id"] == high["keeps"]
+    # Linked: accepting it again would link nothing.
+    assert accepted.json()["suggestion"]["keeps"] is None
+    [listed] = _suggestions(client, workspace, status="accepted")
+    assert listed["keeps"] is None
+
+
+@pytest.mark.asyncio
+async def test_an_account_linked_into_a_full_name_counts_as_that_name(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    """A person is ranked by its own name, not by the account a suggestion names."""
+    workspace = _workspace(client)
+    linear_alex = {"id": "l1", "name": "Alex Kim"}
+    records = [
+        *(_record(n, ALEX, f"Morning {n}") for n in range(1, 4)),
+        _record(4, ALEX, "I'm alexdev on GitHub if you need reviews."),
+        _record(5, ALEX_GITHUB, "PR: fix the onboarding link", "github"),
+        _record(6, linear_alex, "Filed the onboarding bug", "linear"),
+    ]
+
+    def send() -> None:
+        response = client.post(
+            f"/v3/workspaces/{workspace}/ingest",
+            json={"derive": "later", "records": records},
+        )
+        assert response.status_code == 200, response.text
+
+    send()
+    people = client.get(f"/v3/workspaces/{workspace}/ingest/people").json()["items"]
+    by_source = {p["accounts"][0]["source"]: p["peer_id"] for p in people}
+    await _reset(client, db_session, workspace)
+    # GitHub's alexdev is linked into Alex Kim by hand.
+    linked = client.post(
+        f"/v3/workspaces/{workspace}/ingest/link",
+        json={"peers": [by_source["linear"], by_source["github"]]},
+    )
+    assert linked.status_code == 200, linked.text
+    send()
+    await _refresh(client, workspace)
+    [claim] = [
+        s
+        for s in _suggestions(client, workspace, status="all")
+        if {a["id"] for a in s["accounts"]} == {"u1", "g1"}
+    ]
+
+    # Discord's Alex has more records, and alexdev is one word too, but
+    # alexdev is Alex Kim now.
+    assert claim["keeps"] == by_source["linear"]
+    await _reset(client, db_session, workspace)
+    url = f"/v3/workspaces/{workspace}/ingest/suggestions/{claim['id']}/accept"
+    accepted = client.post(url)
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["link"]["peer_id"] == by_source["linear"]
 
 
 @pytest.mark.asyncio
@@ -393,6 +483,7 @@ async def test_accept_keeps_a_peer_link_cant_merge_away(
     await _reset(client, db_session, workspace)
 
     # GitHub has more records, but the explicit peer can't be merged away.
+    assert high["keeps"] == "alex-nguyen"
     accepted = client.post(
         f"/v3/workspaces/{workspace}/ingest/suggestions/{high['id']}/accept"
     )
@@ -444,6 +535,7 @@ async def test_accept_keeps_a_peer_holding_an_account_without_an_id(
     await _reset(client, db_session, workspace)
 
     # GitHub has more records, but the person known by name can't be merged away.
+    assert high["keeps"] == by_name["Riley O"]
     accepted = client.post(
         f"/v3/workspaces/{workspace}/ingest/suggestions/{high['id']}/accept"
     )

@@ -756,6 +756,7 @@ export interface IngestSuggestionResponse {
   score: number
   status: 'open' | 'accepted' | 'dismissed'
   linked: boolean
+  keeps?: string | null
   accounts: IngestSuggestionAccountResponse[]
   evidence: { signal: string; level: string; detail: string }[]
   refreshed_at: string
@@ -794,6 +795,11 @@ export interface IngestSuggestion {
   status: 'open' | 'accepted' | 'dismissed'
   /** The two accounts map to one person now, however it happened. */
   linked: boolean
+  /**
+   * The person accepting it keeps, whose name and configuration stay (unless
+   * `keep` names the other). Undefined when accepting links nothing.
+   */
+  keeps?: string
   accounts: IngestSuggestionAccount[]
   evidence: { signal: string; level: string; detail: string }[]
   refreshedAt: string

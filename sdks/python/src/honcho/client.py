@@ -1325,10 +1325,10 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
         Experimental: ingest may change or stop working without notice.
 
-        It is ``ingest_link`` for the suggestion's two people, keeping an
-        explicit peer, else the one with more records (or ``keep``), and it is
-        refused the same way: call ``ingest_reset()`` first, accept, then
-        import again (``ConflictError`` otherwise).
+        It is ``ingest_link`` for the suggestion's two people, keeping the one
+        in its ``keeps`` (or ``keep``), and it is refused the same way: call
+        ``ingest_reset()`` first, accept, then import again (``ConflictError``
+        otherwise).
         """
         body: dict[str, Any] = {}
         if keep is not None:

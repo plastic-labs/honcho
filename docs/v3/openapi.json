@@ -4721,7 +4721,7 @@
           "ingest"
         ],
         "summary": "List Suggestions",
-        "description": "Accounts that look like one person, strongest first, with the evidence.\n\nEach suggestion names its two accounts as they were when it was made and\nthe person each maps to now (`linked` once they're one). Nothing is linked\nuntil a suggestion is accepted. The evidence can reveal that two accounts\nare one person, so only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Accounts that look like one person, strongest first, with the evidence.\n\nEach suggestion names its two accounts as they were when it was made, the\nperson each maps to now (`linked` once they're one), and the person\naccepting it would keep (`keeps`). Nothing is linked\nuntil a suggestion is accepted. The evidence can reveal that two accounts\nare one person, so only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "list_suggestions_v3_workspaces__workspace_id__ingest_suggestions_get",
         "security": [
           {
@@ -4896,7 +4896,7 @@
           "ingest"
         ],
         "summary": "Accept",
-        "description": "Accept a suggestion: link its two accounts into one person.\n\nThis is `POST /ingest/link` for the suggestion's two people, keeping an\nexplicit peer, else the one with more records (or `keep`), and it is\nrefused the same way: the people must have no imported messages yet, so\nreset the import first, accept, then import again. Accepting a pair that\nis already one person just marks it accepted. Only workspace and admin keys\nmay call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Accept a suggestion: link its two accounts into one person.\n\nThis is `POST /ingest/link` for the suggestion's two people, keeping the\none in its `keeps` (or `keep`), and it is refused the same way: the\npeople must have no imported messages yet, so reset the import first,\naccept, then import again. Accepting a pair that is already one person\njust marks it accepted. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "accept_v3_workspaces__workspace_id__ingest_suggestions__suggestion_id__accept_post",
         "security": [
           {
@@ -8847,6 +8847,18 @@
             "title": "Linked",
             "description": "The two accounts map to one person now, however it happened"
           },
+          "keeps": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keeps",
+            "description": "The person accepting it keeps, whose name and configuration stay (unless `keep` names the other): a peer a link can't merge away, else the account with the most complete name, then the one with more records. Null when accepting links nothing: dismissed, an account is gone, or they're one person already"
+          },
           "accounts": {
             "items": {
               "$ref": "#/components/schemas/IngestSuggestionAccount"
@@ -8897,7 +8909,7 @@
               }
             ],
             "title": "Keep",
-            "description": "The peer to keep. By default an explicit peer, else the account with more records when the suggestion was made"
+            "description": "The peer to keep. By default the suggestion's `keeps`"
           }
         },
         "type": "object",

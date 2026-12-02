@@ -51,6 +51,7 @@ from src.crud.ingest_suggestions import (
     accept_suggestion,
     current_peers,
     dismiss_suggestion,
+    kept_peers,
     suggestions_query,
     to_schema,
 )
@@ -560,8 +561,9 @@ async def list_suggestions(
 ):
     """Accounts that look like one person, strongest first, with the evidence.
 
-    Each suggestion names its two accounts as they were when it was made and
-    the person each maps to now (`linked` once they're one). Nothing is linked
+    Each suggestion names its two accounts as they were when it was made, the
+    person each maps to now (`linked` once they're one), and the person
+    accepting it would keep (`keeps`). Nothing is linked
     until a suggestion is accepted. The evidence can reveal that two accounts
     are one person, so only workspace and admin keys may call it.
 
@@ -574,7 +576,8 @@ async def list_suggestions(
     ) -> list[schemas.IngestSuggestion]:
         subjects = {a["subject"] for row in rows for a in row.accounts}
         peers = await current_peers(db, workspace_id, subjects)
-        return [to_schema(row, peers) for row in rows]
+        keeps = await kept_peers(db, workspace_id, rows, peers)
+        return [to_schema(row, peers, keeps.get(row.id)) for row in rows]
 
     return await paginate_offset_or_cursor(
         db,
@@ -605,12 +608,11 @@ async def accept(
 ) -> schemas.IngestSuggestionAccepted:
     """Accept a suggestion: link its two accounts into one person.
 
-    This is `POST /ingest/link` for the suggestion's two people, keeping an
-    explicit peer, else the one with more records (or `keep`), and it is
-    refused the same way: the people must have no imported messages yet, so
-    reset the import first, accept, then import again. Accepting a pair that
-    is already one person just marks it accepted. Only workspace and admin keys
-    may call it.
+    This is `POST /ingest/link` for the suggestion's two people, keeping the
+    one in its `keeps` (or `keep`), and it is refused the same way: the
+    people must have no imported messages yet, so reset the import first,
+    accept, then import again. Accepting a pair that is already one person
+    just marks it accepted. Only workspace and admin keys may call it.
 
     Experimental: ingest may change or stop working without notice.
     """
