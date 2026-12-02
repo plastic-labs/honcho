@@ -1,12 +1,15 @@
 import logging
 import os
+from typing import get_args
 
 import pytest
 
 from src.config import (
+    EXPERIMENTAL_FEATURES,
     AppSettings,
     ConfiguredModelSettings,
     DeriverSettings,
+    ExperimentalFeature,
     ExperimentalSettings,
     LLMSettings,
 )
@@ -285,21 +288,25 @@ def test_dialectic_query_limit_is_read_from_env() -> None:
     assert result.stdout.strip() == "rejected"
 
 
-def test_every_experimental_switch_is_an_off_by_default_bool() -> None:
-    # Keeps EXPERIMENTAL_<FEATURE>_ENABLED one uniform list a server can read
-    # and turn on; a feature's tuning settings belong in its own section.
-    assert ExperimentalSettings.model_fields
+def test_every_experimental_feature_has_one_off_by_default_switch() -> None:
+    # The registry, the Literal of names and the switches must list the same
+    # features, so is_on() and features() cover every switch a server can set.
+    names = set(get_args(ExperimentalFeature))
+    assert set(EXPERIMENTAL_FEATURES) == names
+    switches = {f"{name.upper()}_ENABLED" for name in names}
+    assert set(ExperimentalSettings.model_fields) == switches
     for name, field in ExperimentalSettings.model_fields.items():
-        assert name.endswith("_ENABLED"), name
         assert field.annotation is bool, name
         assert field.default is False, name
 
 
-def test_experimental_lists_the_switches_that_are_on() -> None:
+def test_experimental_lists_every_feature_and_whether_it_is_on() -> None:
     off = ExperimentalSettings.model_construct(AUTO_WORKSPACES_ENABLED=False)
     on = ExperimentalSettings.model_construct(AUTO_WORKSPACES_ENABLED=True)
-    assert off.enabled() == []
-    assert on.enabled() == ["EXPERIMENTAL_AUTO_WORKSPACES_ENABLED"]
+    assert not off.is_on("auto_workspaces")
+    assert on.is_on("auto_workspaces")
+    assert [(f.name, f.enabled) for f in on.features()] == [("auto_workspaces", True)]
+    assert [f.enabled for f in off.features()] == [False]
 
 
 def test_experimental_switches_read_their_prefixed_variable(

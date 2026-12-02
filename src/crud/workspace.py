@@ -226,7 +226,7 @@ async def get_or_create_workspace(
     # refused when the setting is off: SDK clients made with `auto=True` send it
     # on every ensure-workspace call, and an existing auto workspace must keep
     # answering them.
-    if workspace.auto and not settings.EXPERIMENTAL.AUTO_WORKSPACES_ENABLED:
+    if workspace.auto and not settings.EXPERIMENTAL.is_on("auto_workspaces"):
         raise DisabledException(
             "Auto workspaces are off on this server. They're experimental: a"
             + " self-hosted server turns them on with EXPERIMENTAL_AUTO_WORKSPACES_ENABLED=true."

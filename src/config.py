@@ -3,7 +3,7 @@ import math
 import os
 import tomllib
 from pathlib import Path
-from typing import Annotated, Any, ClassVar, Literal, cast, get_args
+from typing import Annotated, Any, ClassVar, Literal, NamedTuple, cast, get_args
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
@@ -1373,28 +1373,44 @@ class GraphSettings(HonchoSettings):
     MAX_CONCLUSIONS: Annotated[int, Field(gt=0)] = 150_000
 
 
-class ExperimentalSettings(HonchoSettings):
-    """Switches for experimental features, each off unless the server turns it on.
+ExperimentalFeature = Literal["auto_workspaces"]
 
-    Every field is a `bool` named `<FEATURE>_ENABLED` that defaults to False, so
-    its environment variable is `EXPERIMENTAL_<FEATURE>_ENABLED` and its
-    config.toml key sits under `[experimental]`. tests/test_config.py holds new
-    fields to that shape. A feature's tuning settings stay in its own section.
+# The registry of experimental features. A new one gets a name here and an
+# off-by-default `<NAME>_ENABLED` switch in ExperimentalSettings;
+# tests/test_config.py fails until the two match.
+EXPERIMENTAL_FEATURES: dict[ExperimentalFeature, str] = {
+    "auto_workspaces": "Auto workspaces and the ingest API",
+}
+
+
+class ExperimentalFeatureState(NamedTuple):
+    name: ExperimentalFeature
+    description: str
+    enabled: bool
+
+
+class ExperimentalSettings(HonchoSettings):
+    """Switches for the experimental features, each off unless the server turns it on.
+
+    A feature's switch is `EXPERIMENTAL_<NAME>_ENABLED`, or `<NAME>_ENABLED` under
+    `[experimental]` in config.toml. Its tuning settings stay in its own section.
     """
 
     model_config = SettingsConfigDict(env_prefix="EXPERIMENTAL_", extra="ignore")  # pyright: ignore
 
-    # Auto workspaces and the ingest API. Off, no new workspace can be created
-    # auto and every ingest route refuses (405), so a deployment doesn't offer
-    # an experimental feature to everyone who can create a workspace.
+    # Off, no new workspace can be created auto and every ingest route refuses
+    # (405), so a deployment doesn't offer an experimental feature to everyone
+    # who can create a workspace.
     AUTO_WORKSPACES_ENABLED: bool = False
 
-    def enabled(self) -> list[str]:
-        """The environment variable of every experimental feature that is on."""
+    def is_on(self, feature: ExperimentalFeature) -> bool:
+        return bool(getattr(self, f"{feature.upper()}_ENABLED"))
+
+    def features(self) -> list[ExperimentalFeatureState]:
+        """Every registered experimental feature and whether it is on."""
         return [
-            f"EXPERIMENTAL_{name}"
-            for name in type(self).model_fields
-            if getattr(self, name) is True
+            ExperimentalFeatureState(name, description, self.is_on(name))
+            for name, description in EXPERIMENTAL_FEATURES.items()
         ]
 
 
