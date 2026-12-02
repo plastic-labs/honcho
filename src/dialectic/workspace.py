@@ -123,7 +123,7 @@ class WorkspaceDialecticAgent(DialecticAgent):
             # with the transaction, so it never reaches the next user of the
             # pooled connection. Same reasoning as search_db in src/utils/search.
             # The timeout is a backstop: the overview is optional, so a slow
-            # read drops it instead of holding up the answer (DEV-3501).
+            # read drops it instead of holding up the answer.
             # endregion
             async with tracked_db("dialectic.workspace_prefetch") as db:
                 timeout_ms = settings.DIALECTIC.WORKSPACE_PREFETCH_STATEMENT_TIMEOUT_MS
@@ -138,7 +138,7 @@ class WorkspaceDialecticAgent(DialecticAgent):
                 if self.session_allowlist is not None:
                     # Reads the tail of each scoped session instead of counting
                     # every scoped message, so the cost tracks the number of
-                    # sessions (DEV-3501). No peer cards: a card is a single
+                    # sessions. No peer cards: a card is a single
                     # cross-session aggregate, so an in-scope peer's card can
                     # carry facts from sessions outside the scope — same rule
                     # the get_peer_card tool enforces.

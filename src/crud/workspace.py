@@ -960,7 +960,7 @@ async def get_scope_activity(
     """The most recently active sessions and peers of a session allowlist.
 
     Never aggregates over the allowlist's messages, which is what made the
-    workspace-chat prefetch slow under a large scope (DEV-3501). Instead:
+    workspace-chat prefetch slow under a large scope. Instead:
 
     1. One backward probe of ix_messages_session_tokens per live session reads
        its latest message, so the cost grows with the number of sessions.

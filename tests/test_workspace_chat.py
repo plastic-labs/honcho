@@ -1239,7 +1239,7 @@ async def test_workspace_prefetch_slow_query_times_out(
     sample_data: tuple[Workspace, Peer],
 ) -> None:
     """A prefetch query slower than the statement timeout is cancelled by
-    Postgres, and the agent proceeds with no prefetched block (DEV-3501)."""
+    Postgres, and the agent proceeds with no prefetched block."""
     from sqlalchemy import text
 
     from src.config import settings
@@ -1357,7 +1357,7 @@ async def test_get_scope_activity_reads_recent_scoped_messages(
     sample_data: tuple[Workspace, Peer],
 ) -> None:
     """Sessions and peers come back most recent first, limited to the
-    allowlist, without deleted messages or scope peers (DEV-3501)."""
+    allowlist, without deleted messages or scope peers."""
     workspace, _ = sample_data
     data = await _scope_activity_fixture(db_session, workspace)
     peers, sessions = data["peers"], data["sessions"]

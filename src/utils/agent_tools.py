@@ -3180,8 +3180,8 @@ def format_workspace_overview(
 
     Used by WorkspaceDialecticAgent's routing prefetch; ``cards`` nests each
     peer's known biographical facts under it. Counts are left out on purpose:
-    sampled prod runs route on peer names, and counting messages under a large
-    session allowlist is what made the prefetch slow (DEV-3501).
+    the agent routes on peer names, and counting messages under a large
+    session allowlist is what made the prefetch slow.
     """
     lines: list[str] = []
     if peers:
