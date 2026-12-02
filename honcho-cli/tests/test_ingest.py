@@ -1225,7 +1225,7 @@ def test_the_suggestions_table_shows_who_accepting_keeps(cfg):
     with stdout_console.capture() as shown:
         _print_suggestions([_suggestion(1, keeps="alex-1")], 1)
     lines = shown.get().splitlines()
-    assert "keeps" in next(line for line in lines if "accounts" in line)
+    assert "keeps" in next(line for line in lines if "about" in line)
     assert "alex-1" in next(line for line in lines if "rules:high" in line)
 
 

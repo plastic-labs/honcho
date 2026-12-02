@@ -1384,7 +1384,10 @@ def _print_suggestions(
         table.add_column("status")
     table.add_column("kind")
     table.add_column("about", overflow="fold")
-    table.add_column("keeps", overflow="fold")
+    # Only same-person suggestions that accepting would link keep someone.
+    show_keeps = any(s.keeps for s in found)
+    if show_keeps:
+        table.add_column("keeps", overflow="fold")
     table.add_column("why", overflow="fold")
     for number, s in enumerate(found, start=1):
         label = Text(
@@ -1399,7 +1402,10 @@ def _print_suggestions(
         row = [str(number), label]
         if show_status:
             row.append(s.status)
-        table.add_row(*row, s.kind.replace("_", " "), about, s.keeps or "", why)
+        row += [s.kind.replace("_", " "), about]
+        if show_keeps:
+            row.append(s.keeps or "")
+        table.add_row(*row, why)
     stdout_console.print(table)
     if show_status and any(
         s.kind == "same_person" and s.status == "dismissed" for s in found
