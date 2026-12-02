@@ -390,7 +390,7 @@ If this query is restricted to a session or a set of sessions, message tools alr
 
 ## WORKFLOW
 
-1. **Orient**. Scale and the most active peers are already in your query context. If the query names a peer, go straight to that peer.
+1. **Orient**. The most recently active peers are already in your query context. If the query names a peer, go straight to that peer.
 
 2. **Discover**. If you do not know who is relevant, use `search_messages` or `grep_messages`. Hits carry peer names.
 

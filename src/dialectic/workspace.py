@@ -36,7 +36,7 @@ from src.utils.agent_tools import (
     WORKSPACE_RECALL_TOOLS,
     WORKSPACE_TOOLS_MINIMAL,
     create_workspace_tool_executor,
-    format_workspace_stats,
+    format_workspace_overview,
 )
 from src.utils.evidence import EvidenceAccumulator
 
@@ -46,6 +46,9 @@ logger = logging.getLogger(__name__)
 # Routing-obvious queries should resolve without a discovery tool round —
 # each avoided tool round is a full model turn (~1.3s measured).
 _PREFETCH_ACTIVE_PEERS = 5
+
+# How many of a scope's sessions to list at prefetch, most recently active first.
+_PREFETCH_SCOPE_SESSIONS = 20
 
 
 class WorkspaceDialecticAgent(DialecticAgent):
@@ -101,7 +104,7 @@ class WorkspaceDialecticAgent(DialecticAgent):
         return False
 
     async def _prefetch_relevant_observations(self, query: str) -> str | None:
-        """Orientation + routing prefetch: stats, active peers, peer cards.
+        """Orientation + routing prefetch: active peers, peer cards, scope sessions.
 
         No semantic retrieval here — a workspace-flat observation top-k
         would be dominated by the most verbose peers. Instead give the
@@ -119,8 +122,8 @@ class WorkspaceDialecticAgent(DialecticAgent):
             # to attach to (on the read engine it is a silent no-op), and it ends
             # with the transaction, so it never reaches the next user of the
             # pooled connection. Same reasoning as search_db in src/utils/search.
-            # Under a large session allowlist these aggregates have run for over
-            # a minute in prod (DEV-3501) before the agent's first model call.
+            # The timeout is a backstop: the overview is optional, so a slow
+            # read drops it instead of holding up the answer (DEV-3501).
             # endregion
             async with tracked_db("dialectic.workspace_prefetch") as db:
                 timeout_ms = settings.DIALECTIC.WORKSPACE_PREFETCH_STATEMENT_TIMEOUT_MS
@@ -132,35 +135,43 @@ class WorkspaceDialecticAgent(DialecticAgent):
                             )
                         )
                     )
-                stats = await crud.get_workspace_stats(
-                    db,
-                    self.workspace_name,
-                    session_names=self.session_allowlist,
-                )
-                if stats.peer_count == 0:
-                    return None
+                if self.session_allowlist is not None:
+                    # Reads the tail of each scoped session instead of counting
+                    # every scoped message, so the cost tracks the number of
+                    # sessions (DEV-3501). No peer cards: a card is a single
+                    # cross-session aggregate, so an in-scope peer's card can
+                    # carry facts from sessions outside the scope — same rule
+                    # the get_peer_card tool enforces.
+                    activity = await crud.get_scope_activity(
+                        db,
+                        self.workspace_name,
+                        self.session_allowlist,
+                        session_limit=_PREFETCH_SCOPE_SESSIONS,
+                        peer_limit=_PREFETCH_ACTIVE_PEERS,
+                    )
+                    if not activity.sessions:
+                        return None
+                    return format_workspace_overview(
+                        activity.peers,
+                        sessions=activity.sessions,
+                        session_count=activity.session_count,
+                    )
+
                 peers = await crud.get_active_peers(
-                    db,
-                    self.workspace_name,
-                    limit=_PREFETCH_ACTIVE_PEERS,
-                    session_names=self.session_allowlist,
+                    db, self.workspace_name, limit=_PREFETCH_ACTIVE_PEERS
                 )
-                # `peers` is already allowlist-filtered, but a peer card is a
-                # single cross-session aggregate: an in-scope peer's card can
-                # still carry facts derived from sessions outside the scope.
-                # Drop cards entirely under an allowlist — same rule the
-                # get_peer_card tool enforces — and route on stats alone.
+                if not peers:
+                    return None
                 cards: dict[str, list[str]] = {}
-                if self.session_allowlist is None:
-                    for peer in peers:
-                        card = await crud.get_peer_card(
-                            db,
-                            workspace_name=self.workspace_name,
-                            observer=peer.name,
-                            observed=peer.name,
-                        )
-                        if card:
-                            cards[peer.name] = card
+                for peer in peers:
+                    card = await crud.get_peer_card(
+                        db,
+                        workspace_name=self.workspace_name,
+                        observer=peer.name,
+                        observed=peer.name,
+                    )
+                    if card:
+                        cards[peer.name] = card
         except Exception:
             logger.warning(
                 "Failed to prefetch workspace overview for workspace=%s "
@@ -172,18 +183,19 @@ class WorkspaceDialecticAgent(DialecticAgent):
             )
             return None
 
-        return format_workspace_stats(stats, peers, cards)
+        return format_workspace_overview(peers, cards)
 
     def _prefetch_heading(self) -> str:
         return "Workspace overview (prefetched)"
 
     def _prefetch_intro(self) -> str:
         return (
-            "Workspace scale, the most active peers, and any known "
-            "biographical facts about them. Use this to decide who is "
-            "relevant, then read their representations with search_memory "
-            "(pass every relevant peer in one call), or search_messages to "
-            "find peers not listed here."
+            "The most recently active peers, any known biographical facts "
+            "about them, and, when this query is restricted to a set of "
+            "sessions, the most recently active of those sessions. Use this to "
+            "decide who is relevant, then read their representations with "
+            "search_memory (pass every relevant peer in one call), or "
+            "search_messages to find peers not listed here."
         )
 
     def _select_tools(self) -> list[dict[str, Any]]:

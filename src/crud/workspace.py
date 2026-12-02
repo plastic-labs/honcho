@@ -1,13 +1,13 @@
 """CRUD helpers for workspace records and workspace deletion checks."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from logging import getLogger
 from typing import Any
 
 from cashews import NOT_NONE
-from sqlalchemy import Select, delete, func, select
+from sqlalchemy import Select, delete, func, select, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import make_transient_to_detached
@@ -907,3 +907,153 @@ async def get_active_peers(
         )
         for row in rows
     ]
+
+
+@dataclass
+class RecentActivity:
+    """A session or peer with the time of its latest message."""
+
+    name: str
+    last_message_at: datetime | None
+
+
+@dataclass
+class ScopeActivity:
+    """Recent activity in a session allowlist. See get_scope_activity."""
+
+    session_count: int
+    sessions: list[RecentActivity]
+    peers: list[RecentActivity]
+
+
+# How many of the most recently active scoped sessions get_scope_activity reads
+# peers from, and how many messages it reads from the end of each.
+SCOPE_ACTIVITY_PEER_SESSIONS = 20
+SCOPE_ACTIVITY_MESSAGES_PER_SESSION = 10
+
+
+def _most_recent(
+    last_by_name: Mapping[str, datetime | None], limit: int
+) -> list[RecentActivity]:
+    """Most recent first, then by name; names with no time sort last."""
+    ordered = sorted(
+        last_by_name.items(),
+        key=lambda item: (
+            item[1] is None,
+            -item[1].timestamp() if item[1] is not None else 0.0,
+            item[0],
+        ),
+    )
+    return [RecentActivity(name, last) for name, last in ordered[: max(limit, 0)]]
+
+
+async def get_scope_activity(
+    db: AsyncSession,
+    workspace_name: str,
+    session_names: Sequence[str],
+    *,
+    session_limit: int,
+    peer_limit: int,
+    peer_sessions: int = SCOPE_ACTIVITY_PEER_SESSIONS,
+    messages_per_session: int = SCOPE_ACTIVITY_MESSAGES_PER_SESSION,
+) -> ScopeActivity:
+    """The most recently active sessions and peers of a session allowlist.
+
+    Never aggregates over the allowlist's messages, which is what made the
+    workspace-chat prefetch slow under a large scope (DEV-3501). Instead:
+
+    1. One backward probe of ix_messages_session_tokens per live session reads
+       its latest message, so the cost grows with the number of sessions.
+    2. Peers come from the last ``messages_per_session`` messages of the
+       ``peer_sessions`` most recently active sessions. A scope's most recent
+       messages are in its most recently active sessions, so this finds the
+       most recently active peers without reading the rest of the scope. It is
+       not exhaustive: a peer active only in older sessions is not listed.
+
+    Peers are found through messages, not session membership, because a
+    message author need not be a session member. Tombstoned peers and scope
+    peers are excluded. "Latest" follows ``seq_in_session``, which is write
+    order: ordering by it lets uq_messages_tenant_id_ws_session_seq answer each
+    probe with a backward scan that stops at the limit.
+    """
+    from src.crud.peer import scope_peer_clause
+
+    if not session_names:
+        return ScopeActivity(session_count=0, sessions=[], peers=[])
+
+    def tail(
+        session_name: Any, tenant_id: Any, limit: int
+    ) -> Select[tuple[str, datetime]]:
+        # Session and workspace liveness hold through the session filter;
+        # only the message's own tombstone is checked per row.
+        return (
+            select(models.Message.peer_name, models.Message.created_at)
+            .where(
+                models.Message.tenant_id == tenant_id,
+                models.Message.workspace_name == workspace_name,
+                models.Message.session_name == session_name,
+                models.Message.deleted_at.is_(None),
+            )
+            .order_by(models.Message.seq_in_session.desc())
+            .limit(limit)
+        )
+
+    latest = (
+        tail(models.Session.name, models.Session.tenant_id, 1)
+        .with_only_columns(models.Message.created_at)
+        .correlate(models.Session)
+        .scalar_subquery()
+    )
+    session_rows = (
+        await db.execute(
+            select(models.Session.name, latest).where(
+                models.Session.tenant_id == models.scoped_tenant_id(),
+                models.Session.workspace_name == workspace_name,
+                models.Session.name.in_(session_names),
+                live_session_row(),
+            )
+        )
+    ).all()
+    session_last: dict[str, datetime | None] = {name: at for name, at in session_rows}
+
+    active = [
+        s.name
+        for s in _most_recent(session_last, peer_sessions)
+        if s.last_message_at is not None
+    ]
+    peer_last: dict[str, datetime | None] = {}
+    if active and peer_limit > 0:
+        recent_sessions = (
+            select(models.Session.tenant_id, models.Session.name)
+            .where(
+                models.Session.tenant_id == models.scoped_tenant_id(),
+                models.Session.workspace_name == workspace_name,
+                models.Session.name.in_(active),
+            )
+            .subquery("recent_sessions")
+        )
+        recent = tail(
+            recent_sessions.c.name, recent_sessions.c.tenant_id, messages_per_session
+        ).lateral("recent")
+        peer_rows = (
+            await db.execute(
+                select(models.Peer.name, func.max(recent.c.created_at))
+                .select_from(recent_sessions)
+                .join(recent, true())
+                .join(
+                    models.Peer,
+                    (models.Peer.tenant_id == recent_sessions.c.tenant_id)
+                    & (models.Peer.workspace_name == workspace_name)
+                    & (models.Peer.name == recent.c.peer_name),
+                )
+                .where(live_peer_row(), ~scope_peer_clause())
+                .group_by(models.Peer.name)
+            )
+        ).all()
+        peer_last = {name: at for name, at in peer_rows}
+
+    return ScopeActivity(
+        session_count=len(session_last),
+        sessions=_most_recent(session_last, session_limit),
+        peers=_most_recent(peer_last, peer_limit),
+    )
