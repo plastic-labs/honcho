@@ -1,4 +1,5 @@
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from logging import getLogger
 from typing import Any
@@ -18,7 +19,12 @@ from src.telemetry.events import EmbeddingCallPurpose
 from src.utils.filter import apply_filter
 from src.utils.path_params import schema_from_path
 from src.utils.scopes import is_scope_peer_name
-from src.utils.search import matching_messages, message_text_condition
+from src.utils.search import (
+    bound_search_statement,
+    matching_messages,
+    message_text_condition,
+    search_db,
+)
 from src.utils.types import embedding_call_purpose
 from src.vector_store import get_external_vector_store
 
@@ -397,6 +403,7 @@ async def _build_merged_snippets(
         )
     )
 
+    await bound_search_statement(db)
     context_result = await db.execute(context_stmt)
     by_session: dict[tuple[str, str], list[models.Message]] = {}
     for msg in context_result.scalars().all():
@@ -455,23 +462,45 @@ def _ingest_lock(
     )
 
 
+@dataclass
+class CreateMessagesResult:
+    """Messages staged by ``create_messages``, and the work to run once committed."""
+
+    messages: list[models.Message]
+    session: models.Session
+    on_commit: Callable[[], Awaitable[None]] | None = field(default=None, repr=False)
+
+    async def post_commit(self) -> None:
+        """Run the deferred work. Call only after the transaction committed."""
+        if self.on_commit is not None:
+            await self.on_commit()
+
+
 async def create_messages(
     db: AsyncSession,
     messages: list[schemas.MessageCreate],
     workspace_name: str,
     session_name: str,
-) -> list[models.Message]:
+    *,
+    internal_metadata: Sequence[dict[str, Any]] | None = None,
+) -> CreateMessagesResult:
     """
     Bulk create messages for a session while maintaining order.
+
+    The session, its peers and the messages are staged in the caller's
+    transaction. The caller commits, then calls ``post_commit()`` on the result.
 
     Args:
         db: Database session
         messages: List of messages to create
         workspace_name: Name of the workspace
         session_name: Name of the session to create messages in
+        internal_metadata: Internal metadata for each message, in the same
+            order as ``messages``, written with the insert
 
     Returns:
-        List of created message objects
+        The created messages, flushed so their ids are assigned, the session
+        they were added to, and the session's deferred cache and event work
 
     Raises:
         ValidationException: If a message is authored by a scope peer
@@ -489,8 +518,10 @@ async def create_messages(
     )
 
     # Get or create session with peers in messages list
-    peers = {message.peer_name: schemas.SessionPeerConfig() for message in messages}
-    await get_or_create_session(
+    peers = {
+        message.peer_name: schemas.SessionPeerConfigInput() for message in messages
+    }
+    session_result = await get_or_create_session(
         db,
         session=schema_from_path(
             schemas.SessionCreate, "session_id", session_name, peers=peers
@@ -498,6 +529,54 @@ async def create_messages(
         workspace_name=workspace_name,
     )
 
+    message_objects = await insert_messages_locked(
+        db,
+        messages,
+        workspace_name,
+        session_name,
+        internal_metadata=internal_metadata,
+    )
+
+    # Flushed here so ids are assigned and an insert error surfaces from this
+    # function, not from the caller's commit.
+    await db.flush()
+
+    return CreateMessagesResult(
+        message_objects,
+        session=session_result.resource,
+        on_commit=session_result.post_commit,
+    )
+
+
+async def insert_messages_locked(
+    db: AsyncSession,
+    messages: list[schemas.MessageCreate],
+    workspace_name: str,
+    session_name: str,
+    *,
+    internal_metadata: Sequence[dict[str, Any]] | None = None,
+) -> list[models.Message]:
+    """Insert messages at the end of a session under its sequence lock. Does not commit.
+
+    Takes the session's ``_ingest_lock`` for the rest of the transaction, assigns
+    ``seq_in_session`` in list order after the session's last message, and adds a
+    pending embedding row per chunk when embedding is on. The session and every
+    author must already exist and be members.
+
+    Args:
+        db: Database session, in the transaction that will commit the messages
+        messages: Messages to insert, in order
+        workspace_name: Name of the workspace
+        session_name: Name of the session
+        internal_metadata: Internal metadata for each message, in the same
+            order as ``messages``, written with the insert
+
+    Returns:
+        The message objects, flushed or pending flush
+
+    Raises:
+        ValueError: If ``internal_metadata`` doesn't have one entry per message
+    """
     await db.execute(text("SET LOCAL lock_timeout = '5s'"))
     await db.execute(*_ingest_lock(workspace_name, session_name))
 
@@ -515,6 +594,9 @@ async def create_messages(
         or 0
     )
 
+    if internal_metadata is not None and len(internal_metadata) != len(messages):
+        raise ValueError("internal_metadata must have one entry per message")
+
     # Create list of message objects (this will trigger the before_insert event)
     message_objects: list[models.Message] = []
     for offset, message in enumerate(messages, start=1):
@@ -529,6 +611,11 @@ async def create_messages(
             token_count=len(message.encoded_message),
             created_at=message.created_at,  # Use provided created_at if available
             seq_in_session=message_seq_in_session,
+            internal_metadata=(
+                dict(internal_metadata[offset - 1])
+                if internal_metadata is not None
+                else {}
+            ),
         )
         message_objects.append(message_obj)
 
@@ -563,8 +650,6 @@ async def create_messages(
                     )
             if pending_rows:
                 db.add_all(pending_rows)
-
-    await db.commit()
 
     return message_objects
 
@@ -692,6 +777,8 @@ async def get_messages_by_seq_range(
     session_name: str,
     start_seq: int = 1,
     end_seq: int | None = None,
+    *,
+    limit: int | None = None,
 ) -> list[models.Message]:
     """
     Get messages from a session by seq_in_session range.
@@ -704,6 +791,7 @@ async def get_messages_by_seq_range(
         session_name: Name of the session
         start_seq: Sequence number of the first message to return (inclusive)
         end_seq: Sequence number of the last message to return (inclusive)
+        limit: At most this many messages, the first in sequence order
 
     Returns:
         List of messages ordered by seq_in_session
@@ -732,6 +820,8 @@ async def get_messages_by_seq_range(
         .where(*base_conditions)
         .order_by(models.Message.seq_in_session.asc())
     )
+    if limit is not None:
+        stmt = stmt.limit(limit)
 
     result = await db.execute(stmt)
     return list(result.scalars().all())
@@ -1129,6 +1219,7 @@ async def _grep_messages_internal(
             .order_by(models.Message.created_at.desc())
             .limit(limit)
         )
+        await bound_search_statement(db)
         matched_messages = list((await db.execute(match_stmt)).scalars().all())
 
     return await _build_merged_snippets(
@@ -1181,7 +1272,7 @@ async def grep_messages(
     if deny:
         return []
 
-    async with tracked_db("message.grep_messages", read_only=True) as db:
+    async with search_db("message.grep_messages") as db:
         snippets = await _grep_messages_internal(
             db,
             workspace_name,

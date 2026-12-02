@@ -18,6 +18,7 @@ allowed-tools: Bash(honcho:*), Bash(jq:*), Read, Grep
 ## Command groups
 
 - `honcho config` — CLI configuration
+- `honcho install` — find the AI agents on this machine and add Honcho to them; `honcho install --list` only reports which agents have Honcho
 - `honcho start` / `stop` / `status` — local Docker stack (does not change `environmentUrl`). First start pins the Honcho image digest and writes `config.toml` into the profile. Pass `--setup basic` or `--setup advanced` for an interactive config wizard (TTY only; writes `.env` overrides). `honcho status` lists every profile; pass `--profile` for one.
 - `honcho workspace` — inspect, delete, search, chat, replay (copy to another workspace or instance)
 - `honcho peer` — inspect, card, chat, search
@@ -26,6 +27,7 @@ allowed-tools: Bash(honcho:*), Bash(jq:*), Read, Grep
 - `honcho message` — list and get
 - `honcho conclusion` — list, search, create, delete
 - `honcho dream` — list, inspect (what each dream changed; workspace or admin key)
+- `honcho ingest` (experimental: needs `HONCHO_EXPERIMENTAL=1`) — import, from, status, derive, reset, link, unlink: load source records into an auto workspace (a JSONL file, or an installed connector with `ingest from <source>`), review them, derive (workspace or admin key). `honcho ingest import FILE --check` validates a file without sending it. `honcho peer exclude` / `honcho session exclude` stop derivation about an imported person or session before `ingest derive`
 
 ## Rules
 
@@ -33,6 +35,9 @@ allowed-tools: Bash(honcho:*), Bash(jq:*), Read, Grep
 - Run `honcho peer inspect` before `honcho peer chat` to understand context.
 - Use `honcho session context` to see exactly what an agent receives.
 - Never run `honcho workspace delete` without `honcho workspace inspect` first.
+- `honcho ingest import` holds back bot records no person interacted with (`--bots interacted`, the default); `--bots all` imports every record.
+- After `honcho ingest import`, run `honcho ingest status` and exclude what shouldn't be modeled before `honcho ingest derive`: exclusions apply only to records not yet released.
+- To make two imported accounts one person: `honcho ingest link <kept> <other> --reset --yes`, then `honcho ingest import` again. A link never moves imported messages, so it's refused without the reset. Resolve the people before any separate `ingest reset`: a reset re-sorts the numbered list.
 - Compare peer card with conclusions to understand memory state.
 - After `honcho scope add-sessions`, check `honcho scope status <name>` before a scoped `chat`: a `pending` backfill means the scope has not caught up yet, not that there is nothing to recall.
 - `honcho start` does not rewrite `environmentUrl`. Use `HONCHO_BASE_URL=http://127.0.0.1:8000` to talk to local stack.

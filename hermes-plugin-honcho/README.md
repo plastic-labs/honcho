@@ -14,7 +14,9 @@ hermes memory setup honcho
 hermes
 ```
 
-Accept the dependency prompt during install. Setup asks for Honcho cloud or a self-hosted server, then how to sign in: **OAuth** opens a browser and refreshes its own tokens, **device** prints a code to approve from any other machine (for SSH and headless setups), and **apikey** takes a key from [app.honcho.dev](https://app.honcho.dev). It then asks for your name, the agent's name and the workspace, and tests the connection.
+Already set up Honcho for another agent? `uvx honcho-cli install hermes` installs and enables this plugin and uses the API key in `~/.honcho/config.json`, so Hermes shares memory with your other agents. Run `hermes memory setup honcho` afterwards for the options below.
+
+Accept the dependency prompt during install. Setup asks for Honcho cloud or a self-hosted server, then how to sign in: **OAuth** opens a browser and refreshes its own tokens, **device** prints a code to approve from any other machine (for SSH and headless setups), and **apikey** takes a key from [app.honcho.dev](https://app.honcho.dev). It then asks for your name, the agent's name and the workspace, and tests the connection. The desktop app offers the browser flow as a **Connect** link next to the memory-provider dropdown.
 
 Check it with `hermes honcho status`.
 

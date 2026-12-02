@@ -59,10 +59,10 @@ class TestSessionCRUD:
         new window."""
         test_workspace, test_peer = sample_data
         session_name = str(generate_nanoid())
-        original_config = schemas.SessionPeerConfig(
+        original_config = schemas.SessionPeerConfigInput(
             observe_others=True, observe_me=False
         )
-        updated_config = schemas.SessionPeerConfig(
+        updated_config = schemas.SessionPeerConfigInput(
             observe_others=False, observe_me=True
         )
         session_peer_stmt = select(
@@ -75,26 +75,30 @@ class TestSessionCRUD:
             models.SessionPeer.workspace_name == test_workspace.name,
         )
 
-        await crud.get_or_create_session(
+        write_result = await crud.get_or_create_session(
             db_session,
             schemas.SessionCreate(
                 name=session_name, peers={test_peer.name: original_config}
             ),
             test_workspace.name,
         )
+        await db_session.commit()
+        await write_result.post_commit()
         first_joined_at, first_left_at, first_config = (
             await db_session.execute(session_peer_stmt)
         ).one()
         assert first_left_at is None
         assert first_config == original_config.model_dump()
 
-        await crud.get_or_create_session(
+        write_result = await crud.get_or_create_session(
             db_session,
             schemas.SessionCreate(
                 name=session_name, peers={test_peer.name: updated_config}
             ),
             test_workspace.name,
         )
+        await db_session.commit()
+        await write_result.post_commit()
         second_joined_at, second_left_at, second_config = (
             await db_session.execute(session_peer_stmt)
         ).one()
@@ -114,13 +118,15 @@ class TestSessionCRUD:
         session_peer.left_at = datetime.now(UTC)
         await db_session.commit()
 
-        await crud.get_or_create_session(
+        write_result = await crud.get_or_create_session(
             db_session,
             schemas.SessionCreate(
                 name=session_name, peers={test_peer.name: updated_config}
             ),
             test_workspace.name,
         )
+        await db_session.commit()
+        await write_result.post_commit()
         rejoined_joined_at, rejoined_left_at, rejoined_config = (
             await db_session.execute(session_peer_stmt)
         ).one()
@@ -139,7 +145,7 @@ class TestSessionCRUD:
         test_workspace, test_peer = sample_data
         workspace_name, peer_name = test_workspace.name, test_peer.name
         session_name = str(generate_nanoid())
-        config = schemas.SessionPeerConfig(observe_others=True, observe_me=False)
+        config = schemas.SessionPeerConfigInput(observe_others=True, observe_me=False)
         xmin_stmt = select(literal_column("xmin::text", String)).where(
             models.SessionPeer.session_name == session_name,
             models.SessionPeer.peer_name == peer_name,
@@ -147,10 +153,18 @@ class TestSessionCRUD:
         )
         create = schemas.SessionCreate(name=session_name, peers={peer_name: config})
 
-        await crud.get_or_create_session(db_session, create, workspace_name)
+        write_result = await crud.get_or_create_session(
+            db_session, create, workspace_name
+        )
+        await db_session.commit()
+        await write_result.post_commit()
         xmin = await db_session.scalar(xmin_stmt)
 
-        await crud.get_or_create_session(db_session, create, workspace_name)
+        write_result = await crud.get_or_create_session(
+            db_session, create, workspace_name
+        )
+        await db_session.commit()
+        await write_result.post_commit()
         assert await db_session.scalar(xmin_stmt) == xmin
 
     @pytest.mark.asyncio
@@ -162,10 +176,10 @@ class TestSessionCRUD:
         """PUT-peers keeps active membership windows and refreshes real rejoins."""
         test_workspace, test_peer = sample_data
         session_name = str(generate_nanoid())
-        original_config = schemas.SessionPeerConfig(
+        original_config = schemas.SessionPeerConfigInput(
             observe_others=True, observe_me=False
         )
-        updated_config = schemas.SessionPeerConfig(
+        updated_config = schemas.SessionPeerConfigInput(
             observe_others=False, observe_me=True
         )
         db_session.add(
@@ -265,17 +279,21 @@ class TestSessionCRUD:
         # it would lazy-load outside the greenlet context.
         workspace_name = test_workspace.name
         session_name = str(generate_nanoid())
-        observer = schemas.SessionPeerConfig(observe_others=True, observe_me=False)
-        bystander = schemas.SessionPeerConfig(observe_others=False, observe_me=True)
+        observer = schemas.SessionPeerConfigInput(observe_others=True, observe_me=False)
+        bystander = schemas.SessionPeerConfigInput(
+            observe_others=False, observe_me=True
+        )
         existing = [str(generate_nanoid()) for _ in range(2)]
 
-        await crud.get_or_create_session(
+        write_result = await crud.get_or_create_session(
             db_session,
             schemas.SessionCreate(
                 name=session_name, peers=dict.fromkeys(existing, observer)
             ),
             workspace_name,
         )
+        await db_session.commit()
+        await write_result.post_commit()
 
         # Adding cannot demote an active member, so re-sending the two observers as
         # non-observers leaves them observing and the third peer makes three.
@@ -319,8 +337,10 @@ class TestSessionCRUD:
         session_name = str(generate_nanoid())
         db_session.add(models.Session(name=session_name, workspace_name=workspace_name))
         await db_session.flush()
-        observer = schemas.SessionPeerConfig(observe_others=True, observe_me=False)
-        bystander = schemas.SessionPeerConfig(observe_others=False, observe_me=True)
+        observer = schemas.SessionPeerConfigInput(observe_others=True, observe_me=False)
+        bystander = schemas.SessionPeerConfigInput(
+            observe_others=False, observe_me=True
+        )
         existing = [str(generate_nanoid()) for _ in range(2)]
 
         await crud.set_peers_for_session(
@@ -363,10 +383,12 @@ class TestSessionCRUD:
         test_workspace, _ = sample_data
         workspace_name = test_workspace.name
         session_name = str(generate_nanoid())
-        observer = schemas.SessionPeerConfig(observe_others=True, observe_me=False)
-        bystander = schemas.SessionPeerConfig(observe_others=False, observe_me=True)
+        observer = schemas.SessionPeerConfigInput(observe_others=True, observe_me=False)
+        bystander = schemas.SessionPeerConfigInput(
+            observe_others=False, observe_me=True
+        )
 
-        await crud.get_or_create_session(
+        write_result = await crud.get_or_create_session(
             db_session,
             schemas.SessionCreate(
                 name=session_name,
@@ -376,16 +398,20 @@ class TestSessionCRUD:
             ),
             workspace_name,
         )
+        await db_session.commit()
+        await write_result.post_commit()
 
         # Now the limit is below what the session already holds.
         monkeypatch.setattr(settings, "SESSION_OBSERVERS_LIMIT", 1)
-        await crud.get_or_create_session(
+        write_result = await crud.get_or_create_session(
             db_session,
             schemas.SessionCreate(
                 name=session_name, peers={str(generate_nanoid()): bystander}
             ),
             workspace_name,
         )
+        await db_session.commit()
+        await write_result.post_commit()
 
         active_count = await db_session.scalar(
             select(func.count()).where(
@@ -421,10 +447,10 @@ class TestSessionCRUD:
 
         # Add peers to session with different configurations
         peer_configs = {
-            test_peer.name: schemas.SessionPeerConfig(
+            test_peer.name: schemas.SessionPeerConfigInput(
                 observe_others=True, observe_me=False
             ),
-            peer2.name: schemas.SessionPeerConfig(
+            peer2.name: schemas.SessionPeerConfigInput(
                 observe_others=False, observe_me=True
             ),
         }
@@ -762,7 +788,7 @@ class TestDeleteSessionQueueItemTenantScopedCleanup:
         for tenant_id in ("tenant-a", "tenant-b"):
             await db_session.execute(
                 pg_insert(models.Tenant)
-                .values(tenant_id=tenant_id, tier="shared")
+                .values(tenant_id=tenant_id)
                 .on_conflict_do_nothing()
             )
         db_session.add(models.Workspace(name=workspace_name, tenant_id="tenant-a"))
@@ -1104,7 +1130,7 @@ class TestDeleteSessionKeepsSiblingSessions:
         try:
             await db_session.execute(
                 pg_insert(models.Tenant)
-                .values(tenant_id=tenant_id, tier="shared")
+                .values(tenant_id=tenant_id)
                 .on_conflict_do_nothing()
             )
             ws_a, ws_b = str(generate_nanoid()), str(generate_nanoid())

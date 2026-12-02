@@ -172,16 +172,17 @@ async def _session_with_messages(
     previous_summary: Summary | None = None,
 ) -> tuple[models.Session, list[models.Message]]:
     """Create a session holding `contents` as messages, oldest first."""
-    session = (
-        await crud.get_or_create_session(
-            db_session,
-            schemas.SessionCreate(
-                name=str(generate_nanoid()),
-                peers={peer.name: schemas.SessionPeerConfig()},
-            ),
-            workspace.name,
-        )
-    ).resource
+    write_result = await crud.get_or_create_session(
+        db_session,
+        schemas.SessionCreate(
+            name=str(generate_nanoid()),
+            peers={peer.name: schemas.SessionPeerConfigInput()},
+        ),
+        workspace.name,
+    )
+    await db_session.commit()
+    await write_result.post_commit()
+    session = write_result.resource
     messages = [
         models.Message(
             workspace_name=workspace.name,
@@ -201,8 +202,11 @@ async def _session_with_messages(
     if previous_summary is not None:
         # Through the summarizer's own save, which also refreshes the session
         # cache that the summary run reads from.
-        await _save_summary(db_session, previous_summary, workspace.name, session.name)
+        write = await _save_summary(
+            db_session, previous_summary, workspace.name, session.name
+        )
         await db_session.commit()
+        await write.post_commit()
     return session, messages
 
 

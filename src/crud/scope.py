@@ -90,6 +90,7 @@ async def get_or_create_scopes(
     workspace_name: str,
     scopes: list[schemas.ScopeCreate],
     *,
+    workspace_ensured: bool = False,
     _retry: bool = False,
     _pending_invalidation: list[str] | None = None,
 ) -> GetOrCreateResult[list[models.Peer]]:
@@ -119,6 +120,10 @@ async def get_or_create_scopes(
         db: Database session
         workspace_name: Name of the workspace
         scopes: List of scope creation schemas (unprefixed names)
+        workspace_ensured: The caller's transaction already got or created the
+            workspace. Skips a second lookup, which would read a workspace this
+            transaction created through the cache and cache the uncommitted
+            row, so a rollback would leave a cached workspace that doesn't exist
         _retry: Whether this is the retry attempt
         _pending_invalidation: Names of scope peers already mutated by a prior
             attempt, whose cache keys must still be purged. See the retry branch.
@@ -132,8 +137,13 @@ async def get_or_create_scopes(
             without the scope kind flag, or if we fail to get or create the
             scope peers
     """
-    ws_result = await get_or_create_workspace(
-        db, schema_from_path(schemas.WorkspaceCreate, "workspace_id", workspace_name)
+    ws_result = (
+        None
+        if workspace_ensured
+        else await get_or_create_workspace(
+            db,
+            schema_from_path(schemas.WorkspaceCreate, "workspace_id", workspace_name),
+        )
     )
 
     peer_names = {scope_peer_name(s.name): s for s in scopes}
@@ -176,7 +186,13 @@ async def get_or_create_scopes(
     ]
     try:
         async with db.begin_nested():
-            db.add_all(new_peers)
+            # Added in name order for the same reason as in
+            # `get_or_create_peers`: concurrent creates of overlapping new scopes
+            # take the unique-key locks in one order and cannot deadlock.
+            in_name_order: list[models.Peer] = sorted(
+                new_peers, key=lambda peer: peer.name
+            )
+            db.add_all(in_name_order)
     except IntegrityError:
         if _retry:
             raise ConflictException(
@@ -190,6 +206,7 @@ async def get_or_create_scopes(
             db,
             workspace_name,
             scopes,
+            workspace_ensured=True,
             _retry=True,
             _pending_invalidation=(_pending_invalidation or [])
             + [p.name for p in changed_peers],
@@ -205,7 +222,8 @@ async def get_or_create_scopes(
     new_scope_names = [peer_names[p.name].name for p in new_peers]
 
     async def _after_commit():
-        await ws_result.post_commit()
+        if ws_result is not None:
+            await ws_result.post_commit()
         for cache_key in _cache_keys_to_invalidate:
             await safe_cache_delete(cache_key)
         for name in new_scope_names:
@@ -384,8 +402,9 @@ def _active_scope_membership() -> ColumnElement[bool]:
     """Join condition: a ``SessionPeer`` row is an active membership of a scope.
 
     The one definition every scope membership read builds on: the member list,
-    the per-scope count, and the session list's ``scope`` filter,
-    ``in_no_scope`` and ``include_scopes``. It also joins the row to its
+    the per-scope count, and the session list's ``scope`` filter and
+    ``include_scopes``. (``in_no_scope`` has its own, cheaper to plan, form:
+    ``session_in_no_scope_clause``.) It also joins the row to its
     ``Session``, so it serves as a join's ON clause or as the WHERE of a
     subquery correlated to an outer ``Session``.
 
@@ -489,27 +508,68 @@ async def get_scope_sessions(
     return stmt.order_by(models.SessionPeer.joined_at.asc(), models.Session.id.asc())
 
 
-def session_in_scope_clause(scope_name: str | None) -> ColumnElement[bool]:
+def session_in_scope_clause(scope_name: str) -> ColumnElement[bool]:
     """Correlated EXISTS: the outer ``Session`` is an active member of a scope.
 
     Membership as ``_active_scope_membership`` defines it, like every other
     scope membership read.
 
     Args:
-        scope_name: Unprefixed scope name, or None to match membership of any
-            scope. Callers check a named scope exists (``get_scope_or_raise``).
+        scope_name: Unprefixed scope name. Callers check the scope exists
+            (``get_scope_or_raise``).
 
     Returns:
         A clause to put in the WHERE of a query over ``models.Session``
     """
-    stmt = (
+    return (
         select(models.SessionPeer.peer_name)
         .where(models.SessionPeer.tenant_id == models.scoped_tenant_id())
         .where(_active_scope_membership())
+        .where(models.SessionPeer.peer_name == scope_peer_name(scope_name))
+        .exists()
     )
-    if scope_name is not None:
-        stmt = stmt.where(models.SessionPeer.peer_name == scope_peer_name(scope_name))
-    return stmt.exists()
+
+
+def session_in_no_scope_clause(workspace_name: str) -> ColumnElement[bool]:
+    """The outer ``Session`` is an active member of no scope.
+
+    A NOT EXISTS correlated to the session by equality only, on
+    ``(tenant_id, workspace_name, name)``, so Postgres can plan it as a hash
+    anti join, which spills to disk when the member list outgrows ``work_mem``.
+    Built on ``_active_scope_membership`` it was planned as a nested loop that
+    re-read every membership in the workspace for each session. Don't write it
+    as ``NOT IN (subquery)`` either: that is hashed only while the list fits
+    in ``work_mem``, and past that the list is rescanned for each session. The
+    caller's query already requires an active,
+    live session in a live workspace, so only the membership and its scope peer
+    are checked here.
+
+    Args:
+        workspace_name: Name of the workspace the outer query lists
+
+    Returns:
+        A clause to put in the WHERE of a query over ``models.Session``
+    """
+    return ~(
+        select(models.SessionPeer.session_name)
+        .join(
+            models.Peer,
+            and_(
+                models.Peer.tenant_id == models.SessionPeer.tenant_id,
+                models.Peer.workspace_name == models.SessionPeer.workspace_name,
+                models.Peer.name == models.SessionPeer.peer_name,
+            ),
+        )
+        .where(models.SessionPeer.tenant_id == models.scoped_tenant_id())
+        .where(models.SessionPeer.workspace_name == workspace_name)
+        .where(models.SessionPeer.tenant_id == models.Session.tenant_id)
+        .where(models.SessionPeer.workspace_name == models.Session.workspace_name)
+        .where(models.SessionPeer.session_name == models.Session.name)
+        .where(models.SessionPeer.left_at.is_(None))
+        .where(models.Peer.deleted_at.is_(None))
+        .where(scope_peer_clause())
+        .exists()
+    )
 
 
 async def get_session_scopes(
@@ -746,7 +806,9 @@ async def remove_sessions_from_scope(
             .where(models.SessionPeer.peer_name == scope_peer)
             .where(models.SessionPeer.session_name.in_(removed))
             .where(models.SessionPeer.left_at.is_(None))
-            .values(left_at=func.now())
+            # The statement's time, not the transaction's: this may have waited
+            # on a rejoin of these rows that began after this transaction did.
+            .values(left_at=func.statement_timestamp())
         )
     for session_name in removed:
         await insert_scope_task(
