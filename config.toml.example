@@ -43,6 +43,10 @@ TRACING = false
 # Per-connection establish timeout (seconds) so a single connection attempt
 # fails fast instead of hanging when the server/pooler is unreachable.
 CONNECT_TIMEOUT_SECONDS = 2
+# Time budget for each message search and grep (milliseconds; 0 disables).
+# Covers the whole search; a search that runs out returns 504. A lower
+# statement_timeout already set on the database or role is kept.
+SEARCH_STATEMENT_TIMEOUT_MS = 60000
 # Seconds a migrator waits for another migrator's lock before failing.
 MIGRATION_LOCK_WAIT_SECONDS = 300
 
@@ -250,7 +254,7 @@ NOTES_MODE = "off"  # off | shadow | on
 NOTES_MAX_TOKENS = 3000
 # WRITE_WINDOW_ITERATIONS = 2  # default: 15% of each specialist's limit
 HISTORY_ENABLED = true
-HISTORY_RETENTION_DAYS = 30
+# HISTORY_RETENTION_DAYS = 30  # default: unset, history is kept forever
 
 [dream.deduction_model_config]
 transport = "openai"
@@ -275,6 +279,10 @@ INCLUDE_LEVELS = ["explicit", "deductive"]
 [webhook]
 SECRET = ""
 MAX_WORKSPACE_LIMIT = 10
+
+# Conclusion graph settings
+[graph]
+MAX_CONCLUSIONS = 150000
 
 # Prometheus metrics settings (pull-based metrics)
 [metrics]

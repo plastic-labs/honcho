@@ -1,6 +1,6 @@
 [project]
 name = "honcho"
-version = "3.6.1"
+version = "3.8.0"
 description = "Honcho Server"
 authors = [
   {name = "Plastic Labs", email = "hello@plasticlabs.ai"},
@@ -37,6 +37,8 @@ dependencies = [
     "prometheus_client>=0.21.0",
     "cloudevents>=1.12.0,<2.0",
     "sqlakeyset>=2.0.1787969905,<3",
+    "arro3-core>=0.9.1,<0.10",
+    "arro3-io>=0.9.1,<0.10",
 ]
 [project.optional-dependencies]
 # Surprisal-based dream prioritisation (DREAM.SURPRISAL.ENABLED, off by
@@ -86,6 +88,8 @@ exclude-newer-package = { certifi = "2026-10-21T00:00:00Z" }
 members = [
     "sdks/python",
     "honcho-cli",
+    "connectors/discord",
+    "connectors/github",
 ]
 
 [tool.uv.sources]

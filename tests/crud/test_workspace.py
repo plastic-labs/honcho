@@ -672,7 +672,7 @@ class TestDeleteWorkspaceTenantScopedQueueCleanup:
         for tenant_id in ("tenant-a", "tenant-b"):
             await db_session.execute(
                 pg_insert(models.Tenant)
-                .values(tenant_id=tenant_id, tier="shared")
+                .values(tenant_id=tenant_id)
                 .on_conflict_do_nothing()
             )
         db_session.add(models.Workspace(name=workspace_name, tenant_id="tenant-a"))
@@ -723,7 +723,7 @@ class TestDeleteWorkspaceTenantScopedQueueCleanup:
         workspace_name = str(generate_nanoid())
         await db_session.execute(
             pg_insert(models.Tenant)
-            .values(tenant_id="tenant-a", tier="shared")
+            .values(tenant_id="tenant-a")
             .on_conflict_do_nothing()
         )
         db_session.add(models.Workspace(name=workspace_name, tenant_id="tenant-a"))
@@ -757,7 +757,7 @@ class TestDeleteWorkspaceQueueItemTenantScopedCleanup:
         for tenant_id in ("tenant-a", "tenant-b"):
             await db_session.execute(
                 pg_insert(models.Tenant)
-                .values(tenant_id=tenant_id, tier="shared")
+                .values(tenant_id=tenant_id)
                 .on_conflict_do_nothing()
             )
         # Only tenant-a gets an actual Workspace row: workspaces are
@@ -943,3 +943,35 @@ class TestWorkspaceCreateRace:
 
         assert result.created is False
         assert result.resource.name == name
+
+    @pytest.mark.asyncio
+    async def test_a_lost_race_still_refuses_auto_on_a_workspace_that_isnt(
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ):
+        from src.crud import workspace as workspace_crud
+        from src.exceptions import ConflictException
+
+        plain, auto = str(generate_nanoid()), str(generate_nanoid())
+        await crud.get_or_create_workspace(
+            db_session, schemas.WorkspaceCreate(name=plain)
+        )
+        await crud.get_or_create_workspace(
+            db_session, schemas.WorkspaceCreate(name=auto, auto=True)
+        )
+        await db_session.commit()
+
+        async def always_miss(_db: AsyncSession, _workspace_name: str):
+            return None
+
+        monkeypatch.setattr(workspace_crud, "_fetch_workspace", always_miss)
+
+        with pytest.raises(ConflictException):
+            await crud.get_or_create_workspace(
+                db_session, schemas.WorkspaceCreate(name=plain, auto=True)
+            )
+        await db_session.rollback()
+        result = await crud.get_or_create_workspace(
+            db_session, schemas.WorkspaceCreate(name=auto, auto=True)
+        )
+        assert result.created is False
+        assert result.resource.auto_enabled_at is not None

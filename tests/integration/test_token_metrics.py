@@ -47,6 +47,7 @@ from src.utils.summarizer import (
     estimate_short_summary_prompt_tokens,
     summarize_if_needed,
 )
+from src.utils.types import PostCommit
 
 # =============================================================================
 # Fixtures
@@ -130,16 +131,17 @@ async def create_test_session_with_peer(
     peer: Peer,
 ) -> models.Session:
     """Create a session with a peer configured for observation."""
-    session = (
-        await crud.get_or_create_session(
-            db_session,
-            schemas.SessionCreate(
-                name=str(generate_nanoid()),
-                peers={peer.name: schemas.SessionPeerConfig(observe_me=True)},
-            ),
-            workspace.name,
-        )
-    ).resource
+    write_result = await crud.get_or_create_session(
+        db_session,
+        schemas.SessionCreate(
+            name=str(generate_nanoid()),
+            peers={peer.name: schemas.SessionPeerConfigInput(observe_me=True)},
+        ),
+        workspace.name,
+    )
+    await db_session.commit()
+    await write_result.post_commit()
+    session = write_result.resource
     await db_session.commit()
     return session
 
@@ -659,7 +661,9 @@ class TestConcurrentSummarySaves:
 
         async def save(summary: Summary) -> None:
             async with session_factory() as db:
-                await _save_summary(db, summary, workspace.name, session.name)
+                write = await _save_summary(db, summary, workspace.name, session.name)
+                await db.commit()
+                await write.post_commit()
 
         with patch.object(crud, "get_session", side_effect=get_session_then_wait):
             await asyncio.wait_for(
@@ -732,12 +736,12 @@ class TestCombinedBoundaryRetry:
 
         async def save_failing_long_once(
             db: AsyncSession, summary: Summary, *args: Any, **kwargs: Any
-        ) -> None:
+        ) -> PostCommit:
             nonlocal long_save_failures
             if summary["summary_type"] == SummaryType.LONG.value and long_save_failures:
                 long_save_failures -= 1
                 raise OperationalError("UPDATE sessions", {}, FakePGError())
-            await real_save(db, summary, *args, **kwargs)
+            return await real_save(db, summary, *args, **kwargs)
 
         async def run_boundary() -> None:
             await summarize_if_needed(
