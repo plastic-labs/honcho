@@ -47,8 +47,8 @@ class DialecticMixin:
 
     @property
     def _cadence(self) -> int:
-        """Turns between injected chats (``dialecticCadence``, default 1: every turn)."""
-        return max(1, int(getattr(self._config, "dialectic_cadence", 1) or 1))
+        """Turns between injected chats (``dialecticCadence``, default 2: every other turn)."""
+        return max(1, int(getattr(self._config, "dialectic_cadence", 2) or 2))
 
     def _effective_cadence(self) -> int:
         """Cadence plus empty-streak backoff, capped at _BACKOFF_MAX × base."""

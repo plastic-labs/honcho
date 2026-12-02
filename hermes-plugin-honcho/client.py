@@ -285,7 +285,7 @@ def recall_fields(look: _HostLookup) -> dict[str, Any]:
     return {
         "auto_recall": True if auto is None else bool(auto),
         "dialectic_reasoning_level": look.parsed("dialecticReasoningLevel", _reasoning_level, "medium"),
-        "dialectic_cadence": look.parsed("dialecticCadence", _cadence, 1),
+        "dialectic_cadence": look.parsed("dialecticCadence", _cadence, 2),
     }
 
 
@@ -317,7 +317,7 @@ class HonchoClientConfig:
     # The automatic per-turn chat injection: off leaves Honcho to its tools; its level and every how many turns.
     auto_recall: bool = True
     dialectic_reasoning_level: str = "medium"
-    dialectic_cadence: int = 1
+    dialectic_cadence: int = 2  # what 1.x's setup wrote for nearly every install
     # {"hosts": {host: block}}: the block as read, so nothing downstream can reach the file's top level.
     raw: dict[str, Any] = field(default_factory=dict)
     # The block holds a setting, vs auto-enabled from a stray env key.

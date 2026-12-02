@@ -684,8 +684,8 @@ class TestDialecticLiveness:
         """After N empty returns, the gate waits cadence + N turns."""
         p = self._make_provider()
         p._dialectic_empty_streak = 3
-        # cadence=1, streak=3 → effective = 4
-        assert p._effective_cadence() == 4
+        # default cadence=2, streak=3 → effective = 5
+        assert p._effective_cadence() == 5
 
 
 class TestDialecticLifecycleSmoke:
@@ -734,7 +734,7 @@ class TestDialecticLifecycleSmoke:
         the plugin did exactly what it should and nothing more: a dialectic
         on every non-trivial turn, the empty-result backoff, and the retry."""
         from unittest.mock import patch, MagicMock
-        provider, mgr, cfg = self._make_provider()
+        provider, mgr, cfg = self._make_provider({"dialectic_cadence": 1})  # every turn, so each turn's gate is seen
 
         # Program the dialectic responses in the exact order they'll be requested.
         # An extra or missing call fails the test — strong smoke signal.

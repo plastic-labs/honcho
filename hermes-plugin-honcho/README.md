@@ -54,7 +54,7 @@ Settings live in `$HERMES_HOME/honcho.json`, under `hosts.hermes` (or `hosts.her
 | `autoRecall` | `true` | Add Honcho's answer about the user to each turn. `false` leaves Honcho to its tools |
 | `logging` | `false` | Write what each turn injected to `~/.honcho/injection.log` |
 | `dialecticReasoningLevel` | `medium` | Reasoning level of the per-turn answer. Edit `honcho.json` to change it |
-| `dialecticCadence` | `1` | Ask every N turns. Edit `honcho.json` to change it |
+| `dialecticCadence` | `2` | Ask every N turns. Edit `honcho.json` to change it |
 
 Where settings live, gateway identity mapping, several profiles sharing a workspace, environment variables and the headers the plugin sends are in [CONFIGURATION.md](CONFIGURATION.md).
 

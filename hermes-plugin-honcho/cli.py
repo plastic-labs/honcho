@@ -974,7 +974,7 @@ def cmd_status(args) -> None:
         for note in (*(record.get("notice") or []), *(record.get("info") or [])):
             print(f"                  {note}")
 
-    cadence = getattr(hcfg, "dialectic_cadence", 1)
+    cadence = getattr(hcfg, "dialectic_cadence", 2)
     every = "every turn" if cadence == 1 else f"every {cadence} turns"
     recall = (f"{every}, reasoning level {getattr(hcfg, 'dialectic_reasoning_level', 'medium')}"
               if getattr(hcfg, "auto_recall", True) else "off (tools only)")

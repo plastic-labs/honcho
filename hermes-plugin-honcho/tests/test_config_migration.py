@@ -180,4 +180,4 @@ def test_the_recall_settings_carry_over_and_the_migration_says_what_it_dropped()
         cfg = HonchoClientConfig.from_global_config(host="hermes", config_path=own)
         assert (cfg.auto_recall, cfg.dialectic_reasoning_level, cfg.dialectic_cadence) == (
             kept.get("autoRecall", True), kept.get("dialecticReasoningLevel", "medium"),
-            kept.get("dialecticCadence", 1)), name
+            kept.get("dialecticCadence", 2)), name
