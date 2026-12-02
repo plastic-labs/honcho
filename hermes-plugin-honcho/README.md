@@ -51,14 +51,14 @@ Settings live in `$HERMES_HOME/honcho.json`, under `hosts.hermes` (or `hosts.her
 | `peerName` | — | Your name in Honcho |
 | `aiPeer` | `hermes` | The agent's name in Honcho |
 | `enabled` | on when a key or URL is set | Turn Honcho on or off for this profile |
-| `pinUserPeer`, `userPeerAliases`, `runtimePeerPrefix` | — | How gateway users (Telegram, Discord, ...) map to Honcho peers; see [CONFIGURATION.md](CONFIGURATION.md#identity-mapping-gateway-multi-user) |
+| `pinUserPeer`, `userPeerAliases`, `runtimePeerPrefix` | — | How gateway users (Telegram, Discord, ...) map to Honcho peers; see [Gateways and multiple users](https://docs.honcho.dev/v3/guides/integrations/hermes#gateways-and-multiple-users) |
 | `a2aSessions` | `true` | Save DMs from other bots in their own session per bot |
 | `autoRecall` | `true` | Add Honcho's answer about the user to each turn. `false` leaves Honcho to its tools |
 | `logging` | `false` | Write what each turn injected to `~/.honcho/injection.log` |
 | `dialecticReasoningLevel` | `medium` | Reasoning level of the per-turn answer. Edit `honcho.json` to change it |
 | `dialecticCadence` | `2` | Ask every N turns. Edit `honcho.json` to change it |
 
-Where settings live, gateway identity mapping, several profiles sharing a workspace, environment variables and the headers the plugin sends are in [CONFIGURATION.md](CONFIGURATION.md).
+Gateway identity mapping, several profiles sharing a workspace, self-hosting and troubleshooting are in the [Honcho docs](https://docs.honcho.dev/v3/guides/integrations/hermes).
 
 ## Commands
 
