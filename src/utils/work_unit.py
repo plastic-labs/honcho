@@ -26,6 +26,12 @@ TASK_TYPES: frozenset[str] = frozenset(get_args(TaskType))
 # endregion
 _TENANTLESS_TASK_TYPES = frozenset({"reconciler"})
 
+# The last segment of a scope's scope_removal key, where a per-session key holds
+# a session name. "*" is outside RESOURCE_NAME_PATTERN, so no session name equals
+# it. The key keeps four segments so a deriver that reads the last segment as a
+# session name still parses it; the session each task acts on is in its payload.
+SCOPE_REMOVAL_ALL_SESSIONS = "*"
+
 
 def requires_tenant_id(task_type: str) -> bool:
     """Whether a task of this type must carry a tenant_id when MULTI_TENANT is on."""
@@ -162,7 +168,19 @@ def _construct_base_work_unit_key(
             raise ValueError(
                 f"scope_peer and session_name are required for {task_type} tasks"
             )
+        if task_type == "scope_removal":
+            # One work unit for all of a scope's removals, so a worker runs them
+            # one at a time in queue order. Every removal updates the same
+            # collection rows of its scope and overlapping derived documents, so
+            # removals run in parallel only wait on each other's row locks.
+            # A backfill writes its own session's copies in short transactions,
+            # so backfills keep one work unit per session and run in parallel.
+            return f"{task_type}:{workspace_name}:{scope_peer}:{SCOPE_REMOVAL_ALL_SESSIONS}"
         return f"{task_type}:{workspace_name}:{scope_peer}:{session_name}"
+
+    if task_type == "organize":
+        # One unit per workspace: the organizer reads the whole import.
+        return f"organize:{workspace_name}"
 
     raise ValueError(f"Invalid task type: {task_type}")
 
@@ -306,7 +324,8 @@ def _parse_base_work_unit_key(work_unit_key: str) -> ParsedWorkUnit:
         )
 
     if task_type in ("scope_backfill", "scope_removal"):
-        # {task_type}:{workspace}:{scope_peer}:{session}
+        # {task_type}:{workspace}:{scope_peer}:{session}, or for a scope's
+        # removals {task_type}:{workspace}:{scope_peer}:* with no session.
         if len(parts) != 4:
             raise ValueError(
                 f"Invalid work_unit_key format for task_type {task_type}: {work_unit_key}"
@@ -314,9 +333,23 @@ def _parse_base_work_unit_key(work_unit_key: str) -> ParsedWorkUnit:
         return ParsedWorkUnit(
             task_type=task_type,
             workspace_name=parts[1],
-            session_name=parts[3],
+            session_name=None if parts[3] == SCOPE_REMOVAL_ALL_SESSIONS else parts[3],
             # The scope peer is the observer of every collection the task touches.
             observer=parts[2],
+            observed=None,
+        )
+
+    if task_type == "organize":
+        # organize:{workspace}
+        if len(parts) != 2:
+            raise ValueError(
+                f"Invalid work_unit_key format for task_type {task_type}: {work_unit_key}"
+            )
+        return ParsedWorkUnit(
+            task_type=task_type,
+            workspace_name=parts[1],
+            session_name=None,
+            observer=None,
             observed=None,
         )
 

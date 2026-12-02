@@ -396,7 +396,7 @@ async def _graph_read(db: AsyncSession, _source_id: str) -> list[Any]:
         sum(cols.unresolved_outside),
         sum(cols.unresolved_deleted),
         sum(cols.unresolved_unknown),
-        sorted(c for _, c, _ in texts),
+        sorted(c for _, c, _, _ in texts),
     ]
 
 

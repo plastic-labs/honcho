@@ -12,7 +12,7 @@ queue column takes no table rewrite. DDL only: writes before this revision
 have no receipts.
 
 Revision ID: 920fda077c7e
-Revises: b7c1d9e4a2f6
+Revises: b8c2e4f1a9d3
 Create Date: 2026-11-30
 """
 
@@ -25,7 +25,7 @@ from migrations.utils import column_exists, get_schema, table_exists
 
 # revision identifiers, used by Alembic.
 revision: str = "920fda077c7e"
-down_revision: str | None = "b7c1d9e4a2f6"
+down_revision: str | None = "b8c2e4f1a9d3"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
