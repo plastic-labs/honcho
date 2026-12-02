@@ -971,7 +971,7 @@ def cmd_status(args) -> None:
         print(f"  Updated:        to the new config by version {record.get('version', '?')} on "
               f"{record.get('date', '?')}; removed: {', '.join(record.get('removed') or []) or 'nothing'}"
               + (f"; backup at {record['backup']}" if record.get("backup") else ""))
-        for note in record.get("notice") or []:
+        for note in (*(record.get("notice") or []), *(record.get("info") or [])):
             print(f"                  {note}")
 
     cadence = getattr(hcfg, "dialectic_cadence", 1)

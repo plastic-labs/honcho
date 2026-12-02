@@ -69,10 +69,11 @@ def _cfg_usable(cfg) -> bool:
     return bool(cfg.enabled and (cfg.api_key or cfg.base_url))
 
 
-def _migrate_host_block(cfg) -> List[str]:
+def _migrate_host_block(cfg) -> tuple[List[str], List[str]]:
     """Write the profile's settings into its own host block, once (``host_config.migrate_host``). Until
     that lands, reads already see the same view, so a failure costs nothing but the next try. Returns what
-    the user should hear about the move (a setting they chose that no longer applies), [] otherwise."""
+    the user should hear about the move: ``notice`` (a setting they chose no longer applies; the model tells
+    them) and ``info`` (shown on the CLI only). Both empty otherwise."""
     try:
         from .host_config import effective_block, migrate_host
         path = cfg.bound_config_path()
@@ -80,10 +81,11 @@ def _migrate_host_block(cfg) -> List[str]:
             logger.info("Honcho settings for this profile now live in hosts.%s of %s: %s",
                         cfg.host, path, ", ".join(moved))
             record = effective_block(path, cfg.host).get("migration")
-            return [str(n) for n in record.get("notice", [])] if isinstance(record, dict) else []
+            if isinstance(record, dict):
+                return [str(n) for n in record.get("notice", [])], [str(n) for n in record.get("info", [])]
     except Exception:
         logger.warning("Could not move Honcho settings into hosts.%s", cfg.host, exc_info=True)
-    return []
+    return [], []
 
 
 def _session_start_block(scopes: List[str], card: Optional[List[str]], auto_recall: bool = True) -> str:
@@ -196,6 +198,8 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         self._cron_skipped = False  # cron and flush contexts disable the plugin entirely
         # What the one-time move to the new config changed that the user chose, told once by the model.
         self._migration_notices: List[str] = []
+        # What it changed that the user only needs to see, not act on: shown on the CLI, never told by the model.
+        self._migration_info: List[str] = []
         # The CLI's warning and status lines (Hermes passes them on the CLI only), what paused memory as last
         # shown there ("credits", "auth" or None), and whether the migration notices were printed.
         self._warning_callback: Optional[Callable[[str], None]] = None
@@ -284,7 +288,7 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             if not _cfg_usable(cfg):
                 logger.debug("Honcho not configured — plugin inactive")
                 return
-            self._migration_notices = _migrate_host_block(cfg)
+            self._migration_notices, self._migration_info = _migrate_host_block(cfg)
 
             self._config = cfg
             look = _HostLookup(_host_block(cfg.raw, cfg.host or ""), cfg.raw)
@@ -769,9 +773,9 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         if self._cron_skipped or not (self._warning_callback or self._status_callback):
             return
         try:
-            if self._warning_callback and self._migration_notices and not self._cli_migration_shown:
+            if self._warning_callback and not self._cli_migration_shown and (self._migration_notices or self._migration_info):
                 self._cli_migration_shown = True
-                for note in self._migration_notices:
+                for note in (*self._migration_notices, *self._migration_info):
                     self._warning_callback(f"Honcho config updated: {note}. Details: hermes honcho status")
             reason = self._paused_reason()
             if reason == self._cli_paused:

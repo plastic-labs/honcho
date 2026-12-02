@@ -151,17 +151,20 @@ def test_each_profile_keeps_what_1_1_0_used_once_and_only_its_block_counts_after
 
 
 def test_the_recall_settings_carry_over_and_the_migration_says_what_it_dropped():
-    """recallMode "tools" becomes autoRecall off; dialecticCadence stays; a fixed reasoning level stays only where
-    the length heuristic was off (low when unset, 1.1.0's default). The removed keys, any change the user should
-    hear about, and the backup of the file as it was are recorded in the block."""
+    """recallMode "tools" becomes autoRecall off; dialecticCadence stays. A reasoning level the user chose stays
+    (minimal, medium, high, max, or any level with the length heuristic off); only 1.1.0's default, low, moves to
+    medium, with a CLI-only note. The removed keys, what the user is told, and the backup are recorded."""
     own = get_hermes_home() / "honcho.json"
-    cases = {
-        "tools-heuristic-off": ({"recallMode": "tools", "reasoningHeuristic": False, "dialecticCadence": 3},
-                                {"autoRecall": False, "dialecticReasoningLevel": "low", "dialecticCadence": 3}, []),
-        "hybrid-own-level": ({"recallMode": "hybrid", "dialecticReasoningLevel": "high", "saveMessages": False},
-                             {}, ["dialecticReasoningLevel was high", "Every message is now saved to Honcho"]),
+    cases = {  # name: (old block, kept settings, model notices, CLI-only notes)
+        "tools-heuristic-off-low": ({"recallMode": "tools", "reasoningHeuristic": False, "dialecticCadence": 3},
+                                    {"autoRecall": False, "dialecticReasoningLevel": "low", "dialecticCadence": 3},
+                                    [], []),
+        "high-stays-save-off": ({"recallMode": "hybrid", "dialecticReasoningLevel": "high", "saveMessages": False},
+                                {"dialecticReasoningLevel": "high"}, ["Every message is now saved to Honcho"], []),
+        "default-low": ({"dialecticReasoningLevel": "low", "dialecticCadence": 2}, {"dialecticCadence": 2},
+                        [], ["Automatic recall now runs at medium"]),
     }
-    for name, (old, kept, notices) in cases.items():
+    for name, (old, kept, notices, infos) in cases.items():
         own.write_text(json.dumps({"hosts": {"hermes": {"apiKey": "k", **old}}}))
         Path(f"{own}.pre-schema-2.bak").unlink(missing_ok=True)
         migrate_host(own, "hermes")
@@ -169,9 +172,10 @@ def test_the_recall_settings_carry_over_and_the_migration_says_what_it_dropped()
         migration = block.pop("migration")
         # An install that already ran Honcho never re-uploads its memory files.
         assert block == {"apiKey": "k", **kept, "memoryFilesUploaded": "before-schema-2", "schemaVersion": 2}, name
-        assert migration["removed"] == sorted(k for k in old if k != "dialecticCadence"), name
-        got = migration.get("notice", [])
-        assert len(got) == len(notices) and all(n.startswith(p) for n, p in zip(got, notices)), (name, got)
+        assert migration["removed"] == sorted(k for k in old if k not in kept), name
+        for key, want in (("notice", notices), ("info", infos)):
+            got = migration.get(key, [])
+            assert len(got) == len(want) and all(n.startswith(p) for n, p in zip(got, want)), (name, key, got)
         assert json.loads(Path(migration["backup"]).read_text())["hosts"]["hermes"] == {"apiKey": "k", **old}, name
         cfg = HonchoClientConfig.from_global_config(host="hermes", config_path=own)
         assert (cfg.auto_recall, cfg.dialectic_reasoning_level, cfg.dialectic_cadence) == (

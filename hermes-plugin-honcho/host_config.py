@@ -244,14 +244,20 @@ def migrate_block(file: dict, host: str, source: dict) -> list[str]:
         drop(key)
     if recall_mode == "tools" and "autoRecall" not in block:
         put("autoRecall", False)
-    # The injection used to start at this level and climb with the message's length. Without the climb the level
-    # is medium, unless the user had switched the heuristic off and so already chose a fixed level.
+    # The injection used to start at this level and climb with the message's length; now it runs at the level as
+    # set. A level the user chose stays. Only low (1.1.0's default, which setup always wrote) moves to medium, the
+    # tools' level, unless the heuristic was off: that user already chose a fixed level, low included.
+    # ``notice`` is told to the user through the model; ``info`` only shows on the CLI and in status.
     notice: list[str] = []
-    if not heuristic_on:  # 1.1.0's fixed level, low when unset
-        put("dialecticReasoningLevel", level if level in _LEVELS else "low")
+    info: list[str] = []
+    if not heuristic_on or (level in _LEVELS and level != "low"):
+        kept = level if level in _LEVELS else "low"
+        if kept != "medium":
+            put("dialecticReasoningLevel", kept)
         removed = [k for k in removed if k != "dialecticReasoningLevel"]
-    elif level and level not in ("medium", "low"):  # low was 1.1.0's default, which setup always wrote
-        notice.append(f"dialecticReasoningLevel was {level}; the automatic recall now runs at medium")
+    else:
+        info.append("Automatic recall now runs at medium, the same level as Honcho's tools. Change it with "
+                    "dialecticReasoningLevel or dialecticCadence in honcho.json")
     if save_messages is False or (isinstance(save_messages, str) and save_messages.strip().lower() in {"false", "0", "no", "off"}):
         notice.append("Every message is now saved to Honcho. To opt out: hermes honcho disable, then use the Honcho "
                       "MCP server (mcp.honcho.dev) to get equivalent behavior")
@@ -264,6 +270,8 @@ def migrate_block(file: dict, host: str, source: dict) -> list[str]:
         record: dict[str, Any] = {"version": _plugin_version(), "date": time.strftime("%Y-%m-%d"), "removed": removed}
         if notice:
             record["notice"] = notice
+        if info:
+            record["info"] = info
         block["migration"] = record
     block["schemaVersion"] = SCHEMA_VERSION
     return changed
