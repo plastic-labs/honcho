@@ -147,8 +147,6 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         self._manager = None   # HonchoSessionManager
         self._config = None    # HonchoClientConfig
         self._session_key = ""
-        # The chat's gateway key, when the gateway routes it; its Honcho session never changes mid-process.
-        self._gateway_session_key = ""
         # This chat's repository and machine scopes, and the user's card fetched at session init.
         self._scopes: List[str] = []
         self._session_card: Optional[List[str]] = None
@@ -297,7 +295,6 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             # aiPeer comes from honcho.json only; SOUL.md is persona content, not identity config.
             self._lazy_init_kwargs = dict(kwargs)
             self._lazy_init_session_id = session_id
-            self._gateway_session_key = kwargs.get("gateway_session_key") or ""
             self._session_key = self._resolve_session_key(cfg, session_id, **kwargs)
 
             # Session creation can block on Honcho/DB outages, so startup fails open in a background thread.
@@ -310,8 +307,7 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
 
     def _resolve_session_key(self, cfg, session_id: str, **kwargs) -> str:
         """This chat's Honcho session (``HonchoClientConfig.resolve_session_name``), without touching the network."""
-        return cfg.resolve_session_name(session_id=session_id,
-                                        gateway_session_key=kwargs.get("gateway_session_key")) or "hermes-default"
+        return cfg.resolve_session_name(session_id=session_id) or "hermes-default"
 
     @staticmethod
     def _resolve_scopes(**kwargs) -> List[str]:
@@ -813,8 +809,7 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         self._recall_generation = object()
         if rewound or kwargs.get("reason") == "compression" or not self._config:
             return
-        new_key = self._config.resolve_session_name(session_id=new_session_id,
-                                                    gateway_session_key=self._gateway_session_key)
+        new_key = self._config.resolve_session_name(session_id=new_session_id)
         if not new_key or new_key == self._session_key:
             return
         self._session_key = new_key

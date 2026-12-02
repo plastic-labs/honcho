@@ -236,15 +236,10 @@ class TestFromGlobalConfig:
 
 
 class TestResolveSessionName:
-    """One Honcho session per Hermes chat: a messaging chat's gateway key plus the session id, a local chat's
-    gateway key, else the session id."""
+    """One Honcho session per Hermes chat, named by its session id on every surface."""
 
     def test_session_id_names_the_session(self):
         assert HonchoClientConfig.resolve_session_name(session_id="20260412_171002_69bb38") == "20260412_171002_69bb38"
-
-    def test_local_gateway_key_beats_session_id(self):
-        local = "agent:main:local:dm:local-abc"
-        assert HonchoClientConfig.resolve_session_name(session_id="s1", gateway_session_key=local) == "agent-main-local-dm-local-abc"
 
     def test_no_chat_names_no_session(self):
         assert HonchoClientConfig.resolve_session_name() is None
@@ -504,34 +499,6 @@ class TestGetHonchoClient:
         assert mock_h2.call_args.kwargs["timeout"] == 99.0
 
 
-class TestResolveSessionNameGatewayKey:
-    """Regression tests for gateway_session_key priority in resolve_session_name.
-
-    Ensures gateway platforms get stable per-chat Honcho sessions even when
-    sessionStrategy=per-session would otherwise create ephemeral sessions.
-    Regression: plugin refactor 924bc67e dropped gateway key plumbing.
-    """
-
-    def test_gateway_chat_name_carries_the_session_id(self):
-        """A gateway chat's /new gets a new Honcho session: the session id follows the chat key."""
-        config = HonchoClientConfig()
-        result = config.resolve_session_name(
-            session_id="20260412_171002_69bb38",
-            gateway_session_key="agent:main:telegram:dm:8439114563",
-        )
-        assert result == "agent-main-telegram-dm-8439114563-20260412_171002_69bb38"
-
-
-    def test_gateway_key_sanitizes_special_chars(self):
-        """Colons and other non-alphanumeric chars are replaced with hyphens."""
-        config = HonchoClientConfig()
-        result = config.resolve_session_name(
-            gateway_session_key="agent:main:telegram:dm:8439114563",
-        )
-        assert result == "agent-main-telegram-dm-8439114563"
-        assert ":" not in result
-
-
 class TestLocalGatewayKey:
     """A LOCAL gateway key (``agent:<ns>:local:...``) is a Hermes CLI/TUI/Desktop/ACP chat the gateway routes.
     It names its own Honcho session like any chat, but it has a real working directory, so it also joins its
@@ -569,30 +536,27 @@ class TestLocalGatewayKey:
 class TestResolveSessionNameLengthLimit:
     """Regression tests for Honcho's 100-char session ID limit (issue #13868).
 
-    Long gateway session keys (Matrix room+event IDs, Telegram supergroup
-    reply chains, Slack thread IDs with long workspace prefixes) can overflow
-    Honcho's 100-char session_id limit after sanitization. Before this fix,
-    every Honcho API call for those sessions 400'd with "session_id too long".
+    A long session id can overflow Honcho's 100-char session_id limit after
+    sanitization. Before this fix, every Honcho API call for those sessions
+    400'd with "session_id too long".
     """
 
     HONCHO_MAX = 100
 
-    def test_short_gateway_key_unchanged(self):
-        """Short keys must not get a hash suffix appended."""
+    def test_short_session_id_unchanged(self):
+        """Short ids must not get a hash suffix appended."""
         config = HonchoClientConfig()
-        result = config.resolve_session_name(
-            gateway_session_key="agent:main:telegram:dm:8439114563",
-        )
+        result = config.resolve_session_name(session_id="local:abc")
         # Unchanged fast-path: sanitize only, no truncation, no hash suffix.
-        assert result == "agent-main-telegram-dm-8439114563"
+        assert result == "local-abc"
         assert len(result) <= self.HONCHO_MAX
 
 
-    def test_long_gateway_key_truncated_to_limit(self):
+    def test_long_session_id_truncated_to_limit(self):
         """An over-limit sanitized key must truncate to exactly 100 chars."""
         key = "!roomid:matrix.example.org|" + "$event_" + ("a" * 300)
         config = HonchoClientConfig()
-        result = config.resolve_session_name(gateway_session_key=key)
+        result = config.resolve_session_name(session_id=key)
         assert result is not None
         assert len(result) == self.HONCHO_MAX
 
@@ -603,8 +567,8 @@ class TestResolveSessionNameLengthLimit:
         key_a = prefix + "-suffix-alpha"
         key_b = prefix + "-suffix-beta"
         config = HonchoClientConfig()
-        result_a = config.resolve_session_name(gateway_session_key=key_a)
-        result_b = config.resolve_session_name(gateway_session_key=key_b)
+        result_a = config.resolve_session_name(session_id=key_a)
+        result_b = config.resolve_session_name(session_id=key_b)
         assert result_a != result_b
         assert len(result_a) == self.HONCHO_MAX
         assert len(result_b) == self.HONCHO_MAX

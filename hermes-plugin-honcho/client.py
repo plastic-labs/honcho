@@ -410,17 +410,12 @@ class HonchoClientConfig:
         return len(parts) >= 3 and parts[0] == "agent" and parts[2] == cls._LOCAL_GATEWAY_PLATFORM
 
     @classmethod
-    def resolve_session_name(cls, session_id: str | None = None, gateway_session_key: str | None = None) -> str | None:
-        """One Honcho session per Hermes chat: ``{gateway key}-{session id}`` for a messaging chat the gateway
-        routes (a Telegram or Discord chat or thread), so /new and /resume move it the way they move a CLI chat;
-        the gateway's key alone for a Desktop/TUI chat it carries; else the Hermes session id. None when there is
-        neither."""
+    def resolve_session_name(cls, session_id: str | None = None) -> str | None:
+        """One Honcho session per Hermes chat, named by its Hermes session id on every surface (CLI, Desktop/TUI,
+        Telegram, Discord, ...): /new and /resume move it, compression keeps it. None without a session id."""
         import re
 
-        if gateway_session_key and not cls.is_local_gateway_key(gateway_session_key):
-            key = "-".join(k for k in (gateway_session_key, session_id) if k)
-        else:
-            key = gateway_session_key or session_id or ""
+        key = session_id or ""
         slug = re.sub(r'[^a-zA-Z0-9_-]+', '-', key).strip('-')
         return cls._enforce_session_id_limit(slug, key) if slug else None
 

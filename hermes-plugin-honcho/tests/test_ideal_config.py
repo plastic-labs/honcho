@@ -91,7 +91,7 @@ def test_a_new_chat_gets_its_own_session(switch, gateway_key, same_session):
 
     assert (provider._session_key == before) is same_session
     if not same_session:
-        assert provider._session_key.endswith("20260412_180000_aaaaaa") and provider._last_dialectic_turn == -999
+        assert provider._session_key == "20260412_180000_aaaaaa" and provider._last_dialectic_turn == -999
 
 
 def test_new_during_session_init_keeps_the_new_chats_session():
