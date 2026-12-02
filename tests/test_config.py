@@ -7,6 +7,7 @@ from src.config import (
     AppSettings,
     ConfiguredModelSettings,
     DeriverSettings,
+    ExperimentalSettings,
     LLMSettings,
 )
 
@@ -282,3 +283,27 @@ def test_dialectic_query_limit_is_read_from_env() -> None:
     )
 
     assert result.stdout.strip() == "rejected"
+
+
+def test_every_experimental_switch_is_an_off_by_default_bool() -> None:
+    # Keeps EXPERIMENTAL_<FEATURE>_ENABLED one uniform list a server can read
+    # and turn on; a feature's tuning settings belong in its own section.
+    assert ExperimentalSettings.model_fields
+    for name, field in ExperimentalSettings.model_fields.items():
+        assert name.endswith("_ENABLED"), name
+        assert field.annotation is bool, name
+        assert field.default is False, name
+
+
+def test_experimental_lists_the_switches_that_are_on() -> None:
+    off = ExperimentalSettings.model_construct(AUTO_WORKSPACES_ENABLED=False)
+    on = ExperimentalSettings.model_construct(AUTO_WORKSPACES_ENABLED=True)
+    assert off.enabled() == []
+    assert on.enabled() == ["EXPERIMENTAL_AUTO_WORKSPACES_ENABLED"]
+
+
+def test_experimental_switches_read_their_prefixed_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("EXPERIMENTAL_AUTO_WORKSPACES_ENABLED", "true")
+    assert ExperimentalSettings().AUTO_WORKSPACES_ENABLED is True

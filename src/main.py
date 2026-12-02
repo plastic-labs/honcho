@@ -163,6 +163,9 @@ async def lifespan(_: FastAPI):
     # enqueued work invisible to every deriver, with no error anywhere.
     await validate_queue_item_batches(engine)
 
+    if experiments := settings.EXPERIMENTAL.enabled():
+        logger.info("Experimental features on: %s", ", ".join(experiments))
+
     try:
         await init_cache()
     except Exception as e:

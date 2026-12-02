@@ -1373,15 +1373,29 @@ class GraphSettings(HonchoSettings):
     MAX_CONCLUSIONS: Annotated[int, Field(gt=0)] = 150_000
 
 
-class AutoWorkspacesSettings(HonchoSettings):
-    """Auto workspaces and the ingest API (experimental)."""
+class ExperimentalSettings(HonchoSettings):
+    """Switches for experimental features, each off unless the server turns it on.
 
-    model_config = SettingsConfigDict(env_prefix="AUTO_WORKSPACES_", extra="ignore")  # pyright: ignore
+    Every field is a `bool` named `<FEATURE>_ENABLED` that defaults to False, so
+    its environment variable is `EXPERIMENTAL_<FEATURE>_ENABLED` and its
+    config.toml key sits under `[experimental]`. tests/test_config.py holds new
+    fields to that shape. A feature's tuning settings stay in its own section.
+    """
 
-    # Off unless a server turns it on. Off, no workspace can be created auto
-    # and every ingest route refuses (405), so a deployment doesn't offer an
-    # experimental feature to everyone who can create a workspace.
-    ENABLED: bool = False
+    model_config = SettingsConfigDict(env_prefix="EXPERIMENTAL_", extra="ignore")  # pyright: ignore
+
+    # Auto workspaces and the ingest API. Off, no new workspace can be created
+    # auto and every ingest route refuses (405), so a deployment doesn't offer
+    # an experimental feature to everyone who can create a workspace.
+    AUTO_WORKSPACES_ENABLED: bool = False
+
+    def enabled(self) -> list[str]:
+        """The environment variable of every experimental feature that is on."""
+        return [
+            f"EXPERIMENTAL_{name}"
+            for name in type(self).model_fields
+            if getattr(self, name) is True
+        ]
 
 
 class MetricsSettings(HonchoSettings):
@@ -1810,9 +1824,7 @@ class AppSettings(HonchoSettings):
     SUMMARY: SummarySettings = Field(default_factory=SummarySettings)
     WEBHOOK: WebhookSettings = Field(default_factory=WebhookSettings)
     GRAPH: GraphSettings = Field(default_factory=GraphSettings)
-    AUTO_WORKSPACES: AutoWorkspacesSettings = Field(
-        default_factory=AutoWorkspacesSettings
-    )
+    EXPERIMENTAL: ExperimentalSettings = Field(default_factory=ExperimentalSettings)
     METRICS: MetricsSettings = Field(default_factory=MetricsSettings)
     TELEMETRY: TelemetrySettings = Field(default_factory=TelemetrySettings)
     CACHE: CacheSettings = Field(default_factory=CacheSettings)

@@ -28,7 +28,7 @@
           "workspaces"
         ],
         "summary": "Get Or Create Workspace",
-        "description": "Get a Workspace by ID.\n\nIf workspace_id is provided as a query parameter, it uses that (must match JWT workspace_id).\nOtherwise, it uses the workspace_id from the JWT.\n\n`auto: true` creates an auto workspace, which the ingest API writes to. Only\na new workspace can be made auto, and only on a server that turns auto\nworkspaces on (`AUTO_WORKSPACES_ENABLED`).",
+        "description": "Get a Workspace by ID.\n\nIf workspace_id is provided as a query parameter, it uses that (must match JWT workspace_id).\nOtherwise, it uses the workspace_id from the JWT.\n\n`auto: true` creates an auto workspace, which the ingest API writes to. Only\na new workspace can be made auto, and only on a server that turns auto\nworkspaces on (`EXPERIMENTAL_AUTO_WORKSPACES_ENABLED`).",
         "operationId": "get_or_create_workspace_v3_workspaces_post",
         "requestBody": {
           "content": {
@@ -10822,7 +10822,7 @@
           "auto": {
             "type": "boolean",
             "title": "Auto",
-            "description": "Experimental. Create the workspace as an auto workspace, which the ingest API writes to. Only a new workspace can be made auto: asking for it on an existing workspace that isn't auto is a 409. It can't be turned off. A server with auto workspaces off (`AUTO_WORKSPACES_ENABLED`) refuses it with a 405.",
+            "description": "Experimental. Create the workspace as an auto workspace, which the ingest API writes to. Only a new workspace can be made auto: asking for it on an existing workspace that isn't auto is a 409. It can't be turned off. A server with auto workspaces off (`EXPERIMENTAL_AUTO_WORKSPACES_ENABLED`) refuses it with a 405.",
             "default": false
           }
         },

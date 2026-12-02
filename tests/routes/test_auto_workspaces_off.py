@@ -9,7 +9,7 @@ from src.config import settings
 
 @pytest.fixture(autouse=True)
 def _auto_workspaces_off(monkeypatch: pytest.MonkeyPatch) -> None:  # pyright: ignore[reportUnusedFunction]
-    monkeypatch.setattr(settings.AUTO_WORKSPACES, "ENABLED", False)
+    monkeypatch.setattr(settings.EXPERIMENTAL, "AUTO_WORKSPACES_ENABLED", False)
 
 
 def _name() -> str:
@@ -17,18 +17,18 @@ def _name() -> str:
 
 
 def test_they_are_off_by_default() -> None:
-    from src.config import AutoWorkspacesSettings
+    from src.config import ExperimentalSettings
 
     # The declared default: constructing the settings would read the local
     # environment, .env and config.toml, which may turn them on.
-    assert AutoWorkspacesSettings.model_fields["ENABLED"].default is False
+    assert ExperimentalSettings.model_fields["AUTO_WORKSPACES_ENABLED"].default is False
 
 
 def test_no_workspace_can_be_created_auto(client: TestClient) -> None:
     name = _name()
     refused = client.post("/v3/workspaces", json={"id": name, "auto": True})
     assert refused.status_code == 405, refused.text
-    assert "AUTO_WORKSPACES_ENABLED" in refused.json()["detail"]
+    assert "EXPERIMENTAL_AUTO_WORKSPACES_ENABLED" in refused.json()["detail"]
     # Nothing was created, and a plain workspace is unaffected.
     plain = client.post("/v3/workspaces", json={"id": name})
     assert plain.status_code == 201, plain.text
@@ -40,10 +40,10 @@ def test_an_existing_auto_workspace_still_answers_get_or_create(
 ) -> None:
     # SDK clients made with `auto=True` send it on every ensure-workspace call.
     name = _name()
-    monkeypatch.setattr(settings.AUTO_WORKSPACES, "ENABLED", True)
+    monkeypatch.setattr(settings.EXPERIMENTAL, "AUTO_WORKSPACES_ENABLED", True)
     created = client.post("/v3/workspaces", json={"id": name, "auto": True})
     assert created.status_code == 201, created.text
-    monkeypatch.setattr(settings.AUTO_WORKSPACES, "ENABLED", False)
+    monkeypatch.setattr(settings.EXPERIMENTAL, "AUTO_WORKSPACES_ENABLED", False)
 
     again = client.post("/v3/workspaces", json={"id": name, "auto": True})
     assert again.status_code == 200, again.text
@@ -61,10 +61,10 @@ def test_every_ingest_route_refuses(
 ) -> None:
     # A workspace made auto while they were on.
     name = _name()
-    monkeypatch.setattr(settings.AUTO_WORKSPACES, "ENABLED", True)
+    monkeypatch.setattr(settings.EXPERIMENTAL, "AUTO_WORKSPACES_ENABLED", True)
     created = client.post("/v3/workspaces", json={"id": name, "auto": True})
     assert created.status_code in (200, 201), created.text
-    monkeypatch.setattr(settings.AUTO_WORKSPACES, "ENABLED", False)
+    monkeypatch.setattr(settings.EXPERIMENTAL, "AUTO_WORKSPACES_ENABLED", False)
 
     base = f"/v3/workspaces/{name}/ingest"
     record = {
@@ -90,4 +90,4 @@ def test_every_ingest_route_refuses(
     for method, url, body in calls:
         response = client.request(method, url, json=body)
         assert response.status_code == 405, (url, response.text)
-        assert "AUTO_WORKSPACES_ENABLED" in response.json()["detail"], url
+        assert "EXPERIMENTAL_AUTO_WORKSPACES_ENABLED" in response.json()["detail"], url

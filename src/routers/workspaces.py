@@ -70,7 +70,7 @@ async def get_or_create_workspace(
 
     `auto: true` creates an auto workspace, which the ingest API writes to. Only
     a new workspace can be made auto, and only on a server that turns auto
-    workspaces on (`AUTO_WORKSPACES_ENABLED`).
+    workspaces on (`EXPERIMENTAL_AUTO_WORKSPACES_ENABLED`).
     """
     # If workspace_id provided in query, check if it matches jwt or user is admin
     if workspace.name:

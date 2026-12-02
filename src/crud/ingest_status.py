@@ -39,11 +39,11 @@ from src.utils.config_helpers import get_configuration
 
 def require_auto_workspaces_enabled() -> None:
     """Refuse (405) while auto workspaces, and with them ingest, are off."""
-    if not settings.AUTO_WORKSPACES.ENABLED:
+    if not settings.EXPERIMENTAL.AUTO_WORKSPACES_ENABLED:
         raise DisabledException(
             "Ingest needs auto workspaces, which are off on this server. They're"
             + " experimental: a self-hosted server turns them on with"
-            + " AUTO_WORKSPACES_ENABLED=true."
+            + " EXPERIMENTAL_AUTO_WORKSPACES_ENABLED=true."
         )
 
 

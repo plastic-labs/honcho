@@ -809,10 +809,10 @@ def _auto_workspaces_on():  # pyright: ignore[reportUnusedFunction]
     `monkeypatch`: requesting it here would move its teardown after other
     autouse fixtures', which some tests' patches depend on.
     """
-    previous = settings.AUTO_WORKSPACES.ENABLED
-    settings.AUTO_WORKSPACES.ENABLED = True
+    previous = settings.EXPERIMENTAL.AUTO_WORKSPACES_ENABLED
+    settings.EXPERIMENTAL.AUTO_WORKSPACES_ENABLED = True
     yield
-    settings.AUTO_WORKSPACES.ENABLED = previous
+    settings.EXPERIMENTAL.AUTO_WORKSPACES_ENABLED = previous
 
 
 @pytest.fixture(autouse=True)

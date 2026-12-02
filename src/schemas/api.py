@@ -250,7 +250,7 @@ class WorkspaceCreate(WorkspaceBase):
         description="Experimental. Create the workspace as an auto workspace, which"
         + " the ingest API writes to. Only a new workspace can be made auto: asking for it on"
         + " an existing workspace that isn't auto is a 409. It can't be turned"
-        + " off. A server with auto workspaces off (`AUTO_WORKSPACES_ENABLED`)"
+        + " off. A server with auto workspaces off (`EXPERIMENTAL_AUTO_WORKSPACES_ENABLED`)"
         + " refuses it with a 405.",
     )
 

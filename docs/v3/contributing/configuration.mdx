@@ -680,12 +680,14 @@ WEBHOOK_SECRET=your-webhook-signing-secret
 WEBHOOK_MAX_WORKSPACE_LIMIT=10
 ```
 
-### Auto Workspaces
+### Experimental Features
 
-[Auto workspaces](/v3/contributing/experimental/auto-workspaces) and the ingest API are experimental and off by default. Off, `auto: true` on `POST /v3/workspaces` and every `/v3/workspaces/{workspace_id}/ingest` route answer 405, and nothing else changes. An auto workspace made while they were on stays auto, and its ingest routes work again once they're turned back on.
+Each [experimental feature](/v3/contributing/experimental/overview) has one switch, off by default: `EXPERIMENTAL_<FEATURE>_ENABLED`, or `<FEATURE>_ENABLED` under `[experimental]` in `config.toml`. At startup the API logs the ones that are on.
+
+[Auto workspaces](/v3/contributing/experimental/auto-workspaces) and the ingest API are turned on with `EXPERIMENTAL_AUTO_WORKSPACES_ENABLED`. Off, creating a new workspace with `auto: true` on `POST /v3/workspaces` and every `/v3/workspaces/{workspace_id}/ingest` route answer 405, and nothing else changes. An auto workspace made while they were on stays auto, and its ingest routes work again once they're turned back on.
 
 ```bash
-AUTO_WORKSPACES_ENABLED=true
+EXPERIMENTAL_AUTO_WORKSPACES_ENABLED=true
 ```
 
 ### Conclusion Graph
