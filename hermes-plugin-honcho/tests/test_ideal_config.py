@@ -79,11 +79,11 @@ def test_honcho_chat_asks_about_the_user_or_the_workspace():
     ({"reset": True, "reason": "new"}, None, False),
     ({"reason": "resume"}, None, False),
     ({"reason": "compression"}, None, True),
-    ({"reset": True, "reason": "new"}, "agent:main:telegram:dm:42", True),
+    ({"reset": True, "reason": "new"}, "agent:main:telegram:dm:42", False),
 ], ids=["/new", "/resume", "compression", "gateway-/new"])
 def test_a_new_chat_gets_its_own_session(switch, gateway_key, same_session):
-    """A Hermes chat is one Honcho session: /new, /resume and /branch open another, compression continues it,
-    and a chat the gateway routes keeps its key's session."""
+    """A Hermes chat is one Honcho session: /new, /resume and /branch open another, in a chat the gateway routes
+    too, and compression continues it."""
     provider, _, _ = _initialized([], **({"gateway_session_key": gateway_key} if gateway_key else {}))
     before = provider._session_key
 
@@ -91,7 +91,7 @@ def test_a_new_chat_gets_its_own_session(switch, gateway_key, same_session):
 
     assert (provider._session_key == before) is same_session
     if not same_session:
-        assert provider._session_key == "20260412_180000_aaaaaa" and provider._last_dialectic_turn == -999
+        assert provider._session_key.endswith("20260412_180000_aaaaaa") and provider._last_dialectic_turn == -999
 
 
 def test_new_during_session_init_keeps_the_new_chats_session():

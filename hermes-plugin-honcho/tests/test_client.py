@@ -236,12 +236,13 @@ class TestFromGlobalConfig:
 
 
 class TestResolveSessionName:
-    """One Honcho session per Hermes chat: the gateway's key when it routes the chat, else the session id."""
+    """One Honcho session per Hermes chat: a messaging chat's gateway key plus the session id, a local chat's
+    gateway key, else the session id."""
 
     def test_session_id_names_the_session(self):
         assert HonchoClientConfig.resolve_session_name(session_id="20260412_171002_69bb38") == "20260412_171002_69bb38"
 
-    def test_gateway_key_beats_session_id_including_local_chats(self):
+    def test_local_gateway_key_beats_session_id(self):
         local = "agent:main:local:dm:local-abc"
         assert HonchoClientConfig.resolve_session_name(session_id="s1", gateway_session_key=local) == "agent-main-local-dm-local-abc"
 
@@ -511,14 +512,14 @@ class TestResolveSessionNameGatewayKey:
     Regression: plugin refactor 924bc67e dropped gateway key plumbing.
     """
 
-    def test_gateway_key_overrides_per_session_strategy(self):
-        """gateway_session_key must win over per-session session_id."""
+    def test_gateway_chat_name_carries_the_session_id(self):
+        """A gateway chat's /new gets a new Honcho session: the session id follows the chat key."""
         config = HonchoClientConfig()
         result = config.resolve_session_name(
             session_id="20260412_171002_69bb38",
             gateway_session_key="agent:main:telegram:dm:8439114563",
         )
-        assert result == "agent-main-telegram-dm-8439114563"
+        assert result == "agent-main-telegram-dm-8439114563-20260412_171002_69bb38"
 
 
     def test_gateway_key_sanitizes_special_chars(self):

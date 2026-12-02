@@ -809,12 +809,12 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
     def on_session_switch(self, new_session_id: str, *, parent_session_id: str = "", reset: bool = False,
                           rewound: bool = False, **kwargs) -> None:
         """A new Hermes chat (/new, /resume, /branch) gets its own Honcho session, created with this chat's scopes
-        on its first write. Compression and /undo continue the current one, and so does every switch in a chat
-        the gateway routes, whose key stays put."""
+        on its first write. Compression and /undo continue the current one."""
         self._recall_generation = object()
-        if self._gateway_session_key or rewound or kwargs.get("reason") == "compression" or not self._config:
+        if rewound or kwargs.get("reason") == "compression" or not self._config:
             return
-        new_key = self._config.resolve_session_name(session_id=new_session_id)
+        new_key = self._config.resolve_session_name(session_id=new_session_id,
+                                                    gateway_session_key=self._gateway_session_key)
         if not new_key or new_key == self._session_key:
             return
         self._session_key = new_key

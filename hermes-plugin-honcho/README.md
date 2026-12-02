@@ -22,7 +22,7 @@ Check it with `hermes honcho status`.
 
 ## What It Does
 
-- **Sessions:** one Honcho session per Hermes chat. `/new`, `/resume` and `/branch` start a new one; compression continues the current one. A chat the gateway routes (Telegram, Discord) keeps one session.
+- **Sessions:** one Honcho session per Hermes chat. `/new`, `/resume` and `/branch` start a new one; compression continues the current one. This holds on Telegram, Discord and other gateways too.
 - **Scopes:** a new session joins its git repository's scope and this machine's scope, so `honcho_chat` can answer from one project or one machine. Messaging chats join the machine scope only.
 - **Saving:** every user and assistant message, in the background. Cron runs, heartbeats and the gateway's own notifications are skipped.
 - **Memory files:** the first time Honcho runs in a profile, Hermes' `MEMORY.md`, `USER.md` and `SOUL.md` are uploaded once, for the profile's owner (`peerName`). The host block records it as `memoryFilesUploaded`.

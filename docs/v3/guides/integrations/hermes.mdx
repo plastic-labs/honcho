@@ -32,7 +32,7 @@ Setup then tests the connection. Check it any time with `hermes honcho status`.
 
 ## What it does
 
-- **Sessions:** each Hermes chat is one Honcho session. `/new`, `/resume` and `/branch` start a new one; compression continues the current one. A chat the gateway routes (a Telegram or Discord chat or thread) keeps one session.
+- **Sessions:** each Hermes chat is one Honcho session. `/new`, `/resume` and `/branch` start a new one; compression continues the current one. This holds on Telegram, Discord and other gateways too.
 - **Scopes:** a new session joins two scopes: its git repository (every worktree of a repo shares one) and this machine. The agent can then ask about one project or one machine. Messaging chats join the machine scope only.
 - **Saving:** every user and assistant message, in the background. Long messages are split, never truncated. Cron runs, heartbeats and the gateway's own notifications are skipped.
 - **At session start:** the system prompt gets short memory directives and the user's profile card.
