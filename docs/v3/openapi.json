@@ -5990,7 +5990,7 @@
           "graph"
         ],
         "summary": "Graph Text",
-        "description": "Text and session for a batch of conclusion ids. Experimental.",
+        "description": "Text, session and cited messages for a batch of conclusion ids. Experimental.",
         "operationId": "graph_text_v3_workspaces__workspace_id__graph_text_post",
         "security": [
           {

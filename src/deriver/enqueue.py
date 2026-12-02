@@ -844,10 +844,17 @@ async def insert_scope_task(
     """
     Insert a scope backfill / removal task in the caller's transaction.
 
-    Deduplicates like enqueue_dream: if a task with the same work_unit_key is
-    already in progress (has an ActiveQueueSession) or pending in the queue,
-    nothing is inserted — the handlers are idempotent, so a queued task already
-    covers this membership change.
+    Deduplicates on the session: if the work unit already holds an unprocessed
+    task for this session, nothing is inserted — the handlers are idempotent,
+    and a task that has not started reads the membership when it runs, so it
+    covers this change. The work unit key alone does not identify the session:
+    one scope_removal work unit holds the removals of every session in its
+    scope.
+
+    A task stays unprocessed until its worker acknowledges it, which is after
+    its handler commits. A membership change that lands between the two is
+    deduplicated against a task that has already read the membership, and gets
+    no reconciliation.
 
     For backfill tasks, the scope peer's per-session status entry is written
     to "pending" alongside the queue insert, so the status surface never claims
@@ -868,33 +875,28 @@ async def insert_scope_task(
     )
     work_unit_key = record["work_unit_key"]
 
-    is_in_progress = await db_session.scalar(
-        select(
-            exists(
-                select(models.ActiveQueueSession.id).where(
-                    models.ActiveQueueSession.work_unit_key == work_unit_key
-                )
-            )
-        )
-    )
-    if is_in_progress:
-        logger.debug(
-            "Skipping %s enqueue - already in progress: %s", task_type, work_unit_key
-        )
-        return False
-
     is_pending = await db_session.scalar(
         select(
             exists(
                 select(QueueItem.id).where(
                     QueueItem.work_unit_key == work_unit_key,
                     QueueItem.processed == False,  # noqa: E712
+                    # With the workspace, the session predicate matches the
+                    # partial index ix_queue_pending_session_name, so the probe
+                    # does not read every pending row of a deep scope unit.
+                    QueueItem.workspace_name == workspace_name,
+                    QueueItem.payload["session_name"].astext == session_name,
                 )
             )
         )
     )
     if is_pending:
-        logger.debug("%s already pending in queue: %s", task_type, work_unit_key)
+        logger.debug(
+            "%s for session %s already pending in queue: %s",
+            task_type,
+            session_name,
+            work_unit_key,
+        )
         return False
 
     await db_session.execute(
