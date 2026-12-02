@@ -46,7 +46,12 @@ router = APIRouter(
             "model": schemas.ErrorResponse,
             "description": "`auto: true` was sent for an existing workspace that"
             + " isn't an auto workspace",
-        }
+        },
+        405: {
+            "model": schemas.ErrorResponse,
+            "description": "`auto: true` was sent and auto workspaces are off on"
+            + " this server",
+        },
     },
 )
 async def get_or_create_workspace(
@@ -64,7 +69,8 @@ async def get_or_create_workspace(
     Otherwise, it uses the workspace_id from the JWT.
 
     `auto: true` creates an auto workspace, which the ingest API writes to. Only
-    a new workspace can be made auto.
+    a new workspace can be made auto, and only on a server that turns auto
+    workspaces on (`AUTO_WORKSPACES_ENABLED`).
     """
     # If workspace_id provided in query, check if it matches jwt or user is admin
     if workspace.name:

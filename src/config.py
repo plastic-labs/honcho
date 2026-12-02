@@ -1373,6 +1373,17 @@ class GraphSettings(HonchoSettings):
     MAX_CONCLUSIONS: Annotated[int, Field(gt=0)] = 150_000
 
 
+class AutoWorkspacesSettings(HonchoSettings):
+    """Auto workspaces and the ingest API (experimental)."""
+
+    model_config = SettingsConfigDict(env_prefix="AUTO_WORKSPACES_", extra="ignore")  # pyright: ignore
+
+    # Off unless a server turns it on. Off, no workspace can be created auto
+    # and every ingest route refuses (405), so a deployment doesn't offer an
+    # experimental feature to everyone who can create a workspace.
+    ENABLED: bool = False
+
+
 class MetricsSettings(HonchoSettings):
     model_config = SettingsConfigDict(env_prefix="METRICS_", extra="ignore")  # pyright: ignore
     ENABLED: bool = False
@@ -1799,6 +1810,9 @@ class AppSettings(HonchoSettings):
     SUMMARY: SummarySettings = Field(default_factory=SummarySettings)
     WEBHOOK: WebhookSettings = Field(default_factory=WebhookSettings)
     GRAPH: GraphSettings = Field(default_factory=GraphSettings)
+    AUTO_WORKSPACES: AutoWorkspacesSettings = Field(
+        default_factory=AutoWorkspacesSettings
+    )
     METRICS: MetricsSettings = Field(default_factory=MetricsSettings)
     TELEMETRY: TelemetrySettings = Field(default_factory=TelemetrySettings)
     CACHE: CacheSettings = Field(default_factory=CacheSettings)

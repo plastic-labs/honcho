@@ -28,14 +28,33 @@ from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models, schemas
-from src.exceptions import ConflictException, ResourceNotFoundException
+from src.config import settings
+from src.exceptions import (
+    ConflictException,
+    DisabledException,
+    ResourceNotFoundException,
+)
 from src.utils.config_helpers import get_configuration
+
+
+def require_auto_workspaces_enabled() -> None:
+    """Refuse (405) while auto workspaces, and with them ingest, are off."""
+    if not settings.AUTO_WORKSPACES.ENABLED:
+        raise DisabledException(
+            "Ingest needs auto workspaces, which are off on this server. They're"
+            + " experimental: a self-hosted server turns them on with"
+            + " AUTO_WORKSPACES_ENABLED=true."
+        )
 
 
 async def require_auto_workspace(
     db: AsyncSession, workspace_name: str
 ) -> models.Workspace:
-    """The workspace; refuse one that doesn't exist (404) or isn't auto (409)."""
+    """The workspace; refuse one that doesn't exist (404) or isn't auto (409).
+
+    With auto workspaces off on this server, every workspace is refused (405).
+    """
+    require_auto_workspaces_enabled()
     workspace = await db.scalar(
         select(models.Workspace).where(
             models.Workspace.tenant_id == models.scoped_tenant_id(),
@@ -364,6 +383,7 @@ __all__ = [
     "get_ingest_status",
     "people_query",
     "require_auto_workspace",
+    "require_auto_workspaces_enabled",
     "session_summaries",
     "sessions_query",
 ]

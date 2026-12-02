@@ -69,8 +69,9 @@ python -m tests.bench.auto_workspaces.replay --base-url http://127.0.0.1:8000 \
     --workspace bench-1 [--data DIR] --report report.json
 ```
 
-Replay creates `--workspace` as an auto workspace, so name a new workspace (or
-one already auto): ingest refuses any other.
+The server needs auto workspaces on (`AUTO_WORKSPACES_ENABLED=true`). Replay
+creates `--workspace` as an auto workspace, so name a new workspace (or one
+already auto): ingest refuses any other.
 
 Deferring skips derivation, not embedding: with `EMBED_MESSAGES` on, ingest
 embeds new messages right away. For a replay that costs nothing, run the

@@ -28,7 +28,7 @@
           "workspaces"
         ],
         "summary": "Get Or Create Workspace",
-        "description": "Get a Workspace by ID.\n\nIf workspace_id is provided as a query parameter, it uses that (must match JWT workspace_id).\nOtherwise, it uses the workspace_id from the JWT.\n\n`auto: true` creates an auto workspace, which the ingest API writes to. Only\na new workspace can be made auto.",
+        "description": "Get a Workspace by ID.\n\nIf workspace_id is provided as a query parameter, it uses that (must match JWT workspace_id).\nOtherwise, it uses the workspace_id from the JWT.\n\n`auto: true` creates an auto workspace, which the ingest API writes to. Only\na new workspace can be made auto, and only on a server that turns auto\nworkspaces on (`AUTO_WORKSPACES_ENABLED`).",
         "operationId": "get_or_create_workspace_v3_workspaces_post",
         "requestBody": {
           "content": {
@@ -54,6 +54,16 @@
           },
           "409": {
             "description": "`auto: true` was sent for an existing workspace that isn't an auto workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "`auto: true` was sent and auto workspaces are off on this server",
             "content": {
               "application/json": {
                 "schema": {
@@ -3954,6 +3964,16 @@
               }
             }
           },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Workspace not found",
             "content": {
@@ -4034,6 +4054,16 @@
               }
             }
           },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Workspace not found",
             "content": {
@@ -4100,6 +4130,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/IngestStatus"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -4228,6 +4268,16 @@
               }
             }
           },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Workspace not found",
             "content": {
@@ -4352,6 +4402,16 @@
               }
             }
           },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Workspace not found",
             "content": {
@@ -4428,6 +4488,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/IngestLinkResult"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -4522,6 +4592,16 @@
               }
             }
           },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Workspace or peer not found",
             "content": {
@@ -4598,6 +4678,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/IngestResetResponse"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -10732,7 +10822,7 @@
           "auto": {
             "type": "boolean",
             "title": "Auto",
-            "description": "Experimental. Create the workspace as an auto workspace, which the ingest API writes to. Only a new workspace can be made auto: asking for it on an existing workspace that isn't auto is a 409. It can't be turned off.",
+            "description": "Experimental. Create the workspace as an auto workspace, which the ingest API writes to. Only a new workspace can be made auto: asking for it on an existing workspace that isn't auto is a 409. It can't be turned off. A server with auto workspaces off (`AUTO_WORKSPACES_ENABLED`) refuses it with a 405.",
             "default": false
           }
         },

@@ -34,7 +34,11 @@ from src.crud.lifecycle import (
     live_session_row,
     live_workspace_row,
 )
-from src.exceptions import ConflictException, ResourceNotFoundException
+from src.exceptions import (
+    ConflictException,
+    DisabledException,
+    ResourceNotFoundException,
+)
 from src.telemetry.events import WorkspaceCreatedEvent, emit
 from src.utils.filter import apply_filter
 from src.utils.path_params import schema_from_path
@@ -206,10 +210,16 @@ async def get_or_create_workspace(
     Raises:
         ConflictException: If we fail to get or create the workspace, or
             `auto` is asked for on an existing workspace that isn't auto
+        DisabledException: `auto` is asked for and auto workspaces are off
     """
 
     if not workspace.name:
         raise ValueError("Workspace name must be provided")
+    if workspace.auto and not settings.AUTO_WORKSPACES.ENABLED:
+        raise DisabledException(
+            "Auto workspaces are off on this server. They're experimental: a"
+            + " self-hosted server turns them on with AUTO_WORKSPACES_ENABLED=true."
+        )
 
     # Check if workspace already exists
     data = await _fetch_workspace(db, workspace.name)
