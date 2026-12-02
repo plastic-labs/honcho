@@ -46,6 +46,9 @@ CONFIG_SCHEMA = ProviderConfigSchema(
                "Write DMs from other bots into their own Honcho session per sender. Off skips bot-authored turns.",
                default="true", group="Identity"),
         # — Recall —
+        _field("autoRecall", "Automatic recall", KIND_BOOL,
+               "Add what Honcho knows about the user to each turn. Off, the agent reaches Honcho only through its "
+               "tools.", default="true", group="Recall"),
         _field("logging", "Injection audit log", KIND_BOOL,
                "Append what each turn injected, and why, to ~/.honcho/injection.log. The record holds what Honcho "
                "said about the user verbatim.", default="false", group="Recall"),

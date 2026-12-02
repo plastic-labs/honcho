@@ -171,8 +171,8 @@ class TestInstallGrant:
         h = saved["hosts"]["hermes"]
         assert h["apiKey"] == "hch-at-fresh"
         assert h["oauth"]["refreshToken"] == "hch-rt-fresh"
-        assert h["saveMessages"] is True  # grant config won the deep-merge
-        assert h["recallMode"] == "hybrid"  # new key added
+        # Settings this release removed never come back through a sign-in's config.
+        assert "saveMessages" not in h and "recallMode" not in h
         assert h["workspace"] == "hermes"  # pre-existing key preserved
         assert h["peerName"] == "user"  # the config's top-level settings land in the block too
         assert "baseUrl" not in h and "environment" not in h  # signing in makes Honcho cloud the server

@@ -254,6 +254,38 @@ def _behavior_fields(look: _HostLookup) -> dict[str, Any]:
         "user_peer_aliases": look.string_map("userPeerAliases"),
         "runtime_peer_prefix": look.string("runtimePeerPrefix"),
         "a2a_sessions": look.flag("a2aSessions", default=True),
+        **recall_fields(look),
+    }
+
+
+REASONING_LEVELS = ("minimal", "low", "medium", "high", "max")
+
+
+def _reasoning_level(value: Any) -> str:
+    text = str(value).strip().lower()
+    if text not in REASONING_LEVELS:
+        raise ValueError(value)
+    return text
+
+
+def _cadence(value: Any) -> int:
+    if isinstance(value, bool):
+        raise ValueError(value)
+    number = int(value)
+    if number < 1:
+        raise ValueError(value)
+    return number
+
+
+def recall_fields(look: _HostLookup) -> dict[str, Any]:
+    """The automatic per-turn recall: whether it runs, its reasoning level and how often. Tool calls are unaffected."""
+    auto = look.pick_set("autoRecall")
+    if isinstance(auto, str):
+        auto = auto.strip().lower() not in {"0", "false", "no", "off"}
+    return {
+        "auto_recall": True if auto is None else bool(auto),
+        "dialectic_reasoning_level": look.parsed("dialecticReasoningLevel", _reasoning_level, "medium"),
+        "dialectic_cadence": look.parsed("dialecticCadence", _cadence, 1),
     }
 
 
@@ -282,6 +314,10 @@ class HonchoClientConfig:
     enabled: bool = False
     # Bot-authored DMs write into their own session per sender bot.
     a2a_sessions: bool = True
+    # The automatic per-turn chat injection: off leaves Honcho to its tools; its level and every how many turns.
+    auto_recall: bool = True
+    dialectic_reasoning_level: str = "medium"
+    dialectic_cadence: int = 1
     # {"hosts": {host: block}}: the block as read, so nothing downstream can reach the file's top level.
     raw: dict[str, Any] = field(default_factory=dict)
     # The block holds a setting, vs auto-enabled from a stray env key.

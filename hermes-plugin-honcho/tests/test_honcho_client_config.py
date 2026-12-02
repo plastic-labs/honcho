@@ -187,7 +187,7 @@ def test_save_config_merges_into_a_parseable_file(tmp_path):
     config_path.write_text(json.dumps({"hosts": {"other": {"apiKey": "keep-me"}}}))
     HonchoMemoryProvider().save_config({"api_key": "hc-test-key"}, str(tmp_path))
     data = json.loads(config_path.read_text())
-    assert data["hosts"]["other"]["apiKey"] == "keep-me" and data["hosts"]["hermes"]["api_key"] == "hc-test-key"
+    assert data["hosts"]["other"]["apiKey"] == "keep-me" and data["hosts"]["hermes"]["apiKey"] == "hc-test-key"
     assert "api_key" not in data  # every setting is the profile's host block
 
 

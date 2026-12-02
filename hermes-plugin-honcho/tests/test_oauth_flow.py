@@ -198,7 +198,7 @@ def test_full_loopback_flow_then_refresh(tmp_path, fake_as):
     saved = json.loads(config_path.read_text())
     assert saved["hosts"]["hermes"]["apiKey"] == "hch-at-1"
     assert saved["hosts"]["hermes"]["oauth"]["refreshToken"] == "hch-rt-1"
-    assert saved["hosts"]["hermes"]["recallMode"] == "hybrid"
+    assert "recallMode" not in saved["hosts"]["hermes"]
     assert saved["hosts"]["hermes"]["peerName"] == "lyra" and "environment" not in saved
     assert saved["hosts"]["obsidian"] == {"workspace": "obsidian"}
 

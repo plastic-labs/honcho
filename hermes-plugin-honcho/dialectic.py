@@ -1,4 +1,5 @@
-"""The per-turn ``.chat()`` injection for HonchoMemoryProvider: cadence/backoff, liveness, reasoning level."""
+"""The per-turn ``.chat()`` injection for HonchoMemoryProvider: on/off (``autoRecall``), cadence/backoff, liveness,
+reasoning level."""
 
 from __future__ import annotations
 
@@ -15,12 +16,8 @@ class DialecticMixin:
     """Dialectic prefetch state machine. State attributes are initialised in
     HonchoMemoryProvider.__init__; this mixin only reads/writes them."""
 
-    _LEVEL_ORDER = ("minimal", "low", "medium", "high", "max")
-    # The injection's reasoning level: low, raised by query length (+1 at 120 chars, +2 at 400), at most high.
-    _BASE_LEVEL, _LEVEL_CAP = "low", "high"
-    _HEURISTIC_LENGTH_MEDIUM, _HEURISTIC_LENGTH_HIGH = 120, 400
-    # A dialectic runs every turn; consecutive empty answers widen that, up to _BACKOFF_MAX turns.
-    _DIALECTIC_CADENCE, _BACKOFF_MAX = 1, 8
+    # Consecutive empty answers widen the cadence, up to _BACKOFF_MAX times it.
+    _BACKOFF_MAX = 8
     # A thread older than timeout × multiplier is treated as dead so a hung Honcho call
     # can't block future fires indefinitely.
     _STALE_THREAD_MULTIPLIER = 2.0
@@ -44,16 +41,25 @@ class DialecticMixin:
             return False
         return True
 
+    def _auto_recall(self) -> bool:
+        """Whether the per-turn chat injection runs (``autoRecall``). Off, Honcho is reached through its tools only."""
+        return getattr(self._config, "auto_recall", True) is not False
+
+    @property
+    def _cadence(self) -> int:
+        """Turns between injected chats (``dialecticCadence``, default 1: every turn)."""
+        return max(1, int(getattr(self._config, "dialectic_cadence", 1) or 1))
+
     def _effective_cadence(self) -> int:
         """Cadence plus empty-streak backoff, capped at _BACKOFF_MAX × base."""
-        cadence, streak = self._DIALECTIC_CADENCE, self._dialectic_empty_streak
+        cadence, streak = self._cadence, self._dialectic_empty_streak
         return min(cadence + streak, cadence * self._BACKOFF_MAX) if streak > 0 else cadence
 
     def _note_dialectic_failure(self, exc: BaseException) -> None:
         """Widen the empty-streak backoff after a failed cycle; auth failures are exempt
-        because waiting cannot fix a dead token."""
-        from .session import HonchoAuthError
-        if isinstance(exc, HonchoAuthError):
+        because waiting cannot fix a dead token. Running out of credits widens it like any other failure."""
+        from .session import HonchoAuthError, HonchoCreditsError
+        if isinstance(exc, HonchoAuthError) and not isinstance(exc, HonchoCreditsError):
             logger.warning("Honcho dialectic auth failure (not counted toward cadence backoff): %s", exc)
             return
         self._dialectic_empty_streak += 1
@@ -104,21 +110,16 @@ class DialecticMixin:
         with self._prefetch_lock:
             dialectic_result, fired_at = self._prefetch_result, self._prefetch_result_fired_at
             self._prefetch_result, self._prefetch_result_fired_at = "", -999
-        stale_limit = self._DIALECTIC_CADENCE * self._STALE_RESULT_MULTIPLIER
+        stale_limit = self._cadence * self._STALE_RESULT_MULTIPLIER
         if dialectic_result and fired_at >= 0 and (self._turn_count - fired_at) > stale_limit:
             logger.debug("Honcho pending dialectic discarded as stale: fired_at=%d, turn=%d, limit=%d",
                          fired_at, self._turn_count, stale_limit)
             return ""
         return dialectic_result if (dialectic_result and dialectic_result.strip()) else ""
 
-    def _reasoning_level_for(self, query: str) -> str:
-        """The injection's level: low, one step up for a query of 120+ chars and two for 400+, at most high."""
-        if not query:
-            return self._BASE_LEVEL
-        n = len(query)
-        bump = 0 if n < self._HEURISTIC_LENGTH_MEDIUM else 1 if n < self._HEURISTIC_LENGTH_HIGH else 2
-        cap_idx = self._LEVEL_ORDER.index(self._LEVEL_CAP)
-        return self._LEVEL_ORDER[min(self._LEVEL_ORDER.index(self._BASE_LEVEL) + bump, cap_idx)]
+    def _reasoning_level(self) -> str:
+        """The injection's reasoning level (``dialecticReasoningLevel``, default medium). Tool calls pick their own."""
+        return getattr(self._config, "dialectic_reasoning_level", None) or "medium"
 
     @staticmethod
     def _dialectic_prompt(is_cold: bool) -> str:
@@ -130,11 +131,11 @@ class DialecticMixin:
                 "relevant to the current conversation? Prioritize active context over biographical facts.")
 
     def _run_dialectic(self, query: str) -> str:
-        """One ``.chat()`` about the user, from their own view, sized by ``query``'s length."""
+        """One ``.chat()`` about the user, from their own view, at the configured reasoning level."""
         if not self._manager or not self._session_key:
             return ""
         is_cold = self._last_dialectic_turn == -999
-        level = self._reasoning_level_for(query)
+        level = self._reasoning_level()
         logger.debug("Honcho dialectic: level=%s, cold=%s", level, is_cold)
         return self._manager.dialectic_query(self._session_key, self._dialectic_prompt(is_cold),
                                              reasoning_level=level, peer="user") or ""

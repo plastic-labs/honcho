@@ -606,13 +606,11 @@ class TestAuthNotice:
         notice = mgr.pop_auth_notice()
         assert "secretvalue99" not in notice
 
-    def test_provider_prefetch_injects_notice_once(self):
+    def test_provider_prefetch_repeats_the_notice_while_auth_is_dead(self):
+        """Every turn carries it while the credential stays rejected (the model may not relay it the first time,
+        and is told not to repeat itself); a recovered credential ends it."""
         class _FakeManager:
-            def __init__(self):
-                self.notices = ["Invalid or expired access token"]
-
-            def pop_auth_notice(self):
-                return self.notices.pop() if self.notices else None
+            _auth_failure = "Invalid or expired access token"
 
         provider = HonchoMemoryProvider()
         provider._manager = _FakeManager()
@@ -626,8 +624,10 @@ class TestAuthNotice:
         assert "hermes honcho setup" in first
         assert "paused" in first
 
-        second = provider.prefetch("and the follow-up question?")
-        assert second == ""
+        assert "If you have not already told the user" in first
+        assert provider.prefetch("and the follow-up question?") == first
+        provider._manager._auth_failure = None
+        assert provider.prefetch("and the one after?") == ""
 
 
 # ---------------------------------------------------------------------------
@@ -953,16 +953,16 @@ class TestInitAuthFailureNotice:
         assert "hermes honcho setup" in notice
         assert "paused" in notice
 
-    def test_notice_is_emitted_exactly_once(self, tmp_path, monkeypatch):
+    def test_notice_repeats_while_init_keeps_failing(self, tmp_path, monkeypatch):
         client = MagicMock()
         client.peer.side_effect = Exception("HTTP 401 Unauthorized")
         _wire_init(tmp_path, monkeypatch, client)
         provider = _initialized_provider()
 
         assert "hermes honcho setup" in provider.prefetch("first question")
-        # Retries keep failing, but the same episode never re-arms the notice.
+        # Retries keep failing, so every turn still says so.
         for query in ("second question", "third question"):
-            assert provider.prefetch(query) == ""
+            assert "hermes honcho setup" in provider.prefetch(query)
 
     def test_dead_grant_during_session_setup_produces_notice(self, tmp_path, monkeypatch):
         client = _healthy_client()

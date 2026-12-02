@@ -92,3 +92,119 @@ def test_a_new_chat_gets_its_own_session(switch, gateway_key, same_session):
     assert (provider._session_key == before) is same_session
     if not same_session:
         assert provider._session_key == "20260412_180000_aaaaaa" and provider._last_dialectic_turn == -999
+
+
+def test_new_during_session_init_keeps_the_new_chats_session():
+    """/new while the background init is still running: the init must not put the old chat's key back, or the new
+    chat's messages would land in the previous session."""
+    import threading
+    cfg = HonchoClientConfig(api_key="k", enabled=True, peer_name="user")
+    release, manager = threading.Event(), MagicMock()
+    manager.get_peer_card.return_value, manager.dialectic_query.return_value = [], ""
+
+    def slow_manager(**_):
+        release.wait(5)
+        return manager
+
+    provider = HonchoMemoryProvider()
+    with patch("hermes_plugin_honcho.client.HonchoClientConfig.from_global_config", return_value=cfg), \
+         patch("hermes_plugin_honcho.client.get_honcho_client", return_value=MagicMock()), \
+         patch("hermes_plugin_honcho.session.HonchoSessionManager", side_effect=slow_manager), \
+         patch("hermes_plugin_honcho.session_scopes", return_value=[]):
+        provider.initialize(session_id="20260412_171002_69bb38")
+        provider.on_session_switch("20260412_180000_aaaaaa", reset=True, reason="new")
+        release.set()
+        provider._init_thread.join(timeout=5)
+
+    assert provider._session_key == "20260412_180000_aaaaaa"
+    manager.get_or_create.assert_called_once_with("20260412_180000_aaaaaa")
+
+
+def test_auto_recall_off_leaves_honcho_to_its_tools():
+    cfg = HonchoClientConfig(api_key="k", enabled=True, peer_name="user", auto_recall=False)
+    manager = MagicMock()
+    manager.get_peer_card.return_value = ["Name: user"]
+    provider = HonchoMemoryProvider()
+    with patch("hermes_plugin_honcho.client.HonchoClientConfig.from_global_config", return_value=cfg), \
+         patch("hermes_plugin_honcho.client.get_honcho_client", return_value=MagicMock()), \
+         patch("hermes_plugin_honcho.session.HonchoSessionManager", return_value=manager), \
+         patch("hermes_plugin_honcho.session_scopes", return_value=[]):
+        provider.initialize(session_id="20260412_171002_69bb38")
+        provider._init_thread.join(timeout=5)
+
+    provider.on_turn_start(1, "what should I work on today?")
+    injected = provider.prefetch("what should I work on today?")
+    provider.queue_prefetch("what should I work on today?")
+
+    assert injected == "" and manager.dialectic_query.call_count == 0
+    block = provider.system_prompt_block()
+    assert "added to each turn" not in block and block.endswith("User profile: Name: user")
+
+
+def test_running_out_of_credits_is_told_while_it_lasts_and_tools_say_why():
+    """Honcho answers 402 when the account is out of credits. Recall and saves fail silently otherwise, so every
+    turn tells the model (to tell the user, once) and a tool call names the cause instead of an empty answer."""
+    from honcho.http.exceptions import APIError
+
+    client = MagicMock()
+    client.session.return_value.messages.return_value = SimpleNamespace(items=[])
+    client.peer.return_value.chat.side_effect = APIError("Payment Required", status=402)
+    cfg = HonchoClientConfig(api_key="k", enabled=True, peer_name="user", ai_peer="hermes")
+    with patch("hermes_plugin_honcho.session.get_honcho_client", return_value=client):
+        manager = HonchoSessionManager(config=cfg)
+        manager.get_or_create("chat-1")
+    provider = HonchoMemoryProvider()
+    provider._config, provider._manager, provider._session_key = cfg, manager, "chat-1"
+    provider._session_initialized = True
+
+    tool = json.loads(provider.handle_tool_call("honcho_chat", {"query": "what do I prefer?"}))
+    manager._authed_call("peer setup", lambda: None)  # unbilled calls still succeed; they prove nothing about credits
+    first, second = provider.prefetch("next question here"), provider.prefetch("and another one")
+
+    assert "out of credits" in tool["error"]
+    assert "out of credits (HTTP 402)" in first and "app.honcho.dev" in first
+    assert second == first and "If you have not already told the user" in first
+
+    # On the CLI Hermes prints a warning line itself: once when memory pauses, and a status line when it resumes.
+    warnings, statuses = [], []
+    provider._warning_callback, provider._status_callback = warnings.append, statuses.append
+    provider.on_turn_start(5, "next")
+    provider.on_turn_start(6, "next")
+    client.peer.return_value.chat.side_effect = None
+    client.peer.return_value.chat.return_value = "answer"
+    manager.dialectic_query("chat-1", "q")
+    provider.on_turn_start(7, "next")
+    assert len(warnings) == 1 and "out of credits" in warnings[0] and "app.honcho.dev" in warnings[0]
+    assert statuses == ["Honcho memory resumed: saving and recall are back on."]
+
+
+def test_memory_files_go_to_honcho_once_per_profile(tmp_path):
+    """Every chat is a new, empty session, so "upload when the session is empty" would send MEMORY.md and USER.md
+    with every chat. They go the first time Honcho runs in a profile, as its owner, and the host block records it.
+    A session that isn't the owner's uploads nothing and leaves the next one to try."""
+    from hermes_plugin_honcho.client import HonchoClientConfig as Cfg
+    (tmp_path / "memories").mkdir()
+    (tmp_path / "memories" / "USER.md").write_text("Prefers short answers.")
+    path = tmp_path / "honcho.json"
+    path.write_text(json.dumps({"hosts": {"hermes": {"apiKey": "k", "peerName": "user", "schemaVersion": 2}}}))
+
+    def start(owner_upload_result):
+        cfg = Cfg.from_global_config(host="hermes", config_path=path)
+        cfg.hermes_home = tmp_path
+        manager = MagicMock()
+        manager.get_peer_card.return_value, manager.dialectic_query.return_value = [], ""
+        manager.migrate_memory_files.return_value = owner_upload_result
+        provider = HonchoMemoryProvider()
+        with patch("hermes_plugin_honcho.client.HonchoClientConfig.from_global_config", return_value=cfg), \
+             patch("hermes_plugin_honcho.client.get_honcho_client", return_value=MagicMock()), \
+             patch("hermes_plugin_honcho.session.HonchoSessionManager", return_value=manager), \
+             patch("hermes_plugin_honcho.session_scopes", return_value=[]):
+            provider.initialize(session_id="20260412_171002_69bb38")
+            provider._init_thread.join(timeout=5)
+        return manager.migrate_memory_files.call_count
+
+    assert start(owner_upload_result=False) == 1  # a gateway user's session: nothing recorded
+    assert "memoryFilesUploaded" not in json.loads(path.read_text())["hosts"]["hermes"]
+    assert start(owner_upload_result=True) == 1  # the owner's first session uploads
+    assert json.loads(path.read_text())["hosts"]["hermes"]["memoryFilesUploaded"]
+    assert start(owner_upload_result=True) == 0  # every later chat: never again

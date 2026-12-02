@@ -862,7 +862,8 @@ class TestEnabledRequiresACredential:
 
 
 # What a migration adds to a block: the mark.
-_MIGRATED = {"schemaVersion": 2}
+# An install that already had a config never re-uploads its memory files (see _upload_memory_files_once).
+_MIGRATED = {"memoryFilesUploaded": "before-schema-2", "schemaVersion": 2}
 
 
 class TestWriteConfigMergesOntoDisk:

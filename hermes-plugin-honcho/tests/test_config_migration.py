@@ -148,3 +148,32 @@ def test_each_profile_keeps_what_1_1_0_used_once_and_only_its_block_counts_after
         finally:
             reset_hermes_home_override(token)
     assert failures == []
+
+
+def test_the_recall_settings_carry_over_and_the_migration_says_what_it_dropped():
+    """recallMode "tools" becomes autoRecall off; dialecticCadence stays; a fixed reasoning level stays only where
+    the length heuristic was off (low when unset, 1.1.0's default). The removed keys, any change the user should
+    hear about, and the backup of the file as it was are recorded in the block."""
+    own = get_hermes_home() / "honcho.json"
+    cases = {
+        "tools-heuristic-off": ({"recallMode": "tools", "reasoningHeuristic": False, "dialecticCadence": 3},
+                                {"autoRecall": False, "dialecticReasoningLevel": "low", "dialecticCadence": 3}, []),
+        "hybrid-own-level": ({"recallMode": "hybrid", "dialecticReasoningLevel": "high", "saveMessages": False},
+                             {}, ["dialecticReasoningLevel was high", "Every message is now saved to Honcho"]),
+    }
+    for name, (old, kept, notices) in cases.items():
+        own.write_text(json.dumps({"hosts": {"hermes": {"apiKey": "k", **old}}}))
+        Path(f"{own}.pre-schema-2.bak").unlink(missing_ok=True)
+        migrate_host(own, "hermes")
+        block = json.loads(own.read_text())["hosts"]["hermes"]
+        migration = block.pop("migration")
+        # An install that already ran Honcho never re-uploads its memory files.
+        assert block == {"apiKey": "k", **kept, "memoryFilesUploaded": "before-schema-2", "schemaVersion": 2}, name
+        assert migration["removed"] == sorted(k for k in old if k != "dialecticCadence"), name
+        got = migration.get("notice", [])
+        assert len(got) == len(notices) and all(n.startswith(p) for n, p in zip(got, notices)), (name, got)
+        assert json.loads(Path(migration["backup"]).read_text())["hosts"]["hermes"] == {"apiKey": "k", **old}, name
+        cfg = HonchoClientConfig.from_global_config(host="hermes", config_path=own)
+        assert (cfg.auto_recall, cfg.dialectic_reasoning_level, cfg.dialectic_cadence) == (
+            kept.get("autoRecall", True), kept.get("dialecticReasoningLevel", "medium"),
+            kept.get("dialecticCadence", 1)), name

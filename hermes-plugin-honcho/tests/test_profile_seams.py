@@ -38,7 +38,7 @@ def test_profile_create_rename_and_panel_round_trip():
     coder_json = coder / "honcho.json"
     assert json.loads(coder_json.read_text()) == {"hosts": {"hermes_coder": {
         "apiKey": "hch-v3-root", "aiPeer": "coder", "workspace": "hermes", "peerName": "user",
-        "enabled": True, "schemaVersion": 2}}}
+        "enabled": True, "memoryFilesUploaded": "before-schema-2", "schemaVersion": 2}}}
     assert "hermes_coder" not in json.loads(honcho_json.read_text())["hosts"]
 
     writer = default_home / "profiles" / "writer"
@@ -59,8 +59,12 @@ def test_profile_create_rename_and_panel_round_trip():
         str(default_home),
     )
     cfg = json.loads(honcho_json.read_text())
+    migration = cfg["hosts"]["hermes"].pop("migration")
+    assert cfg["hosts"]["hermes"].pop("memoryFilesUploaded") == "before-schema-2"
+    assert (migration["removed"], migration["backup"]) == (["recallMode"], f"{honcho_json}.pre-schema-2.bak")
+    # recallMode "tools" carried over as autoRecall off.
     assert cfg["hosts"]["hermes"] == {"workspace": "ws2", "peerName": "user", "apiKey": "hch-v3-new",
-                                      "baseUrl": "http://localhost:8000", "schemaVersion": 2}
+                                      "baseUrl": "http://localhost:8000", "autoRecall": False, "schemaVersion": 2}
     assert "baseUrl" not in cfg  # every field is the block's
 
 

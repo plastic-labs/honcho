@@ -170,9 +170,11 @@ class SessionContextMixin:
             session_key, _delete, False, logging.ERROR, "Failed to delete conclusion %s: %s", conclusion_id,
         )
 
-    def list_conclusions(self, session_key: str, query: str | None = None, peer: str = "user", limit: int = 20):
-        """List (or semantically search with ``query``) the conclusions Honcho derived, as {"id", "content"}
-        dicts. Explicit ones only restate the messages, so they are left out."""
+    def list_conclusions(self, session_key: str, query: str | None = None, peer: str = "user", limit: int = 20,
+                         derived_only: bool = True):
+        """List (or semantically search with ``query``) conclusions as {"id", "content"} dicts. Recall reads only
+        what Honcho derived (explicit ones restate the messages); ``derived_only=False`` lists every conclusion,
+        so one the user asked to forget can be found and deleted."""
         def _list(session: Any) -> list[dict]:
             target_peer_id = self._resolve_peer_id(session, peer)
             if target_peer_id is None:
@@ -180,9 +182,10 @@ class SessionContextMixin:
 
             def _fetch() -> Any:
                 scope = self._conclusions_scope(session, target_peer_id)
+                filters = {"filters": _DERIVED_ONLY} if derived_only else {}
                 if query:
-                    return scope.query(query, top_k=limit, filters=_DERIVED_ONLY)
-                return scope.list(size=limit, filters=_DERIVED_ONLY).items
+                    return scope.query(query, top_k=limit, **filters)
+                return scope.list(size=limit, **filters).items
             return [{"id": c.id, "content": c.content} for c in self._authed_call("conclusion list", _fetch)]
         return self._guarded_session(session_key, _list, [], logging.DEBUG, "Honcho list_conclusions failed: %s")
 

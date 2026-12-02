@@ -12,7 +12,7 @@ from typing import Any, TYPE_CHECKING
 
 from .client import spawn_context_thread
 from .client import get_honcho_client
-from .session_auth import HonchoAuthError, SessionAuthMixin
+from .session_auth import HonchoAuthError, HonchoCreditsError, SessionAuthMixin  # noqa: F401 — re-exported
 from .session_context import SessionContextMixin
 from .session_migration import SessionMigrationMixin
 from .session_peers import SessionPeersMixin, observe_self
@@ -89,6 +89,9 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
         # Set when a call still fails auth after a forced token refresh; cleared on the next success.
         self._auth_failure: str | None = None
         self._auth_notice_emitted = False
+        # Set when Honcho answers 402 (out of credits); cleared on the next success.
+        self._credits_failure: str | None = None
+        self._credits_notice_emitted = False
 
         # Async write queue — the writer thread starts lazily on first enqueue
         # (_ensure_async_writer_locked): constructing a manager must not spawn background

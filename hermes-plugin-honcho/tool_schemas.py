@@ -60,7 +60,8 @@ CHAT_SCHEMA = _tool(
     "up or resume earlier work. For a specific fact that was stated, honcho_search is "
     "cheaper.",
     {"query": {"type": "string", "description": "Natural language question"},
-     "scope": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+     "scope": {"anyOf": [{"type": "string", "minLength": 1},
+                         {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1}],
                "description": "Scope name, or several, to limit the answer to (e.g. a repository or machine name)."},
      "workspace": {"type": "boolean",
                    "description": "Ask across the whole workspace instead of about the user. Combine with `scope` to limit it.",

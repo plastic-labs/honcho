@@ -154,7 +154,8 @@ def _label(host: str) -> str:
 
 
 def _mask(key: str) -> str:
-    return f"...{key[-8:]}" if len(key) > 8 else ("set" if key else "not set")
+    """Whether a key is set. No part of the key is printed: terminal output ends up in logs and screenshots."""
+    return "set" if key else "not set"
 
 
 def _pref(block: dict, cfg: dict, key: str, default=None):
@@ -966,10 +967,21 @@ def cmd_status(args) -> None:
     stored = (read_json_or_empty(active_path).get("hosts") or {}).get(hcfg.host)
     if not is_marked(stored) and (source := legacy_path(active_path)) is not None:
         print(f"  Migrating from: {source}  (copied into the host block on next start or save)")
+    if isinstance(stored, dict) and isinstance(record := stored.get("migration"), dict):
+        print(f"  Updated:        to the new config by version {record.get('version', '?')} on "
+              f"{record.get('date', '?')}; removed: {', '.join(record.get('removed') or []) or 'nothing'}"
+              + (f"; backup at {record['backup']}" if record.get("backup") else ""))
+        for note in record.get("notice") or []:
+            print(f"                  {note}")
 
+    cadence = getattr(hcfg, "dialectic_cadence", 1)
+    every = "every turn" if cadence == 1 else f"every {cadence} turns"
+    recall = (f"{every}, reasoning level {getattr(hcfg, 'dialectic_reasoning_level', 'medium')}"
+              if getattr(hcfg, "auto_recall", True) else "off (tools only)")
     print(f"""  AI peer:        {hcfg.ai_peer}
   User peer:      {hcfg.peer_name or 'not set'}
-  Sessions:       one per chat; scopes here: {', '.join(session_scopes(os.getcwd())) or '(none)'}""")
+  Sessions:       one per chat; scopes here: {', '.join(session_scopes(os.getcwd())) or '(none)'}
+  Auto recall:    {recall}""")
 
     if not (hcfg.enabled and (hcfg.api_key or hcfg.base_url)):
         return print(f"\n  Not connected ({'disabled' if not hcfg.enabled else 'no API key or base URL'})\n")
@@ -1112,7 +1124,7 @@ def _peers_map_client(workspace: str | None = None):
     try:
         from dataclasses import replace
         from .client import HonchoClientConfig, get_honcho_client
-        hcfg = HonchoClientConfig.from_global_config(host=_host_key())
+        hcfg = HonchoClientConfig.from_global_config(host=_host_key(), config_path=_config_path())
         if not (hcfg.api_key or hcfg.base_url):
             return None, None
         if workspace and workspace != hcfg.workspace_id:
@@ -1607,12 +1619,7 @@ Step 3  Migrate user memory files → Honcho user peer
     if user_files:
         print(f"  Found: {', '.join(f.name for f in user_files)}")
         print("""
-  These are picked up automatically the first time you run 'hermes'
-  with Honcho configured and no prior session history.
-  (Hermes calls migrate_memory_files() on first session init.)
-
-  If you want to migrate them now without starting a session:""")
-        print("    hermes honcho migrate  — this step handles it interactively\n" * len(user_files), end="")
+  Hermes does not upload them on its own: upload them here.""")
         if has_key:
             _offer("  Upload user memory files to Honcho now?", _migrate_upload, user_files)
         else:
