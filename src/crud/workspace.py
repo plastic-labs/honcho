@@ -210,24 +210,27 @@ async def get_or_create_workspace(
     Raises:
         ConflictException: If we fail to get or create the workspace, or
             `auto` is asked for on an existing workspace that isn't auto
-        DisabledException: `auto` is asked for and auto workspaces are off
+        DisabledException: a new workspace is asked for as `auto` and auto
+            workspaces are off
     """
 
     if not workspace.name:
         raise ValueError("Workspace name must be provided")
-    if workspace.auto and not settings.AUTO_WORKSPACES.ENABLED:
-        raise DisabledException(
-            "Auto workspaces are off on this server. They're experimental: a"
-            + " self-hosted server turns them on with AUTO_WORKSPACES_ENABLED=true."
-        )
-
     # Check if workspace already exists
     data = await _fetch_workspace(db, workspace.name)
     if data is not None:
         logger.debug("Found existing workspace: %s", workspace.name)
         return await _existing_workspace_result(db, data, auto=workspace.auto)
 
-    # Workspace doesn't exist, create a new one
+    # Workspace doesn't exist, create a new one. Only creating one auto is
+    # refused when the setting is off: SDK clients made with `auto=True` send it
+    # on every ensure-workspace call, and an existing auto workspace must keep
+    # answering them.
+    if workspace.auto and not settings.AUTO_WORKSPACES.ENABLED:
+        raise DisabledException(
+            "Auto workspaces are off on this server. They're experimental: a"
+            + " self-hosted server turns them on with AUTO_WORKSPACES_ENABLED=true."
+        )
     honcho_workspace = models.Workspace(
         name=workspace.name,
         h_metadata=workspace.metadata,

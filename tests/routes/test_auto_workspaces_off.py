@@ -35,6 +35,27 @@ def test_no_workspace_can_be_created_auto(client: TestClient) -> None:
     assert plain.json()["auto"] is False
 
 
+def test_an_existing_auto_workspace_still_answers_get_or_create(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # SDK clients made with `auto=True` send it on every ensure-workspace call.
+    name = _name()
+    monkeypatch.setattr(settings.AUTO_WORKSPACES, "ENABLED", True)
+    created = client.post("/v3/workspaces", json={"id": name, "auto": True})
+    assert created.status_code == 201, created.text
+    monkeypatch.setattr(settings.AUTO_WORKSPACES, "ENABLED", False)
+
+    again = client.post("/v3/workspaces", json={"id": name, "auto": True})
+    assert again.status_code == 200, again.text
+    assert again.json()["auto"] is True
+
+    # Asking for auto on an existing plain workspace is still the 409.
+    plain = _name()
+    assert client.post("/v3/workspaces", json={"id": plain}).status_code == 201
+    conflict = client.post("/v3/workspaces", json={"id": plain, "auto": True})
+    assert conflict.status_code == 409, conflict.text
+
+
 def test_every_ingest_route_refuses(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
