@@ -1374,12 +1374,17 @@ def _subject(suggestion: Any) -> str:
     return " + ".join(_account_label(a) for a in suggestion.accounts)
 
 
-def _print_suggestions(found: list[Any], total: int) -> None:
+def _print_suggestions(
+    found: list[Any], total: int, *, show_status: bool = False
+) -> None:
     table = Table(title=f"Suggestions ({total})", show_header=True, header_style="bold")
     table.add_column("#", justify="right", style="dim")
     table.add_column("label")
+    if show_status:
+        table.add_column("status")
     table.add_column("kind")
     table.add_column("about", overflow="fold")
+    table.add_column("keeps", overflow="fold")
     table.add_column("why", overflow="fold")
     for number, s in enumerate(found, start=1):
         label = Text(
@@ -1391,12 +1396,23 @@ def _print_suggestions(found: list[Any], total: int) -> None:
         if s.excluded:
             about += " (already excluded)"
         why = "; ".join(e.detail for e in s.evidence)
-        table.add_row(str(number), label, s.kind.replace("_", " "), about, why)
+        row = [str(number), label]
+        if show_status:
+            row.append(s.status)
+        table.add_row(*row, s.kind.replace("_", " "), about, s.keeps or "", why)
     stdout_console.print(table)
+    if show_status and any(
+        s.kind == "same_person" and s.status == "dismissed" for s in found
+    ):
+        status(
+            "A dismissed suggestion can't be accepted; to link that pair anyway, use"
+            + " `honcho ingest link`."
+        )
     if any(s.kind == "same_person" for s in found):
         status(
             "Accept links with `honcho ingest suggestions accept N --reset` (or a"
-            + " label, such as `accept rules:high --reset`), then run `honcho ingest"
+            + " label, such as `accept rules:high --reset`; it keeps the person"
+            + " under `keeps`, or pass `--keep`), then run `honcho ingest"
             + " import` again."
         )
     if any(s.kind != "same_person" for s in found):
@@ -1485,7 +1501,7 @@ def list_suggestions(
             [{**s.model_dump(mode="json"), "label": _suggestion_label(s)} for s in found]
         )
         return
-    _print_suggestions(found, total)
+    _print_suggestions(found, total, show_status=state == "all")
 
 
 def _suggestion_ids(client: Honcho, wid: str, refs: list[str]) -> list[str]:
@@ -1506,8 +1522,8 @@ def accept_suggestions(
     keep: str | None = typer.Option(
         None,
         "--keep",
-        help="The peer to keep (one suggestion only). By default an explicit peer,"
-        + " else the account with more records",
+        help="The peer to keep (one suggestion only). By default the one the"
+        + " suggestions list shows under `keeps`",
     ),
     kind: str = typer.Option(
         "same_person",

@@ -63,7 +63,7 @@ from .peer import (
     reject_scope_peers,
     update_peer,
 )
-from .peer_card import get_peer_card, set_peer_card
+from .peer_card import get_peer_card, get_peer_card_for_update, set_peer_card
 from .representation import (
     get_working_representation,
 )
@@ -82,6 +82,7 @@ from .scope import (
     remove_sessions_from_scope,
     resolve_scope_peers,
     resolve_scope_session_union,
+    session_in_no_scope_clause,
     session_in_scope_clause,
     update_scope_backfill_status,
 )
@@ -186,6 +187,7 @@ __all__ = [
     "get_sessions_for_peer",
     # Peer Card
     "get_peer_card",
+    "get_peer_card_for_update",
     "set_peer_card",
     # Representation
     "get_working_representation",
@@ -204,6 +206,7 @@ __all__ = [
     "remove_sessions_from_scope",
     "resolve_scope_peers",
     "resolve_scope_session_union",
+    "session_in_no_scope_clause",
     "session_in_scope_clause",
     "update_scope_backfill_status",
     # Session

@@ -47,6 +47,7 @@ All API routes follow the pattern: `/v3/{resource}/{id}/{action}`. Most "list/se
 - **Sessions**: Create, list, update, delete, clone, manage peers, get context
 - **Messages**: Create (batch up to 100), upload (file), list, get, update
 - **Conclusions**: Create, list, query (semantic search), delete — the API-facing name for observations stored in `(observer, observed)` collections
+- **Graph** (experimental): the conclusion graph as an Arrow IPC stream (`GET /workspaces/{id}/graph`, capped by `GRAPH_MAX_CONCLUSIONS`), conclusion counts per observer and observed pair (`/graph/overview`), and text for up to 20,000 conclusion IDs (`POST /graph/text`). Workspace and admin keys only
 - **Keys**: Create scoped JWTs
 - **Tenants**: Create (idempotent), get, update (`PATCH`, `derivation_paused` only), delete — the above-tenant provisioning surface for control-plane use; authenticated by a service secret, not a JWT (see Tenant isolation)
 - **Webhooks**: Register endpoint, list, delete, test
@@ -244,9 +245,10 @@ src/
 │   ├── collection.py, deriver.py, document.py, message.py
 │   ├── peer.py, peer_card.py, representation.py  (RepresentationManager)
 │   ├── session.py, tenant.py, webhook.py, workspace.py
+│   ├── graph.py          # Conclusion graph query, columns, overview and text
 ├── routers/             # FastAPI route handlers (all under /v3)
 │   ├── workspaces.py, peers.py (dialectic /chat lives here), sessions.py
-│   ├── messages.py, conclusions.py, keys.py, tenants.py, webhooks.py
+│   ├── messages.py, conclusions.py, graph.py, keys.py, tenants.py, webhooks.py
 ├── dialectic/           # Dialectic agent — runs inline per chat request
 │   ├── chat.py           # agentic_chat() / agentic_chat_stream()
 │   ├── core.py           # DialecticAgent (the tool-loop driver)
@@ -296,6 +298,7 @@ src/
 │   ├── pagination.py     # List pagination: opt-in cursor mode + the cached offset shim
 │   ├── work_unit.py, queue_payload.py
 │   ├── config_helpers.py, json_parser.py, files.py
+│   ├── graph_arrow.py    # Arrow IPC encoding for the graph route (all arro3 calls)
 │   └── types.py
 └── webhooks/            # Webhook delivery
     ├── events.py
@@ -327,7 +330,7 @@ src/
 4. **"Minimal" deriver**: memory formation is a single structured-output LLM call per batch, not an agentic tool loop. Predictable cost, lower latency. The Dialectic is the one true tool-using agent.
 5. **Provider-agnostic LLM layer** (`src/llm/`): all model calls go through `honcho_llm_call()`. Backends (`anthropic`, `gemini`, `openai`) sit behind a registry; per-agent `MODEL_CONFIG` with fallback chains is resolved at call time.
 6. **Dialectic reasoning tiers**: 5 levels (`minimal` → `max`); each level has its own model config and tool set (`minimal` uses a reduced toolset).
-7. **Hybrid search**: Postgres FTS (GIN index on `(tenant_id, workspace_name, to_tsvector('english', content))`, OR'd with a `content ILIKE` fallback backed by a `pg_trgm` GIN index on `(tenant_id, workspace_name, content)`; `btree_gin` lets both lead with the scalar columns so the bitmap is narrowed to the workspace before the heap is read, and without pg_trgm the trigram index is skipped and the ILIKE scans) + vector similarity (HNSW on `MessageEmbedding.embedding`). `MessageEmbedding` is a separate table from `Message` with its own `sync_state` so embedding is decoupled from message creation.
+7. **Hybrid search**: Postgres FTS (GIN index on `(tenant_id, workspace_name, to_tsvector('english', content))`, OR'd with a `content ILIKE` fallback backed by a `pg_trgm` GIN index on `(tenant_id, workspace_name, content)`; `btree_gin` lets both lead with the scalar columns so the bitmap is narrowed to the workspace before the heap is read, and without pg_trgm the trigram index is skipped and the ILIKE scans) + vector similarity (HNSW on `MessageEmbedding.embedding`). `MessageEmbedding` is a separate table from `Message` with its own `sync_state` so embedding is decoupled from message creation. Search and grep run in `search_db` (`src/utils/search.py`): a short transaction with a time budget (`DB_SEARCH_STATEMENT_TIMEOUT_MS`, capped by any lower server `statement_timeout`). Call `bound_search_statement(db)` before each statement on a search path; it sets `SET LOCAL statement_timeout` to the time the search has left, so the budget covers the whole search rather than each statement. Running out surfaces as `SearchTimeoutError`, a 504.
 8. **Pluggable external vector stores**: defaults to pgvector inline; can swap to turbopuffer or lancedb (`VECTOR_STORE_*` config; `src/vector_store/`).
 9. **Composite-FK multi-tenancy**: `workspace_name` participates in nearly every composite FK. Cross-workspace data leakage is structurally impossible at the schema level.
 10. **Scoped Authentication**: JWTs can be scoped to tenant, workspace, peer, or session level. Under `MULTI_TENANT`, every JWT must carry a tenant claim (`tn`), checked before any admin/workspace/peer/session scope logic — an admin token is admin only within its own tenant. The tenant registry itself (creating/updating/deleting tenants) sits above this scoping and is authenticated separately by a service secret rather than a JWT, since a JWT cannot carry a claim for a tenant that does not exist yet.

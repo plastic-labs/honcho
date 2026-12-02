@@ -52,6 +52,7 @@ from src.crud.ingest_suggestions import (
     current_peers,
     dismiss_suggestion,
     excluded_subjects,
+    kept_peers,
     suggestions_query,
     to_schema,
 )
@@ -740,12 +741,13 @@ async def list_suggestions(
     """What the organizer noticed about the imports, strongest first, with the evidence.
 
     A `same_person` suggestion names two accounts that look like one person,
-    as they were when it was made, and the person each maps to now (`linked`
-    once they're one). A `bot` one names an account that looks like a bot its
-    source didn't flag, and a `noisy_session` one a session whose records come
-    mostly from bots (`excluded` once they're no longer modeled). Nothing
-    changes until a suggestion is accepted. The evidence can reveal that two
-    accounts are one person, so only workspace and admin keys may call it.
+    as they were when it was made, the person each maps to now (`linked` once
+    they're one), and the person accepting it would keep (`keeps`). A `bot`
+    one names an account that looks like a bot its source didn't flag, and a
+    `noisy_session` one a session whose records come mostly from bots
+    (`excluded` once they're no longer modeled). Nothing changes until a
+    suggestion is accepted. The evidence can reveal that two accounts are one
+    person, so only workspace and admin keys may call it.
 
     Experimental: ingest may change or stop working without notice.
     """
@@ -757,7 +759,8 @@ async def list_suggestions(
         subjects = {a["subject"] for row in rows for a in row.accounts}
         peers = await current_peers(db, workspace_id, subjects)
         excluded = await excluded_subjects(db, workspace, rows)
-        return [to_schema(row, peers, excluded) for row in rows]
+        keeps = await kept_peers(db, workspace_id, rows, peers)
+        return [to_schema(row, peers, excluded, keeps.get(row.id)) for row in rows]
 
     return await paginate_offset_or_cursor(
         db,
@@ -790,14 +793,14 @@ async def accept(
     """Accept a suggestion.
 
     A `same_person` suggestion is `POST /ingest/link` for its two people,
-    keeping an explicit peer, else the one with more records (or `keep`), and
-    it is refused the same way: the people must have no imported messages
-    yet, so reset the import first, accept, then import again. Accepting a pair
-    that is already one person just marks it accepted. A `bot` suggestion
-    turns `observe_me` off for the account's person, refused when that person
-    holds other accounts too; a `noisy_session` one turns reasoning off for
-    the session. Both apply to records derived from then on, as excluding them
-    by hand does. Only workspace and admin keys may call it.
+    keeping the one in its `keeps` (or `keep`), and it is refused the same
+    way: the people must have no imported messages yet, so reset the import
+    first, accept, then import again. Accepting a pair that is already one
+    person just marks it accepted. A `bot` suggestion turns `observe_me` off
+    for the account's person, refused when that person holds other accounts
+    too; a `noisy_session` one turns reasoning off for the session. Both apply
+    to records derived from then on, as excluding them by hand does. Only
+    workspace and admin keys may call it.
 
     Experimental: ingest may change or stop working without notice.
     """

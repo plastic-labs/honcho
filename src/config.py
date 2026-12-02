@@ -779,6 +779,13 @@ class DBSettings(HonchoSettings):
     # deriver backs off and retries on a later poll).
     CONNECT_TIMEOUT_SECONDS: Annotated[int, Field(default=2, gt=0, le=60)] = 2
 
+    # Time budget (milliseconds) for each message search and grep; 0 disables it.
+    # It covers the whole search, and a lower server statement_timeout is kept.
+    # A search that runs out fails with a 504 instead of running to completion.
+    SEARCH_STATEMENT_TIMEOUT_MS: Annotated[
+        int, Field(default=60_000, ge=0, le=3_600_000)
+    ] = 60_000
+
     # Seconds a migrator waits for another migrator's advisory lock before failing
     MIGRATION_LOCK_WAIT_SECONDS: Annotated[int, Field(default=300, gt=0, le=3600)] = 300
 
@@ -1360,6 +1367,13 @@ class WebhookSettings(HonchoSettings):
     MAX_WORKSPACE_LIMIT: int = 10
 
 
+class GraphSettings(HonchoSettings):
+    model_config = SettingsConfigDict(env_prefix="GRAPH_", extra="ignore")  # pyright: ignore
+
+    # Above this, GET /graph asks the caller to filter by observer or observed.
+    MAX_CONCLUSIONS: Annotated[int, Field(gt=0)] = 150_000
+
+
 class MetricsSettings(HonchoSettings):
     model_config = SettingsConfigDict(env_prefix="METRICS_", extra="ignore")  # pyright: ignore
     ENABLED: bool = False
@@ -1458,6 +1472,11 @@ class CacheSettings(HonchoSettings):
     ] = 600
     # How stale `total` may be on pages after the first.
     PAGINATION_COUNT_TTL_SECONDS: Annotated[int, Field(default=60, ge=1, le=3_600)] = 60
+    # How stale `total` may be on a list past PAGINATION_COUNT_LIMIT: such a list
+    # reports a full count taken in the background at most this often.
+    PAGINATION_ESTIMATE_REFRESH_SECONDS: Annotated[
+        int, Field(default=600, ge=1, le=86_400)
+    ] = 600
 
     # Polling interval while waiting for another worker's fetch lock. cashews
     # defaults to 0, which busy-spins the event loop for the whole wait.
@@ -1845,6 +1864,7 @@ class AppSettings(HonchoSettings):
     PEER_CARD: PeerCardSettings = Field(default_factory=PeerCardSettings)
     SUMMARY: SummarySettings = Field(default_factory=SummarySettings)
     WEBHOOK: WebhookSettings = Field(default_factory=WebhookSettings)
+    GRAPH: GraphSettings = Field(default_factory=GraphSettings)
     METRICS: MetricsSettings = Field(default_factory=MetricsSettings)
     TELEMETRY: TelemetrySettings = Field(default_factory=TelemetrySettings)
     CACHE: CacheSettings = Field(default_factory=CacheSettings)

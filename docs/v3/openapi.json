@@ -13,7 +13,7 @@
       "name": "GNU Affero General Public License v3.0",
       "url": "https://github.com/plastic-labs/honcho/blob/main/LICENSE"
     },
-    "version": "3.6.2"
+    "version": "3.8.0"
   },
   "servers": [
     {
@@ -5089,7 +5089,7 @@
           "ingest"
         ],
         "summary": "List Suggestions",
-        "description": "What the organizer noticed about the imports, strongest first, with the evidence.\n\nA `same_person` suggestion names two accounts that look like one person,\nas they were when it was made, and the person each maps to now (`linked`\nonce they're one). A `bot` one names an account that looks like a bot its\nsource didn't flag, and a `noisy_session` one a session whose records come\nmostly from bots (`excluded` once they're no longer modeled). Nothing\nchanges until a suggestion is accepted. The evidence can reveal that two\naccounts are one person, so only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "What the organizer noticed about the imports, strongest first, with the evidence.\n\nA `same_person` suggestion names two accounts that look like one person,\nas they were when it was made, the person each maps to now (`linked` once\nthey're one), and the person accepting it would keep (`keeps`). A `bot`\none names an account that looks like a bot its source didn't flag, and a\n`noisy_session` one a session whose records come mostly from bots\n(`excluded` once they're no longer modeled). Nothing changes until a\nsuggestion is accepted. The evidence can reveal that two accounts are one\nperson, so only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "list_suggestions_v3_workspaces__workspace_id__ingest_suggestions_get",
         "security": [
           {
@@ -5283,7 +5283,7 @@
           "ingest"
         ],
         "summary": "Accept",
-        "description": "Accept a suggestion.\n\nA `same_person` suggestion is `POST /ingest/link` for its two people,\nkeeping an explicit peer, else the one with more records (or `keep`), and\nit is refused the same way: the people must have no imported messages\nyet, so reset the import first, accept, then import again. Accepting a pair\nthat is already one person just marks it accepted. A `bot` suggestion\nturns `observe_me` off for the account's person, refused when that person\nholds other accounts too; a `noisy_session` one turns reasoning off for\nthe session. Both apply to records derived from then on, as excluding them\nby hand does. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Accept a suggestion.\n\nA `same_person` suggestion is `POST /ingest/link` for its two people,\nkeeping the one in its `keeps` (or `keep`), and it is refused the same\nway: the people must have no imported messages yet, so reset the import\nfirst, accept, then import again. Accepting a pair that is already one\nperson just marks it accepted. A `bot` suggestion turns `observe_me` off\nfor the account's person, refused when that person holds other accounts\ntoo; a `noisy_session` one turns reasoning off for the session. Both apply\nto records derived from then on, as excluding them by hand does. Only\nworkspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "accept_v3_workspaces__workspace_id__ingest_suggestions__suggestion_id__accept_post",
         "security": [
           {
@@ -5824,6 +5824,208 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v3/workspaces/{workspace_id}/graph/overview": {
+      "get": {
+        "tags": [
+          "graph"
+        ],
+        "summary": "Graph Overview",
+        "description": "Perspectives and conclusion counts for a workspace graph. Experimental.",
+        "operationId": "graph_overview_v3_workspaces__workspace_id__graph_overview_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v3/workspaces/{workspace_id}/graph": {
+      "get": {
+        "tags": [
+          "graph"
+        ],
+        "summary": "Graph",
+        "description": "Structure-only conclusion graph as an Arrow IPC stream. Experimental.",
+        "operationId": "graph_v3_workspaces__workspace_id__graph_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "name": "observer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Observer"
+            }
+          },
+          {
+            "name": "observed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Observed"
+            }
+          },
+          {
+            "name": "if-none-match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-None-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The graph as an Arrow IPC stream.",
+            "content": {
+              "application/vnd.apache.arrow.stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The graph matches the If-None-Match ETag."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v3/workspaces/{workspace_id}/graph/text": {
+      "post": {
+        "tags": [
+          "graph"
+        ],
+        "summary": "Graph Text",
+        "description": "Text and session for a batch of conclusion ids. Experimental.",
+        "operationId": "graph_text_v3_workspaces__workspace_id__graph_text_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_graph_text_v3_workspaces__workspace_id__graph_text_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -6479,6 +6681,23 @@
           "peer_id"
         ],
         "title": "Body_create_messages_with_file_v3_workspaces__workspace_id__sessions__session_id__messages_upload_post"
+      },
+      "Body_graph_text_v3_workspaces__workspace_id__graph_text_post": {
+        "properties": {
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20000,
+            "title": "Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "title": "Body_graph_text_v3_workspaces__workspace_id__graph_text_post"
       },
       "Conclusion": {
         "properties": {
@@ -9116,6 +9335,18 @@
             "description": "For `bot`: the account's person isn't modeled now. For `noisy_session`: the session isn't reasoned about now",
             "default": false
           },
+          "keeps": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keeps",
+            "description": "For `same_person`: the person accepting it keeps, whose name and configuration stay (unless `keep` names the other): a peer a link can't merge away, else the account with the most complete name, then the one with more records. Null when accepting links nothing: dismissed, an account is gone, or they're one person already"
+          },
           "accounts": {
             "items": {
               "$ref": "#/components/schemas/IngestSuggestionAccount"
@@ -9178,7 +9409,7 @@
               }
             ],
             "title": "Keep",
-            "description": "For `same_person` only: the peer to keep. By default an explicit peer, else the account with more records when the suggestion was made"
+            "description": "For `same_person` only: the peer to keep. By default the suggestion's `keeps`"
           }
         },
         "type": "object",
@@ -9900,7 +10131,7 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Total",
-            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000) and reported as that limit plus one when there are more. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list."
+            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000). Past the limit it is the limit plus one, or, with the server's cache enabled, the list's last full count, which may be up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list. On the page that ends the list it is the number of rows up to that page's last row; an empty page after the first reports at most the rows before it, so `pages` ends a walk there. `total_kind` says which of these applies."
           },
           "page": {
             "type": "integer",
@@ -9916,6 +10147,30 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Pages"
+          },
+          "total_kind": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "estimate",
+              "at_least",
+              "at_most"
+            ],
+            "title": "Total Kind",
+            "description": "How to read `total`. \"exact\": a count of the matching rows (pages after the first may reuse one taken up to CACHE_PAGINATION_COUNT_TTL_SECONDS, default 60, earlier). \"estimate\": a full count taken in the background, up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. \"at_least\": a lower bound, either the limit plus one or one more than this page's last row (display as \"100,000+\"). \"at_most\": an upper bound, reported by an empty page after the first.",
+            "default": "exact"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "Send as `cursor` to read the rest of the list in cursor mode, which seeks past this page's last row and runs no count. Null on the page that ends the list."
           }
         },
         "type": "object",
@@ -9941,7 +10196,7 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Total",
-            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000) and reported as that limit plus one when there are more. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list."
+            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000). Past the limit it is the limit plus one, or, with the server's cache enabled, the list's last full count, which may be up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list. On the page that ends the list it is the number of rows up to that page's last row; an empty page after the first reports at most the rows before it, so `pages` ends a walk there. `total_kind` says which of these applies."
           },
           "page": {
             "type": "integer",
@@ -9957,6 +10212,30 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Pages"
+          },
+          "total_kind": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "estimate",
+              "at_least",
+              "at_most"
+            ],
+            "title": "Total Kind",
+            "description": "How to read `total`. \"exact\": a count of the matching rows (pages after the first may reuse one taken up to CACHE_PAGINATION_COUNT_TTL_SECONDS, default 60, earlier). \"estimate\": a full count taken in the background, up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. \"at_least\": a lower bound, either the limit plus one or one more than this page's last row (display as \"100,000+\"). \"at_most\": an upper bound, reported by an empty page after the first.",
+            "default": "exact"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "Send as `cursor` to read the rest of the list in cursor mode, which seeks past this page's last row and runs no count. Null on the page that ends the list."
           }
         },
         "type": "object",
@@ -9982,7 +10261,7 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Total",
-            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000) and reported as that limit plus one when there are more. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list."
+            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000). Past the limit it is the limit plus one, or, with the server's cache enabled, the list's last full count, which may be up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list. On the page that ends the list it is the number of rows up to that page's last row; an empty page after the first reports at most the rows before it, so `pages` ends a walk there. `total_kind` says which of these applies."
           },
           "page": {
             "type": "integer",
@@ -9998,6 +10277,30 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Pages"
+          },
+          "total_kind": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "estimate",
+              "at_least",
+              "at_most"
+            ],
+            "title": "Total Kind",
+            "description": "How to read `total`. \"exact\": a count of the matching rows (pages after the first may reuse one taken up to CACHE_PAGINATION_COUNT_TTL_SECONDS, default 60, earlier). \"estimate\": a full count taken in the background, up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. \"at_least\": a lower bound, either the limit plus one or one more than this page's last row (display as \"100,000+\"). \"at_most\": an upper bound, reported by an empty page after the first.",
+            "default": "exact"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "Send as `cursor` to read the rest of the list in cursor mode, which seeks past this page's last row and runs no count. Null on the page that ends the list."
           }
         },
         "type": "object",
@@ -10023,7 +10326,7 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Total",
-            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000) and reported as that limit plus one when there are more. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list."
+            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000). Past the limit it is the limit plus one, or, with the server's cache enabled, the list's last full count, which may be up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list. On the page that ends the list it is the number of rows up to that page's last row; an empty page after the first reports at most the rows before it, so `pages` ends a walk there. `total_kind` says which of these applies."
           },
           "page": {
             "type": "integer",
@@ -10039,6 +10342,30 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Pages"
+          },
+          "total_kind": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "estimate",
+              "at_least",
+              "at_most"
+            ],
+            "title": "Total Kind",
+            "description": "How to read `total`. \"exact\": a count of the matching rows (pages after the first may reuse one taken up to CACHE_PAGINATION_COUNT_TTL_SECONDS, default 60, earlier). \"estimate\": a full count taken in the background, up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. \"at_least\": a lower bound, either the limit plus one or one more than this page's last row (display as \"100,000+\"). \"at_most\": an upper bound, reported by an empty page after the first.",
+            "default": "exact"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "Send as `cursor` to read the rest of the list in cursor mode, which seeks past this page's last row and runs no count. Null on the page that ends the list."
           }
         },
         "type": "object",
@@ -10064,7 +10391,7 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Total",
-            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000) and reported as that limit plus one when there are more. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list."
+            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000). Past the limit it is the limit plus one, or, with the server's cache enabled, the list's last full count, which may be up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list. On the page that ends the list it is the number of rows up to that page's last row; an empty page after the first reports at most the rows before it, so `pages` ends a walk there. `total_kind` says which of these applies."
           },
           "page": {
             "type": "integer",
@@ -10080,6 +10407,30 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Pages"
+          },
+          "total_kind": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "estimate",
+              "at_least",
+              "at_most"
+            ],
+            "title": "Total Kind",
+            "description": "How to read `total`. \"exact\": a count of the matching rows (pages after the first may reuse one taken up to CACHE_PAGINATION_COUNT_TTL_SECONDS, default 60, earlier). \"estimate\": a full count taken in the background, up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. \"at_least\": a lower bound, either the limit plus one or one more than this page's last row (display as \"100,000+\"). \"at_most\": an upper bound, reported by an empty page after the first.",
+            "default": "exact"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "Send as `cursor` to read the rest of the list in cursor mode, which seeks past this page's last row and runs no count. Null on the page that ends the list."
           }
         },
         "type": "object",
@@ -10105,7 +10456,7 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Total",
-            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000) and reported as that limit plus one when there are more. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list."
+            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000). Past the limit it is the limit plus one, or, with the server's cache enabled, the list's last full count, which may be up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list. On the page that ends the list it is the number of rows up to that page's last row; an empty page after the first reports at most the rows before it, so `pages` ends a walk there. `total_kind` says which of these applies."
           },
           "page": {
             "type": "integer",
@@ -10121,6 +10472,30 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Pages"
+          },
+          "total_kind": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "estimate",
+              "at_least",
+              "at_most"
+            ],
+            "title": "Total Kind",
+            "description": "How to read `total`. \"exact\": a count of the matching rows (pages after the first may reuse one taken up to CACHE_PAGINATION_COUNT_TTL_SECONDS, default 60, earlier). \"estimate\": a full count taken in the background, up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. \"at_least\": a lower bound, either the limit plus one or one more than this page's last row (display as \"100,000+\"). \"at_most\": an upper bound, reported by an empty page after the first.",
+            "default": "exact"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "Send as `cursor` to read the rest of the list in cursor mode, which seeks past this page's last row and runs no count. Null on the page that ends the list."
           }
         },
         "type": "object",
@@ -10146,7 +10521,7 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Total",
-            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000) and reported as that limit plus one when there are more. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list."
+            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000). Past the limit it is the limit plus one, or, with the server's cache enabled, the list's last full count, which may be up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list. On the page that ends the list it is the number of rows up to that page's last row; an empty page after the first reports at most the rows before it, so `pages` ends a walk there. `total_kind` says which of these applies."
           },
           "page": {
             "type": "integer",
@@ -10162,6 +10537,30 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Pages"
+          },
+          "total_kind": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "estimate",
+              "at_least",
+              "at_most"
+            ],
+            "title": "Total Kind",
+            "description": "How to read `total`. \"exact\": a count of the matching rows (pages after the first may reuse one taken up to CACHE_PAGINATION_COUNT_TTL_SECONDS, default 60, earlier). \"estimate\": a full count taken in the background, up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. \"at_least\": a lower bound, either the limit plus one or one more than this page's last row (display as \"100,000+\"). \"at_most\": an upper bound, reported by an empty page after the first.",
+            "default": "exact"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "Send as `cursor` to read the rest of the list in cursor mode, which seeks past this page's last row and runs no count. Null on the page that ends the list."
           }
         },
         "type": "object",
@@ -10187,7 +10586,7 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Total",
-            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000) and reported as that limit plus one when there are more. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list."
+            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000). Past the limit it is the limit plus one, or, with the server's cache enabled, the list's last full count, which may be up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list. On the page that ends the list it is the number of rows up to that page's last row; an empty page after the first reports at most the rows before it, so `pages` ends a walk there. `total_kind` says which of these applies."
           },
           "page": {
             "type": "integer",
@@ -10203,6 +10602,30 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Pages"
+          },
+          "total_kind": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "estimate",
+              "at_least",
+              "at_most"
+            ],
+            "title": "Total Kind",
+            "description": "How to read `total`. \"exact\": a count of the matching rows (pages after the first may reuse one taken up to CACHE_PAGINATION_COUNT_TTL_SECONDS, default 60, earlier). \"estimate\": a full count taken in the background, up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. \"at_least\": a lower bound, either the limit plus one or one more than this page's last row (display as \"100,000+\"). \"at_most\": an upper bound, reported by an empty page after the first.",
+            "default": "exact"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "Send as `cursor` to read the rest of the list in cursor mode, which seeks past this page's last row and runs no count. Null on the page that ends the list."
           }
         },
         "type": "object",
@@ -10228,7 +10651,7 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Total",
-            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000) and reported as that limit plus one when there are more. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list."
+            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000). Past the limit it is the limit plus one, or, with the server's cache enabled, the list's last full count, which may be up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list. On the page that ends the list it is the number of rows up to that page's last row; an empty page after the first reports at most the rows before it, so `pages` ends a walk there. `total_kind` says which of these applies."
           },
           "page": {
             "type": "integer",
@@ -10244,6 +10667,30 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Pages"
+          },
+          "total_kind": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "estimate",
+              "at_least",
+              "at_most"
+            ],
+            "title": "Total Kind",
+            "description": "How to read `total`. \"exact\": a count of the matching rows (pages after the first may reuse one taken up to CACHE_PAGINATION_COUNT_TTL_SECONDS, default 60, earlier). \"estimate\": a full count taken in the background, up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. \"at_least\": a lower bound, either the limit plus one or one more than this page's last row (display as \"100,000+\"). \"at_most\": an upper bound, reported by an empty page after the first.",
+            "default": "exact"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "Send as `cursor` to read the rest of the list in cursor mode, which seeks past this page's last row and runs no count. Null on the page that ends the list."
           }
         },
         "type": "object",
@@ -10269,7 +10716,7 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Total",
-            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000) and reported as that limit plus one when there are more. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list."
+            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000). Past the limit it is the limit plus one, or, with the server's cache enabled, the list's last full count, which may be up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list. On the page that ends the list it is the number of rows up to that page's last row; an empty page after the first reports at most the rows before it, so `pages` ends a walk there. `total_kind` says which of these applies."
           },
           "page": {
             "type": "integer",
@@ -10285,6 +10732,30 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Pages"
+          },
+          "total_kind": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "estimate",
+              "at_least",
+              "at_most"
+            ],
+            "title": "Total Kind",
+            "description": "How to read `total`. \"exact\": a count of the matching rows (pages after the first may reuse one taken up to CACHE_PAGINATION_COUNT_TTL_SECONDS, default 60, earlier). \"estimate\": a full count taken in the background, up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. \"at_least\": a lower bound, either the limit plus one or one more than this page's last row (display as \"100,000+\"). \"at_most\": an upper bound, reported by an empty page after the first.",
+            "default": "exact"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "Send as `cursor` to read the rest of the list in cursor mode, which seeks past this page's last row and runs no count. Null on the page that ends the list."
           }
         },
         "type": "object",
@@ -10310,7 +10781,7 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Total",
-            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000) and reported as that limit plus one when there are more. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list."
+            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000). Past the limit it is the limit plus one, or, with the server's cache enabled, the list's last full count, which may be up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list. On the page that ends the list it is the number of rows up to that page's last row; an empty page after the first reports at most the rows before it, so `pages` ends a walk there. `total_kind` says which of these applies."
           },
           "page": {
             "type": "integer",
@@ -10326,6 +10797,30 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Pages"
+          },
+          "total_kind": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "estimate",
+              "at_least",
+              "at_most"
+            ],
+            "title": "Total Kind",
+            "description": "How to read `total`. \"exact\": a count of the matching rows (pages after the first may reuse one taken up to CACHE_PAGINATION_COUNT_TTL_SECONDS, default 60, earlier). \"estimate\": a full count taken in the background, up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. \"at_least\": a lower bound, either the limit plus one or one more than this page's last row (display as \"100,000+\"). \"at_most\": an upper bound, reported by an empty page after the first.",
+            "default": "exact"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "Send as `cursor` to read the rest of the list in cursor mode, which seeks past this page's last row and runs no count. Null on the page that ends the list."
           }
         },
         "type": "object",
@@ -10869,7 +11364,7 @@
           "rebuild": {
             "type": "boolean",
             "title": "Rebuild",
-            "description": "card_refresh dreams only: rebuild the peer card solely from observations currently in the collection, without injecting the existing card (use after removals)",
+            "description": "card_refresh dreams only: rebuild the peer card from the current conclusions, without injecting the existing card (use after removals). Session summaries only point at candidates; an entry is kept only when a current conclusion supports it.",
             "default": false
           }
         },

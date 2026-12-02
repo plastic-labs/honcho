@@ -13,6 +13,7 @@ import { Scope } from './scope'
 import { Session } from './session'
 import type {
   ChatResponse,
+  CursorPageResponse,
   DreamRun,
   DreamRunDetail,
   IngestAccount,
@@ -133,6 +134,7 @@ function ingestSuggestionFromApi(
     status: s.status,
     linked: s.linked,
     excluded: s.excluded ?? false,
+    keeps: s.keeps ?? undefined,
     session: s.session
       ? {
           sessionId: s.session.session_id,
@@ -384,6 +386,7 @@ export class Honcho {
     filters?: Record<string, unknown>
     page?: number
     size?: number
+    cursor?: string
     reverse?: boolean
   }): Promise<PageResponse<WorkspaceResponse>> {
     return this._http.post<PageResponse<WorkspaceResponse>>(
@@ -395,6 +398,7 @@ export class Honcho {
         query: {
           page: params?.page,
           size: params?.size,
+          cursor: params?.cursor,
           reverse: params?.reverse ? 'true' : undefined,
         },
       }
@@ -437,6 +441,7 @@ export class Honcho {
       filters?: Record<string, unknown>
       page?: number
       size?: number
+      cursor?: string
       reverse?: boolean
     }
   ): Promise<PageResponse<PeerResponse>> {
@@ -447,6 +452,7 @@ export class Honcho {
         query: {
           page: params?.page,
           size: params?.size,
+          cursor: params?.cursor,
           reverse: params?.reverse ? 'true' : undefined,
         },
       }
@@ -503,6 +509,7 @@ export class Honcho {
       filters?: Record<string, unknown>
       page?: number
       size?: number
+      cursor?: string
       reverse?: boolean
       includeSessionCount?: boolean
     }
@@ -514,6 +521,7 @@ export class Honcho {
         query: {
           page: params?.page,
           size: params?.size,
+          cursor: params?.cursor,
           reverse: params?.reverse ? 'true' : undefined,
           include_session_count: params?.includeSessionCount
             ? 'true'
@@ -537,6 +545,7 @@ export class Honcho {
       filters?: Record<string, unknown>
       page?: number
       size?: number
+      cursor?: string
       reverse?: boolean
       scope?: string
       inNoScope?: boolean
@@ -554,6 +563,7 @@ export class Honcho {
         query: {
           page: params?.page,
           size: params?.size,
+          cursor: params?.cursor,
           reverse: params?.reverse ? 'true' : undefined,
           include_scopes: params?.includeScopes ? 'true' : undefined,
         },
@@ -721,6 +731,18 @@ export class Honcho {
       })
     }
 
+    const fetchByCursor = async (
+      cursor: string,
+      size: number
+    ): Promise<CursorPageResponse<PeerResponse>> => {
+      return this._listPeers(this.workspaceId, {
+        filters: validatedFilter,
+        cursor,
+        size,
+        reverse,
+      })
+    }
+
     return new Page(
       peersPage,
       (peer) =>
@@ -734,7 +756,8 @@ export class Honcho {
           peer.created_at,
           peer.uid
         ),
-      fetchNextPage
+      fetchNextPage,
+      fetchByCursor
     )
   }
 
@@ -918,6 +941,17 @@ export class Honcho {
       return this._listScopes(this.workspaceId, { ...listOptions, page, size })
     }
 
+    const fetchByCursor = async (
+      cursor: string,
+      size: number
+    ): Promise<CursorPageResponse<ScopeResponse>> => {
+      return this._listScopes(this.workspaceId, {
+        ...listOptions,
+        cursor,
+        size,
+      })
+    }
+
     return new Page(
       scopesPage,
       (scope) =>
@@ -930,7 +964,8 @@ export class Honcho {
           scope.created_at,
           scope.session_count
         ),
-      fetchNextPage
+      fetchNextPage,
+      fetchByCursor
     )
   }
 
@@ -1001,6 +1036,17 @@ export class Honcho {
       })
     }
 
+    const fetchByCursor = async (
+      cursor: string,
+      size: number
+    ): Promise<CursorPageResponse<SessionResponse>> => {
+      return this._listSessions(this.workspaceId, {
+        ...listOptions,
+        cursor,
+        size,
+      })
+    }
+
     return new Page(
       sessionsPage,
       (session) =>
@@ -1016,7 +1062,8 @@ export class Honcho {
           session.uid,
           session.scopes
         ),
-      fetchNextPage
+      fetchNextPage,
+      fetchByCursor
     )
   }
 
@@ -1158,7 +1205,24 @@ export class Honcho {
       })
     }
 
-    return new Page(workspacesPage, (workspace) => workspace.id, fetchNextPage)
+    const fetchByCursor = async (
+      cursor: string,
+      size: number
+    ): Promise<CursorPageResponse<WorkspaceResponse>> => {
+      return this._listWorkspaces({
+        filters: validatedFilter,
+        cursor,
+        size,
+        reverse,
+      })
+    }
+
+    return new Page(
+      workspacesPage,
+      (workspace) => workspace.id,
+      fetchNextPage,
+      fetchByCursor
+    )
   }
 
   /**
@@ -1749,12 +1813,11 @@ export class Honcho {
    * Accept a suggestion.
    *
    * For `same_person` it is `ingestLink` for the suggestion's two people,
-   * keeping an explicit peer, else the one with more records (or `keep`), and
-   * it is refused the same way: call `ingestReset()` first, accept, then import
-   * again. For `bot` it turns `observeMe` off for the account's person
-   * (refused when that person holds other accounts too); for `noisy_session`
-   * it turns reasoning off for the session. `keep` applies to `same_person`
-   * only.
+   * keeping the one in its `keeps` (or `keep`), and it is refused the same
+   * way: call `ingestReset()` first, accept, then import again. For `bot` it
+   * turns `observeMe` off for the account's person (refused when that person
+   * holds other accounts too); for `noisy_session` it turns reasoning off for
+   * the session. `keep` applies to `same_person` only.
    *
    * @experimental Ingest may change or stop working without notice.
    */
@@ -1817,6 +1880,14 @@ export class Honcho {
         `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/people`,
         { query: { page, size } }
       )
+    const fetchByCursor = (
+      cursor: string,
+      size: number
+    ): Promise<CursorPageResponse<IngestPersonResponse>> =>
+      this._http.get<CursorPageResponse<IngestPersonResponse>>(
+        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/people`,
+        { query: { cursor, size } }
+      )
     return new Page(
       await fetchPage(options?.page, options?.size),
       (p) => ({
@@ -1826,7 +1897,8 @@ export class Honcho {
         messages: p.messages,
         modeled: p.modeled,
       }),
-      fetchPage
+      fetchPage,
+      fetchByCursor
     )
   }
 
@@ -1850,6 +1922,14 @@ export class Honcho {
         `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/sessions`,
         { query: { page, size } }
       )
+    const fetchByCursor = (
+      cursor: string,
+      size: number
+    ): Promise<CursorPageResponse<IngestSessionResponse>> =>
+      this._http.get<CursorPageResponse<IngestSessionResponse>>(
+        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/sessions`,
+        { query: { cursor, size } }
+      )
     return new Page(
       await fetchPage(options?.page, options?.size),
       (s) => ({
@@ -1860,7 +1940,8 @@ export class Honcho {
         messages: s.messages,
         modeled: s.modeled,
       }),
-      fetchPage
+      fetchPage,
+      fetchByCursor
     )
   }
 
@@ -1945,10 +2026,20 @@ export class Honcho {
         { body, query: { page, size } }
       )
 
+    const fetchByCursor = (
+      cursor: string,
+      size: number
+    ): Promise<CursorPageResponse<DreamRun>> =>
+      this._http.post<CursorPageResponse<DreamRun>>(
+        `/${API_VERSION}/workspaces/${this.workspaceId}/dreams/list`,
+        { body, query: { cursor, size } }
+      )
+
     return new Page(
       await fetchPage(options?.page, options?.size),
       undefined,
-      fetchPage
+      fetchPage,
+      fetchByCursor
     )
   }
 

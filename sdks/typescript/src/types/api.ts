@@ -838,6 +838,7 @@ export interface IngestSuggestionResponse {
   status: 'open' | 'accepted' | 'dismissed'
   linked: boolean
   excluded?: boolean
+  keeps?: string | null
   accounts: IngestSuggestionAccountResponse[]
   session?: IngestSuggestionSessionResponse | null
   evidence: { signal: string; level: string; detail: string }[]
@@ -898,6 +899,12 @@ export interface IngestSuggestion {
    * the session isn't reasoned about now.
    */
   excluded: boolean
+  /**
+   * For `same_person`: the person accepting it keeps, whose name and
+   * configuration stay (unless `keep` names the other). Undefined when
+   * accepting links nothing.
+   */
+  keeps?: string
   /** The two accounts of `same_person`, or the one account of `bot`. */
   accounts: IngestSuggestionAccount[]
   /** The session of `noisy_session`. */
@@ -927,10 +934,31 @@ export interface IngestDeriveResult {
 // Pagination Types
 // =============================================================================
 
+/**
+ * What a list page's `total` is: `exact` (a count), `estimate` (a full count
+ * taken in the background, up to about 10 minutes old), `at_least` (a lower
+ * bound, such as the server's count limit plus one) or `at_most` (an upper
+ * bound, on an empty page after the first).
+ */
+export type TotalKind = 'exact' | 'estimate' | 'at_least' | 'at_most'
+
 export interface PageResponse<T> {
   items: T[]
   page: number
   size: number
   total: number
   pages: number
+  /** What `total` is (see `TotalKind`); absent from servers that predate it. */
+  total_kind?: TotalKind
+  /** Cursor that reads the rest of the list in cursor mode; absent from servers that predate it. */
+  next_cursor?: string | null
+}
+
+/**
+ * One page of a list read in cursor mode (`cursor` query parameter).
+ */
+export interface CursorPageResponse<T> {
+  items: T[]
+  /** Cursor for the page after this one; null at the end of the list. */
+  next_page?: string | null
 }

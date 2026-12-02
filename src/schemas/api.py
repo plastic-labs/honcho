@@ -1078,6 +1078,14 @@ class IngestSuggestion(BaseModel):
         description="For `bot`: the account's person isn't modeled now. For"
         + " `noisy_session`: the session isn't reasoned about now",
     )
+    keeps: str | None = Field(
+        default=None,
+        description="For `same_person`: the person accepting it keeps, whose name"
+        + " and configuration stay (unless `keep` names the other): a peer a link"
+        + " can't merge away, else the account with the most complete name, then"
+        + " the one with more records. Null when accepting links nothing:"
+        + " dismissed, an account is gone, or they're one person already",
+    )
     accounts: list[IngestSuggestionAccount] = Field(
         ...,
         description="The two accounts of `same_person`, or the one account of `bot`",
@@ -1097,9 +1105,8 @@ class IngestSuggestionAccept(BaseModel):
     keep: str | None = Field(
         default=None,
         max_length=512,
-        description="For `same_person` only: the peer to keep. By default an"
-        + " explicit peer, else the account with more records when the suggestion"
-        + " was made",
+        description="For `same_person` only: the peer to keep. By default the"
+        + " suggestion's `keeps`",
     )
 
 
@@ -1952,9 +1959,10 @@ class ScheduleDreamRequest(BaseModel):
     rebuild: bool = Field(
         False,
         description=(
-            "card_refresh dreams only: rebuild the peer card solely from "
-            "observations currently in the collection, without injecting the "
-            "existing card (use after removals)"
+            "card_refresh dreams only: rebuild the peer card from the current "
+            "conclusions, without injecting the existing card (use after "
+            "removals). Session summaries only point at candidates; an entry "
+            "is kept only when a current conclusion supports it."
         ),
     )
 

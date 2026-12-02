@@ -997,6 +997,10 @@ class IngestSuggestion(BaseModel):
     excluded: bool = False
     """For ``bot``: the account's person isn't modeled now. For
     ``noisy_session``: the session isn't reasoned about now."""
+    keeps: str | None = None
+    """For ``same_person``: the person accepting it keeps, whose name and
+    configuration stay (unless ``keep`` names the other). ``None`` when
+    accepting links nothing."""
     accounts: list[IngestSuggestionAccount]
     """The two accounts of ``same_person``, or the one account of ``bot``."""
     session: IngestSuggestionSession | None = None

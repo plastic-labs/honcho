@@ -26,6 +26,7 @@ named only in joins, where the ORM tenant hook doesn't reach.
 """
 
 import datetime
+import unicodedata
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -71,6 +72,8 @@ _KINDS: dict[str, AccountKind] = {
     "source_peer": "source",
 }
 EXPLICIT = "peer:"
+# What may join or end the letters of a name word ("Mary-Jane", "O'Brien", "J.").
+_NAME_JOINERS = frozenset("-'.\u2019")
 """The key prefix of an explicit peer: it has no binding."""
 
 
@@ -700,12 +703,14 @@ def to_schema(
     row: models.IngestSuggestion,
     peers: Mapping[str, str],
     excluded: Collection[str] = (),
+    keeps: str | None = None,
 ) -> schemas.IngestSuggestion:
     """A stored suggestion as the API shows it.
 
     `peers` maps each account to the person it maps to now (`current_peers`).
     `excluded` names the subjects of bot and noisy-session suggestions that
-    aren't modeled now (`excluded_subjects`).
+    aren't modeled now (`excluded_subjects`). `keeps` is the person accepting
+    a same-person suggestion keeps (`kept_peers`).
     """
     accounts: list[schemas.IngestSuggestionAccount] = []
     session: schemas.IngestSuggestionSession | None = None
@@ -740,6 +745,7 @@ def to_schema(
         status=row.status,  # pyright: ignore[reportArgumentType]
         linked=row.kind == "same_person" and None not in now and len(set(now)) == 1,
         excluded=row.kind != "same_person" and row.subject_key in excluded,
+        keeps=keeps if row.kind == "same_person" else None,
         accounts=accounts,
         session=session,
         evidence=[schemas.IngestSuggestionEvidence(**e) for e in row.evidence],
@@ -817,58 +823,144 @@ async def _locked(
     return row
 
 
-async def _kept(
-    db: AsyncSession,
-    workspace_name: str,
-    row: models.IngestSuggestion,
-    peers: Mapping[str, str],
-) -> list[str]:
-    """The two peers to link, the one to keep first.
+@dataclass(frozen=True)
+class _PeerFacts:
+    """What picks the person accepting a suggestion keeps."""
 
-    Link merges away only a person an import created for a source account,
-    so a peer anything else made is kept: an explicit peer, one made by hand
-    that an account was linked into, or a person known only by name in one
-    place (a provisional account). Otherwise the account with more records
-    when the suggestion was made, so its name and configuration stay; on a
-    tie, the suggestion's first account.
+    # Peers a link can't merge away.
+    unmergeable: set[str]
+    # Words of a person's name in the name each imported peer was made from.
+    name_words: dict[str, int]
+
+
+async def _peer_facts(
+    db: AsyncSession, workspace_name: str, names: Iterable[str]
+) -> _PeerFacts:
+    """Of `names`, the peers a link can't merge away, and each one's name.
+
+    Link merges away only a person an import created for a source account, so
+    a peer anything else made is kept: an explicit peer, or one made by hand
+    that an account was linked into. So is a peer holding an account without a
+    source ID (a provisional or source account). An imported peer's name is
+    the display name of the account it was made for, which stays its name
+    when other accounts are linked into it.
     """
-    names = sorted({peers[a["subject"]] for a in row.accounts})
-    created_by_import = set(
-        await db.scalars(
-            select(models.Peer.name).where(
-                models.Peer.tenant_id == models.scoped_tenant_id(),
-                models.Peer.workspace_name == workspace_name,
-                models.Peer.name.in_(names),
-                models.Peer.internal_metadata["ingest"]["binding_id"].is_not(None),
+    wanted = sorted(set(names))
+    if not wanted:
+        return _PeerFacts(set(), {})
+    owners = {
+        name: owner
+        for name, owner in (
+            await db.execute(
+                select(
+                    models.Peer.name,
+                    models.Peer.internal_metadata["ingest"]["binding_id"].astext,
+                ).where(
+                    models.Peer.tenant_id == models.scoped_tenant_id(),
+                    models.Peer.workspace_name == workspace_name,
+                    models.Peer.name.in_(wanted),
+                )
             )
+        ).tuples()
+        if owner is not None
+    }
+    binding = models.IngestPeerBinding
+    rows = await db.execute(
+        select(binding.id, binding.display_name).where(
+            binding.tenant_id == models.scoped_tenant_id(),
+            binding.workspace_name == workspace_name,
+            binding.id.in_(sorted(set(owners.values()))),
         )
     )
-    # A peer holding an account without a source ID (a provisional or source
-    # account) can't be merged away, whichever account the suggestion names.
-    binding = models.IngestPeerBinding
+    display_names = {binding_id: name for binding_id, name in rows.tuples()}
     holds_unmergeable = set(
         await db.scalars(
             select(binding.peer_name).where(
                 binding.tenant_id == models.scoped_tenant_id(),
                 binding.workspace_name == workspace_name,
-                binding.peer_name.in_(names),
+                binding.peer_name.in_(wanted),
                 binding.key_kind != "external_id",
             )
         )
     )
+    return _PeerFacts(
+        unmergeable=(set(wanted) - owners.keys()) | holds_unmergeable,
+        name_words={
+            name: _name_words(display_names.get(owner))
+            for name, owner in owners.items()
+        },
+    )
 
-    def rank(account: Mapping[str, Any]) -> tuple[bool, int]:
+
+def _is_name_word(word: str) -> bool:
+    """Letters and their marks, maybe joined: not a handle, emoji or pronoun tag."""
+    chars = [c for c in unicodedata.normalize("NFC", word) if c not in _NAME_JOINERS]
+    return (
+        bool(chars)
+        and unicodedata.category(chars[0]).startswith("L")
+        and all(unicodedata.category(c)[0] in "LM" for c in chars)
+    )
+
+
+def _name_words(name: str | None) -> int:
+    """How many words of a person's name `name` has."""
+    return sum(1 for word in (name or "").split() if _is_name_word(word))
+
+
+def _kept_order(
+    row: models.IngestSuggestion, peers: Mapping[str, str], facts: _PeerFacts
+) -> list[str]:
+    """The suggestion's people, the one accepting keeps first.
+
+    A peer a link can't merge away comes first. Otherwise the person whose
+    name is most complete ("Alex Kim" over "Alex" or "alex_d"), so a team's
+    people keep their full names whichever source has more of their records;
+    then the account with more records when the suggestion was made; on a
+    tie, the suggestion's first account. A person is ranked by its own name,
+    not the account's: an account linked into "Alex Kim" earlier counts as
+    "Alex Kim".
+    """
+
+    def rank(account: Mapping[str, Any]) -> tuple[bool, int, int]:
         peer = peers[account["subject"]]
-        must_keep = (
-            peer not in created_by_import
-            or peer in holds_unmergeable
-            or account["kind"] in ("explicit", "provisional", "source")
+        must_keep = peer in facts.unmergeable or account["kind"] in (
+            "explicit",
+            "provisional",
+            "source",
         )
-        return (must_keep, int(account.get("records", 0)))
+        words = facts.name_words.get(peer, _name_words(account.get("display_name")))
+        return (must_keep, words, int(account.get("records", 0)))
 
     # A stable sort: on a tie the first account stays first.
     ordered = sorted(row.accounts, key=rank, reverse=True)
     return list(dict.fromkeys(peers[a["subject"]] for a in ordered))
+
+
+async def kept_peers(
+    db: AsyncSession,
+    workspace_name: str,
+    rows: Sequence[models.IngestSuggestion],
+    peers: Mapping[str, str],
+) -> dict[str, str]:
+    """The person accepting each suggestion would keep, by suggestion ID.
+
+    Only for a same-person suggestion that accepting would link: not
+    dismissed, both accounts still there and not one person yet.
+    """
+    pending = [
+        row
+        for row in rows
+        if row.kind == "same_person"
+        and row.status != "dismissed"
+        and all(a["subject"] in peers for a in row.accounts)
+        and len({peers[a["subject"]] for a in row.accounts}) > 1
+    ]
+    facts = await _peer_facts(
+        db,
+        workspace_name,
+        (peers[a["subject"]] for row in pending for a in row.accounts),
+    )
+    return {row.id: _kept_order(row, peers, facts)[0] for row in pending}
 
 
 async def _exclude_account(
@@ -993,7 +1085,9 @@ async def accept_suggestion(
             raise ResourceNotFoundException(
                 f"An account of suggestion {suggestion_id} no longer exists: {missing}"
             )
-        order = await _kept(db, workspace_name, row, peers)
+        order = _kept_order(
+            row, peers, await _peer_facts(db, workspace_name, peers.values())
+        )
         if len(order) > 1:
             if keep is not None:
                 if keep not in order:
