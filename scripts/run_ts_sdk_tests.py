@@ -72,6 +72,8 @@ def _server_env(db_uri: str, mock_url: str) -> dict[str, str]:
         "PYTHON_DOTENV_DISABLED": "1",
         "DB_CONNECTION_URI": db_uri,
         "AUTH_USE_AUTH": "false",
+        # The ingest tests need auto workspaces, which are off by default.
+        "EXPERIMENTAL_AUTO_WORKSPACES_ENABLED": "true",
         "CACHE_ENABLED": "false",
         "SENTRY_ENABLED": "false",
         "METRICS_ENABLED": "false",

@@ -801,6 +801,21 @@ def _reset_vector_namespace_cache():  # pyright: ignore[reportUnusedFunction]
 
 
 @pytest.fixture(autouse=True)
+def _auto_workspaces_on():  # pyright: ignore[reportUnusedFunction]
+    """Turn auto workspaces on, as a server that uses ingest does.
+
+    They're off by default; tests/routes/test_auto_workspaces_off.py turns
+    them off again to check the server refuses them. Set by hand, not with
+    `monkeypatch`: requesting it here would move its teardown after other
+    autouse fixtures', which some tests' patches depend on.
+    """
+    previous = settings.EXPERIMENTAL.AUTO_WORKSPACES_ENABLED
+    settings.EXPERIMENTAL.AUTO_WORKSPACES_ENABLED = True
+    yield
+    settings.EXPERIMENTAL.AUTO_WORKSPACES_ENABLED = previous
+
+
+@pytest.fixture(autouse=True)
 def _tenant_key_guard():  # pyright: ignore[reportUnusedFunction]
     """Fail a test whose code looked up a tenant row by id without its tenant.
 

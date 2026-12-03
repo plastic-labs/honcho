@@ -28,7 +28,7 @@
           "workspaces"
         ],
         "summary": "Get Or Create Workspace",
-        "description": "Get a Workspace by ID.\n\nIf workspace_id is provided as a query parameter, it uses that (must match JWT workspace_id).\nOtherwise, it uses the workspace_id from the JWT.\n\n`auto: true` creates an auto workspace, which the ingest API writes to. Only\na new workspace can be made auto.",
+        "description": "Get a Workspace by ID.\n\nIf workspace_id is provided as a query parameter, it uses that (must match JWT workspace_id).\nOtherwise, it uses the workspace_id from the JWT.\n\n`auto: true` creates an auto workspace, which the ingest API writes to. Only\na new workspace can be made auto, and only on a server that turns auto\nworkspaces on (`EXPERIMENTAL_AUTO_WORKSPACES_ENABLED`).",
         "operationId": "get_or_create_workspace_v3_workspaces_post",
         "requestBody": {
           "content": {
@@ -54,6 +54,16 @@
           },
           "409": {
             "description": "`auto: true` was sent for an existing workspace that isn't an auto workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "`auto: true` was sent and auto workspaces are off on this server",
             "content": {
               "application/json": {
                 "schema": {
@@ -3954,6 +3964,16 @@
               }
             }
           },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Workspace not found",
             "content": {
@@ -4034,6 +4054,16 @@
               }
             }
           },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Workspace not found",
             "content": {
@@ -4100,6 +4130,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/IngestStatus"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -4228,6 +4268,16 @@
               }
             }
           },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Workspace not found",
             "content": {
@@ -4352,6 +4402,16 @@
               }
             }
           },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Workspace not found",
             "content": {
@@ -4428,6 +4488,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/IngestLinkResult"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -4522,6 +4592,16 @@
               }
             }
           },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Workspace or peer not found",
             "content": {
@@ -4602,6 +4682,16 @@
               }
             }
           },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Workspace or peer not found",
             "content": {
@@ -4678,6 +4768,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/IngestSuggestionsRefresh"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -4857,6 +4957,16 @@
               }
             }
           },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Workspace not found",
             "content": {
@@ -4943,6 +5053,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/IngestSuggestionAccepted"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -5034,6 +5154,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/IngestSuggestion"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -5956,6 +6086,37 @@
             }
           }
         }
+      }
+    },
+    "/v3/experimental": {
+      "get": {
+        "tags": [
+          "experimental"
+        ],
+        "summary": "List Experimental Features",
+        "description": "List every experimental feature and whether this server has it on.\n\nA feature that is off answers its routes with 405. Its switch is\n`EXPERIMENTAL_<NAME>_ENABLED`, or `<NAME>_ENABLED` under `[experimental]`\nin `config.toml`.",
+        "operationId": "list_experimental_features_v3_experimental_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ExperimentalFeature"
+                  },
+                  "type": "array",
+                  "title": "Response List Experimental Features V3 Experimental Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/v3/workspaces/{workspace_id}/webhooks": {
@@ -8021,6 +8182,33 @@
         ],
         "title": "ErrorResponse",
         "description": "The body returned for every raised HonchoException.\n\n`HTTPValidationError` is FastAPI's own 422 shape, whose `detail` is an array\nof per-field errors. Honcho's handler returns a single message string\ninstead (see `honcho_exception_handler` in `src/main.py`), so error codes\nraised from application code document this schema rather than that one."
+      },
+      "ExperimentalFeature": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The feature's name, such as `auto_workspaces`"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "description": "What the feature is"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "Whether this server has it on. Its switch is `EXPERIMENTAL_<NAME>_ENABLED`, with the name in capitals."
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "enabled"
+        ],
+        "title": "ExperimentalFeature",
+        "description": "An experimental feature this server knows about, and whether it is on."
       },
       "HTTPValidationError": {
         "properties": {
@@ -11642,7 +11830,7 @@
           "auto": {
             "type": "boolean",
             "title": "Auto",
-            "description": "Experimental. Create the workspace as an auto workspace, which the ingest API writes to. Only a new workspace can be made auto: asking for it on an existing workspace that isn't auto is a 409. It can't be turned off.",
+            "description": "Experimental. Create the workspace as an auto workspace, which the ingest API writes to. Only a new workspace can be made auto: asking for it on an existing workspace that isn't auto is a 409. It can't be turned off. A server with auto workspaces off (`EXPERIMENTAL_AUTO_WORKSPACES_ENABLED`) refuses it with a 405.",
             "default": false
           }
         },

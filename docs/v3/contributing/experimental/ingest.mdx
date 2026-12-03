@@ -5,7 +5,7 @@ icon: 'file-import'
 ---
 
 <Warning>
-Ingest and auto workspaces are experimental and under active development, and available only on self-hosted Honcho for now. The API, SDK methods and CLI commands described here may change or stop working without notice, and aren't ready for production use. The CLI's ingest commands are off by default: set `HONCHO_EXPERIMENTAL=1` to run them. See [Auto Workspaces](/v3/contributing/experimental/auto-workspaces) for what works today and the server it needs.
+Ingest and auto workspaces are experimental and under active development, and available only on self-hosted Honcho for now. The API, SDK methods and CLI commands described here may change or stop working without notice, and aren't ready for production use. They're off by default: the server turns them on with `EXPERIMENTAL_AUTO_WORKSPACES_ENABLED=true`, and the CLI's ingest commands run only with `HONCHO_EXPERIMENTAL=1` set. See [Auto Workspaces](/v3/contributing/experimental/auto-workspaces) for what works today and the server it needs.
 </Warning>
 
 Ingest turns records from another system (a chat message, a meeting note, an event) into Honcho messages. You send the record as the source has it: who wrote it, where it lives, and its ID in the source. Honcho picks the session and peers for you:
@@ -14,7 +14,7 @@ Ingest turns records from another system (a chat message, a meeting note, an eve
 - Each author and participant becomes a peer, matched across records by their ID in the source.
 - Each record is deduplicated on its source identity, so sending the same records again is always safe.
 
-Ingest writes only to an **auto workspace**. A workspace is auto only if it was created that way; an existing regular workspace can't be switched.
+Ingest writes only to an **auto workspace**. A workspace is auto only if it was created that way; an existing regular workspace can't be switched. A server with auto workspaces off refuses to create one, and refuses every ingest call, with a 405.
 
 ## Create an auto workspace
 

@@ -34,6 +34,7 @@ from .api_types import (
     ConclusionResponse,
     DreamRunDetailResponse,
     DreamRunResponse,
+    ExperimentalFeature,
     IngestDeriveResponse,
     IngestLinkResponse,
     IngestSuggestion,
@@ -757,6 +758,11 @@ class HonchoAio(AsyncMetadataConfigMixin):
             Message.from_api_response(MessageResponse.model_validate(item))
             for item in data
         ]
+
+    async def experimental_features(self) -> list[ExperimentalFeature]:
+        """List the server's experimental features and which are on, asynchronously."""
+        data = await self._honcho._async_http_client.get(routes.experimental())
+        return [ExperimentalFeature.model_validate(f) for f in data]
 
     async def queue_status(
         self,

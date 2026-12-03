@@ -15,6 +15,7 @@ import type {
   CursorPageResponse,
   DreamRun,
   DreamRunDetail,
+  ExperimentalFeature,
   IngestAccount,
   IngestAccountResponse,
   IngestDeriveResponse,
@@ -1385,6 +1386,18 @@ export class Honcho {
     })
 
     return createDialecticStream(response)
+  }
+
+  /**
+   * List the server's experimental features and which are on.
+   *
+   * A feature that is off answers its routes with 405. Needs no workspace.
+   *
+   * @returns Promise resolving to every experimental feature the server knows
+   * about, each with whether it is on
+   */
+  async experimentalFeatures(): Promise<ExperimentalFeature[]> {
+    return this._http.get<ExperimentalFeature[]>(`/${API_VERSION}/experimental`)
   }
 
   /**

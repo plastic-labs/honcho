@@ -16,6 +16,7 @@ from .aio import HonchoAio
 from .api_types import (
     DreamRunDetailResponse,
     DreamRunResponse,
+    ExperimentalFeature,
     IngestDeriveResponse,
     IngestLinkResponse,
     IngestSuggestion,
@@ -1056,6 +1057,19 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             Message.from_api_response(MessageResponse.model_validate(item))
             for item in data
         ]
+
+    def experimental_features(self) -> list[ExperimentalFeature]:
+        """
+        List the server's experimental features and which are on.
+
+        A feature that is off answers its routes with 405. Needs no workspace.
+
+        Returns:
+            Every experimental feature the server knows about, each with
+            whether it is on
+        """
+        data = self._http.get(routes.experimental())
+        return [ExperimentalFeature.model_validate(f) for f in data]
 
     @validate_call(config=ConfigDict(arbitrary_types_allowed=True))
     def queue_status(

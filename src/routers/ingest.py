@@ -44,6 +44,7 @@ from src.crud.ingest_status import (
     get_ingest_status,
     people_query,
     require_auto_workspace,
+    require_auto_workspaces_enabled,
     session_summaries,
     sessions_query,
 )
@@ -74,7 +75,16 @@ from src.utils.pagination import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/workspaces/{workspace_id}/ingest", tags=["ingest"])
+router = APIRouter(
+    prefix="/workspaces/{workspace_id}/ingest",
+    tags=["ingest"],
+    responses={
+        405: {
+            "model": schemas.ErrorResponse,
+            "description": "Auto workspaces are off on this server",
+        }
+    },
+)
 
 # Deadlock, serialization failure, lock not available (lock_timeout).
 _RETRYABLE_SQLSTATES = frozenset({"40P01", "40001", "55P03"})
@@ -205,6 +215,7 @@ async def ingest(
 
     Experimental: ingest may change or stop working without notice.
     """
+    require_auto_workspaces_enabled()
     outcome = await _with_retries(
         db, workspace_id, lambda: ingest_batch(db, workspace_id, batch)
     )
@@ -274,6 +285,7 @@ async def derive(
 
     Experimental: ingest may change or stop working without notice.
     """
+    require_auto_workspaces_enabled()
     released = await _with_retries(
         db, workspace_id, lambda: release_deferred(db, workspace_id)
     )

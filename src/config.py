@@ -3,7 +3,7 @@ import math
 import os
 import tomllib
 from pathlib import Path
-from typing import Annotated, Any, ClassVar, Literal, cast, get_args
+from typing import Annotated, Any, ClassVar, Literal, NamedTuple, cast, get_args
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
@@ -1368,6 +1368,47 @@ class GraphSettings(HonchoSettings):
     MAX_CONCLUSIONS: Annotated[int, Field(gt=0)] = 150_000
 
 
+ExperimentalFeature = Literal["auto_workspaces"]
+
+# The registry of experimental features. A new one gets a name here and an
+# off-by-default `<NAME>_ENABLED` switch in ExperimentalSettings;
+# tests/test_config.py fails until the two match.
+EXPERIMENTAL_FEATURES: dict[ExperimentalFeature, str] = {
+    "auto_workspaces": "Auto workspaces and the ingest API",
+}
+
+
+class ExperimentalFeatureState(NamedTuple):
+    name: ExperimentalFeature
+    description: str
+    enabled: bool
+
+
+class ExperimentalSettings(HonchoSettings):
+    """Switches for the experimental features, each off unless the server turns it on.
+
+    A feature's switch is `EXPERIMENTAL_<NAME>_ENABLED`, or `<NAME>_ENABLED` under
+    `[experimental]` in config.toml. Its tuning settings stay in its own section.
+    """
+
+    model_config = SettingsConfigDict(env_prefix="EXPERIMENTAL_", extra="ignore")  # pyright: ignore
+
+    # Off, no new workspace can be created auto and every ingest route refuses
+    # (405), so a deployment doesn't offer an experimental feature to everyone
+    # who can create a workspace.
+    AUTO_WORKSPACES_ENABLED: bool = False
+
+    def is_on(self, feature: ExperimentalFeature) -> bool:
+        return bool(getattr(self, f"{feature.upper()}_ENABLED"))
+
+    def features(self) -> list[ExperimentalFeatureState]:
+        """Every registered experimental feature and whether it is on."""
+        return [
+            ExperimentalFeatureState(name, description, self.is_on(name))
+            for name, description in EXPERIMENTAL_FEATURES.items()
+        ]
+
+
 class MetricsSettings(HonchoSettings):
     model_config = SettingsConfigDict(env_prefix="METRICS_", extra="ignore")  # pyright: ignore
     ENABLED: bool = False
@@ -1794,6 +1835,7 @@ class AppSettings(HonchoSettings):
     SUMMARY: SummarySettings = Field(default_factory=SummarySettings)
     WEBHOOK: WebhookSettings = Field(default_factory=WebhookSettings)
     GRAPH: GraphSettings = Field(default_factory=GraphSettings)
+    EXPERIMENTAL: ExperimentalSettings = Field(default_factory=ExperimentalSettings)
     METRICS: MetricsSettings = Field(default_factory=MetricsSettings)
     TELEMETRY: TelemetrySettings = Field(default_factory=TelemetrySettings)
     CACHE: CacheSettings = Field(default_factory=CacheSettings)

@@ -59,6 +59,10 @@ SESSION_MEMBERS = {SESS_1: {ALICE, BOB}, SESS_2: {BOB}}
 
 ADMIN_ONLY = {("POST", "/v3/keys"), ("POST", "/v3/workspaces/list")}
 
+# Reachable with any valid key that isn't a named-scope key, whatever its
+# workspace. They name no workspace, peer or session.
+ANY_KEY = {("GET", "/v3/experimental")}
+
 OPERATIONS = [
     result.ok()
     for result in API_SCHEMA.get_all_operations()
@@ -298,6 +302,8 @@ class Oracle:
             return True
         if (method, tmpl) in ADMIN_ONLY:
             return False
+        if (method, tmpl) in ANY_KEY:
+            return tok.kind != "scope"
         body = body if isinstance(body, dict) else {}
         body_id = body.get("id") if isinstance(body.get("id"), str) else None
 
