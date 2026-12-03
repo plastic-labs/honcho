@@ -304,11 +304,14 @@ describe('ingest', () => {
     expect(await client.ingestForgetSyncState('discord', 'guild1')).toBe(false)
   })
 
-  test('the organizer can be told to only suggest', async () => {
+  test('the organizer can be told to only suggest and skip the model', async () => {
     const client = sdk(generateWorkspaceId('organizer-apply'), true)
     await client.ingest(records(1), { derive: 'later' }) // creates it as an auto workspace
-    await client.setConfiguration({ organizer: { apply: false } })
+    await client.setConfiguration({
+      organizer: { apply: false, modelEnabled: false },
+    })
     const config = await client.getConfiguration()
     expect(config.organizer?.apply).toBe(false)
+    expect(config.organizer?.modelEnabled).toBe(false)
   })
 })

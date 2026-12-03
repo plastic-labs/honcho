@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Added
 
 - Ingest (experimental): `ingestSuggestions({ kind })` lists one kind: `same_person`, `bot` (an account that looks like a bot its source didn't flag) or `noisy_session` (a session whose records come mostly from bots). `IngestSuggestion` gains `excluded`, `keeps` (the person accepting a same-person suggestion keeps) and `session`, and `IngestSuggestionCounts` gains `bots` and `noisySessions`. New types `IngestSuggestionKind` and `IngestSuggestionSession`. Accepting a bot or noisy-session suggestion with `ingestAcceptSuggestion()` stops modeling it
-- Ingest (experimental): `ingestUndoSuggestion()` takes back a link the organizer applied or a person accepted during the dry run, and `ingestDecisions({ peer })` lists the workspace's decision log. Link and unlink results gain `movedRecords` and `sessions`, a suggestion's status can be `applied`, and `organizer.apply` in the workspace configuration turns the organizer's own links off. New types `IngestSuggestionStatus`, `IngestSuggestionUndone`, `IngestDecision` and `IngestDecisionAction`
+- Ingest (experimental): `ingestUndoSuggestion()` takes back a link the organizer applied or a person accepted during the dry run, and `ingestDecisions({ peer })` lists the workspace's decision log. Link and unlink results gain `movedRecords` and `sessions`, a suggestion's status can be `applied`, `organizer.apply` in the workspace configuration turns the organizer's own links off, and `organizer.modelEnabled` its model work. New types `IngestSuggestionStatus`, `IngestSuggestionUndone`, `IngestDecision` and `IngestDecisionAction`
 
 ## [2.11.0] - 2026-12-03
 

@@ -73,12 +73,11 @@ class OrganizerConfiguration(BaseModel):
 
     model_config = ConfigDict(extra="forbid")  # pyright: ignore[reportUnannotatedClassAttribute]
 
-    level: Literal["off", "low", "medium", "high"] | None = None
-    """How much model work the organizer does to tell who is who: ``off`` (the
-    identity rules only), ``low`` and ``medium`` (one model call over the
-    workspace's accounts, with a smaller or larger model), or ``high`` (two such
-    calls, and a model judging each pair they disagree on). Unset follows the
-    server's setting, ``medium`` by default."""
+    model_enabled: bool | None = None
+    """Whether the organizer works out who is who past the identity rules: one
+    model call reads the workspace's accounts and groups the ones that are one
+    person. ``False`` leaves it to the rules. Unset follows the server's
+    setting, on by default."""
     apply: bool | None = None
     """Whether the organizer links the ``high`` same-person suggestions on its
     own during the dry run (each one can be undone). Unset means ``true``;

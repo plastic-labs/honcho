@@ -421,7 +421,9 @@ async def test_bot_and_noisy_session_suggestions(client: TestClient) -> None:
     assert not any(p.modeled for p in sdk.ingest_people())
 
 
-def test_the_organizer_can_be_told_to_only_suggest(client: TestClient) -> None:
+def test_the_organizer_can_be_told_to_only_suggest_and_skip_the_model(
+    client: TestClient,
+) -> None:
     from sdks.python.src.honcho.api_types import (
         OrganizerConfiguration,
         WorkspaceConfiguration,
@@ -430,9 +432,11 @@ def test_the_organizer_can_be_told_to_only_suggest(client: TestClient) -> None:
     sdk = _sdk(client, _name(), auto=True)
     sdk.ingest(_two_accounts(), derive="later")  # creates it as an auto workspace
     sdk.set_configuration(
-        WorkspaceConfiguration(organizer=OrganizerConfiguration(apply=False))
+        WorkspaceConfiguration(
+            organizer=OrganizerConfiguration(apply=False, model_enabled=False)
+        )
     )
 
     organizer = sdk.get_configuration().organizer
     assert organizer is not None
-    assert organizer.apply is False
+    assert (organizer.apply, organizer.model_enabled) == (False, False)

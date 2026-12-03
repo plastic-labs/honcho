@@ -150,13 +150,12 @@ export const DialecticConfigSchema = z
 export const OrganizerConfigSchema = z
   .object({
     /**
-     * How much model work the organizer does to tell who is who: `off` (the
-     * identity rules only), `low` and `medium` (one model call over the
-     * workspace's accounts, with a smaller or larger model), or `high` (two
-     * such calls, and a model judging each pair they disagree on). Unset
-     * follows the server's setting, `medium` by default.
+     * Whether the organizer works out who is who past the identity rules: one
+     * model call reads the workspace's accounts and groups the ones that are
+     * one person. `false` leaves it to the rules. Unset follows the server's
+     * setting, on by default.
      */
-    level: z.enum(['off', 'low', 'medium', 'high']).nullable().optional(),
+    modelEnabled: z.boolean().nullable().optional(),
     /**
      * Whether the organizer links the `high` same-person suggestions on its
      * own during the dry run (each one can be undone). Unset means `true`;
@@ -994,7 +993,7 @@ export type DialecticConfigApi = {
  * API format for the organizer's config (snake_case).
  */
 export type OrganizerConfigApi = {
-  level?: 'off' | 'low' | 'medium' | 'high' | null
+  model_enabled?: boolean | null
   apply?: boolean | null
 }
 
@@ -1187,7 +1186,7 @@ function organizerConfigToApi(
 ): OrganizerConfigApi | null | undefined {
   if (config === null) return null
   if (config === undefined) return undefined
-  return { level: config.level, apply: config.apply }
+  return { model_enabled: config.modelEnabled, apply: config.apply }
 }
 
 /**
@@ -1198,7 +1197,7 @@ function organizerConfigFromApi(
 ): OrganizerConfig | null | undefined {
   if (config === null) return null
   if (config === undefined) return undefined
-  return { level: config.level, apply: config.apply }
+  return { modelEnabled: config.model_enabled, apply: config.apply }
 }
 
 /**

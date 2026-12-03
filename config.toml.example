@@ -237,32 +237,17 @@ model = "gpt-5.4-mini"
 # transport = "anthropic"
 # model = "claude-haiku-4-5"
 
-# Auto-workspace organizer (experimental): how much model work it does to tell
-# who is who. off: the rules only. low/medium: one model call over the roster of
-# accounts. high: two roster calls, and a model judging the pairs they disagree on.
+# Auto-workspace organizer (experimental): past the identity rules, one model
+# call reads the roster of accounts and groups the ones that are one person.
 [organizer]
-LEVEL = "medium"
+MODEL_ENABLED = true  # false: the identity rules only
 ROSTER_MAX_TOKENS = 100000  # longer rosters are read in batches
 ROSTER_MAX_OUTPUT_TOKENS = 16000
-CONCURRENCY = 4
-MAX_OUTPUT_TOKENS = 2000  # high: each judged pair's answer
-SAMPLE_MESSAGES = 12  # high: each judged account's latest messages, read in full
+CONCURRENCY = 4  # a long roster's batches read at a time
 
-[organizer.model_config]  # medium and high; skipped while this transport has no API key
+[organizer.model_config]  # skipped while this transport has no API key
 transport = "anthropic"
 model = "claude-sonnet-5-5"
-
-[organizer.low_model_config]  # low
-transport = "anthropic"
-model = "claude-haiku-5-5"
-
-# At high, a decision model (Jev, or a self-hosted Kev) asked first; off while BASE_URL is unset.
-[organizer.decision_model]
-# BASE_URL = "http://localhost:8009"
-MODEL = "kev-latest"
-SAME_ABOVE = 0.95
-DIFFERENT_BELOW = 0.05
-TIMEOUT_SECONDS = 30
 
 # Dream settings
 [dream]
