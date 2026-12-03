@@ -1,0 +1,39 @@
+[project]
+name = "honcho-slack-connector"
+version = "0.1.0"
+description = "Read a Slack workspace's channels as Honcho ingest records."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [
+    { name = "Plastic Labs", email = "hello@plasticlabs.ai" },
+]
+dependencies = [
+    "httpx>=0.27.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/plastic-labs/honcho"
+Repository = "https://github.com/plastic-labs/honcho"
+
+[project.scripts]
+honcho-slack = "honcho_slack.__main__:main"
+
+# `honcho ingest from slack`: see honcho_cli.ingest_sources.
+[project.entry-points."honcho.ingest_sources"]
+slack = "honcho_slack.source:SOURCE"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/honcho_slack"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

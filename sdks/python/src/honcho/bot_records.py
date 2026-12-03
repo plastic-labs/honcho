@@ -113,12 +113,15 @@ def _bot_name(name: str) -> str:
 
 def _named_in(content: str, p: IngestParticipant) -> bool:
     """Whether a record's text @-mentions a participant, as opposed to naming
-    it only because it replies to them: `@name`, or Discord's `<@id>`."""
+    it only because it replies to them: `@name`, Discord's `<@id>`, or Slack's
+    `<@id>` and `<@id|name>`."""
     # The whole name: `@ci` and `@ci[bot]` name `ci[bot]`; `@city` doesn't.
     pattern = r"(?<![\w@])@" + re.escape(_bot_name(p.name)) + r"(?:\[bot\])?(?![\w-])"
     if re.search(pattern, content, re.IGNORECASE):
         return True
-    return p.id is not None and (f"<@{p.id}>" in content or f"<@!{p.id}>" in content)
+    return p.id is not None and any(
+        tag in content for tag in (f"<@{p.id}>", f"<@!{p.id}>", f"<@{p.id}|")
+    )
 
 
 def filter_bot_records(

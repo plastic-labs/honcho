@@ -372,3 +372,24 @@ def test_a_nul_in_a_bot_name_and_its_mention_still_match() -> None:
     ]
 
     assert _ids(filter_bot_records(records)[0]) == ["post", "ask"]
+
+
+def test_a_slack_mention_with_a_label_names_the_bot() -> None:
+    ci = {"id": "U9CI", "name": "ci", "bot": True}
+    records = [
+        _record("status", 0, ci, container="C1"),
+        _record(
+            "ask",
+            1,
+            ALEX,
+            container="C1",
+            participants=[ci],
+            content="<@U9CI|ci> why did this fail?",
+        ),
+        _record("answer", 2, ci, container="C1"),
+    ]
+
+    kept, held_back = filter_bot_records(records)
+
+    assert _ids(kept) == ["status", "ask", "answer"]
+    assert held_back == 0
