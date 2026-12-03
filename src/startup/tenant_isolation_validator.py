@@ -98,6 +98,8 @@ _RLS_REQUIRED_TABLES: tuple[str, ...] = (
     "ingest_suggestions",
     "ingest_sync_states",
     "ingest_decisions",
+    "write_receipts",
+    "write_receipt_entries",
 )
 
 # region ai

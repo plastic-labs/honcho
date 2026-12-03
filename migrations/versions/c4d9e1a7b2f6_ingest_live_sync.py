@@ -22,7 +22,7 @@ the schema changes while another is read.
   tenants: workspace deletion removes its rows explicitly.
 
 Revision ID: c4d9e1a7b2f6
-Revises: b8c2e4f1a9d3
+Revises: 920fda077c7e
 Create Date: 2026-11-20
 """
 
@@ -43,7 +43,7 @@ from src.models import instance_tenant_id
 
 # revision identifiers, used by Alembic.
 revision: str = "c4d9e1a7b2f6"
-down_revision: str | None = "b8c2e4f1a9d3"
+down_revision: str | None = "920fda077c7e"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

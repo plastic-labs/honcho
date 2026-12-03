@@ -1219,6 +1219,9 @@ class QueueItem(Base):
     )
     workspace_name: Mapped[str | None] = mapped_column(TEXT, nullable=True, index=True)
     message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # The write receipt this row's work reports to (WriteReceipt.id, same tenant);
+    # NULL for work no receipt waits on.
+    receipt_id: Mapped[str | None] = mapped_column(TEXT, nullable=True)
 
     __table_args__ = (
         # Mirrors the queue_workspace_reconciler_check migration: NULL
@@ -1997,6 +2000,121 @@ class IngestDecision(Base, TenantPartitioned):
             name="action_valid",
         ),
         CheckConstraint("actor IN ('organizer', 'person')", name="actor_valid"),
+        {"postgresql_partition_by": "HASH (tenant_id)"},
+    )
+
+
+# region ai
+# Receipts carry no foreign key to sessions or workspaces, like `queue` and the
+# ingest tables: the message write inserts them, and a foreign key would take a
+# key-share lock on the session row that session deletion takes in the other
+# order. The tenants FK stays, as on every tenant table.
+# endregion
+
+
+@final
+class WriteReceipt(Base, TenantPartitioned):
+    """One message write that queued background work.
+
+    Its entries say what the work covers and how each part ended. A receipt
+    with no entries queued nothing to wait for. Retention deletes it with its
+    entries (DERIVER.RECEIPT_RETENTION_SECONDS).
+    """
+
+    __tablename__: str = "write_receipts"
+
+    tenant_id: Mapped[str] = mapped_column(
+        TEXT,
+        ForeignKey("tenants.tenant_id"),
+        nullable=False,
+        default=_default_tenant_id,
+    )
+    id: Mapped[str] = mapped_column(TEXT, default=generate_nanoid)
+    workspace_name: Mapped[str] = mapped_column(TEXT, nullable=False)
+    # The session's stable id, so a recreated session of the same name never
+    # inherits the receipts of the one before it.
+    session_id: Mapped[str] = mapped_column(TEXT, nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        # Retention, which runs across tenants.
+        Index("ix_write_receipts_created_at", "created_at"),
+        {"postgresql_partition_by": "HASH (tenant_id)"},
+    )
+
+
+@final
+class WriteReceiptEntry(Base, TenantPartitioned):
+    """One thing a write's queued work covers, and how it ended.
+
+    `representation` entries are one per (observer, observed) pair; `summary_short`
+    and `summary_long` one per tier, since the two summaries save separately.
+    `message_id` is the last message of the write the entry waits on: for a
+    representation, the last one `observed` sent; for a summary tier, the last
+    one at that tier's boundary.
+
+    `status` starts `pending` and is set once, to `applied` or `failed` (see
+    crud.write_receipt for when). A transient failure that will be retried
+    leaves it `pending`. An entry with `erased_at` set is never completed.
+    """
+
+    __tablename__: str = "write_receipt_entries"
+
+    tenant_id: Mapped[str] = mapped_column(
+        TEXT,
+        ForeignKey("tenants.tenant_id"),
+        nullable=False,
+        default=_default_tenant_id,
+    )
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), autoincrement=True)
+    receipt_id: Mapped[str] = mapped_column(TEXT, nullable=False)
+    kind: Mapped[str] = mapped_column(TEXT, nullable=False)
+    observer: Mapped[str | None] = mapped_column(TEXT, nullable=True)
+    observed: Mapped[str | None] = mapped_column(TEXT, nullable=True)
+    message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(
+        TEXT, nullable=False, server_default=text("'pending'")
+    )
+    error: Mapped[str | None] = mapped_column(TEXT, nullable=True)
+    completed_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    erased_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        # A partitioned parent cannot be referenced by `id` alone: every unique
+        # key on it must include the partition key.
+        ForeignKeyConstraint(
+            ["receipt_id", "tenant_id"],
+            ["write_receipts.id", "write_receipts.tenant_id"],
+            ondelete="CASCADE",
+            name="fk_write_receipt_entries_receipt_tenant_write_receipts",
+        ),
+        Index(
+            "ix_write_receipt_entries_tenant_receipt",
+            "tenant_id",
+            "receipt_id",
+            "kind",
+        ),
+        CheckConstraint(
+            "kind IN ('representation', 'summary_short', 'summary_long')",
+            name="kind_valid",
+        ),
+        CheckConstraint(
+            "(kind = 'representation') = "
+            + "(observer IS NOT NULL AND observed IS NOT NULL)",
+            name="representation_has_peers",
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'applied', 'failed', 'cancelled')",
+            name="status_valid",
+        ),
         {"postgresql_partition_by": "HASH (tenant_id)"},
     )
 

@@ -39,7 +39,10 @@ async def test_processed_items_metric_by_task_type(
     monkeypatch.setattr(settings.METRICS, "ENABLED", True)
     monkeypatch.setattr(prometheus_metrics, "record_deriver_queue_item", record)
 
-    items: Any = [SimpleNamespace(id=1), SimpleNamespace(id=2)]
+    items: Any = [
+        SimpleNamespace(id=1, receipt_id=None, message_id=None),
+        SimpleNamespace(id=2, receipt_id=None, message_id=None),
+    ]
     await QueueManager().mark_queue_items_as_processed(items, work_unit_key)
 
     if counted_as is None:
