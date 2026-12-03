@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import asyncio
 import logging
 import os
@@ -17,17 +18,22 @@ from .api_types import (
     DreamRunDetailResponse,
     DreamRunResponse,
     ExperimentalFeature,
+    IngestDecision,
     IngestDeriveResponse,
     IngestLinkResponse,
     IngestSuggestion,
     IngestSuggestionAccepted,
+    IngestSuggestionUndone,
     IngestPerson,
     IngestRecord,
+    IngestRecordDelete,
     IngestRecordResult,
     IngestResetResponse,
     IngestResponse,
     IngestSession,
     IngestStatusResponse,
+    IngestSyncSource,
+    IngestSyncState,
     IngestUnlinkResponse,
     MessageResponse,
     PeerConfig,
@@ -43,6 +49,7 @@ from .api_types import (
 from .base import PeerBase, ScopeBase, SessionBase
 from .conclusions import WorkspaceConclusions
 from .http import AsyncHonchoHTTPClient, HonchoHTTPClient, routes
+from .http.exceptions import NotFoundError
 from .ingest import ingest_batches, offset_results
 from .message import Message
 from .mixins import MetadataConfigMixin
@@ -1107,9 +1114,9 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
     def ingest(
         self,
-        records: Iterable[IngestRecord | Mapping[str, Any]],
+        records: Iterable[IngestRecord | IngestRecordDelete | Mapping[str, Any]],
         *,
-        derive: Literal["now", "later"] = "now",
+        derive: Literal["now", "later", "auto"] = "now",
     ) -> IngestResponse:
         """
         Ingest source records into this auto workspace.
@@ -1126,9 +1133,13 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         (``NotFoundError``) and be auto (``ConflictError``).
 
         Args:
-            records: ``IngestRecord`` objects or dicts with the same fields.
-            derive: ``"now"`` queues derivation as records arrive; ``"later"``
-                stores them without deriving until ``ingest_derive()``.
+            records: ``IngestRecord`` and ``IngestRecordDelete`` objects, or
+                dicts with the same fields (``"op": "delete"`` for a delete).
+            derive: ``"now"`` queues derivation as records arrive, which ends
+                the workspace's dry run; ``"later"`` stores them without
+                deriving until ``ingest_derive()``; ``"auto"`` is ``"later"``
+                during the dry run and ``"now"`` after it, for a connector
+                following a source live.
 
         Returns:
             One result per record, with ``index`` counted across all batches.
@@ -1171,15 +1182,16 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
     def ingest_link(self, peers: Sequence[str | PeerBase]) -> IngestLinkResponse:
         """
-        Link imported people into one, from the next import on.
+        Link imported people into one.
 
         Experimental: ingest may change or stop working without notice.
 
-        Every account of ``peers[1:]`` maps to ``peers[0]`` from now on, so the
-        next import puts their records on one person. Nothing already imported
-        moves: the people being merged must have no imported messages yet, so
-        call ``ingest_reset()``, link, then import again (``ConflictError``
-        otherwise).
+        Every account of ``peers[1:]`` maps to ``peers[0]`` from now on, so
+        every later import puts their records on one person. During the dry
+        run the records already stored move too (``moved_records``). Once the
+        dry run has ended nothing already imported moves: the people being
+        merged must have no imported messages, so call ``ingest_reset()``,
+        link, then import again (``ConflictError`` otherwise).
         """
         return IngestLinkResponse.model_validate(
             self._http.post(
@@ -1197,12 +1209,13 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         account_id: str,
     ) -> IngestUnlinkResponse:
         """
-        Take a linked account back out of ``peer``, from the next import on.
+        Take a linked account back out of ``peer``.
 
         Experimental: ingest may change or stop working without notice.
 
-        The account maps to the person it was linked from again. Its records
-        must not be imported yet: call ``ingest_reset()`` first.
+        The account maps to the person it was linked from again. During the
+        dry run its stored records go back too; once the dry run has ended,
+        its records must not be imported yet: call ``ingest_reset()`` first.
         """
         return IngestUnlinkResponse.model_validate(
             self._http.post(
@@ -1244,6 +1257,77 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         return IngestStatusResponse.model_validate(
             self._http.get(routes.workspace_ingest_status(self.workspace_id))
         )
+
+    def ingest_sync_states(self) -> list[IngestSyncSource]:
+        """
+        The sources connectors follow in this workspace, with each one's last sync.
+
+        Experimental: ingest may change or stop working without notice.
+        """
+        data = self._http.get(routes.workspace_ingest_sync(self.workspace_id))
+        return [IngestSyncSource.model_validate(item) for item in data]
+
+    def ingest_sync_state(
+        self, source: str, source_instance: str
+    ) -> IngestSyncState | None:
+        """
+        Where the connector following a source has got to; None to start afresh.
+
+        Experimental: ingest may change or stop working without notice.
+        """
+        try:
+            data = self._http.get(
+                routes.workspace_ingest_sync(self.workspace_id, source, source_instance)
+            )
+        except NotFoundError:
+            return None
+        return IngestSyncState.model_validate(data)
+
+    def ingest_save_sync_state(
+        self,
+        source: str,
+        source_instance: str,
+        position: dict[str, Any],
+        *,
+        revision: str | None = None,
+        last_record_at: datetime.datetime | None = None,
+        error: str | None = None,
+    ) -> IngestSyncState:
+        """
+        Save where the connector following a source has got to.
+
+        Experimental: ingest may change or stop working without notice.
+
+        With ``revision`` (the one read), the save is refused with
+        ``ConflictError`` if another runner saved since or a reset forgot the
+        state. The result has the new revision.
+        """
+        body: dict[str, Any] = {"position": position, "error": error}
+        if revision is not None:
+            body["revision"] = revision
+        if last_record_at is not None:
+            body["last_record_at"] = last_record_at.isoformat()
+        return IngestSyncState.model_validate(
+            self._http.put(
+                routes.workspace_ingest_sync(
+                    self.workspace_id, source, source_instance
+                ),
+                body=body,
+            )
+        )
+
+    def ingest_forget_sync_state(self, source: str, source_instance: str) -> bool:
+        """
+        Forget a source's sync state, so its connector reads it from the start.
+
+        Experimental: ingest may change or stop working without notice.
+
+        Returns whether there was one.
+        """
+        data = self._http.delete(
+            routes.workspace_ingest_sync(self.workspace_id, source, source_instance)
+        )
+        return bool(data.get("forgotten"))
 
     def ingest_people(
         self, *, page: int = 1, size: int = 50
@@ -1298,27 +1382,36 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
     def ingest_suggestions(
         self,
         *,
-        status: Literal["open", "accepted", "dismissed"] | None = "open",
+        status: Literal["open", "applied", "accepted", "dismissed"] | None = "open",
         confidence: Literal["high", "low"] | None = None,
-        stage: Literal["rules"] | None = None,
+        stage: Literal["rules", "model"] | None = None,
+        kind: Literal["same_person", "bot", "noisy_session"] | None = None,
         page: int = 1,
         size: int = 50,
     ) -> SyncPage[IngestSuggestion, IngestSuggestion]:
         """
-        Accounts that look like one person, strongest first, with the evidence.
+        What the organizer noticed about the imports, strongest first, with the
+        evidence.
 
         Experimental: ingest may change or stop working without notice.
 
-        Nothing is linked until a suggestion is accepted with
-        ``ingest_accept_suggestion``. ``status=None`` lists every state;
-        ``stage`` and ``confidence`` narrow it to one group, such as
-        ``stage="rules", confidence="high"``.
+        Each suggestion's ``kind`` says what it is: ``same_person`` (two
+        accounts that look like one person), ``bot`` (an account that looks
+        like a bot its source didn't flag) or ``noisy_session`` (a session whose
+        records come mostly from bots). During the dry run the organizer
+        applies ``high`` ``same_person`` suggestions on its own (``applied``)
+        unless the workspace's ``organizer.apply`` is false; the rest wait for
+        ``ingest_accept_suggestion``. ``status=None`` lists every
+        state; ``kind``, ``stage`` and ``confidence`` narrow it, such as
+        ``stage="model", confidence="high"``.
         """
         query: dict[str, Any] = {"page": page, "size": size, "status": status or "all"}
         if confidence is not None:
             query["confidence"] = confidence
         if stage is not None:
             query["stage"] = stage
+        if kind is not None:
+            query["kind"] = kind
 
         def fetch(next_page: int) -> dict[str, Any]:
             return self._http.get(
@@ -1335,14 +1428,19 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         self, suggestion_id: str, *, keep: str | PeerBase | None = None
     ) -> IngestSuggestionAccepted:
         """
-        Accept a suggestion: link its two accounts into one person.
+        Accept a suggestion.
 
         Experimental: ingest may change or stop working without notice.
 
-        It is ``ingest_link`` for the suggestion's two people, keeping the one
-        in its ``keeps`` (or ``keep``), and it is refused the same way: call
-        ``ingest_reset()`` first, accept, then import again (``ConflictError``
-        otherwise).
+        For ``same_person`` it is ``ingest_link`` for the suggestion's two
+        people, keeping the one in its ``keeps`` (or ``keep``): during the dry
+        run their stored records move, and after it it is refused as a link is
+        (``ConflictError``). Accepting an ``applied`` suggestion confirms it.
+        For ``bot`` it turns
+        ``observe_me`` off for the account's person (``ConflictError`` when
+        that person holds other accounts too); for ``noisy_session`` it turns
+        reasoning off for the session. ``keep`` applies to ``same_person``
+        only.
         """
         body: dict[str, Any] = {}
         if keep is not None:
@@ -1358,9 +1456,12 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
     def ingest_dismiss_suggestion(self, suggestion_id: str) -> IngestSuggestion:
         """
-        Dismiss a suggestion: the accounts stay apart, and a refresh won't bring it back.
+        Dismiss a suggestion: nothing changes, and a refresh won't bring it back.
 
         Experimental: ingest may change or stop working without notice.
+
+        The organizer never applies a dismissed suggestion. One it already
+        applied is taken back with ``ingest_undo_suggestion`` instead.
         """
         return IngestSuggestion.model_validate(
             self._http.post(
@@ -1369,6 +1470,57 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
                 )
             )
         )
+
+    def ingest_undo_suggestion(self, suggestion_id: str) -> IngestSuggestionUndone:
+        """
+        Take back the link an applied or accepted ``same_person`` suggestion made.
+
+        Experimental: ingest may change or stop working without notice.
+
+        Only during the dry run (``ConflictError`` after it). Every account
+        the link moved goes back to the person it was on before, with its
+        stored records, and the suggestion becomes ``dismissed``, so the
+        organizer never applies it again.
+        """
+        return IngestSuggestionUndone.model_validate(
+            self._http.post(
+                routes.workspace_ingest_suggestion(
+                    self.workspace_id, suggestion_id, "undo"
+                )
+            )
+        )
+
+    def ingest_decisions(
+        self,
+        *,
+        peer: str | PeerBase | None = None,
+        page: int = 1,
+        size: int = 50,
+    ) -> SyncPage[IngestDecision, IngestDecision]:
+        """
+        Who decided who is who, and why: the workspace's decision log, newest first.
+
+        Experimental: ingest may change or stop working without notice.
+
+        Every suggestion the organizer applied, and every one a person
+        accepted, dismissed or undid, with its evidence as it was then; and
+        every direct link and unlink. ``peer`` keeps only decisions about that
+        person.
+        """
+        query: dict[str, Any] = {"page": page, "size": size}
+        if peer is not None:
+            query["peer_id"] = resolve_id(peer)
+
+        def fetch(next_page: int) -> dict[str, Any]:
+            return self._http.get(
+                routes.workspace_ingest_decisions(self.workspace_id),
+                query={**query, "page": next_page},
+            )
+
+        def fetch_next(next_page: int) -> SyncPage[IngestDecision, IngestDecision]:
+            return SyncPage(fetch(next_page), IngestDecision, None, fetch_next)
+
+        return SyncPage(fetch(page), IngestDecision, None, fetch_next)
 
     def ingest_sessions(
         self, *, page: int = 1, size: int = 50

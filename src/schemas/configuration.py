@@ -6,7 +6,7 @@ the fully-resolved variants used at runtime.
 
 import datetime
 from enum import Enum
-from typing import Annotated, Any, Self, cast
+from typing import Annotated, Any, Literal, Self, cast
 
 from pydantic import (
     AfterValidator,
@@ -135,12 +135,19 @@ class DialecticConfiguration(BaseModel):
     )
 
 
-class WorkspaceConfiguration(BaseModel):
-    """
-    The set of options that can be in a workspace DB-level configuration dictionary.
+class OrganizerConfiguration(BaseModel):
+    level: Literal["off", "low", "medium", "high"] | None = Field(
+        default=None,
+        description="How much model work the organizer does to tell who is who in an auto workspace (experimental): `off` (the identity rules only), `low` and `medium` (one model call over the workspace's accounts, with a smaller or larger model), or `high` (two such calls, and a model judging each pair they disagree on). Unset follows the server's setting, `medium` by default.",
+    )
+    apply: bool | None = Field(
+        default=None,
+        description="Whether the organizer links two accounts it is confident are one person (a `high` `same_person` suggestion) on its own during the dry run, instead of waiting for a person. Each one can be undone, and a dismissed suggestion is never applied. `false` leaves every suggestion for a person. Unset means `true`.",
+    )
 
-    All fields are optional. Session-level configuration overrides workspace-level configuration, which overrides global configuration.
-    """
+
+class _SharedConfiguration(BaseModel):
+    """The options a workspace and a session configuration share."""
 
     model_config = ConfigDict(extra="allow")  # pyright: ignore
 
@@ -176,7 +183,20 @@ class WorkspaceConfiguration(BaseModel):
     )
 
 
-class SessionConfiguration(WorkspaceConfiguration):
+class WorkspaceConfiguration(_SharedConfiguration):
+    """
+    The set of options that can be in a workspace DB-level configuration dictionary.
+
+    All fields are optional. Session-level configuration overrides workspace-level configuration, which overrides global configuration.
+    """
+
+    organizer: OrganizerConfiguration | None = Field(
+        default=None,
+        description="Configuration for the auto-workspace organizer (experimental). Workspace-level only.",
+    )
+
+
+class SessionConfiguration(_SharedConfiguration):
     """
     The set of options that can be in a session DB-level configuration dictionary.
 

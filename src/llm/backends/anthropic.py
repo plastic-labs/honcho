@@ -24,6 +24,7 @@ from src.llm.request_builder import (
 )
 from src.llm.structured_output import (
     StructuredOutputError,
+    note_attempt_usage,
     repair_response_model_json,
     schema_instruction,
     validate_structured_output,
@@ -333,6 +334,12 @@ class AnthropicBackend:
         )
         uncached_tokens = usage.input_tokens if usage else 0
         total_input_tokens = uncached_tokens + cache_creation_tokens + cache_read_tokens
+        note_attempt_usage(
+            total_input_tokens,
+            usage.output_tokens if usage else 0,
+            cache_read=cache_read_tokens,
+            cache_creation=cache_creation_tokens,
+        )
 
         text_content = "\n".join(text_blocks)
         thinking_content = (

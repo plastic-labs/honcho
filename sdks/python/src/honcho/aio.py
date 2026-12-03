@@ -35,17 +35,22 @@ from .api_types import (
     DreamRunDetailResponse,
     DreamRunResponse,
     ExperimentalFeature,
+    IngestDecision,
     IngestDeriveResponse,
     IngestLinkResponse,
     IngestSuggestion,
     IngestSuggestionAccepted,
+    IngestSuggestionUndone,
     IngestPerson,
     IngestRecord,
+    IngestRecordDelete,
     IngestRecordResult,
     IngestResetResponse,
     IngestResponse,
     IngestSession,
     IngestStatusResponse,
+    IngestSyncSource,
+    IngestSyncState,
     IngestUnlinkResponse,
     MessageCreateParams,
     MessageResponse,
@@ -73,6 +78,7 @@ from .conclusions import (
     _require_view,
 )
 from .http import routes
+from .http.exceptions import NotFoundError
 from .ingest import ingest_batches, offset_results
 from .message import Message
 from .mixins import AsyncMetadataConfigMixin
@@ -792,9 +798,9 @@ class HonchoAio(AsyncMetadataConfigMixin):
 
     async def ingest(
         self,
-        records: Iterable[IngestRecord | Mapping[str, Any]],
+        records: Iterable[IngestRecord | IngestRecordDelete | Mapping[str, Any]],
         *,
-        derive: Literal["now", "later"] = "now",
+        derive: Literal["now", "later", "auto"] = "now",
     ) -> IngestResponse:
         """Ingest source records into this auto workspace asynchronously.
 
@@ -893,6 +899,83 @@ class HonchoAio(AsyncMetadataConfigMixin):
             )
         )
 
+    async def ingest_sync_states(self) -> list[IngestSyncSource]:
+        """
+        The sources connectors follow, asynchronously. See `Honcho.ingest_sync_states`.
+
+        Experimental: ingest may change or stop working without notice.
+        """
+        data = await self._honcho._async_http_client.get(
+            routes.workspace_ingest_sync(self._honcho.workspace_id)
+        )
+        return [IngestSyncSource.model_validate(item) for item in data]
+
+    async def ingest_sync_state(
+        self, source: str, source_instance: str
+    ) -> IngestSyncState | None:
+        """
+        Where the connector following a source has got to; None to start afresh.
+
+        Experimental: ingest may change or stop working without notice.
+        """
+        try:
+            data = await self._honcho._async_http_client.get(
+                routes.workspace_ingest_sync(
+                    self._honcho.workspace_id, source, source_instance
+                )
+            )
+        except NotFoundError:
+            return None
+        return IngestSyncState.model_validate(data)
+
+    async def ingest_save_sync_state(
+        self,
+        source: str,
+        source_instance: str,
+        position: dict[str, Any],
+        *,
+        revision: str | None = None,
+        last_record_at: datetime | None = None,
+        error: str | None = None,
+    ) -> IngestSyncState:
+        """
+        Save where the connector following a source has got to.
+
+        Experimental: ingest may change or stop working without notice.
+
+        With ``revision`` (the one read), the save is refused with
+        ``ConflictError`` if another runner saved since or a reset forgot the
+        state. The result has the new revision.
+        """
+        body: dict[str, Any] = {"position": position, "error": error}
+        if revision is not None:
+            body["revision"] = revision
+        if last_record_at is not None:
+            body["last_record_at"] = last_record_at.isoformat()
+        return IngestSyncState.model_validate(
+            await self._honcho._async_http_client.put(
+                routes.workspace_ingest_sync(
+                    self._honcho.workspace_id, source, source_instance
+                ),
+                body=body,
+            )
+        )
+
+    async def ingest_forget_sync_state(self, source: str, source_instance: str) -> bool:
+        """
+        Forget a source's sync state, so its connector reads it from the start.
+
+        Experimental: ingest may change or stop working without notice.
+
+        Returns whether there was one.
+        """
+        data = await self._honcho._async_http_client.delete(
+            routes.workspace_ingest_sync(
+                self._honcho.workspace_id, source, source_instance
+            )
+        )
+        return bool(data.get("forgotten"))
+
     async def ingest_people(
         self, *, page: int = 1, size: int = 50
     ) -> AsyncPage[IngestPerson, IngestPerson]:
@@ -939,13 +1022,14 @@ class HonchoAio(AsyncMetadataConfigMixin):
     async def ingest_suggestions(
         self,
         *,
-        status: Literal["open", "accepted", "dismissed"] | None = "open",
+        status: Literal["open", "applied", "accepted", "dismissed"] | None = "open",
         confidence: Literal["high", "low"] | None = None,
-        stage: Literal["rules"] | None = None,
+        stage: Literal["rules", "model"] | None = None,
+        kind: Literal["same_person", "bot", "noisy_session"] | None = None,
         page: int = 1,
         size: int = 50,
     ) -> AsyncPage[IngestSuggestion, IngestSuggestion]:
-        """Accounts that look like one person, asynchronously.
+        """What the organizer noticed about the imports, asynchronously.
 
         Experimental: ingest may change or stop working without notice.
 
@@ -956,6 +1040,8 @@ class HonchoAio(AsyncMetadataConfigMixin):
             query["confidence"] = confidence
         if stage is not None:
             query["stage"] = stage
+        if kind is not None:
+            query["kind"] = kind
 
         async def fetch(next_page: int) -> dict[str, Any]:
             return await self._honcho._async_http_client.get(
@@ -1005,6 +1091,53 @@ class HonchoAio(AsyncMetadataConfigMixin):
                 )
             )
         )
+
+    async def ingest_undo_suggestion(
+        self, suggestion_id: str
+    ) -> IngestSuggestionUndone:
+        """Take back the link a suggestion made, asynchronously.
+
+        Experimental: ingest may change or stop working without notice.
+
+        See `Honcho.ingest_undo_suggestion`.
+        """
+        return IngestSuggestionUndone.model_validate(
+            await self._honcho._async_http_client.post(
+                routes.workspace_ingest_suggestion(
+                    self._honcho.workspace_id, suggestion_id, "undo"
+                )
+            )
+        )
+
+    async def ingest_decisions(
+        self,
+        *,
+        peer: str | PeerBase | None = None,
+        page: int = 1,
+        size: int = 50,
+    ) -> AsyncPage[IngestDecision, IngestDecision]:
+        """The workspace's decision log, newest first, asynchronously.
+
+        Experimental: ingest may change or stop working without notice.
+
+        See `Honcho.ingest_decisions`.
+        """
+        query: dict[str, Any] = {"page": page, "size": size}
+        if peer is not None:
+            query["peer_id"] = resolve_id(peer)
+
+        async def fetch(next_page: int) -> dict[str, Any]:
+            return await self._honcho._async_http_client.get(
+                routes.workspace_ingest_decisions(self._honcho.workspace_id),
+                query={**query, "page": next_page},
+            )
+
+        async def fetch_next(
+            next_page: int,
+        ) -> AsyncPage[IngestDecision, IngestDecision]:
+            return AsyncPage(await fetch(next_page), IngestDecision, None, fetch_next)
+
+        return AsyncPage(await fetch(page), IngestDecision, None, fetch_next)
 
     async def ingest_sessions(
         self, *, page: int = 1, size: int = 50

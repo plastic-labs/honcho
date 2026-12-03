@@ -319,6 +319,10 @@ def _b_dreams_observed(c: TestClient, ws: str, _s: str, p: str):
     return c.post(f"/v3/workspaces/{ws}/dreams/list", json={"observed_id": p})
 
 
+def _b_ingest_decisions(c: TestClient, ws: str, _s: str, p: str):
+    return c.get(f"/v3/workspaces/{ws}/ingest/decisions", params={"peer_id": p})
+
+
 def _b_peer_config_get(c: TestClient, ws: str, s: str, p: str):
     return c.get(f"/v3/workspaces/{ws}/sessions/{s}/peers/{p}/config")
 
@@ -523,6 +527,19 @@ POLICY: tuple[Case, ...] = (
             "conclusion is ever about a scope, so the graph is empty."
         ),
         build=_b_graph_observed,
+        allow_status=(200,),
+    ),
+    Case(
+        "GET",
+        f"{_W}/ingest/decisions",
+        "peer_id",
+        False,
+        reason=(
+            "Filter only, on a read-only route that only admin and workspace keys "
+            "reach. It selects logged decisions and creates nothing; no link ever "
+            "names a scope, so the list is empty."
+        ),
+        build=_b_ingest_decisions,
         allow_status=(200,),
     ),
     # ---- peer identity / membership mutation: never a scope ----
@@ -945,8 +962,9 @@ def test_refusing_position_rejects_a_real_scope(
 @pytest.mark.parametrize(
     "case", _ALLOWING_EXERCISED, ids=lambda c: f"{c.method}:{c.position}"
 )
-def test_allowing_position_accepts_a_real_scope(
+async def test_allowing_position_accepts_a_real_scope(
     client: TestClient,
+    db_session: AsyncSession,
     sample_data: tuple[Workspace, Peer],
     case: Case,
 ):
@@ -958,6 +976,9 @@ def test_allowing_position_accepts_a_real_scope(
     observer position.
     """
     test_workspace, _ = sample_data
+    # Ingest reads only auto workspaces; the flag changes nothing else here.
+    test_workspace.auto_enabled_at = datetime.datetime.now(datetime.UTC)
+    await db_session.commit()
     session_name, scope_name = _setup(client, test_workspace.name)
     backing = _real_scope(client, test_workspace.name, session_name, scope_name)
 

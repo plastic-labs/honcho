@@ -60,6 +60,15 @@ def workspace_ingest_sessions(workspace_id: str) -> str:
     return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/sessions"
 
 
+def workspace_ingest_sync(
+    workspace_id: str, source: str | None = None, source_instance: str | None = None
+) -> str:
+    base = f"/{API_VERSION}/workspaces/{workspace_id}/ingest/sync"
+    if source is None or source_instance is None:
+        return base
+    return f"{base}/{source}/{source_instance}"
+
+
 def workspace_ingest_suggestions(workspace_id: str) -> str:
     return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/suggestions"
 
@@ -75,6 +84,10 @@ def workspace_ingest_suggestion(
         f"/{API_VERSION}/workspaces/{workspace_id}/ingest/suggestions/"
         + f"{suggestion_id}/{action}"
     )
+
+
+def workspace_ingest_decisions(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/decisions"
 
 
 def workspace_schedule_dream(workspace_id: str) -> str:

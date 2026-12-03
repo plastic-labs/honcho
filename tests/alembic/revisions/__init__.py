@@ -12,6 +12,7 @@ from . import (
     test_7dbf160eb7c9_add_ingest_tables,
     test_20f89a421aff_rename_metamessage_type_to_label,
     test_29ade7350c19_remove_document_level_valid_constraint,
+    test_34f66b471abf_suggest_bots_and_noisy_sessions,
     test_43d77d0c5846_add_tenant_derivation_paused,
     test_66e63cf2cf77_add_indexes_to_documents_table,
     test_76ffba56fe8c_add_error_field_to_queueitem,
@@ -40,6 +41,7 @@ from . import (
     test_baa22cad81e2_standardize_constraint_names,
     test_bb6fb3a7a643_add_message_seq_in_session_column,
     test_c4d8e2f6a1b3_add_conclusion_source_messages_table,
+    test_c4d9e1a7b2f6_ingest_live_sync,
     test_c4e8a2b91d57_queue_workspace_reconciler_check,
     test_c7d3e9a1f5b2_page_message_text_matches,
     test_c3828084f472_add_indexes_for_messages_and_,
@@ -51,6 +53,7 @@ from . import (
     test_e9b705f9adf9_add_server_defaults_to_timestamp_,
     test_ec8f94139b02_codify_workspace_name_and_message_id_in_,
     test_f1a2b3c4d5e6_add_reasoning_tree_columns,
+    test_f56e3a1e49e8_log_ingest_decisions,
 )
 
 __all__ = [
@@ -104,4 +107,7 @@ __all__ = [
     "test_e9b705f9adf9_add_server_defaults_to_timestamp_",
     "test_ec8f94139b02_codify_workspace_name_and_message_id_in_",
     "test_f1a2b3c4d5e6_add_reasoning_tree_columns",
+    "test_34f66b471abf_suggest_bots_and_noisy_sessions",
+    "test_c4d9e1a7b2f6_ingest_live_sync",
+    "test_f56e3a1e49e8_log_ingest_decisions",
 ]

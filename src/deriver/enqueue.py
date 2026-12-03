@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models, schemas
 from src.config import settings
+from src.crud.ingest_dry_run import end_dry_run, still_the_workspace
 from src.crud.write_receipt import stage_write_receipt
 from src.dependencies import service_db, tracked_db
 from src.dreamer.dream_scheduler import get_dream_scheduler
@@ -44,6 +45,10 @@ _ENQUEUE_DB_SLOTS = asyncio.Semaphore(
 T = TypeVar("T")
 
 
+class _WorkspaceReplaced(Exception):
+    """The workspace was deleted and created again since its dry run was ended."""
+
+
 async def enqueue(payload: list[dict[str, Any]], *, tenant_id: str | None) -> None:
     """
     Add one session's messages to the deriver queue, in a transaction of its own.
@@ -74,9 +79,36 @@ async def enqueue(payload: list[dict[str, Any]], *, tenant_id: str | None) -> No
         tracked_db("message_enqueue", tenant_id=tenant_id) as db_session,
     ):
         try:
-            await commit_with_retry(
-                db_session, lambda: stage_enqueue(db_session, payload)
-            )
+            workspace_name = payload[0].get("workspace_name") if payload else None
+            # A message written through the regular routes ends an auto
+            # workspace's dry run, before its memory work is queued.
+            workspace_id: str | None = None
+            if workspace_name:
+                workspace_id = await end_dry_run(db_session, workspace_name)
+                if workspace_id is None:
+                    # Deleted since the messages were written: they went with it.
+                    return
+
+            async def stage() -> None:
+                if (
+                    workspace_name
+                    and workspace_id is not None
+                    and not await still_the_workspace(
+                        db_session, workspace_name, workspace_id
+                    )
+                ):
+                    # Deleted and created again since: these messages went with it.
+                    raise _WorkspaceReplaced
+                await stage_enqueue(db_session, payload)
+
+            try:
+                await commit_with_retry(db_session, stage)
+            except _WorkspaceReplaced:
+                await db_session.rollback()
+                logger.info(
+                    "Not queuing messages for %s: the workspace was replaced",
+                    workspace_name,
+                )
         except Exception as e:
             # Reached only after commit_with_retry has exhausted its
             # transient-error retries; enqueue stays fire-and-forget by
@@ -643,6 +675,7 @@ async def enqueue_dream(
     documents_since_last_dream_at_schedule: int | None = None,
     document_threshold: int | None = None,
     rebuild: bool = False,
+    expected_workspace_id: str | None = None,
 ) -> None:
     """
     Enqueue a dream task for immediate processing by the deriver.
@@ -662,6 +695,9 @@ async def enqueue_dream(
         dream_type: Type of dream to execute
         session_name: Name of the session to scope the dream to if specified
         rebuild: card_refresh only — rebuild the card without the prior card
+        expected_workspace_id: The workspace the caller saw (`end_dry_run`);
+            the dream isn't queued if the workspace has been deleted and
+            created again since
     """
     # region ai
     # Per-tenant work, like message_enqueue: reject_scope_observed matches peers by
@@ -672,6 +708,13 @@ async def enqueue_dream(
     # has no RLS, so the insert is fine here too.
     # endregion
     async with tracked_db("dream_enqueue") as db_session:
+        if expected_workspace_id is not None and not await still_the_workspace(
+            db_session, workspace_name, expected_workspace_id
+        ):
+            logger.info(
+                "Not queuing a dream for %s: the workspace was replaced", workspace_name
+            )
+            return
         # Authoritative scope check, in the same transaction as the queue insert.
         # A route-level precheck cannot be relied on: it runs in its own session,
         # and a *missing* reserved name passes it (nothing has flagged that peer

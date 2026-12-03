@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import datetime
 import re
-from typing import Annotated, Any, Literal
+from collections.abc import Mapping
+from typing import Annotated, Any, Literal, cast
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
 
@@ -67,8 +68,25 @@ class DialecticConfiguration(BaseModel):
     custom_instructions: str | None = None
 
 
-class WorkspaceConfiguration(BaseModel):
-    """Workspace-level configuration options."""
+class OrganizerConfiguration(BaseModel):
+    """Configuration for the auto-workspace organizer (experimental)."""
+
+    model_config = ConfigDict(extra="forbid")  # pyright: ignore[reportUnannotatedClassAttribute]
+
+    level: Literal["off", "low", "medium", "high"] | None = None
+    """How much model work the organizer does to tell who is who: ``off`` (the
+    identity rules only), ``low`` and ``medium`` (one model call over the
+    workspace's accounts, with a smaller or larger model), or ``high`` (two such
+    calls, and a model judging each pair they disagree on). Unset follows the
+    server's setting, ``medium`` by default."""
+    apply: bool | None = None
+    """Whether the organizer links the ``high`` same-person suggestions on its
+    own during the dry run (each one can be undone). Unset means ``true``;
+    ``false`` leaves every suggestion for a person."""
+
+
+class _SharedConfiguration(BaseModel):
+    """The options a workspace and a session configuration share."""
 
     model_config = ConfigDict(extra="forbid")  # pyright: ignore[reportUnannotatedClassAttribute]
 
@@ -80,7 +98,13 @@ class WorkspaceConfiguration(BaseModel):
     dialectic: DialecticConfiguration | None = None
 
 
-class SessionConfiguration(WorkspaceConfiguration):
+class WorkspaceConfiguration(_SharedConfiguration):
+    """Workspace-level configuration options."""
+
+    organizer: OrganizerConfiguration | None = None
+
+
+class SessionConfiguration(_SharedConfiguration):
     """Session-level configuration options."""
 
     pass
@@ -693,11 +717,16 @@ class IngestContainer(BaseModel):
 class IngestRecord(BaseModel):
     """One source record to ingest: a chat message, a meeting note, an event.
 
+    Sending it again with a later ``revised_at`` replaces it during the
+    workspace's dry run.
+
     Experimental: ingest may change or stop working without notice.
     """
 
     model_config = ConfigDict(extra="forbid")  # pyright: ignore[reportUnannotatedClassAttribute]
 
+    op: Literal["upsert"] = "upsert"
+    """Ingest the record, or a newer version of it."""
     source: str = Field(min_length=1, max_length=64, pattern=_NAME_PATTERN)
     """The source type, e.g. ``discord``."""
     source_instance: str = Field(min_length=1, max_length=128, pattern=_NAME_PATTERN)
@@ -730,13 +759,49 @@ class IngestRecord(BaseModel):
     """An explicit author peer, used instead of mapping the author."""
 
 
+class IngestRecordDelete(BaseModel):
+    """A record the source deleted.
+
+    During the workspace's dry run its message is removed and a tombstone kept,
+    so the record never comes back; after the dry run it's refused. A delete is
+    final: a later version of the record is refused.
+
+    Experimental: ingest may change or stop working without notice.
+    """
+
+    model_config = ConfigDict(extra="forbid")  # pyright: ignore[reportUnannotatedClassAttribute]
+
+    op: Literal["delete"] = "delete"
+    source: str = Field(min_length=1, max_length=64, pattern=_NAME_PATTERN)
+    source_instance: str = Field(min_length=1, max_length=128, pattern=_NAME_PATTERN)
+    source_id: _ExternalId
+    """The deleted record's ID in that instance."""
+    revised_at: datetime.datetime | None = None
+    """When the source deleted it. A delete older than the stored version
+    changes nothing."""
+
+
+def parse_ingest_record(
+    record: IngestRecord | IngestRecordDelete | Mapping[str, Any],
+) -> IngestRecord | IngestRecordDelete:
+    """A record as one of the two forms, by its ``op`` (an upsert may leave it out)."""
+    if isinstance(record, IngestRecord | IngestRecordDelete):
+        return record
+    # A JSONL line can hold any JSON value, whatever the annotation says.
+    if not isinstance(cast(object, record), Mapping):
+        raise ValueError("A record is a JSON object")
+    if record.get("op", "upsert") == "delete":
+        return IngestRecordDelete.model_validate(record)
+    return IngestRecord.model_validate(record)
+
+
 class IngestRecordResult(BaseModel):
     """What happened to one ingested record."""
 
     index: int
     """The record's position among the records passed to ``ingest``."""
     outcome: str
-    """``created``, ``duplicate`` or ``rejected``."""
+    """``created``, ``updated``, ``deleted``, ``duplicate`` or ``rejected``."""
     reason: str | None = None
     """Why a record was rejected, e.g. ``content_conflict``."""
     record_id: str | None = None
@@ -744,7 +809,7 @@ class IngestRecordResult(BaseModel):
     session_id: str | None = None
     peer_id: str | None = None
     derivation: str | None = None
-    """``pending``, ``queued`` or ``deferred``."""
+    """``pending``, ``queued``, ``deferred``, or ``deleted`` for a tombstone."""
 
 
 class IngestResponse(BaseModel):
@@ -762,6 +827,8 @@ class IngestRecordCounts(BaseModel):
     """Released, about to be queued."""
     queued: int
     """Queued for derivation, or derived."""
+    deleted: int = 0
+    """Tombstones: records the source deleted, kept so they don't come back."""
 
 
 class IngestSuggestionStageCounts(BaseModel):
@@ -772,13 +839,51 @@ class IngestSuggestionStageCounts(BaseModel):
 
 
 class IngestSuggestionCounts(BaseModel):
-    """Open suggested links by stage, and whether a refresh is under way."""
+    """Open suggestions by kind and stage, and whether a refresh is under way."""
 
     rules: IngestSuggestionStageCounts = Field(
         default_factory=IngestSuggestionStageCounts
     )
-    """Made by the identity rules."""
+    """Accounts that look like one person, by the identity rules."""
+    model: IngestSuggestionStageCounts = Field(
+        default_factory=IngestSuggestionStageCounts
+    )
+    """Accounts that look like one person, by a model: the roster stage, or at the
+    ``high`` level the per-pair judge."""
+    bots: IngestSuggestionStageCounts = Field(
+        default_factory=IngestSuggestionStageCounts
+    )
+    """Accounts that look like bots their source didn't flag."""
+    noisy_sessions: IngestSuggestionStageCounts = Field(
+        default_factory=IngestSuggestionStageCounts
+    )
+    """Sessions whose records come mostly from bots."""
     refreshing: bool = False
+
+
+class IngestSyncSource(BaseModel):
+    """How a connector following one source is doing."""
+
+    source: str
+    source_instance: str
+    last_synced_at: datetime.datetime
+    """When the connector last saved its position."""
+    last_record_at: datetime.datetime | None = None
+    """The source time of the newest record the connector has sent."""
+    error: str | None = None
+    """The connector's last error; None once it's fine."""
+
+
+class IngestSyncState(IngestSyncSource):
+    """Where a connector following one source has got to.
+
+    Experimental: ingest may change or stop working without notice.
+    """
+
+    position: dict[str, Any]
+    """The connector's own cursor, as it saved it."""
+    revision: str
+    """Changes on every save: pass it back to save only if nothing else has."""
 
 
 class IngestStatusResponse(BaseModel):
@@ -798,7 +903,9 @@ class IngestStatusResponse(BaseModel):
     sessions_being_deleted: int = 0
     """Sessions a reset is still deleting; 0 once it has finished."""
     suggestions: IngestSuggestionCounts = Field(default_factory=IngestSuggestionCounts)
-    """Open suggested links between accounts."""
+    """Open suggestions about the imports."""
+    sources: list[IngestSyncSource] = Field(default_factory=list)
+    """The sources connectors follow, with each one's last sync."""
 
 
 class IngestAccount(BaseModel):
@@ -845,6 +952,11 @@ class IngestLinkResponse(BaseModel):
     merged: list[str]
     """The people linked into it."""
     accounts: list[IngestAccount]
+    moved_records: int = 0
+    """Stored records that now have the kept person as author: during the dry
+    run, a link moves them instead of waiting for the next import."""
+    sessions: list[str] = Field(default_factory=list)
+    """Sessions whose members changed."""
 
 
 class IngestSuggestionAccount(BaseModel):
@@ -869,43 +981,121 @@ class IngestSuggestionEvidence(BaseModel):
     detail: str
 
 
+class IngestSuggestionSession(BaseModel):
+    """The session of a ``noisy_session`` suggestion, as it was when it was made."""
+
+    session_id: str
+    display_name: str | None = None
+    source: str | None = None
+    source_instance: str | None = None
+    records: int
+    """Records it held when the suggestion was made."""
+
+
 class IngestSuggestion(BaseModel):
-    """Two accounts that look like one person, and why. Nothing is linked until accepted.
+    """Something the organizer noticed about an import, and why.
+
+    During the dry run the organizer applies a ``high`` ``same_person``
+    suggestion on its own (``applied``) unless the workspace's
+    ``organizer.apply`` is false; anything else waits for a person.
 
     Experimental: ingest may change or stop working without notice.
     """
 
     id: str
-    kind: str
-    stage: Literal["rules"]
-    """What made it: ``rules``, the identity rules. With ``confidence``, it names a
-    group of suggestions, such as ``rules:high``."""
+    kind: Literal["same_person", "bot", "noisy_session"]
+    """``same_person``: two accounts that look like one person. ``bot``: an
+    account that looks like a bot its source didn't flag. ``noisy_session``: a
+    session whose records come mostly from bots."""
+    stage: Literal["rules", "model"]
+    """What made it: ``rules``, the identity rules, or ``model``, a model judging a
+    pair the rules left at ``low``. With ``confidence``, it names a group of
+    suggestions, such as ``rules:high`` or ``model:high``."""
     confidence: Literal["high", "low"]
     """``high``: evidence to accept at a glance. ``low``: needs a closer look."""
     score: float
-    status: Literal["open", "accepted", "dismissed"]
+    status: Literal["open", "applied", "accepted", "dismissed"]
+    """``open``: waiting. ``applied``: the organizer linked the accounts and no
+    person has confirmed it; accepting confirms it, undoing takes it back.
+    ``accepted``: a person did. ``dismissed``: a person said no, and the
+    organizer won't apply it."""
     linked: bool
-    """The two accounts map to one person now, however it happened."""
+    """For ``same_person``: the two accounts map to one person now, however it
+    happened."""
+    excluded: bool = False
+    """For ``bot``: the account's person isn't modeled now. For
+    ``noisy_session``: the session isn't reasoned about now."""
     keeps: str | None = None
-    """The person accepting it keeps, whose name and configuration stay (unless
-    ``keep`` names the other). ``None`` when accepting links nothing."""
+    """For ``same_person``: the person accepting it keeps, whose name and
+    configuration stay (unless ``keep`` names the other). ``None`` when
+    accepting links nothing."""
     accounts: list[IngestSuggestionAccount]
+    """The two accounts of ``same_person``, or the one account of ``bot``."""
+    session: IngestSuggestionSession | None = None
+    """The session of ``noisy_session``."""
     evidence: list[IngestSuggestionEvidence]
     refreshed_at: datetime.datetime
 
 
 class IngestSuggestionAccepted(BaseModel):
-    """The accepted suggestion, and the link it made (None when already one person)."""
+    """The accepted suggestion, and the link it made.
+
+    ``link`` is None for a pair already on one person, and for bot and
+    noisy-session suggestions, which link no one.
+    """
 
     suggestion: IngestSuggestion
     link: IngestLinkResponse | None = None
 
 
+class IngestSuggestionUndone(BaseModel):
+    """The undone suggestion, now dismissed, and the accounts given back."""
+
+    suggestion: IngestSuggestion
+    unlinked: list[IngestUnlinkResponse]
+
+
+class IngestDecision(BaseModel):
+    """One decision about who is who, from the workspace's decision log.
+
+    Experimental: ingest may change or stop working without notice.
+    """
+
+    id: str
+    suggestion_id: str | None = None
+    """The suggestion decided, or None for a direct link or unlink."""
+    kind: Literal["same_person", "bot", "noisy_session"]
+    action: Literal["applied", "accepted", "dismissed", "undone", "linked", "unlinked"]
+    actor: Literal["organizer", "person"]
+    """Who decided: the organizer, or a person through the API."""
+    peer_id: str | None = None
+    """For a link, the person kept; for an unlink or an undo, the person kept
+    before."""
+    merged: list[str] = Field(default_factory=list)
+    """For a link, the people merged into ``peer_id``; for an unlink or an
+    undo, the people given their accounts back."""
+    accounts: list[IngestSuggestionAccount]
+    """The accounts it was about, each with the person it mapped to when
+    decided."""
+    confidence: Literal["high", "low"] | None = None
+    score: float | None = None
+    stage: Literal["rules", "model"] | None = None
+    evidence: list[IngestSuggestionEvidence] = Field(default_factory=list)
+    organizer_tokens: int = 0
+    moved_records: int = 0
+    created_at: datetime.datetime
+
+
 class IngestUnlinkResponse(BaseModel):
-    """The person a linked account maps to again, from the next import on."""
+    """The person a linked account maps to again."""
 
     peer_id: str
     account: IngestAccount
+    moved_records: int = 0
+    """Stored records that went back to the account's person during the dry
+    run."""
+    sessions: list[str] = Field(default_factory=list)
+    """Sessions whose members changed."""
 
 
 class IngestResetResponse(BaseModel):

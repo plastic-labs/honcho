@@ -144,6 +144,29 @@ export const DialecticConfigSchema = z
   .strict()
 
 /**
+ * Schema for the auto-workspace organizer's configuration (experimental).
+ * Used in workspace configuration only.
+ */
+export const OrganizerConfigSchema = z
+  .object({
+    /**
+     * How much model work the organizer does to tell who is who: `off` (the
+     * identity rules only), `low` and `medium` (one model call over the
+     * workspace's accounts, with a smaller or larger model), or `high` (two
+     * such calls, and a model judging each pair they disagree on). Unset
+     * follows the server's setting, `medium` by default.
+     */
+    level: z.enum(['off', 'low', 'medium', 'high']).nullable().optional(),
+    /**
+     * Whether the organizer links the `high` same-person suggestions on its
+     * own during the dry run (each one can be undone). Unset means `true`;
+     * `false` leaves every suggestion for a person.
+     */
+    apply: z.boolean().nullable().optional(),
+  })
+  .strict()
+
+/**
  * Schema for session configuration.
  * Includes reasoning, peer card, summary, and dream settings.
  */
@@ -414,12 +437,14 @@ export const IngestContainerSchema = z
   .strict()
 
 /**
- * Schema for one source record to ingest.
+ * Schema for one source record to ingest, or a newer version of one (a later
+ * `revisedAt`), which replaces it during the workspace's dry run.
  *
  * @experimental Ingest may change or stop working without notice.
  */
 export const IngestRecordSchema = z
   .object({
+    op: z.literal('upsert').optional(),
     source: z.string().min(1),
     sourceInstance: z.string().min(1),
     sourceId: IngestExternalIdSchema.nullish(),
@@ -436,6 +461,23 @@ export const IngestRecordSchema = z
   })
   .strict()
 
+/**
+ * Schema for a record the source deleted. During the workspace's dry run its
+ * message is removed and a tombstone kept, so it never comes back; after the
+ * dry run it's refused. A delete is final.
+ *
+ * @experimental Ingest may change or stop working without notice.
+ */
+export const IngestRecordDeleteSchema = z
+  .object({
+    op: z.literal('delete'),
+    source: z.string().min(1),
+    sourceInstance: z.string().min(1),
+    sourceId: IngestExternalIdSchema,
+    revisedAt: IngestTimestampSchema.nullish(),
+  })
+  .strict()
+
 function timestampToApi(value: string | Date): string {
   return value instanceof Date ? value.toISOString() : value
 }
@@ -445,8 +487,18 @@ function timestampToApi(value: string | Date): string {
  * Absent and null fields are left out.
  */
 export function ingestRecordToApi(
-  record: IngestRecord
+  record: IngestRecord | IngestRecordDelete
 ): Record<string, unknown> {
+  if (record.op === 'delete') {
+    const d = IngestRecordDeleteSchema.parse(record)
+    return {
+      op: 'delete',
+      source: d.source,
+      source_instance: d.sourceInstance,
+      source_id: d.sourceId,
+      revised_at: d.revisedAt == null ? undefined : timestampToApi(d.revisedAt),
+    }
+  }
   const r = IngestRecordSchema.parse(record)
   const participant = (p: z.infer<typeof IngestParticipantSchema>) => ({
     id: p.id ?? undefined,
@@ -939,9 +991,17 @@ export type DialecticConfigApi = {
 }
 
 /**
- * API format for workspace configuration (snake_case).
+ * API format for the organizer's config (snake_case).
  */
-export type WorkspaceConfigApi = {
+export type OrganizerConfigApi = {
+  level?: 'off' | 'low' | 'medium' | 'high' | null
+  apply?: boolean | null
+}
+
+/**
+ * API format for session configuration (snake_case).
+ */
+export type SessionConfigApi = {
   custom_instructions?: string | null
   reasoning?: ReasoningConfigApi | null
   peer_card?: PeerCardConfigApi | null
@@ -951,9 +1011,12 @@ export type WorkspaceConfigApi = {
 }
 
 /**
- * API format for session configuration (same as workspace).
+ * API format for workspace configuration (snake_case): a session's options and
+ * the organizer's.
  */
-export type SessionConfigApi = WorkspaceConfigApi
+export type WorkspaceConfigApi = SessionConfigApi & {
+  organizer?: OrganizerConfigApi | null
+}
 
 /**
  * API format for message configuration (snake_case).
@@ -1117,6 +1180,28 @@ function dialecticConfigFromApi(
 }
 
 /**
+ * Transform organizer config to API format.
+ */
+function organizerConfigToApi(
+  config: OrganizerConfig | null | undefined
+): OrganizerConfigApi | null | undefined {
+  if (config === null) return null
+  if (config === undefined) return undefined
+  return { level: config.level, apply: config.apply }
+}
+
+/**
+ * Transform organizer config from API format.
+ */
+function organizerConfigFromApi(
+  config: OrganizerConfigApi | null | undefined
+): OrganizerConfig | null | undefined {
+  if (config === null) return null
+  if (config === undefined) return undefined
+  return { level: config.level, apply: config.apply }
+}
+
+/**
  * Transform workspace config to API format (camelCase to snake_case).
  */
 export function workspaceConfigToApi(
@@ -1130,6 +1215,7 @@ export function workspaceConfigToApi(
     summary: summaryConfigToApi(config.summary),
     dream: dreamConfigToApi(config.dream),
     dialectic: dialecticConfigToApi(config.dialectic),
+    organizer: organizerConfigToApi(config.organizer),
   }
 }
 
@@ -1148,6 +1234,7 @@ export function workspaceConfigFromApi(
     summary: summaryConfigFromApi(apiConfig.summary),
     dream: dreamConfigFromApi(apiConfig.dream),
     dialectic: dialecticConfigFromApi(apiConfig.dialectic),
+    organizer: organizerConfigFromApi(apiConfig.organizer),
   }
 }
 
@@ -1326,6 +1413,7 @@ export const WorkspaceConfigSchema = z
     summary: SummaryConfigSchema.nullable().optional(),
     dream: DreamConfigSchema.nullable().optional(),
     dialectic: DialecticConfigSchema.nullable().optional(),
+    organizer: OrganizerConfigSchema.nullable().optional(),
   })
   .strict()
 
@@ -1370,6 +1458,7 @@ export type SessionConfig = z.infer<typeof SessionConfigSchema>
 export type SessionPeerConfig = z.infer<typeof SessionPeerConfigSchema>
 export type MessageInput = z.infer<typeof MessageInputSchema>
 export type IngestRecord = z.input<typeof IngestRecordSchema>
+export type IngestRecordDelete = z.input<typeof IngestRecordDeleteSchema>
 export type IngestParticipant = z.input<typeof IngestParticipantSchema>
 export type IngestContainer = z.input<typeof IngestContainerSchema>
 export type Filters = z.infer<typeof FilterSchema>
@@ -1394,6 +1483,7 @@ export type ReasoningConfig = z.infer<typeof ReasoningConfigSchema>
 export type PeerCardConfig = z.infer<typeof PeerCardConfigSchema>
 export type SummaryConfig = z.infer<typeof SummaryConfigSchema>
 export type DreamConfig = z.infer<typeof DreamConfigSchema>
+export type OrganizerConfig = z.infer<typeof OrganizerConfigSchema>
 export type DialecticConfig = z.infer<typeof DialecticConfigSchema>
 export type MessageConfiguration = z.infer<typeof MessageConfigurationSchema>
 export type Limit = z.infer<typeof LimitSchema>

@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models, schemas
 from src.config import settings
+from src.crud.ingest_dry_run import end_dry_run, still_the_workspace
 from src.crud.message import CreateMessagesResult
 from src.db import tenant_context
 from src.dependencies import db, read_db
@@ -28,7 +29,11 @@ from src.deriver.enqueue import (
     commit_with_retry,
     stage_enqueue,
 )
-from src.exceptions import FileTooLargeError, ResourceNotFoundException
+from src.exceptions import (
+    ConflictException,
+    FileTooLargeError,
+    ResourceNotFoundException,
+)
 from src.reconciler.embed_now import embed_task_gate
 from src.security import require_auth
 from src.telemetry import prometheus_metrics
@@ -133,9 +138,28 @@ async def _create_and_enqueue(
     insert fails, the whole write fails. A deadlock or serialization failure
     reruns the transaction from the start.
     """
+    # A message written through the regular routes ends an auto workspace's
+    # dry run, in a transaction of its own, before its memory work is queued.
+    # The scope-peer check runs first, so a write it refuses leaves the dry run
+    # alone (create_messages checks again with the insert).
+    await crud.reject_scope_peers(
+        db,
+        workspace_name,
+        (message.peer_name for message in messages),
+        action="Scope peers cannot author messages.",
+    )
+    auto_workspace_id = await end_dry_run(db, workspace_name)
     payloads: list[dict[str, Any]] = []
 
     async def stage() -> CreateMessagesResult:
+        if auto_workspace_id is not None and not await still_the_workspace(
+            db, workspace_name, auto_workspace_id
+        ):
+            # Deleted and created again since its dry run was ended: nothing
+            # is written, and a retry ends the new workspace's dry run first.
+            raise ConflictException(
+                f"Workspace {workspace_name} was replaced while writing; retry"
+            )
         result = await crud.create_messages(
             db,
             messages=messages,

@@ -11,8 +11,10 @@ A pair of accounts gets at most one level of evidence from each family:
   specific name agrees, or a handle matches an initial and surname, or two
   handles share a stem (medium); only a short or common name, a first or last
   name, or the start of a name agrees (weak). A name, stem or initial and
-  surname is specific when it has at least 6 characters and no third account
-  holds it: full names repeat as much as first names do. An explicit peer ID equal to an account's username,
+  surname is specific when it has at least 6 characters and no two people
+  hold it in one source: full names repeat as much as first names do, and a
+  person has one account per source. People, not accounts, are counted:
+  accounts already on one peer, or with the same email, count once. An explicit peer ID equal to an account's username,
   case and all, is strong.
 - **shared work:** one account links, in another source, to records the other
   created there, within 6 hours of their creation: two or more distinct
@@ -25,8 +27,9 @@ A pair of accounts gets at most one level of evidence from each family:
 
 A `high` suggestion has evidence a person can accept at a glance: an email, a
 self-reference, two agreeing names, a specific name plus shared work, or a
-rare first name plus strong shared work. A `low` one needs a closer look; a
-later judge stage reviews those. Nothing is applied here.
+rare first name plus strong shared work. A `low` one needs a closer look;
+the organizer's model work (`roster.py`, `judge.py`) reviews those, and finds
+pairs the rules never compared. Nothing is applied here.
 
 What keeps two people apart:
 
@@ -48,15 +51,30 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
-from itertools import combinations
+from dataclasses import dataclass, replace
+from itertools import combinations, product
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
 RULES_VERSION = 1
 
 Confidence = Literal["high", "low"]
-Signal = Literal["email", "names", "shared_work", "self_reference", "conflict"]
+Stage = Literal["rules", "model"]
+"""What made a suggestion: the rules, or a model (`roster`, `judge`)."""
+Verdict = Literal["same", "different", "unsure"]
+Signal = Literal[
+    "email",
+    "names",
+    "shared_work",
+    "self_reference",
+    "conflict",
+    "model",
+    "bot_name",
+    "templated",
+    "schedule",
+    "never_replies",
+    "mostly_bots",
+]
 Level = Literal["strong", "medium", "weak"]
 AccountKind = Literal["external", "provisional", "explicit", "source"]
 
@@ -64,7 +82,10 @@ FRESH = datetime.timedelta(hours=6)
 """How soon after a record was created a link to it counts as sharing your own work."""
 
 MAX_BLOCK = 50
-"""A name held by more accounts than this tells nobody apart; it proposes no pairs."""
+"""A name held by more people than this tells nobody apart; it proposes no pairs."""
+
+MAX_BLOCK_PAIRS = MAX_BLOCK * (MAX_BLOCK - 1) // 2
+"""The most account pairs one name block may propose."""
 
 MAX_EMAIL_BLOCK = 3
 """An address held by more accounts than this is shared (a team inbox, a noreply
@@ -78,6 +99,8 @@ _WEIGHT: dict[tuple[Signal, Level], float] = {
     ("names", "weak"): 0.5,
     ("shared_work", "strong"): 2.0,
     ("shared_work", "weak"): 1.0,
+    ("model", "strong"): 2.0,
+    ("model", "weak"): 0.5,
 }
 
 
@@ -110,6 +133,8 @@ class Post:
     """The record's own address in its source, such as a pull request's URL."""
     participants: tuple[str, ...] = ()
     """Accounts it addresses, mentions or replies to."""
+    session: str | None = None
+    """The session it was imported into."""
 
 
 @dataclass(frozen=True)
@@ -129,6 +154,32 @@ class Suggestion:
     confidence: Confidence
     score: float
     evidence: tuple[Evidence, ...]
+    stage: Stage = "rules"
+    tokens: int = 0
+    """The model tokens it cost: 0 for the rules."""
+
+
+@dataclass(frozen=True)
+class Judgment:
+    """What a model made of a pair: one the rules left for a person, or one it found."""
+
+    verdict: Verdict
+    reason: str
+    tokens: int = 0
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """Two accounts the rules compared, and everything they found."""
+
+    accounts: tuple[str, str]
+    evidence: tuple[Evidence, ...]
+    rules: Confidence | None
+    """What the rules alone make of the pair: None when they suggest nothing."""
+    score: float
+    same_instance: bool
+    talk: bool
+    """The two accounts address or reply to each other."""
 
 
 def email_digest(tenant_id: str, workspace_name: str, email: str) -> str:
@@ -216,17 +267,23 @@ def _words(account: Account) -> set[str]:
 
 @dataclass(frozen=True)
 class _NameIndex:
-    """How many accounts hold each name form and word: a pair's own, or common."""
+    """How many people hold each name form and word: a pair's own, or common."""
 
     counts: Counter[str]
     words: Counter[str]
+    crowded: frozenset[str]
+    """Name forms two people hold in one source instance."""
 
     def distinctive(self, value: str) -> bool:
-        """At least 6 characters, not all digits, and held by these two accounts only."""
-        return len(value) >= 6 and not value.isdigit() and self.counts[value] <= 2
+        """At least 6 characters, not all digits, and no two people of one source hold it.
+
+        A person has one account per source, so one holder per source can be one
+        person; two in one source are two people, and the name is common.
+        """
+        return len(value) >= 6 and not value.isdigit() and value not in self.crowded
 
     def rare(self, *values: str) -> bool:
-        """Every value held by at most two accounts, as a name form or a word."""
+        """Every value held by at most two people, as a name form or a word."""
         return all(self.counts[v] <= 2 and self.words[v] <= 2 for v in values)
 
 
@@ -495,6 +552,43 @@ def _confidence(evidence: Sequence[Evidence]) -> Confidence | None:
     return None
 
 
+def known_people(
+    accounts: Iterable[Account], dismissed: Iterable[tuple[str, str]] = ()
+) -> dict[str, str]:
+    """Each person's account, keyed to one account standing for its person.
+
+    Accounts already on one peer are one person, and so are accounts with the
+    same email: not an address shared by more than `MAX_EMAIL_BLOCK`
+    accounts, such as a team inbox, nor one held by two accounts a person said
+    are two people (`dismissed`). Bots and source accounts are left out.
+    """
+    people = [a for a in accounts if not a.bot and a.kind != "source"]
+    shared = {
+        digest
+        for digest, n in Counter(
+            a.email_digest for a in people if a.email_digest
+        ).items()
+        if n > MAX_EMAIL_BLOCK
+    }
+    email_of = {a.key: a.email_digest for a in people if a.email_digest}
+    for x, y in dismissed:
+        if (digest := email_of.get(x)) is not None and digest == email_of.get(y):
+            shared.add(digest)
+    groups = _Groups()
+    first: dict[str, str] = {}
+    for account in people:
+        groups.find(account.key)
+        keys = [f"peer:{account.peer}"] if account.peer else []
+        if account.email_digest and account.email_digest not in shared:
+            keys.append(f"email:{account.email_digest}")
+        for key in keys:
+            if key in first:
+                groups.union(first[key], account.key)
+            else:
+                first[key] = account.key
+    return {a.key: groups.find(a.key) for a in people}
+
+
 class _Groups:
     def __init__(self) -> None:
         self.parent: dict[str, str] = {}
@@ -517,6 +611,7 @@ def _without_conflicts(
     accounts: Mapping[str, Account],
     talks: set[tuple[str, str]],
     retained: Iterable[tuple[str, str]] = (),
+    apart: Mapping[tuple[str, str], str] | None = None,
 ) -> tuple[list[Suggestion], dict[tuple[str, str], str]]:
     """Make `low` every `high` suggestion of a group accepting them would break.
 
@@ -524,7 +619,8 @@ def _without_conflicts(
     made now and the `retained` ones still open from earlier, together with
     the accounts that already share a peer. It breaks when it would hold two
     accounts of one source instance with no direct `high` suggestion or shared
-    peer between them, or two accounts that talk to each other.
+    peer between them, two accounts that talk to each other, or two accounts
+    known to be two people (`apart`: each pair with who found that).
 
     Returns the suggestions made now, and the retained pairs that must drop to
     `low` too, with why.
@@ -559,9 +655,13 @@ def _without_conflicts(
         root = groups.find(key)
         if root in members:
             members[root].append(key)
+    known_apart = apart or {}
     broken: dict[str, str] = {}
     for root, keys in members.items():
         for x, y in combinations(sorted(keys), 2):
+            if (who := known_apart.get((x, y))) is not None and not joined(x, y):
+                broken[root] = f"it would join two accounts {who} are two people"
+                break
             if (x, y) in talks:
                 broken[root] = "two of the accounts it would join talk to each other"
                 break
@@ -579,11 +679,10 @@ def _without_conflicts(
         if groups.find(pair[0]) in broken
     }
     return [
-        Suggestion(
-            s.accounts,
-            "low",
-            s.score,
-            (*s.evidence, Evidence("conflict", "strong", reason)),
+        replace(
+            s,
+            confidence="low",
+            evidence=(*s.evidence, Evidence("conflict", "strong", reason)),
         )
         if s.confidence == "high" and (reason := broken.get(groups.find(s.accounts[0])))
         else s
@@ -610,13 +709,179 @@ def suggest_with(
     people (each with why): they must drop to `low` as well. Each retained or
     dismissed pair is its two account keys in sorted order.
     """
+    return suggest_from(compare(accounts, posts, dismissed), retained)
+
+
+@dataclass(frozen=True)
+class Comparison:
+    """The rules' comparison of a workspace's accounts."""
+
+    candidates: list[Candidate]
+    """Every pair compared, with what the rules found, before the conflict check."""
+    people: dict[str, Account]
+    talks: set[tuple[str, str]]
+    """Pairs of accounts that address or reply to each other."""
+    dismissed: frozenset[tuple[str, str]] = frozenset()
+    """Pairs a person said are two people."""
+
+
+def compare(
+    accounts: Iterable[Account],
+    posts: Iterable[Post],
+    dismissed: Iterable[tuple[str, str]] = (),
+) -> Comparison:
+    """Compare the accounts. Pairs on one peer already, and pairs a person
+    `dismissed`, aren't compared."""
+    dismissed = frozenset(dismissed)
+    found, people, talks = _compare(accounts, posts, dismissed)
+    return Comparison(found, people, talks, dismissed)
+
+
+def candidates(
+    accounts: Iterable[Account],
+    posts: Iterable[Post],
+    dismissed: Iterable[tuple[str, str]] = (),
+) -> list[Candidate]:
+    """Every pair the rules compare: the ones they make `high` or `low`, and the
+    ones they leave out (`rules` is None)."""
+    return compare(accounts, posts, dismissed).candidates
+
+
+def to_judge(comparison: Comparison) -> list[Candidate]:
+    """The pairs a model judges: the ones the rules leave for a person (`low`)."""
+    return [c for c in comparison.candidates if c.rules == "low"]
+
+
+def _model_suggestion(
+    pair: tuple[str, str],
+    judgment: Judgment,
+    evidence: tuple[Evidence, ...],
+    score: float,
+    same_instance: Account | None,
+) -> Suggestion | None:
+    """A pair as a model judged it: `same` is `high`, `unsure` is `low`, and
+    `different` is no suggestion. A model alone never makes two accounts of one
+    source instance (`same_instance`) `high`: a person decides those."""
+    if judgment.verdict == "different":
+        return None
+    same = judgment.verdict == "same"
+    noted = (
+        *evidence,
+        Evidence("model", "strong" if same else "weak", judgment.reason),
+    )
+    confidence: Confidence = "high" if same else "low"
+    if same and same_instance is not None:
+        confidence = "low"
+        noted = (
+            *noted,
+            Evidence(
+                "conflict",
+                "strong",
+                f"two {same_instance.source} accounts: a person decides",
+            ),
+        )
+    return Suggestion(
+        pair,
+        confidence,
+        score + _WEIGHT[("model", "strong" if same else "weak")],
+        noted,
+        stage="model",
+        tokens=judgment.tokens,
+    )
+
+
+def suggest_from(
+    comparison: Comparison,
+    retained: Iterable[tuple[str, str]] = (),
+    judgments: Mapping[tuple[str, str], Judgment] | None = None,
+) -> tuple[list[Suggestion], dict[tuple[str, str], str]]:
+    """The suggestions from a comparison, best first, after the conflict check.
+
+    A model's judgment decides any pair the rules don't make `high`: one they
+    left at `low` or left out, or one they never compared (a pair the roster
+    found). `same` is `high`, `unsure` is `low`, and `different` is no
+    suggestion; two accounts of one source instance stay `low`. Model `high`
+    suggestions take part in the conflict check like the rules' own; a
+    `retained` pair the model now finds to be two people doesn't. A pair the
+    model finds to be two people, or a person dismissed, can't be joined through
+    other accounts either: the check makes `low` the suggestions that would.
+    Returns the suggestions and the `retained` pairs that must drop to `low`.
+    """
+    judged = judgments or {}
+    retained = [
+        pair
+        for pair in retained
+        if (j := judged.get(pair)) is None or j.verdict != "different"
+    ]
+    people = comparison.people
+    suggestions: list[Suggestion] = []
+    compared: set[tuple[str, str]] = set()
+    for c in comparison.candidates:
+        compared.add(c.accounts)
+        judgment = judged.get(c.accounts) if c.rules != "high" else None
+        if judgment is None:
+            if c.rules is not None:
+                suggestions.append(Suggestion(c.accounts, c.rules, c.score, c.evidence))
+            continue
+        made = _model_suggestion(
+            c.accounts,
+            judgment,
+            c.evidence,
+            c.score,
+            people[c.accounts[0]] if c.same_instance else None,
+        )
+        if made is not None:
+            suggestions.append(made)
+    for pair, judgment in sorted(judged.items()):
+        if pair in compared or pair in comparison.dismissed:
+            continue
+        a, b = people.get(pair[0]), people.get(pair[1])
+        if a is None or b is None or (a.peer is not None and a.peer == b.peer):
+            continue
+        made = _model_suggestion(
+            pair, judgment, (), 0.0, a if _instance(a) == _instance(b) else None
+        )
+        if made is not None:
+            suggestions.append(made)
+    apart = dict.fromkeys(comparison.dismissed, "a person said")
+    apart.update(
+        (pair, "a model found")
+        for pair, j in judged.items()
+        if j.verdict == "different" and pair not in apart
+    )
+    suggestions, demoted = _without_conflicts(
+        suggestions, comparison.people, comparison.talks, retained, apart
+    )
+    return sorted(suggestions, key=lambda s: (-s.score, s.accounts)), demoted
+
+
+def _compare(
+    accounts: Iterable[Account],
+    posts: Iterable[Post],
+    dismissed: Iterable[tuple[str, str]],
+) -> tuple[list[Candidate], dict[str, Account], set[tuple[str, str]]]:
+    """Every pair worth comparing, with its evidence; the people; who talks to whom."""
     kept_apart = set(dismissed)
     by_key = {a.key: a for a in accounts}
     people = {k: a for k, a in by_key.items() if not a.bot and a.kind != "source"}
     post_list = [p for p in posts if p.author in by_key]
+    # Names and words are counted by person, not by account.
+    person = known_people(people.values(), kept_apart)
+    per_source: defaultdict[tuple[str, str, str], set[str]] = defaultdict(set)
+    for key, account in people.items():
+        for value in _name_values(account):
+            per_source[(value, account.source, account.instance)].add(person[key])
     index = _NameIndex(
-        counts=Counter(v for a in people.values() for v in _name_values(a)),
-        words=Counter(w for a in people.values() for w in _words(a)),
+        crowded=frozenset(v for (v, _, _), held in per_source.items() if len(held) > 1),
+        counts=Counter(
+            v
+            for v, _ in {
+                (v, person[k]) for k, a in people.items() for v in _name_values(a)
+            }
+        ),
+        words=Counter(
+            w for w, _ in {(w, person[k]) for k, a in people.items() for w in _words(a)}
+        ),
     )
 
     shared_emails = {
@@ -639,8 +904,22 @@ def suggest_with(
         if digest := email_of(account):
             blocks["e:" + digest].append(key)
     for block, keys in blocks.items():
-        if len(keys) <= MAX_BLOCK or block.startswith("e:"):
+        if block.startswith("e:"):
             candidates.update(combinations(sorted(set(keys)), 2))
+            continue
+        # A name block pairs accounts of different people only (one person's
+        # accounts are paired by their email block, or already one peer), and
+        # is skipped when it holds too many people, or too many pairs.
+        held: defaultdict[str, list[str]] = defaultdict(list)
+        for key in sorted(set(keys)):
+            held[person[key]].append(key)
+        sizes = [len(group) for group in held.values()]
+        pairs = (sum(sizes) ** 2 - sum(n * n for n in sizes)) // 2
+        if len(held) > MAX_BLOCK or pairs > MAX_BLOCK_PAIRS:
+            continue
+        for first, second in combinations(sorted(held), 2):
+            for x, y in product(held[first], held[second]):
+                candidates.add((min(x, y), max(x, y)))
     work = _shared_work(people, post_list)
     claims = _self_references(people, post_list)
     for x, y in (*work, *claims):
@@ -652,7 +931,7 @@ def suggest_with(
             if other != post.author:
                 talks.add((min(post.author, other), max(post.author, other)))
 
-    suggestions: list[Suggestion] = []
+    found: list[Candidate] = []
     for a_key, b_key in sorted(candidates):
         if (a_key, b_key) in kept_apart:
             continue
@@ -691,19 +970,24 @@ def suggest_with(
                     + f" {int(FRESH.total_seconds() // 3600)} h of their creation",
                 )
             )
-        if _instance(a) == _instance(b) and not any(
+        same_instance = _instance(a) == _instance(b)
+        rules = _confidence(evidence)
+        # Two accounts of one source instance need an email or a self-reference.
+        if same_instance and not any(
             e.signal in ("email", "self_reference") for e in evidence
         ):
-            continue
-        confidence = _confidence(evidence)
-        if confidence is None:
-            continue
-        score = sum(_WEIGHT.get((e.signal, e.level), 0.0) for e in evidence)
-        suggestions.append(
-            Suggestion((a_key, b_key), confidence, score, tuple(evidence))
+            rules = None
+        found.append(
+            Candidate(
+                accounts=(a_key, b_key),
+                evidence=tuple(evidence),
+                rules=rules,
+                score=sum(_WEIGHT.get((e.signal, e.level), 0.0) for e in evidence),
+                same_instance=same_instance,
+                talk=(a_key, b_key) in talks,
+            )
         )
-    suggestions, demoted = _without_conflicts(suggestions, people, talks, retained)
-    return sorted(suggestions, key=lambda s: (-s.score, s.accounts)), demoted
+    return found, people, talks
 
 
 def _label(account: Account) -> str:

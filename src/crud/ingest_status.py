@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src import models, schemas
 from src.config import settings
 from src.crud.ingest_suggestions import refreshing_clause, suggestion_counts
+from src.crud.ingest_sync import list_sync_states
 from src.exceptions import (
     ConflictException,
     DisabledException,
@@ -224,7 +225,11 @@ def _sessions(workspace_name: str) -> Any:
                 record.id,
             ).label("first_record"),
         )
-        .where(record.tenant_id == tenant_id, record.workspace_name == workspace_name)
+        .where(
+            record.tenant_id == tenant_id,
+            record.workspace_name == workspace_name,
+            record.derivation != "deleted",
+        )
         .group_by(record.session_name)
         .subquery("held")
     )
@@ -372,6 +377,17 @@ async def get_ingest_status(
             deferred=by_state.get("deferred", 0),
             pending=by_state.get("pending", 0),
             queued=by_state.get("queued", 0),
+            # Every tombstone, with or without a session: a reset keeps them.
+            deleted=int(
+                await db.scalar(
+                    select(func.count()).where(
+                        record.tenant_id == tenant_id,
+                        record.workspace_name == workspace_name,
+                        record.derivation == "deleted",
+                    )
+                )
+                or 0
+            ),
         ),
         deferred_tokens=int(deferred_tokens or 0),
         people=people_total,
@@ -380,20 +396,38 @@ async def get_ingest_status(
         sessions_not_modeled=sum(1 for s in sessions if not s.modeled),
         sessions_being_deleted=int(being_deleted or 0),
         suggestions=await _suggestions(db, workspace_name),
+        sources=[
+            schemas.IngestSyncSource(
+                source=state.source,
+                source_instance=state.source_instance,
+                last_synced_at=state.last_synced_at,
+                last_record_at=state.last_record_at,
+                error=state.error,
+            )
+            for state in await list_sync_states(db, workspace_name)
+        ],
     )
 
 
 async def _suggestions(
     db: AsyncSession, workspace_name: str
 ) -> schemas.IngestSuggestionCounts:
-    """Open suggestions by stage and confidence, and whether a refresh is under way."""
+    """Open suggestions by kind, stage and confidence, and whether a refresh is under way."""
     counts = await suggestion_counts(db, workspace_name)
     key = construct_work_unit_key(workspace_name, create_organize_payload())
     refreshing = bool(await db.scalar(select(refreshing_clause(key))))
+
+    def made(kind: str, stage: str) -> schemas.IngestSuggestionStageCounts:
+        return schemas.IngestSuggestionStageCounts(
+            high=counts.get((kind, stage, "high"), 0),
+            low=counts.get((kind, stage, "low"), 0),
+        )
+
     return schemas.IngestSuggestionCounts(
-        rules=schemas.IngestSuggestionStageCounts(
-            high=counts.get(("rules", "high"), 0), low=counts.get(("rules", "low"), 0)
-        ),
+        rules=made("same_person", "rules"),
+        model=made("same_person", "model"),
+        bots=made("bot", "rules"),
+        noisy_sessions=made("noisy_session", "rules"),
         refreshing=refreshing,
     )
 

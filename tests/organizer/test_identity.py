@@ -1,6 +1,10 @@
 """The identity rules: who looks like one person, and what keeps two people apart."""
 
 import datetime
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import pytest
 
 from src.organizer.identity import (
     Account,
@@ -117,6 +121,44 @@ def test_a_name_a_third_account_holds_is_not_specific() -> None:
         github("2", "Alex Nguyen", handle="ax10"),
     ]
     assert suggest(accounts, []) == []
+
+
+def test_a_name_held_once_per_source_stays_specific() -> None:
+    # One person's Linear and Granola accounts (one email) carry their full
+    # name too; no source has two people holding it, so it still tells them apart.
+    linear = _account(
+        "linear",
+        "pl",
+        "l:1",
+        ("Alex Nguyen",),
+        handle=None,
+        email_digest="e1",
+        bot=False,
+        peer=None,
+    )
+    granola = _account(
+        "granola",
+        "pl",
+        "n:1",
+        ("Alex Nguyen",),
+        handle=None,
+        email_digest="e1",
+        bot=False,
+        peer=None,
+    )
+    accounts = [
+        discord("1", "Alex Nguyen"),
+        github("1", "Alex Nguyen", handle="ax9"),
+        linear,
+        granola,
+    ]
+
+    found = suggest(accounts, [])
+
+    pairs = {s.accounts: s for s in found}
+    discord_github = [s for k, s in pairs.items() if {k[0][0], k[1][0]} == {"d", "g"}]
+    assert discord_github
+    assert all(any(e.signal == "names" for e in s.evidence) for s in discord_github)
 
 
 def test_the_same_email_is_high_and_says_so() -> None:
@@ -404,3 +446,239 @@ def test_a_dismissed_pair_neither_returns_nor_holds_others_to_low() -> None:
     found, _ = suggest_with(accounts, posts, retained=[], dismissed=[("d:1", "g:1")])
     assert _pairs(found) == {("d:2", "g:1")}
     assert _pairs(found, "high") == {("d:2", "g:1")}
+
+
+def test_a_model_judgment_relabels_only_what_the_rules_left_low() -> None:
+    from src.organizer.identity import Judgment, compare, suggest_from
+
+    accounts = [
+        discord("1", "Alex", handle="anguyen4821"),
+        github("1", "anguyen4821", handle="anguyen4821"),
+        discord("2", "Marianne", handle="thrialectics"),
+        github("2", "Marianne", handle="thrialectics"),
+    ]
+    comparison = compare(accounts, [])
+    low, high = ("d:1", "g:1"), ("d:2", "g:2")
+
+    def run(verdict: str) -> dict[tuple[str, str], Suggestion]:
+        found, _ = suggest_from(
+            comparison,
+            judgments={
+                low: Judgment(verdict, "a reason", 120),  # pyright: ignore[reportArgumentType]
+                high: Judgment("different", "ignored: the rules settled it"),
+            },
+        )
+        return {s.accounts: s for s in found}
+
+    same = run("same")
+    assert (same[low].stage, same[low].confidence, same[low].tokens) == (
+        "model",
+        "high",
+        120,
+    )
+    assert same[low].evidence[-1].signal == "model"
+    assert (same[high].stage, same[high].confidence) == ("rules", "high")
+    unsure = run("unsure")
+    assert (unsure[low].stage, unsure[low].confidence) == ("model", "low")
+    assert low not in run("different")
+
+
+def test_model_high_pairs_go_through_the_conflict_check() -> None:
+    from src.organizer.identity import Judgment, compare, suggest_from
+
+    # Two Discord accounts the rules leave at `low` with one GitHub account: one
+    # shares its handle, the other links its pull requests right away.
+    accounts = [
+        discord("1", "Alex", handle="anguyen4821"),
+        github("1", "anguyen4821", handle="anguyen4821"),
+        discord("2", "Sam", handle="samk"),
+    ]
+    posts = [
+        _pr("g:1", 1, 0),
+        _pr("g:1", 2, 10),
+        _share("d:2", 1, 30),
+        _share("d:2", 2, 40),
+    ]
+    comparison = compare(accounts, posts)
+    assert {c.accounts: c.rules for c in comparison.candidates} == {
+        ("d:1", "g:1"): "low",
+        ("d:2", "g:1"): "low",
+    }
+    found, _ = suggest_from(
+        comparison,
+        judgments={
+            pair: Judgment("same", "fits") for pair in (("d:1", "g:1"), ("d:2", "g:1"))
+        },
+    )
+    # Accepting both would make two Discord people one.
+    assert {s.accounts: (s.stage, s.confidence) for s in found} == {
+        ("d:1", "g:1"): ("model", "low"),
+        ("d:2", "g:1"): ("model", "low"),
+    }
+    assert all(s.evidence[-1].signal == "conflict" for s in found)
+
+
+def test_an_earlier_high_the_model_now_rejects_holds_nothing_back() -> None:
+    from src.organizer.identity import Judgment, compare, suggest_from
+
+    accounts = [
+        discord("1", "Alex", handle="anguyen4821"),
+        github("1", "anguyen4821", handle="anguyen4821"),
+        discord("2", "Sam", handle="samk"),
+    ]
+    posts = [
+        _pr("g:1", 1, 0),
+        _pr("g:1", 2, 10),
+        _share("d:2", 1, 30),
+        _share("d:2", 2, 40),
+    ]
+    found, demoted = suggest_from(
+        compare(accounts, posts),
+        # d:1 + g:1 was open and high from an earlier refresh; now the model
+        # finds it two people, and d:2 + g:1 one.
+        retained=[("d:1", "g:1")],
+        judgments={
+            ("d:1", "g:1"): Judgment("different", "two people"),
+            ("d:2", "g:1"): Judgment("same", "fits"),
+        },
+    )
+    assert {s.accounts: (s.stage, s.confidence) for s in found} == {
+        ("d:2", "g:1"): ("model", "high")
+    }
+    assert demoted == {}
+
+
+def _three_sources_linked_through_github(
+    rules: str, dismissed: frozenset[tuple[str, str]] = frozenset()
+):
+    """d:1 and l:1 each pair with g:1; d:1 + l:1 is compared only when not dismissed."""
+    from src.organizer.identity import Candidate, Comparison
+
+    accounts = {
+        a.key: a
+        for a in (
+            discord("1", "Alex"),
+            github("1", "Alex"),
+            _account(
+                "linear",
+                "acme",
+                "l:1",
+                ("Alex",),
+                handle=None,
+                email_digest=None,
+                bot=False,
+                peer=None,
+            ),  # fmt: skip
+        )
+    }
+    pairs = [("d:1", "g:1"), ("g:1", "l:1"), ("d:1", "l:1")]
+    return Comparison(
+        candidates=[
+            Candidate(pair, (), rules, 1.0, same_instance=False, talk=False)  # pyright: ignore[reportArgumentType]
+            for pair in pairs
+            if pair not in dismissed
+        ],
+        people=accounts,
+        talks=set(),
+        dismissed=dismissed,
+    )
+
+
+def test_a_pair_the_model_finds_two_people_is_not_joined_through_a_third() -> None:
+    from src.organizer.identity import Judgment, suggest_from
+
+    comparison = _three_sources_linked_through_github("low")
+    linked = {
+        ("d:1", "g:1"): Judgment("same", "fits"),
+        ("g:1", "l:1"): Judgment("same", "fits"),
+    }
+
+    def confidences(verdict: str) -> dict[tuple[str, str], str]:
+        found, _ = suggest_from(
+            comparison,
+            judgments={**linked, ("d:1", "l:1"): Judgment(verdict, "a reason")},  # pyright: ignore[reportArgumentType]
+        )
+        return {s.accounts: s.confidence for s in found}
+
+    assert confidences("unsure") == {
+        ("d:1", "g:1"): "high",
+        ("g:1", "l:1"): "high",
+        ("d:1", "l:1"): "low",
+    }
+    # Accepting both `high` pairs would make d:1 and l:1 one person.
+    found, _ = suggest_from(
+        comparison, judgments={**linked, ("d:1", "l:1"): Judgment("different", "no")}
+    )
+    assert {s.accounts: s.confidence for s in found} == {
+        ("d:1", "g:1"): "low",
+        ("g:1", "l:1"): "low",
+    }
+    assert all(
+        s.evidence[-1].signal == "conflict" and "a model found" in s.evidence[-1].detail
+        for s in found
+    )
+
+
+def test_a_dismissed_pair_is_not_joined_through_a_third() -> None:
+    from src.organizer.identity import suggest_from
+
+    found, _ = suggest_from(
+        _three_sources_linked_through_github(
+            "high", dismissed=frozenset({("d:1", "l:1")})
+        )
+    )
+    assert {s.accounts: s.confidence for s in found} == {
+        ("d:1", "g:1"): "low",
+        ("g:1", "l:1"): "low",
+    }
+    assert all("a person said" in s.evidence[-1].detail for s in found)
+
+
+def test_a_dismissed_email_pair_still_counts_as_two_people() -> None:
+    # Two Discord people share an address, and a person said they're two
+    # people: their name is held by two people in one source, so it's common.
+    first = discord("1", "Alex Nguyen", email_digest="shared")
+    second = discord("2", "Alex Nguyen", email_digest="shared")
+    accounts = [first, second, github("1", "Alex Nguyen", handle="anguyen")]
+
+    found = suggest_with(accounts, [], retained=(), dismissed=[("d:1", "d:2")])[0]
+
+    assert not any(
+        e.signal == "names" and e.level != "weak" for s in found for e in s.evidence
+    )
+
+
+def test_one_person_s_many_linked_accounts_propose_nothing_quickly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # One person's 2,000 accounts share a name. Pairing them account by account
+    # would build about 2 million pairs; count the pairs built rather than time
+    # them, since a shared CI runner can be 20 times slower than a laptop.
+    import itertools
+
+    from src.organizer import identity
+
+    built = 0
+    limit = 2000
+
+    def counted(make: Callable[..., Iterator[Any]]) -> Callable[..., Iterator[Any]]:
+        def wrapped(*args: Any, **kwargs: Any) -> Iterator[Any]:
+            nonlocal built
+            for item in make(*args, **kwargs):
+                built += 1
+                # Fail at once rather than build the rest of the pairs.
+                assert built < limit, f"built over {limit} pairs"
+                yield item
+
+        return wrapped
+
+    monkeypatch.setattr(identity, "combinations", counted(itertools.combinations))
+    monkeypatch.setattr(identity, "product", counted(itertools.product))
+    accounts = [
+        discord(str(i), "Alex Nguyen", handle=f"alex{i}", peer="alex")
+        for i in range(limit)
+    ]
+
+    found = suggest(accounts, [])
+
+    assert found == []

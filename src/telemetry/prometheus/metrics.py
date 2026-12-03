@@ -234,6 +234,15 @@ dreamer_tokens_processed_counter = TenantScopedCounter(
     ["namespace", "tenant_id", "specialist_name", "token_type"],
 )
 
+ORGANIZER_DECISIONS = ("identity",)
+"""The organizer decisions a model makes: which accounts are one person."""
+
+organizer_tokens_processed_counter = TenantScopedCounter(
+    "organizer_tokens_processed",
+    "Total tokens the auto-workspace organizer's models spent, every call counted",
+    ["namespace", "tenant_id", "decision", "token_type"],
+)
+
 # CloudEvents emitter health metrics. Split intentional (sampled out) vs unintentional
 # (dropped) so the dropped counter remains a real alert signal.
 telemetry_events_emitted_counter = NamespacedCounter(
@@ -619,6 +628,16 @@ class PrometheusMetrics:
         except Exception as e:
             self._handle_metric_error("record_dreamer_tokens", e)
 
+    def record_organizer_tokens(
+        self, *, count: int, decision: str, token_type: str
+    ) -> None:
+        try:
+            organizer_tokens_processed_counter.labels(
+                decision=decision, token_type=token_type
+            ).inc(count)
+        except Exception as e:
+            self._handle_metric_error("record_organizer_tokens", e)
+
     def record_telemetry_event_emitted(self, *, event_type: str) -> None:
         try:
             telemetry_events_emitted_counter.labels(type=event_type).inc()
@@ -824,6 +843,14 @@ class PrometheusMetrics:
                     self._touch(
                         dreamer_tokens_processed_counter,
                         specialist_name=specialist.name,
+                        token_type=token_type.value,
+                    )
+            # organizer tokens: decision x token_type (the organize task runs here).
+            for decision in ORGANIZER_DECISIONS:
+                for token_type in TokenTypes:
+                    self._touch(
+                        organizer_tokens_processed_counter,
+                        decision=decision,
                         token_type=token_type.value,
                     )
             # summary rejections: summary_type x reason.

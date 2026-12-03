@@ -86,6 +86,16 @@ def test_every_ingest_route_refuses(
         ("post", f"{base}/link", {"peers": ["a", "b"]}),
         ("post", f"{base}/unlink", {"peer": "a", "account": account}),
         ("post", f"{base}/reset", None),
+        ("get", f"{base}/sync", None),
+        ("get", f"{base}/sync/discord/acme", None),
+        ("put", f"{base}/sync/discord/acme", {"position": {"after": "m1"}}),
+        ("delete", f"{base}/sync/discord/acme", None),
+        ("post", f"{base}/suggestions/refresh", None),
+        ("get", f"{base}/suggestions", None),
+        ("post", f"{base}/suggestions/s1/accept", None),
+        ("post", f"{base}/suggestions/s1/dismiss", None),
+        ("post", f"{base}/suggestions/s1/undo", None),
+        ("get", f"{base}/decisions", None),
     ]
     for method, url, body in calls:
         response = client.request(method, url, json=body)
