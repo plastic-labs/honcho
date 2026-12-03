@@ -57,6 +57,7 @@ class SlackError(Exception):
         self.method: str = method
         self.code: str = code
         self.retryable: bool = retryable
+        self.needed: str = needed
 
 
 @final
@@ -171,12 +172,25 @@ class SlackClient:
         return self.call("auth.test")
 
     def channels(self) -> Iterator[Json]:
-        """Public channels, and the private ones the app is in."""
-        return self._pages(
-            "conversations.list",
-            "channels",
-            {"types": "public_channel,private_channel", "exclude_archived": "false"},
-        )
+        """Public channels, and the private ones the app is in.
+
+        An app without `groups:read` can't list private channels; Slack then
+        refuses the whole call, so the public ones are listed on their own.
+        """
+        params = {
+            "types": "public_channel,private_channel",
+            "exclude_archived": "false",
+        }
+        try:
+            yield from list(self._pages("conversations.list", "channels", params))
+        except SlackError as error:
+            if error.code != "missing_scope" or error.needed != "groups:read":
+                raise
+            yield from self._pages(
+                "conversations.list",
+                "channels",
+                {**params, "types": "public_channel"},
+            )
 
     def channel(self, channel_id: str) -> Json | None:
         """A channel, or None if it's gone or the app can't see it."""

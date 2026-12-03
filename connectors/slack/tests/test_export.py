@@ -247,6 +247,37 @@ def test_a_missing_scope_names_the_scope_slack_wants() -> None:
         list(client.users())
 
 
+def test_channels_fall_back_to_public_ones_without_the_private_scope() -> None:
+    import httpx
+
+    fake = FakeSlack()
+    real = fake.handle
+    asked: list[str] = []
+
+    def no_groups(request: Any) -> Any:
+        if "conversations.list" in str(request.url):
+            types = request.url.params.get("types", "")
+            asked.append(types)
+            if "private_channel" in types:
+                return httpx.Response(
+                    200,
+                    json={
+                        "ok": False,
+                        "error": "missing_scope",
+                        "needed": "groups:read",
+                    },
+                )
+        return real(request)
+
+    fake.handle = no_groups  # type: ignore[method-assign]
+    with fake.client() as client:
+        found = list(client.channels())
+
+    assert found
+    assert asked[0] == "public_channel,private_channel"
+    assert set(asked[1:]) == {"public_channel"}
+
+
 def test_a_rate_limit_slack_reports_in_the_body_is_waited_out_then_given_up() -> None:
     import httpx
     from honcho_slack.client import SlackClient

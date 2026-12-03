@@ -303,7 +303,9 @@ def to_record(
 
     user_id = message.get("user")
     if isinstance(user_id, str) and user_id:
-        author = known(user_id, bot=is_bot_message(message))
+        # An account's own flag decides; `bot_id` also appears on what a person
+        # posts through an app, so it counts only for an account Slack can't show.
+        author = known(user_id, bot=is_bot_message(message) and user_id not in users)
     else:
         author = _bot_author(message, bots or {})
 
@@ -319,9 +321,8 @@ def to_record(
             named.append(parent_user)
         if subtype == "thread_broadcast":
             metadata["broadcast"] = True
-    elif message.get("reply_count") or message.get("latest_reply"):
-        # A thread's parent: its replies name it as their thread.
-        metadata["thread"] = source_id(container.id, ts)
+    # A thread's parent stays in the channel's conversation: its replies name it
+    # through `reply_to` and `thread`, and top-level answers to it have neither.
 
     by_id: dict[str, dict[str, Any]] = {}
     for uid in named:

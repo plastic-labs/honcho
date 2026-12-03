@@ -68,14 +68,14 @@ def test_a_reply_stays_in_its_channel_linked_to_the_thread_parent() -> None:
     assert [p["id"] for p in record["participants"]] == ["U1JESS"]
 
 
-def test_a_thread_parent_names_its_own_thread() -> None:
+def test_a_thread_parent_stays_in_the_channels_conversation() -> None:
     parent = message(
         "1.000001", "U1JESS", "Ship it?", thread_ts="1.000001", reply_count=3
     )
     record = to_record(parent, DEV, TEAM, USERS)
 
     assert record is not None
-    assert record["metadata"] == {"thread": "C1DEV:1.000001"}
+    assert record["metadata"] == {}
 
 
 def test_an_integrations_message_is_by_a_bot_named_for_it() -> None:
@@ -89,9 +89,15 @@ def test_an_integrations_message_is_by_a_bot_named_for_it() -> None:
     assert record is not None
     assert record["author"] == {"id": "B1", "name": "deploys", "bot": True}
     # An app posting as its own user is a bot too.
-    by_app = message("2.000001", "U2MAYA", "Reminder", bot_id="B2")
+    by_app = message("2.000001", "U9CI", "Reminder", bot_id="B2")
     record = to_record(by_app, DEV, TEAM, USERS)
     assert record is not None and record["author"]["bot"] is True
+
+
+def test_a_person_posting_through_an_app_is_still_a_person() -> None:
+    through_app = message("2.000001", "U2MAYA", "Reminder", bot_id="B2")
+    record = to_record(through_app, DEV, TEAM, USERS)
+    assert record is not None and "bot" not in record["author"]
 
 
 def test_an_edited_message_says_when_it_changed() -> None:

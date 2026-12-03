@@ -62,7 +62,7 @@ each private channel is added on purpose.
 | `author` | the account, with its display name, its username as `handle`, its other names as `aliases`, its profile email, and `bot` for bots, apps and Slackbot. An integration posting without an account of its own is named for the integration |
 | `participants` | the accounts its text mentions (`<@U123>`), and, for a thread reply, whoever started the thread |
 | `content` | the text as written (mentions stay `<@U123>`); when empty, its blocks' text; then attachments' text and a `[file: name]` line per file |
-| `metadata` | `reply_to` and `thread` (the parent's `source_id`) for a thread reply; `thread` for a thread's parent; `broadcast` for a reply also sent to the channel; `slack_subtype`, `files`, `truncated` |
+| `metadata` | `reply_to` and `thread` (the parent's `source_id`) for a thread reply (the parent itself has neither); `broadcast` for a reply also sent to the channel; `slack_subtype`, `files`, `truncated` |
 
 A thread's replies stay in their channel's session, merged in by time, so a
 channel's records arrive oldest first. A reply also sent to the channel is one

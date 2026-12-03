@@ -283,7 +283,12 @@ def export(
             if record is None:
                 stats.skipped["notice_or_empty"] += 1
                 continue
-            _keep_accounts(accounts, record, directory, is_bot_message(message))
+            _keep_accounts(
+                accounts,
+                record,
+                directory,
+                is_bot_message(message) and not message.get("user"),
+            )
             sink.record(record)
             stats.records += 1
             count += 1
