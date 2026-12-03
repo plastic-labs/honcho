@@ -14,13 +14,13 @@ import logging
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, cast
 
 from pydantic import BaseModel, Field
 
 from src.config import ConfiguredModelSettings, settings
 from src.llm import honcho_llm_call
-from src.llm.types import LLMTelemetryContext
+from src.llm.types import LLMTelemetryContext, degraded_response_parse_class
 from src.organizer.identity import (
     Account,
     Candidate,
@@ -238,7 +238,24 @@ async def judge(
                     exc_info=True,
                 )
                 return None
-        answer = response.content
+        # A cut-off or filtered answer, or one that isn't an Answer at all (some
+        # providers hand back a refusal as text), is no answer: the pair keeps
+        # the rules' view, and the other pairs still count.
+        answer = cast(object, response.content)
+        if degraded := degraded_response_parse_class(response):
+            logger.warning(
+                "Identity judge answer was %s for a pair in %s; keeping the rules' view",
+                degraded,
+                workspace_name,
+            )
+            return None
+        if not isinstance(answer, Answer):
+            logger.warning(
+                "Identity judge answer wasn't an Answer for a pair in %s;"
+                + " keeping the rules' view",
+                workspace_name,
+            )
+            return None
         return candidate.accounts, Judgment(
             verdict=answer.verdict,
             reason=" ".join(answer.reason.split()),

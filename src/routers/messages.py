@@ -140,6 +140,14 @@ async def _create_and_enqueue(
     """
     # A message written through the regular routes ends an auto workspace's
     # dry run, in a transaction of its own, before its memory work is queued.
+    # The scope-peer check runs first, so a write it refuses leaves the dry run
+    # alone (create_messages checks again with the insert).
+    await crud.reject_scope_peers(
+        db,
+        workspace_name,
+        (message.peer_name for message in messages),
+        action="Scope peers cannot author messages.",
+    )
     auto_workspace_id = await end_dry_run(db, workspace_name)
     payloads: list[dict[str, Any]] = []
 

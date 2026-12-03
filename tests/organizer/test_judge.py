@@ -111,6 +111,28 @@ async def test_a_failed_call_leaves_the_pair_to_the_rules() -> None:
     assert await judge("ws", [], [HANDLE, HANDLE_GH], []) == {}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", ["refusal", "cut_off"])
+async def test_a_refusal_or_cut_off_answer_leaves_the_pair_to_the_rules(
+    bad: str,
+) -> None:
+    pairs = to_judge(compare([HANDLE, HANDLE_GH], []))
+    assert pairs
+    if bad == "refusal":
+        response = HonchoLLMCallResponse(
+            content="I can't help with that.",
+            input_tokens=300,
+            output_tokens=10,
+            finish_reasons=["stop"],
+        )
+    else:
+        response = _response("same")
+        response.finish_reasons = ["length"]
+    with patch("src.organizer.judge.honcho_llm_call", AsyncMock(return_value=response)):
+        # Nothing is raised: the pair has no judgment and keeps the rules' view.
+        assert await judge("ws", pairs, [HANDLE, HANDLE_GH], []) == {}
+
+
 def test_a_sample_adds_messages_to_pick_from_once_each() -> None:
     rule_post = Post("d:1", T0, "see https://github.com/acme/web/pull/1")
     blank = Post("d:1", T0 + datetime.timedelta(minutes=1), "")

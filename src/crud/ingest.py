@@ -400,6 +400,34 @@ def _reject_all(
         results.setdefault(r.index, _rejected(r.index, reason))
 
 
+def _unique_items(
+    prepared: Sequence[_Item],
+) -> tuple[list[_Item], list[tuple[_Item, _Item]], list[_Item]]:
+    """One identity, once per batch: the newest occurrence (the later revision,
+    and at the same revision a delete) is processed. An occurrence just as new
+    is a repeat, classified once the first has an outcome; an older one was
+    superseded inside the batch. Returns (unique, repeats, superseded)."""
+    by_identity: dict[_Identity, list[_Item]] = {}
+    for item in prepared:
+        by_identity.setdefault(item.identity_tuple, []).append(item)
+    unique: list[_Item] = []
+    repeats: list[tuple[_Item, _Item]] = []
+    superseded: list[_Item] = []
+    for items in by_identity.values():
+        newest = max(_rank(i) for i in items)
+        first = next(i for i in items if _rank(i) == newest)
+        unique.append(first)
+        for item in items:
+            if item is first:
+                continue
+            if _rank(item) == newest:
+                repeats.append((item, first))
+            else:
+                superseded.append(item)
+    unique.sort(key=lambda i: i.index)
+    return unique, repeats, superseded
+
+
 async def ingest_batch(
     db: AsyncSession, workspace_name: str, batch: schemas.IngestBatch
 ) -> IngestResult:
@@ -418,17 +446,24 @@ async def ingest_batch(
     """
     # Deriving now ends the workspace's dry run, in a transaction of its own
     # before this one. A batch of deletes alone has nothing to derive.
-    derives_now = batch.derive == "now" and any(
+    wants_now = batch.derive == "now" and any(
         isinstance(record, schemas.IngestRecordCreate) for record in batch.records
     )
-    if derives_now:
-        await end_dry_run(db, workspace_name)
     tenant_id = models.scoped_tenant_id()
     prepared = _prepare(batch)
     upserts = [r for r in prepared if isinstance(r, _Record)]
     # Checked first so a bad explicit peer is refused before anything else, and
-    # again under the fence below.
+    # again under the fence below. It also runs before the dry run ends, so a
+    # refused batch leaves the dry run alone.
     await _validate_explicit_peers(db, tenant_id, workspace_name, upserts)
+    # The dry run ends only for a batch that will store or change a record: one
+    # made only of duplicates and refusals derives nothing and leaves it alone.
+    # This read takes no lock; the same read under the fence below decides.
+    unique, repeats, superseded = _unique_items(prepared)
+    pre_fence = await _classify_stored(db, tenant_id, workspace_name, unique, {}, {})
+    derives_now = wants_now and bool(pre_fence.remaining or pre_fence.changes)
+    if derives_now:
+        await end_dry_run(db, workspace_name)
     results: dict[int, schemas.IngestRecordResult] = {}
     outcome = IngestResult(results=[])
     # The stored row each identity was classified against, so a repeat inside the
@@ -439,23 +474,8 @@ async def ingest_batch(
     # and at the same revision a delete) is processed. An occurrence just as new
     # is a repeat, classified once the first has an outcome; an older one was
     # superseded inside the batch.
-    by_identity: dict[_Identity, list[_Item]] = {}
-    for item in prepared:
-        by_identity.setdefault(item.identity_tuple, []).append(item)
-    unique: list[_Item] = []
-    repeats: list[tuple[_Item, _Item]] = []
-    for items in by_identity.values():
-        newest = max(_rank(i) for i in items)
-        first = next(i for i in items if _rank(i) == newest)
-        unique.append(first)
-        for item in items:
-            if item is first:
-                continue
-            if _rank(item) == newest:
-                repeats.append((item, first))
-            else:
-                results[item.index] = _rejected(item.index, "superseded")
-    unique.sort(key=lambda i: i.index)
+    for item in superseded:
+        results[item.index] = _rejected(item.index, "superseded")
 
     # Records already stored are classified and take no further part. This read,
     # before the fence and without locks, only narrows which sessions to fence
@@ -523,6 +543,15 @@ async def ingest_batch(
     if any(r.session_key not in session_names for r in remaining):
         raise IngestRaced
     if (classified.changes or classified.deletes) and not exclusive:
+        raise IngestRaced
+    if (
+        wants_now
+        and not derives_now
+        and in_dry_run
+        and (classified.remaining or classified.changes)
+    ):
+        # A concurrent batch stored or changed something since the read that
+        # left the dry run alone: start over, and this attempt ends it.
         raise IngestRaced
     await _apply_changes(
         db,

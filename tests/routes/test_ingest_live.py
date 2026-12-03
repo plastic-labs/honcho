@@ -279,6 +279,24 @@ async def test_derive_now_ends_the_dry_run(
 
 
 @pytest.mark.asyncio
+async def test_derive_now_that_stores_nothing_leaves_the_dry_run(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client)
+    _ingest(client, workspace, _record())
+
+    [again] = _ingest(client, workspace, _record(), derive="now")
+
+    assert again["outcome"] == "duplicate"
+    assert await _derived_at(db_session, workspace) is None
+    # Edits still replace the stored record.
+    [edited] = _ingest(
+        client, workspace, _record(revised_at="2026-11-05T00:00:00Z", content="x")
+    )
+    assert edited["outcome"] == "updated"
+
+
+@pytest.mark.asyncio
 async def test_a_message_through_the_message_routes_ends_the_dry_run(
     client: TestClient, db_session: AsyncSession
 ) -> None:

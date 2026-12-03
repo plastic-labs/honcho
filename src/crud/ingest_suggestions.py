@@ -1257,7 +1257,8 @@ async def undo_suggestion(
         ResourceNotFoundException: no such suggestion.
         ConflictException: it isn't an applied or accepted `same_person`
             suggestion, the dry run has ended, the kept person has since been
-            linked into another, or an account can't go back.
+            linked into another, an account can't go back, or no decision
+            recorded an account it moved.
     """
     await take_workspace_fence(db, workspace_name, mode="exclusive")
     # The link to take back: the decision that moved bindings. A person's
@@ -1295,14 +1296,18 @@ async def undo_suggestion(
             "The workspace's dry run has ended: a link can't be undone once memory"
             + " may have been built from it."
         )
+    if kept is None or not moved:
+        # No logged decision moved an account (a link made before decisions were
+        # logged, say): there is nothing to restore, so the suggestion stays
+        # as it is rather than read as undone while its accounts stay linked.
+        raise ConflictException(
+            f"Suggestion {suggestion_id} has no recorded link to take back;"
+            + " unlink its accounts instead."
+        )
     peers = await current_peers(
         db, workspace_name, [a["subject"] for a in row.accounts]
     )
-    unlinked = (
-        await restore_bindings(db, workspace_name, kept, moved)
-        if kept is not None and moved
-        else []
-    )
+    unlinked = await restore_bindings(db, workspace_name, kept, moved)
     await db.execute(
         update(models.IngestSuggestion)
         .where(

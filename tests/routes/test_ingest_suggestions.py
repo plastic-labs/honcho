@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from nanoid import generate as generate_nanoid
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models
@@ -1604,6 +1604,33 @@ async def test_undo_takes_back_only_a_link_made_in_the_dry_run(
     assert too_late.status_code == 409, too_late.text
     assert "dry run" in too_late.json()["detail"]
     assert _suggestions(client, workspace, status="applied") == [applied]
+
+
+@pytest.mark.asyncio
+async def test_undo_with_no_recorded_link_changes_nothing(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client, apply=True)
+    _import(client, workspace)
+    await _refresh(client, workspace)
+    [applied] = _suggestions(client, workspace, status="applied")
+    people = _people(client, workspace)
+    # A link made before decisions were logged has no row that moved an account.
+    await db_session.execute(
+        delete(models.IngestDecision).where(
+            models.IngestDecision.workspace_name == workspace
+        )
+    )
+    await db_session.commit()
+
+    undone = client.post(
+        f"/v3/workspaces/{workspace}/ingest/suggestions/{applied['id']}/undo"
+    )
+
+    assert undone.status_code == 409, undone.text
+    assert "no recorded link" in undone.json()["detail"]
+    assert _suggestions(client, workspace, status="applied") == [applied]
+    assert _people(client, workspace) == people
 
 
 @pytest.mark.asyncio
