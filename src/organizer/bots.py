@@ -46,13 +46,13 @@ from src.organizer.identity import Account, Confidence, Evidence, Post
 
 BOT_RULES_VERSION = 1
 
+# How many of each account's latest messages the behavior signals read.
 SAMPLE_MESSAGES = 20
-"""How many of each account's latest messages the behavior signals read."""
 
 MIN_MESSAGES = 5
 TEMPLATE_SHARE = 0.7
+# An opening this many accounts of a source use is the source's framing.
 FRAMING_ACCOUNTS = 3
-"""An opening this many accounts of a source use is the source's framing."""
 SCHEDULE_SPREAD = 0.1
 ADDRESSED_MESSAGES = 3
 ADDRESSED_BY = 2
@@ -78,6 +78,7 @@ AUTOMATED_WORDS = frozenset(
         "webhooks",
     }
 )
+# Well-known integrations that post as an account of their own.
 INTEGRATIONS = frozenset(
     {
         "buildkite",
@@ -105,7 +106,6 @@ INTEGRATIONS = frozenset(
         "zapier",
     }
 )
-"""Well-known integrations that post as an account of their own."""
 
 _WORD_BREAK = re.compile(r"([a-z])([A-Z])")
 _NON_WORD = re.compile(r"[^a-z0-9]+")

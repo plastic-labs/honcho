@@ -70,8 +70,8 @@ app = typer.Typer(
 )
 add_common_options(app)
 
+# Records read from the file per `ingest` call; the SDK sends 100 per request.
 CHUNK = 1000
-"""Records read from the file per `ingest` call; the SDK sends 100 per request."""
 
 T = TypeVar("T")
 
@@ -258,12 +258,12 @@ def _print_import_summary(summary: dict[str, Any], bots: str) -> None:
         )
 
 
+# Invalid lines `import --check` lists before it stops listing them.
 CHECK_ERRORS_SHOWN = 20
-"""Invalid lines `import --check` lists before it stops listing them."""
 
+# The server's default MAX_MESSAGE_SIZE: the most characters a record's content
+# can have. A server can set another; `--check` checks against the default.
 DEFAULT_MAX_CONTENT = 25_000
-"""The server's default MAX_MESSAGE_SIZE: the most characters a record's content
-can have. A server can set another; `--check` checks against the default."""
 
 
 def _check_file(path: str, bots: str) -> None:
@@ -874,8 +874,8 @@ def ingest_status(
     _print_status(st, people, sessions)
 
 
+# How long `derive --watch` waits without progress before explaining why.
 STALL_SECONDS = 90
-"""How long `derive --watch` waits without progress before explaining why."""
 
 
 @app.command("derive")
@@ -1047,8 +1047,8 @@ def set_session_modeled(ref: str, modeled: bool) -> None:
 # ---------------------------------------------------------------------------
 
 RESET_POLL_SECONDS = 2
+# How long `ingest reset` waits for the background deletion before giving up.
 RESET_WAIT_SECONDS = 600
-"""How long `ingest reset` waits for the background deletion before giving up."""
 
 
 def _refused(e: Exception, code: str, *, hint: str | None) -> NoReturn:

@@ -56,16 +56,17 @@ from honcho_discord.mapping import (
 logger = logging.getLogger(__name__)
 
 DISCORD_EPOCH_MS = 1_420_070_400_000
+# Live events waiting for the follower; past this they're dropped and caught up.
 QUEUE_SIZE = 10_000
-"""Live events waiting for the follower; past this they're dropped and caught up."""
 FLUSH_RECORDS = 100
 FLUSH_SECONDS = 5.0
 MAX_BACKOFF = 60.0
+# While Honcho is failing, stop reading once this many records wait to be sent.
 MAX_PENDING = 1_000
-"""While Honcho is failing, stop reading once this many records wait to be sent."""
+# How long before reading a channel again after Discord failed to answer.
 RETRY_SECONDS = 60.0
-"""How long before reading a channel again after Discord failed to answer."""
 
+# The dispatches the follower reads; discord.py handles the rest itself.
 EVENTS = frozenset(
     {
         "READY",
@@ -81,7 +82,6 @@ EVENTS = frozenset(
         "CHANNEL_UPDATE",
     }
 )
-"""The dispatches the follower reads; discord.py handles the rest itself."""
 
 
 def snowflake_time(snowflake: int) -> datetime.datetime:
