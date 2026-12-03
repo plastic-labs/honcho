@@ -17,6 +17,26 @@ class HonchoAuthError(RuntimeError):
     callers can tell a rejected credential from an empty result."""
 
 
+class HonchoCreditsError(HonchoAuthError):
+    """Honcho answered 402: the account is out of credits. A subclass of HonchoAuthError so every caller
+    that refuses to read an auth failure as an empty result treats this one the same way."""
+
+
+# The calls Honcho bills. Only one of these succeeding shows credits are back; peer or session setup can
+# succeed while the account is still out.
+_BILLABLE_OPS = frozenset({"dialectic query", "workspace chat", "message sync"})
+
+_CREDITS_MESSAGE = "Honcho rejected the request because the account is out of credits (HTTP 402)."
+
+
+def _is_credits_error(exc: BaseException) -> bool:
+    status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
+    if isinstance(status, int) and status:
+        return status == 402
+    text = str(exc).lower()
+    return "payment required" in text or bool(re.search(r"\b(?:http|status(?:[ _]code)?\s*[:=]?)\s*402\b", text))
+
+
 # Matched narrowly: a false positive spends a token rotation, and a lost rotation revokes the grant.
 _AUTH_ERROR_MARKERS = (
     "invalid or expired access token",
@@ -67,6 +87,24 @@ class SessionAuthMixin:
             logger.info("Honcho authentication recovered; memory sync and recall resumed")
             self._auth_failure = None
             self._auth_notice_emitted = False
+
+    def _record_credits_failure(self) -> None:
+        if self._credits_failure is None:
+            logger.error("Honcho account is out of credits; memory sync and recall are paused until credits are added")
+        self._credits_failure = _CREDITS_MESSAGE
+
+    def _clear_credits_failure(self) -> None:
+        if self._credits_failure is not None:
+            logger.info("Honcho credits restored; memory sync and recall resumed")
+            self._credits_failure = None
+            self._credits_notice_emitted = False
+
+    def pop_credits_notice(self) -> str | None:
+        """Return the pending out-of-credits message once; later calls return None."""
+        if self._credits_failure is None or self._credits_notice_emitted:
+            return None
+        self._credits_notice_emitted = True
+        return self._credits_failure
 
     def pop_auth_notice(self) -> str | None:
         """Return the pending auth-failure message once; later calls return None."""
@@ -138,6 +176,9 @@ class SessionAuthMixin:
         except HonchoAuthError:
             raise
         except Exception as e:
+            if _is_credits_error(e):
+                self._record_credits_failure()
+                raise HonchoCreditsError(_CREDITS_MESSAGE) from e
             if not _is_auth_error(e):
                 raise
             logger.warning("Honcho %s hit an auth error; forcing token refresh and retrying once: %s",
@@ -153,4 +194,6 @@ class SessionAuthMixin:
                 self._record_auth_failure(retry_exc)
                 raise HonchoAuthError(_auth_error_message(retry_exc)) from retry_exc
         self._clear_auth_failure()
+        if op_name in _BILLABLE_OPS:
+            self._clear_credits_failure()
         return result

@@ -5,9 +5,9 @@ description: "How Hermes Agent uses Honcho for persistent cross-session memory a
 icon: "https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.95.1/icons/hermesagent.svg"
 ---
 
-[Hermes Agent](https://github.com/NousResearch/hermes-agent) is an open-source AI agent from [Nous Research](https://nousresearch.com) with tool-calling, terminal access, a skills system, and multi-platform deployment (Telegram, Discord, Slack, WhatsApp). Honcho gives Hermes persistent cross-session memory and user modeling.
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) is an open-source AI agent from [Nous Research](https://nousresearch.com) with tool calling, terminal access, a skills system, and multi-platform deployment (Telegram, Discord, Slack, WhatsApp). Honcho gives Hermes memory of the user across sessions.
 
-Honcho plugs into Hermes as a memory provider plugin, [`hermes-plugin-honcho`](https://github.com/plastic-labs/honcho/tree/main/hermes-plugin-honcho), maintained by Plastic Labs in the Honcho repository. It is listed in the Hermes plugin catalog. Its [README](https://github.com/plastic-labs/honcho/tree/main/hermes-plugin-honcho#readme) is the full reference for configuration and CLI commands.
+Honcho plugs into Hermes as a memory provider plugin, [`hermes-plugin-honcho`](https://github.com/plastic-labs/honcho/tree/main/hermes-plugin-honcho), maintained by Plastic Labs in the Honcho repository and listed in the Hermes plugin catalog. This page is its full reference.
 
 <Tip>
 Setting up more than one agent? `uvx honcho-cli install` finds the agents on this machine and adds Honcho to the ones you pick, this plugin included. The steps below do the same for Hermes by hand.
@@ -15,75 +15,113 @@ Setting up more than one agent? `uvx honcho-cli install` finds the agents on thi
 
 ## Installation
 
+Run these in the Hermes profile you want to use:
+
 ```bash
 hermes plugins install honcho
 hermes memory setup honcho
 ```
 
-`hermes memory setup honcho` walks you through connecting to Honcho with OAuth sign-in, a device code, or an API key from [app.honcho.dev](https://app.honcho.dev).
+Accept the dependency prompt during install. Setup asks:
 
-Honcho used to ship inside Hermes. If you set it up before it moved to the catalog, `hermes update` installs the plugin for you and keeps your existing config.
+1. **Cloud or a self-hosted server.**
+2. **How to sign in:** OAuth opens a browser and refreshes its own tokens, a device code lets you approve from another machine (for SSH and headless setups), or paste an API key from [app.honcho.dev](https://app.honcho.dev).
+3. **Your name, the agent's name and the workspace.**
 
-## What Honcho provides
+Setup then tests the connection. Check it any time with `hermes honcho status`.
 
-Honcho acts as a long-term memory and user-model layer alongside Hermes' built-in memory files (`MEMORY.md` and `USER.md`).
+## What it does
 
-It gives Hermes three capabilities:
+- **Sessions:** each Hermes chat is one Honcho session. `/new`, `/resume` and `/branch` start a new one; compression continues the current one. This holds on Telegram, Discord and other gateways too.
+- **Scopes:** a new session joins two scopes: its git repository (every worktree of a repo shares one) and this machine. The agent can then ask about one project or one machine. Messaging chats join the machine scope only.
+- **Saving:** every user and assistant message, in the background. Long messages are split, never truncated. Cron runs, heartbeats and the gateway's own notifications are skipped.
+- **At session start:** the system prompt gets short memory directives and the user's profile card.
+- **Each turn:** Honcho's answer about the user is added to the turn, at `dialecticReasoningLevel` every `dialecticCadence` turns. Set `autoRecall` to `false` to leave Honcho to its tools.
+- **Memory files:** the first time Honcho runs in a profile, Hermes' `MEMORY.md`, `USER.md` and `SOUL.md` are uploaded once, for the profile's owner.
+- **Perspective:** the user and the agent are both peers, and each observes only itself. Reads use the user's own view of themselves.
+- **When memory is paused:** if the Honcho account is out of credits or the credential is rejected, saving and recall pause. The agent is reminded each turn until it has told the user, Honcho tools return an error that names the cause, and the classic CLI prints a line when memory pauses and when it resumes.
 
-1. **Prompt-time context injection** -- durable context about a user loaded into the prompt before generating a response.
-2. **Cross-session continuity** -- recall of stable preferences, project history, and working context across conversations.
-3. **Durable writeback** -- stable facts learned during a conversation stored back for future turns.
-
-These sit alongside Hermes' local session history. Session history remembers the current conversation. Honcho remembers what should still matter later.
-
-## Dual-peer architecture
-
-Both the user and the AI agent have peer representations in Honcho:
-
-- **User peer**: observed from user messages. Learns preferences, goals, communication style.
-- **AI peer**: observed from assistant messages. Builds the agent's knowledge representation.
-
-Both representations are injected into the user message at API-call time (not the system prompt, which keeps prompt caching intact), giving Hermes awareness of both who it's talking to and what it knows.
-
-## Available tools
-
-The plugin exposes five Honcho tools to the agent. Each takes an optional `peer` argument (`user` or `ai`, default `user`):
+## Tools
 
 | Tool | What it does |
 |---|---|
-| `honcho_profile` | Fast peer card retrieval (no LLM). Returns curated key facts about the peer. |
-| `honcho_search` | Hybrid semantic and keyword search over past messages. Returns ranked excerpts. |
-| `honcho_context` | Full session context: summary, representation, peer card, and recent messages (no LLM). |
-| `honcho_reasoning` | Dialectic Q&A powered by Honcho's LLM. Synthesizes an answer from memory. |
-| `honcho_conclude` | Writes, lists, searches, or deletes durable conclusions about the peer. |
+| `honcho_chat` | Ask Honcho about the user and get a synthesized answer. `scope` limits it to a repository or machine scope; `workspace: true` asks across everyone in the workspace; `reasoning_level` defaults to `medium`. |
+| `honcho_search` | Search past messages across sessions and return ranked excerpts. |
+| `honcho_profile` | Read or replace the user's profile card. |
+| `honcho_conclude` | Save, list or delete conclusions about the user. |
 
-Tools are hidden when `recallMode` is `context`.
+`honcho_search`, `honcho_profile` and `honcho_conclude` take an optional `peer` (`user` by default, `ai`, or a peer ID).
 
-## Running Honcho locally with Hermes
+## Configuration
 
-Follow the [Self-Hosting Guide](/v3/contributing/self-hosting) to get Honcho running locally. Once it's up, point Hermes at your instance:
+Each Hermes profile keeps its settings in its own file, `$HERMES_HOME/honcho.json` (`~/.hermes/honcho.json` for the default profile, `~/.hermes/profiles/<name>/honcho.json` for a named one), in one block: `hosts.hermes`, or `hosts.hermes_<profile>`. That block is all the plugin reads. Setup writes the connection settings; everything else is optional.
 
-```bash
-hermes memory setup honcho  # choose self-hosted, enter http://localhost:8000 as the base URL
-```
+| Setting | Default | Description |
+|---|---|---|
+| `apiKey` | — | API key, or the OAuth access token when signed in. Falls back to `HONCHO_API_KEY`. |
+| `baseUrl` | Honcho cloud | Self-hosted server URL. |
+| `workspace` | host name (`hermes`) | Honcho workspace. |
+| `peerName` | — | Your name in Honcho. |
+| `aiPeer` | host name (`hermes`) | The agent's name in Honcho. |
+| `enabled` | on when a key or URL is set | Turn Honcho on or off for this profile (`hermes honcho enable` / `disable`). |
+| `pinUserPeer` | `false` | Map every gateway user to `peerName`. See [Gateways and multiple users](#gateways-and-multiple-users). |
+| `userPeerAliases` | `{}` | Map gateway user IDs to Honcho peers. |
+| `runtimePeerPrefix` | `""` | Prefix for gateway user IDs with no alias, e.g. `telegram_`. |
+| `a2aSessions` | `true` | Save DMs from other bots in their own session per bot. |
+| `autoRecall` | `true` | Add Honcho's answer about the user to each turn. |
+| `dialecticReasoningLevel` | `medium` | Reasoning level of that per-turn answer: `minimal`, `low`, `medium`, `high` or `max`. Tool calls pick their own. |
+| `dialecticCadence` | `2` | Run the per-turn answer every N turns. |
+| `logging` | `false` | Append what each turn injected, and why, to `~/.honcho/injection.log`. The file holds what Honcho said about the user. |
 
-Or manually create/edit the config file (checked in order: `$HERMES_HOME/honcho.json` > `~/.hermes/honcho.json` > `~/.honcho/config.json`):
+The Desktop settings panel shows all of these except `enabled`, `dialecticReasoningLevel` and `dialecticCadence`; edit `honcho.json` to change those.
 
-```json
+```json ~/.hermes/honcho.json
 {
-  "baseUrl": "http://localhost:8000",
   "hosts": {
     "hermes": {
-      "enabled": true,
-      "aiPeer": "hermes",
+      "apiKey": "hch-...",
+      "workspace": "hermes",
       "peerName": "your-name",
-      "workspace": "hermes"
+      "aiPeer": "hermes",
+      "schemaVersion": 2
     }
   }
 }
 ```
 
-For the full list of config fields (`recallMode`, `writeFrequency`, `sessionStrategy`, `dialecticReasoningLevel`, etc.), see the [plugin README](https://github.com/plastic-labs/honcho/tree/main/hermes-plugin-honcho#full-configuration-reference).
+## Gateways and multiple users
+
+On Telegram, Discord, Slack and other gateways, each person arrives with a platform user ID. These settings decide which Honcho peer each one becomes, so memory about one person never lands on another. The first that applies wins:
+
+1. **`pinUserPeer: true`**: every gateway user becomes `peerName`. Use it when you are the only person talking to the agent, across all your platforms.
+2. **`userPeerAliases`**: a listed ID becomes its peer (`{"7654321": "alice"}`). Map all of your own IDs to one name to keep one memory across platforms.
+3. **This machine's own account**: Desktop, the TUI and other signed-in surfaces run as the machine's account, which becomes `peerName`.
+4. **`runtimePeerPrefix`**: any other ID becomes `<prefix><id>`, keeping platforms with similar IDs apart.
+5. **Otherwise** the ID itself is the peer. With no user ID and no `peerName`, memory stays off for that chat and the agent says why.
+
+When a gateway is connected, `hermes honcho setup` asks who talks to it (just you, you and others, or only others) and sets these keys. `hermes honcho peers map` shows every gateway account and the peer it resolves to, and lets you assign aliases from the workspace's existing peers.
+
+Turning `pinUserPeer` off later doesn't move memory: what was learned while pinned stays on `peerName`. To keep your own history, alias your IDs back to `peerName`.
+
+**Bot DMs.** When another bot or Hermes profile DMs the agent, the turn never reaches the human's session. With `a2aSessions` on, it is saved in a session of its own per sending bot; off, bot turns aren't saved. During a bot's turn, `honcho_conclude` and `honcho_profile` refuse writes, since conclusions and profiles describe the human.
+
+## Multiple profiles
+
+Profiles can share one workspace while each keeps its own agent identity: give them the same `workspace` and `peerName` and different `aiPeer` values. Each profile's settings live in its own `honcho.json`.
+
+- **Create:** a new profile that uses Honcho gets its own block, cloned from the default profile's, with `aiPeer` set to the profile name. The API key and sign-in aren't copied; sign in or set a key for the new profile.
+- **Rename:** the block follows the profile and keeps its `aiPeer`, so its memory carries over.
+- **Imported profiles**, or ones created before Honcho was set up, get a block with `hermes honcho sync`.
+
+## Running Honcho locally
+
+Follow the [Self-Hosting Guide](/v3/contributing/self-hosting) to run Honcho, then point Hermes at it:
+
+```bash
+hermes memory setup honcho  # choose local, enter http://localhost:8000
+```
+
+A local server without auth needs no API key.
 
 ## Verifying the integration
 
@@ -93,9 +131,9 @@ For the full list of config fields (`recallMode`, `writeFrequency`, `sessionStra
 hermes honcho status
 ```
 
-This should show Honcho as enabled with your workspace and peer names, followed by `Connection... OK`. If it also prints `Peer data unavailable`, the connection works but reading peer data failed.
+It shows the profile's host, workspace, peers, scopes and automatic recall, then `Connection... OK`.
 
-### 2. Store a fact and recall it across sessions
+### 2. Store a fact and recall it in a new session
 
 In one conversation, tell Hermes something specific:
 
@@ -103,35 +141,27 @@ In one conversation, tell Hermes something specific:
 My favorite programming language is Rust and I always use dark mode.
 ```
 
-Start a **new session** (different thread, new CLI invocation, or a different platform). Ask:
+Start a new session (`/new`, a new CLI run, or another platform) and ask:
 
 ```text
 What do you know about my preferences?
 ```
 
-If Hermes mentions Rust and dark mode without being told again, cross-session memory is working. The deriver processed your messages, extracted observations, and the dialectic recalled them.
+If Hermes mentions Rust and dark mode without being told again, cross-session memory is working. Honcho reasons over messages in the background, so give it a minute.
 
-### 3. Test tool calling directly
-
-Ask Hermes to use a specific Honcho tool:
+### 3. Call a tool directly
 
 ```text
-Use your honcho_search tool to find anything you know about me.
+Use honcho_chat to find out what you know about me.
 ```
 
-If Hermes calls the tool and returns results, the full tool pipeline (API connection, vector search, embedding) is functional.
+## Troubleshooting
 
-## Configuration options
-
-| Field | Default | Description |
-|---|---|---|
-| `recallMode` | `hybrid` | `hybrid` (auto-inject + tools), `context` (inject only), `tools` (tools only) |
-| `writeFrequency` | `async` | `async`, `turn`, `session`, or integer N |
-| `sessionStrategy` | `per-directory` | `per-directory`, `per-repo`, `per-session`, `global` |
-| `dialecticReasoningLevel` | `low` | `minimal`, `low`, `medium`, `high`, `max` |
-| `reasoningHeuristic` | `true` | Raise the auto-injected dialectic's reasoning level for longer queries, up to `reasoningLevelCap` |
-| `dialecticDynamic` | `true` | Let the agent pick the reasoning level per call to `honcho_reasoning` |
-| `messageMaxChars` | `25000` | Max chars per message (chunked if exceeded) |
+- **Out of credits:** memory pauses until credits are added at [app.honcho.dev](https://app.honcho.dev), then resumes on its own.
+- **Credential rejected:** run `hermes honcho setup` to sign in again.
+- **A plugin update has no effect:** Hermes keeps a background gateway per profile that holds the plugin code it loaded first. Quit Hermes fully (or stop its `gateway run` process) after updating.
+- **What was injected, and why:** set `logging: true` and read `~/.honcho/injection.log`.
+- **Environment variables:** `HONCHO_API_KEY` and `HONCHO_BASE_URL` fill in `apiKey` and `baseUrl` when the block doesn't set them; `HONCHO_TIMEOUT` sets the request timeout in seconds; `HERMES_HONCHO_HOST` overrides the host block name.
 
 ## Reporting issues
 
@@ -140,10 +170,6 @@ File plugin bugs and feature requests with the [Hermes plugin issue template](ht
 ## Next steps
 
 <CardGroup cols={2}>
-  <Card title="Plugin README" icon="book" href="https://github.com/plastic-labs/honcho/tree/main/hermes-plugin-honcho#readme">
-    Full configuration reference, CLI commands, and how the plugin works.
-  </Card>
-
   <Card title="Plugin Source" icon="github" href="https://github.com/plastic-labs/honcho/tree/main/hermes-plugin-honcho">
     `hermes-plugin-honcho` in the Honcho repository.
   </Card>
@@ -154,5 +180,9 @@ File plugin bugs and feature requests with the [Hermes plugin issue template](ht
 
   <Card title="Self-Hosting Guide" icon="server" href="/v3/contributing/self-hosting">
     Full local environment setup, provider configuration, and troubleshooting.
+  </Card>
+
+  <Card title="Hermes Agent" icon="robot" href="https://github.com/NousResearch/hermes-agent">
+    The Hermes Agent repository and docs.
   </Card>
 </CardGroup>
