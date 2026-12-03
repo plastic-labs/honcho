@@ -1995,6 +1995,9 @@ class SessionQueueStatus(BaseModel):
     )
     total_work_units: int = Field(description="Total work units")
     completed_work_units: int = Field(description="Completed work units")
+    failed_work_units: int = Field(
+        description="Work units that ended in an error and won't be retried"
+    )
     in_progress_work_units: int = Field(
         description="Work units currently being processed"
     )
@@ -2031,12 +2034,18 @@ class QueueStatus(BaseModel):
     Internal infrastructure tasks (reconciler, webhook, deletion) are excluded.
 
     Note: completed_work_units reflects items since the last periodic queue
-    cleanup, not lifetime totals.
+    cleanup, and failed_work_units items within the error retention window
+    (DERIVER_QUEUE_ERROR_RETENTION_SECONDS, 30 days by default), not lifetime
+    totals.
     """
 
     total_work_units: int = Field(description="Total work units")
     completed_work_units: int = Field(
         description="Completed work units (since last periodic cleanup)"
+    )
+    failed_work_units: int = Field(
+        description="Work units that ended in an error and won't be retried"
+        + " (within the error retention window)"
     )
     in_progress_work_units: int = Field(
         description="Work units currently being processed"

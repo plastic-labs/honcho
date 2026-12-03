@@ -665,3 +665,61 @@ async def test_completions_of_one_receipt_do_not_block_each_other(
         )
         await first.rollback()
         await second.rollback()
+
+
+@pytest.mark.asyncio
+async def test_ingested_messages_get_a_receipt_their_processing_applies(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    """The ingest enqueuer stages a receipt for the batch it queues, as the
+    message route does for a write."""
+    workspace = f"ws-{generate_nanoid(size=10).replace('_', 'a')}"
+    response = client.post("/v3/workspaces", json={"id": workspace, "auto": True})
+    assert response.status_code in (200, 201), response.text
+    session = _create_session(
+        client, workspace, {"alice": {}, "bob": {"observe_others": True}}
+    )
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={
+            "records": [
+                {
+                    "source": "discord",
+                    "source_instance": "guild1",
+                    "source_id": f"msg-{index}",
+                    "created_at": f"2026-11-04T20:4{index}:00Z",
+                    "container": {"id": "chan-1", "name": "dev"},
+                    "author": {"id": "user-1", "name": "Alice"},
+                    "content": f"message {index}",
+                    "session_id": session,
+                    "peer_id": "alice",
+                }
+                for index in range(3)
+            ]
+        },
+    )
+    assert response.status_code == 200, response.text
+    results = response.json()["records"]
+    assert {result["derivation"] for result in results} == {"queued"}
+    last = max(
+        await _message_ids(db_session, workspace, [r["message_id"] for r in results])
+    )
+
+    assert await _entries(db_session, workspace, session) == [
+        ("representation", "alice", "alice", last, "pending", None),
+        ("representation", "bob", "alice", last, "pending", None),
+    ]
+    receipt_ids = (
+        await db_session.scalars(
+            select(models.QueueItem.receipt_id).where(
+                models.QueueItem.workspace_name == workspace
+            )
+        )
+    ).all()
+    assert receipt_ids and None not in receipt_ids and len(set(receipt_ids)) == 1
+
+    with _deriver_returns({}):
+        await _drain()
+
+    statuses = [row[4] for row in await _entries(db_session, workspace, session)]
+    assert statuses == ["applied", "applied"]

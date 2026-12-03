@@ -10,11 +10,12 @@ first). Per session, in batches, each its own transaction:
 2. Read the session's `pending` records with their messages, without row locks.
 3. Build the same queue work the message route builds for those messages
    (`generate_queue_records`), resolving configuration and observers now, as the
-   message route's enqueue does, and insert it in work_unit_key order.
+   message route's enqueue does. Stage a write receipt for it
+   (src/crud/write_receipt.py), then insert it in work_unit_key order.
 4. Mark the records `queued`, delete any whose message no longer exists, commit.
 
-Its lock order is fence, then queue, then ingest rows: the same as deletion's,
-so the two can't cycle, and holding the session fence means it never queues work
+Its lock order is fence, then receipts and queue, then ingest rows: the same as
+deletion's, so the two can't cycle, and holding the session fence means it never queues work
 for a session mid-deletion or races another enqueuer on the same session.
 """
 
@@ -40,6 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src import models
 from src.config import settings
 from src.crud.ingest_fence import take_session_fences, take_workspace_fence
+from src.crud.write_receipt import stage_write_receipt
 from src.dependencies import service_db, tracked_db
 from src.deriver.enqueue import (
     generate_queue_records,
@@ -195,6 +197,14 @@ async def _enqueue_batch(
         queue_records = await _queue_records(
             db, workspace_name, session, workspace, live
         )
+        if live:
+            # One receipt per batch: the batch is the write that queues the work.
+            await stage_write_receipt(
+                db,
+                workspace_name=workspace_name,
+                session_id=session.id,
+                queue_records=queue_records,
+            )
         await insert_queue_records_in_transaction(db, queue_records)
 
     if live:

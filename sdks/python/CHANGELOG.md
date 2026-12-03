@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `QueueStatusResponse.failed_work_units` (and on each session's status): work units that ended in an error, which the server no longer counts as completed. It is 0 from a server that doesn't report it
+
 ### Fixed
 
 - `requires-python` is now `>=3.11`, which is what the SDK already needed: it imports `typing.Self` (3.11+) and its pydantic models use `X | None` annotations (3.10+). Earlier releases claimed `>=3.8` and failed at import on 3.8 to 3.10. Classifiers now list 3.11 to 3.14

@@ -356,6 +356,7 @@ describe('Honcho Client', () => {
 
       expect(typeof status.totalWorkUnits).toBe('number')
       expect(typeof status.completedWorkUnits).toBe('number')
+      expect(typeof status.failedWorkUnits).toBe('number')
       expect(typeof status.inProgressWorkUnits).toBe('number')
       expect(typeof status.pendingWorkUnits).toBe('number')
     })
