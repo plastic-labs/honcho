@@ -1495,3 +1495,150 @@ def test_status_counts_open_suggestions_by_kind(cfg, runner, monkeypatch):
         "Open suggestions: 2 same person (1 high) · 1 bot (1 high) · 2 noisy"
         + " session (0 high)"
     ) in " ".join(result.stdout.split())
+
+
+# --- the dry run: links move stored records, undo, the decision log ----------------
+
+
+def test_a_link_in_the_dry_run_says_the_records_moved(cfg, runner, capfd):
+    from honcho.api_types import IngestLinkResponse
+
+    link = MagicMock(
+        return_value=IngestLinkResponse(
+            peer_id="jess-1", merged=["stats-1"], accounts=PEOPLE[0].accounts,
+            moved_records=3, sessions=["s1"],
+        )
+    )  # fmt: skip
+    with (
+        patch(
+            "honcho_cli.commands.ingest.get_client",
+            return_value=(_review_client(ingest_link=link), _config()),
+        ),
+        patch("honcho_cli.commands.ingest.use_json", return_value=False),
+    ):
+        result = runner.invoke(app, ["ingest", "link", "jess-1", "stats-1", "-w", "ws1"])
+
+    assert result.exit_code == 0, result.stderr
+    said = " ".join((result.stderr + capfd.readouterr().err).split())
+    assert "Moved 3 stored records" in said
+    # Nothing to import again: the records already moved.
+    assert "import` again" not in said
+
+
+def test_undo_takes_back_each_suggestion(cfg, runner):
+    from honcho.api_types import IngestSuggestionUndone, IngestUnlinkResponse
+
+    undo = MagicMock(
+        side_effect=[
+            IngestSuggestionUndone(
+                suggestion=_suggestion(1, status="dismissed"),
+                unlinked=[
+                    IngestUnlinkResponse(
+                        peer_id="alexdev-1", account=PEOPLE[0].accounts[0],
+                        moved_records=1, sessions=["s1"],
+                    )
+                ],
+            ),  # fmt: skip
+            ConflictError("Undo takes back only a link made before anything is derived."),
+        ]
+    )
+    client = _suggestions_client(ingest_undo_suggestion=undo)
+    result = _invoke(runner, client, "undo", "sg1", "sg2", "--json")
+
+    assert result.exit_code == 1
+    assert [c.args[0] for c in undo.call_args_list] == ["sg1", "sg2"]
+    shown = json.loads(result.stdout)
+    assert shown["undone"][0]["unlinked"][0]["moved_records"] == 1
+    assert shown["failed"][0]["suggestion"] == "sg2"
+    assert "before anything is derived" in shown["failed"][0]["reason"]
+
+
+def test_suggestions_list_the_ones_the_organizer_applied(cfg, runner):
+    client = _suggestions_client()
+    result = _invoke(runner, client, "--no-refresh", "--status", "applied")
+
+    assert result.exit_code == 0, result.stderr
+    assert client.ingest_suggestions.call_args.kwargs["status"] == "applied"
+
+
+def test_the_suggestions_table_says_how_to_undo_an_applied_link(cfg, capfd):
+    from honcho_cli.commands.ingest import _print_suggestions
+    from honcho_cli.output import stdout_console
+
+    with stdout_console.capture():
+        _print_suggestions([_suggestion(1, status="applied")], 1, show_status=True)
+    said = " ".join(capfd.readouterr().err.split())
+    assert "honcho ingest suggestions undo N" in said
+    # An applied link needs no accepting to take effect.
+    assert "--reset" not in said
+
+
+def _decision(**changes):
+    from honcho.api_types import IngestDecision
+
+    data = {
+        "id": "d1",
+        "suggestion_id": "sg1",
+        "kind": "same_person",
+        "action": "applied",
+        "actor": "organizer",
+        "peer_id": "alex-1",
+        "merged": ["alexdev-1"],
+        "accounts": SUGGESTIONS[0].model_dump(mode="json")["accounts"],
+        "confidence": "high",
+        "score": 2.0,
+        "stage": "rules",
+        "evidence": SUGGESTIONS[0].model_dump(mode="json")["evidence"],
+        "organizer_tokens": 0,
+        "moved_records": 1,
+        "created_at": "2026-12-03T10:00:00Z",
+    }
+    data.update(changes)
+    return IngestDecision.model_validate(data)
+
+
+def test_decisions_list_the_log_for_a_person(cfg, runner):
+    decisions = MagicMock(return_value=_Page([_decision()]))
+    client = _review_client(ingest_decisions=decisions)
+
+    def run(*args: str):
+        with patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())):
+            return runner.invoke(app, ["ingest", "decisions", *args, "-w", "ws1"])
+
+    result = run("--json")
+    assert result.exit_code == 0, result.stderr
+    assert [d["action"] for d in json.loads(result.stdout)] == ["applied"]
+    assert decisions.call_args.kwargs["peer"] is None
+
+    # A listed person resolves by display name.
+    assert run("--person", "Jessica", "--json").exit_code == 0
+    assert decisions.call_args.kwargs["peer"] == "jess-1"
+    # A person merged away is no longer listed; their ID is taken as it is.
+    assert run("--person", "alexdev-1", "--json").exit_code == 0
+    assert decisions.call_args.kwargs["peer"] == "alexdev-1"
+
+
+def test_the_decisions_table_says_who_did_what(cfg, runner, monkeypatch):
+    from honcho_cli.output import stdout_console
+
+    monkeypatch.setattr(stdout_console, "_width", 250)
+
+    client = _review_client(
+        ingest_decisions=MagicMock(
+            return_value=_Page(
+                [_decision(action="undone", actor="person"), _decision()]
+            )
+        )
+    )
+    with (
+        patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())),
+        patch("honcho_cli.commands.ingest.use_json", return_value=False),
+        stdout_console.capture() as shown,
+    ):
+        result = runner.invoke(app, ["ingest", "decisions", "-w", "ws1"])
+
+    assert result.exit_code == 0, result.stderr
+    text = " ".join(shown.get().split())
+    assert "organizer" in text and "person" in text
+    assert "back to alexdev-1" in text
+    assert "gives alexdev on github as its own" in text

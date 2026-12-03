@@ -4451,7 +4451,7 @@
           "ingest"
         ],
         "summary": "Link",
-        "description": "Link imported people into one, from the next import on.\n\nEvery account of the other people maps to the first from now on, so the\nnext import puts their records on one person. Nothing already imported\nmoves: the people being merged must have no imported messages yet, so\nreset the import (`POST /ingest/reset`), link, then import again. Only\nworkspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Link imported people into one.\n\nEvery account of the other people maps to the first from now on, so every\nlater import puts their records on one person. During the dry run, the\nrecords already stored move too: the kept person becomes their author and\ntakes the merged people's places in sessions (`moved_records`,\n`sessions`). Once the dry run has ended nothing already imported moves:\nthe people being merged must have no imported messages, so reset the\nimport (`POST /ingest/reset`), link, then import again. Either way,\nnothing may have been derived about them. Logged in\n`GET /ingest/decisions`. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "link_v3_workspaces__workspace_id__ingest_link_post",
         "security": [
           {
@@ -4551,7 +4551,7 @@
           "ingest"
         ],
         "summary": "Unlink",
-        "description": "Take a linked account back out, from the next import on.\n\nThe account maps to the person it was linked from again. Its records must\nnot be imported yet: reset the import first. Only workspace and admin keys\nmay call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Take a linked account back out.\n\nThe account maps to the person it was linked from again. During the dry\nrun its stored records go back to that person, who rejoins their\nsessions; once the dry run has ended, its records must not be imported\nyet: reset the import first. Logged in `GET /ingest/decisions`. Only\nworkspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "unlink_v3_workspaces__workspace_id__ingest_unlink_post",
         "security": [
           {
@@ -5229,7 +5229,7 @@
           "ingest"
         ],
         "summary": "List Suggestions",
-        "description": "What the organizer noticed about the imports, strongest first, with the evidence.\n\nA `same_person` suggestion names two accounts that look like one person,\nas they were when it was made, the person each maps to now (`linked` once\nthey're one), and the person accepting it would keep (`keeps`). A `bot`\none names an account that looks like a bot its source didn't flag, and a\n`noisy_session` one a session whose records come mostly from bots\n(`excluded` once they're no longer modeled). Nothing changes until a\nsuggestion is accepted. The evidence can reveal that two accounts are one\nperson, so only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "What the organizer noticed about the imports, strongest first, with the evidence.\n\nA `same_person` suggestion names two accounts that look like one person,\nas they were when it was made, the person each maps to now (`linked` once\nthey're one), and the person accepting it would keep (`keeps`). A `bot`\none names an account that looks like a bot its source didn't flag, and a\n`noisy_session` one a session whose records come mostly from bots\n(`excluded` once they're no longer modeled). During the dry run the\norganizer applies a `high` `same_person` suggestion on its own (`applied`)\nunless the workspace's `organizer.apply` is false; nothing else changes\nuntil a suggestion is accepted. The evidence can reveal that two accounts\nare one person, so only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "list_suggestions_v3_workspaces__workspace_id__ingest_suggestions_get",
         "security": [
           {
@@ -5254,7 +5254,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "pattern": "^(open|accepted|dismissed|all)$",
+              "pattern": "^(open|applied|accepted|dismissed|all)$",
               "description": "Only suggestions in this state, or `all`",
               "default": "open",
               "title": "Status"
@@ -5433,7 +5433,7 @@
           "ingest"
         ],
         "summary": "Accept",
-        "description": "Accept a suggestion.\n\nA `same_person` suggestion is `POST /ingest/link` for its two people,\nkeeping the one in its `keeps` (or `keep`), and it is refused the same\nway: the people must have no imported messages yet, so reset the import\nfirst, accept, then import again. Accepting a pair that is already one\nperson just marks it accepted. A `bot` suggestion turns `observe_me` off\nfor the account's person, refused when that person holds other accounts\ntoo; a `noisy_session` one turns reasoning off for the session. Both apply\nto records derived from then on, as excluding them by hand does. Only\nworkspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Accept a suggestion.\n\nA `same_person` suggestion is `POST /ingest/link` for its two people,\nkeeping the one in its `keeps` (or `keep`): during the dry run their\nstored records move, and after it the import must be reset first, as for\na link. Accepting a pair that is already one person just marks it\naccepted, which is how a person confirms a suggestion the organizer\napplied. A `bot` suggestion turns `observe_me` off\nfor the account's person, refused when that person holds other accounts\ntoo; a `noisy_session` one turns reasoning off for the session. Both apply\nto records derived from then on, as excluding them by hand does. Only\nworkspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "accept_v3_workspaces__workspace_id__ingest_suggestions__suggestion_id__accept_post",
         "security": [
           {
@@ -5543,7 +5543,7 @@
           "ingest"
         ],
         "summary": "Dismiss",
-        "description": "Dismiss a suggestion: nothing changes, and a refresh won't bring it back.\n\nOnly workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Dismiss a suggestion: nothing changes, and a refresh won't bring it back.\n\nThe organizer never applies a dismissed suggestion. One it already applied\nis taken back with `POST /ingest/suggestions/{id}/undo` instead. Only\nworkspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "dismiss_v3_workspaces__workspace_id__ingest_suggestions__suggestion_id__dismiss_post",
         "security": [
           {
@@ -5631,6 +5631,260 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v3/workspaces/{workspace_id}/ingest/suggestions/{suggestion_id}/undo": {
+      "post": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Undo",
+        "description": "Take back the link an applied or accepted `same_person` suggestion made.\n\nOnly during the dry run. Every account the link moved goes back to the\nperson it was on before, with its stored records and its places in\nsessions; one unlinked by hand since stays where it is. The suggestion\nbecomes `dismissed`, so the organizer never applies it again.\nLogged in `GET /ingest/decisions`. Only workspace and admin keys may call\nit.\n\nExperimental: ingest may change or stop working without notice.",
+        "operationId": "undo_v3_workspaces__workspace_id__ingest_suggestions__suggestion_id__undo_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "ID of the workspace",
+              "title": "Workspace Id"
+            },
+            "description": "ID of the workspace"
+          },
+          {
+            "name": "suggestion_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "ID of the suggestion",
+              "title": "Suggestion Id"
+            },
+            "description": "ID of the suggestion"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestSuggestionUndone"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace, suggestion, or its account or session not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not an auto workspace; the suggestion was already decided the other way; the people have imported messages (reset the import first); or a bot's person holds other accounts too",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`keep` given for a suggestion that links no one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Contention outlasted the retries; nothing changed. Calling again is safe.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v3/workspaces/{workspace_id}/ingest/decisions": {
+      "get": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "List Decisions",
+        "description": "Who decided who is who, and why: the workspace's decision log, newest first.\n\nEvery suggestion the organizer applied, and every one a person accepted,\ndismissed or undid, with the suggestion's evidence as it was then; and\nevery link and unlink a person made directly. Like the suggestions, it can\nreveal that two accounts are one person, so only workspace and admin keys\nmay call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "operationId": "list_decisions_v3_workspaces__workspace_id__ingest_decisions_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "ID of the workspace",
+              "title": "Workspace Id"
+            },
+            "description": "ID of the workspace"
+          },
+          {
+            "name": "peer_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only decisions about this person: kept, merged, or the person one of its accounts mapped to when decided",
+              "title": "Peer Id"
+            },
+            "description": "Only decisions about this person: kept, merged, or the person one of its accounts mapped to when decided"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "description": "Page number (offset mode)",
+              "default": 1,
+              "title": "Page"
+            },
+            "description": "Page number (offset mode)"
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "description": "Page size",
+              "default": 50,
+              "title": "Size"
+            },
+            "description": "Page size"
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Opt in to cursor pagination. Send an empty value for the first page, then the `next_page` value from each response. When set, `page` is ignored and the response is a cursor page with no `total`.",
+              "title": "Cursor"
+            },
+            "description": "Opt in to cursor pagination. Send an empty value for the first page, then the `next_page` value from each response. When set, `page` is ignored and the response is a cursor page with no `total`."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Page_IngestDecision_"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CursorPage_IngestDecision_"
+                    }
+                  ],
+                  "title": "Response List Decisions V3 Workspaces  Workspace Id  Ingest Decisions Get"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not an auto workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -7267,6 +7521,81 @@
         ],
         "title": "CursorPage[DreamRun]"
       },
+      "CursorPage_IngestDecision_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/IngestDecision"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          },
+          "current_page": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Page",
+            "description": "Cursor to refetch the current page"
+          },
+          "current_page_backwards": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Page Backwards",
+            "description": "Cursor to refetch the current page starting from the last item"
+          },
+          "previous_page": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Page",
+            "description": "Cursor for the previous page"
+          },
+          "next_page": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Page",
+            "description": "Cursor for the next page"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "CursorPage[IngestDecision]"
+      },
       "CursorPage_IngestPerson_": {
         "properties": {
           "items": {
@@ -8805,6 +9134,161 @@
         "title": "IngestContainer",
         "description": "Where a record lives in its source: a channel, a thread, a repository."
       },
+      "IngestDecision": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "suggestion_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggestion Id",
+            "description": "The suggestion decided, or null for a direct link or unlink"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "same_person",
+              "bot",
+              "noisy_session"
+            ],
+            "title": "Kind"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "accepted",
+              "dismissed",
+              "undone",
+              "linked",
+              "unlinked"
+            ],
+            "title": "Action"
+          },
+          "actor": {
+            "type": "string",
+            "enum": [
+              "organizer",
+              "person"
+            ],
+            "title": "Actor",
+            "description": "Who decided: the organizer, or a person through the API"
+          },
+          "peer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peer Id",
+            "description": "For a link, the person kept; for an unlink or an undo, the person kept before"
+          },
+          "merged": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Merged",
+            "description": "For a link, the people merged into `peer_id`; for an unlink or an undo, the people given their accounts back"
+          },
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/IngestSuggestionAccount"
+            },
+            "type": "array",
+            "title": "Accounts",
+            "description": "The accounts it was about, as they were when decided"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "high",
+                  "low"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "rules",
+                  "model"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/IngestSuggestionEvidence"
+            },
+            "type": "array",
+            "title": "Evidence",
+            "description": "Why, as the suggestion said when decided"
+          },
+          "organizer_tokens": {
+            "type": "integer",
+            "title": "Organizer Tokens",
+            "description": "Model tokens the suggestion cost, 0 for rules",
+            "default": 0
+          },
+          "moved_records": {
+            "type": "integer",
+            "title": "Moved Records",
+            "description": "Stored records whose author it changed",
+            "default": 0
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "action",
+          "actor",
+          "accounts",
+          "created_at"
+        ],
+        "title": "IngestDecision",
+        "description": "One decision about who is who, from the workspace's decision log."
+      },
       "IngestDeriveResponse": {
         "properties": {
           "pending": {
@@ -8869,6 +9353,20 @@
             },
             "type": "array",
             "title": "Accounts"
+          },
+          "moved_records": {
+            "type": "integer",
+            "title": "Moved Records",
+            "description": "Stored records that now have the kept person as author: during the dry run, a link moves the merged people's records instead of waiting for the next import",
+            "default": 0
+          },
+          "sessions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sessions",
+            "description": "Sessions whose members changed: the kept person took the merged people's places"
           }
         },
         "type": "object",
@@ -9547,10 +10045,12 @@
             "type": "string",
             "enum": [
               "open",
+              "applied",
               "accepted",
               "dismissed"
             ],
-            "title": "Status"
+            "title": "Status",
+            "description": "`open`: waiting. `applied`: the organizer linked the accounts and no person has confirmed it; accepting confirms it, undoing takes it back. `accepted`: a person did. `dismissed`: a person said no, and the organizer won't apply it"
           },
           "linked": {
             "type": "boolean",
@@ -9622,7 +10122,7 @@
           "refreshed_at"
         ],
         "title": "IngestSuggestion",
-        "description": "Something the organizer noticed about an import, and why.\n\nNothing changes until a person accepts it."
+        "description": "Something the organizer noticed about an import, and why.\n\nDuring the dry run the organizer applies a `same_person` suggestion it is\nconfident about (`applied`), unless the workspace turns that off; anything\nelse waits for a person."
       },
       "IngestSuggestionAccept": {
         "properties": {
@@ -9880,6 +10380,27 @@
         "title": "IngestSuggestionStageCounts",
         "description": "Open suggestions one stage made, by confidence."
       },
+      "IngestSuggestionUndone": {
+        "properties": {
+          "suggestion": {
+            "$ref": "#/components/schemas/IngestSuggestion"
+          },
+          "unlinked": {
+            "items": {
+              "$ref": "#/components/schemas/IngestUnlinkResult"
+            },
+            "type": "array",
+            "title": "Unlinked"
+          }
+        },
+        "type": "object",
+        "required": [
+          "suggestion",
+          "unlinked"
+        ],
+        "title": "IngestSuggestionUndone",
+        "description": "The undone suggestion, now dismissed, and the accounts given back."
+      },
       "IngestSuggestionsRefresh": {
         "properties": {
           "queued": {
@@ -10107,6 +10628,20 @@
           },
           "account": {
             "$ref": "#/components/schemas/IngestAccount"
+          },
+          "moved_records": {
+            "type": "integer",
+            "title": "Moved Records",
+            "description": "Stored records that went back to the account's person: during the dry run, an unlink moves them instead of waiting for the next import",
+            "default": 0
+          },
+          "sessions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sessions",
+            "description": "Sessions whose members changed"
           }
         },
         "type": "object",
@@ -10115,7 +10650,7 @@
           "account"
         ],
         "title": "IngestUnlinkResult",
-        "description": "The person the account maps to again, from the next import on."
+        "description": "The person the account maps to again."
       },
       "Message": {
         "properties": {
@@ -10347,6 +10882,18 @@
             ],
             "title": "Level",
             "description": "How much model work the organizer does to tell who is who in an auto workspace (experimental): `off` (the identity rules only), `low` and `medium` (one model call over the workspace's accounts, with a smaller or larger model), or `high` (two such calls, and a model judging each pair they disagree on). Unset follows the server's setting, `medium` by default."
+          },
+          "apply": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Apply",
+            "description": "Whether the organizer links two accounts it is confident are one person (a `high` `same_person` suggestion) on its own during the dry run, instead of waiting for a person. Each one can be undone, and a dismissed suggestion is never applied. `false` leaves every suggestion for a person. Unset means `true`."
           }
         },
         "type": "object",
@@ -10481,6 +11028,71 @@
           "pages"
         ],
         "title": "Page[DreamRun]"
+      },
+      "Page_IngestDecision_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/IngestDecision"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total",
+            "description": "Number of matching rows, exact up to the server's PAGINATION_COUNT_LIMIT (default 100000). Past the limit it is the limit plus one, or, with the server's cache enabled, the list's last full count, which may be up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. While a next page exists it is at least one more than this page's last row, so `pages` always reaches the end of the list. On the page that ends the list it is the number of rows up to that page's last row; an empty page after the first reports at most the rows before it, so `pages` ends a walk there. `total_kind` says which of these applies."
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Page"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Size"
+          },
+          "pages": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Pages"
+          },
+          "total_kind": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "estimate",
+              "at_least",
+              "at_most"
+            ],
+            "title": "Total Kind",
+            "description": "How to read `total`. \"exact\": a count of the matching rows (pages after the first may reuse one taken up to CACHE_PAGINATION_COUNT_TTL_SECONDS, default 60, earlier). \"estimate\": a full count taken in the background, up to CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS (default 600) old. \"at_least\": a lower bound, either the limit plus one or one more than this page's last row (display as \"100,000+\"). \"at_most\": an upper bound, reported by an empty page after the first.",
+            "default": "exact"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "Send as `cursor` to read the rest of the list in cursor mode, which seeks past this page's last row and runs no count. Null on the page that ends the list."
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size",
+          "pages"
+        ],
+        "title": "Page[IngestDecision]"
       },
       "Page_IngestPerson_": {
         "properties": {

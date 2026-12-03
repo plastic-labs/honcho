@@ -39,7 +39,9 @@ from src.crud.ingest import (
     ingest_batch,
     release_deferred,
 )
-from src.crud.ingest_link import link_peers, reset_import, unlink_account
+from src.crud.ingest_decisions import decisions_query
+from src.crud.ingest_decisions import to_schema as decision_schema
+from src.crud.ingest_link import link_directly, reset_import, unlink_account
 from src.crud.ingest_status import (
     get_ingest_status,
     people_query,
@@ -56,6 +58,7 @@ from src.crud.ingest_suggestions import (
     kept_peers,
     suggestions_query,
     to_schema,
+    undo_suggestion,
 )
 from src.crud.ingest_sync import (
     forget_sync_state,
@@ -421,23 +424,29 @@ async def link(
     body: schemas.IngestLink = Body(...),
     db: AsyncSession = db,
 ) -> schemas.IngestLinkResult:
-    """Link imported people into one, from the next import on.
+    """Link imported people into one.
 
-    Every account of the other people maps to the first from now on, so the
-    next import puts their records on one person. Nothing already imported
-    moves: the people being merged must have no imported messages yet, so
-    reset the import (`POST /ingest/reset`), link, then import again. Only
-    workspace and admin keys may call it.
+    Every account of the other people maps to the first from now on, so every
+    later import puts their records on one person. During the dry run, the
+    records already stored move too: the kept person becomes their author and
+    takes the merged people's places in sessions (`moved_records`,
+    `sessions`). Once the dry run has ended nothing already imported moves:
+    the people being merged must have no imported messages, so reset the
+    import (`POST /ingest/reset`), link, then import again. Either way,
+    nothing may have been derived about them. Logged in
+    `GET /ingest/decisions`. Only workspace and admin keys may call it.
 
     Experimental: ingest may change or stop working without notice.
     """
     await require_auto_workspace(db, workspace_id)
     result = await _with_retries(
-        db, workspace_id, lambda: link_peers(db, workspace_id, body.peers)
+        db, workspace_id, lambda: link_directly(db, workspace_id, body.peers)
     )
     await db.commit()
     for name in body.peers:
         await safe_cache_delete(peer_cache_key(workspace_id, name))
+    for name in result.sessions:
+        await safe_cache_delete(session_cache_key(workspace_id, name))
     return result
 
 
@@ -452,11 +461,13 @@ async def unlink(
     body: schemas.IngestUnlink = Body(...),
     db: AsyncSession = db,
 ) -> schemas.IngestUnlinkResult:
-    """Take a linked account back out, from the next import on.
+    """Take a linked account back out.
 
-    The account maps to the person it was linked from again. Its records must
-    not be imported yet: reset the import first. Only workspace and admin keys
-    may call it.
+    The account maps to the person it was linked from again. During the dry
+    run its stored records go back to that person, who rejoins their
+    sessions; once the dry run has ended, its records must not be imported
+    yet: reset the import first. Logged in `GET /ingest/decisions`. Only
+    workspace and admin keys may call it.
 
     Experimental: ingest may change or stop working without notice.
     """
@@ -469,6 +480,8 @@ async def unlink(
     await db.commit()
     for name in (body.peer, result.peer_id):
         await safe_cache_delete(peer_cache_key(workspace_id, name))
+    for name in result.sessions:
+        await safe_cache_delete(session_cache_key(workspace_id, name))
     return result
 
 
@@ -730,7 +743,7 @@ async def list_suggestions(
     workspace_id: str = Path(..., description="ID of the workspace"),
     status: str = Query(
         "open",
-        pattern="^(open|accepted|dismissed|all)$",
+        pattern="^(open|applied|accepted|dismissed|all)$",
         description="Only suggestions in this state, or `all`",
     ),
     confidence: str | None = Query(
@@ -756,9 +769,11 @@ async def list_suggestions(
     they're one), and the person accepting it would keep (`keeps`). A `bot`
     one names an account that looks like a bot its source didn't flag, and a
     `noisy_session` one a session whose records come mostly from bots
-    (`excluded` once they're no longer modeled). Nothing changes until a
-    suggestion is accepted. The evidence can reveal that two accounts are one
-    person, so only workspace and admin keys may call it.
+    (`excluded` once they're no longer modeled). During the dry run the
+    organizer applies a `high` `same_person` suggestion on its own (`applied`)
+    unless the workspace's `organizer.apply` is false; nothing else changes
+    until a suggestion is accepted. The evidence can reveal that two accounts
+    are one person, so only workspace and admin keys may call it.
 
     Experimental: ingest may change or stop working without notice.
     """
@@ -804,10 +819,11 @@ async def accept(
     """Accept a suggestion.
 
     A `same_person` suggestion is `POST /ingest/link` for its two people,
-    keeping the one in its `keeps` (or `keep`), and it is refused the same
-    way: the people must have no imported messages yet, so reset the import
-    first, accept, then import again. Accepting a pair that is already one
-    person just marks it accepted. A `bot` suggestion turns `observe_me` off
+    keeping the one in its `keeps` (or `keep`): during the dry run their
+    stored records move, and after it the import must be reset first, as for
+    a link. Accepting a pair that is already one person just marks it
+    accepted, which is how a person confirms a suggestion the organizer
+    applied. A `bot` suggestion turns `observe_me` off
     for the account's person, refused when that person holds other accounts
     too; a `noisy_session` one turns reasoning off for the session. Both apply
     to records derived from then on, as excluding them by hand does. Only
@@ -834,6 +850,8 @@ async def accept(
             touched.update(a["subject"] for a in row.accounts)
         if link_result is not None:
             touched.update((link_result.peer_id, *link_result.merged))
+            for name in link_result.sessions:
+                await safe_cache_delete(session_cache_key(workspace_id, name))
         for name in touched:
             await safe_cache_delete(peer_cache_key(workspace_id, name))
     return schemas.IngestSuggestionAccepted(suggestion=accepted, link=link_result)
@@ -852,7 +870,9 @@ async def dismiss(
 ) -> schemas.IngestSuggestion:
     """Dismiss a suggestion: nothing changes, and a refresh won't bring it back.
 
-    Only workspace and admin keys may call it.
+    The organizer never applies a dismissed suggestion. One it already applied
+    is taken back with `POST /ingest/suggestions/{id}/undo` instead. Only
+    workspace and admin keys may call it.
 
     Experimental: ingest may change or stop working without notice.
     """
@@ -866,3 +886,86 @@ async def dismiss(
     dismissed = to_schema(row, peers, await excluded_subjects(db, workspace, [row]))
     await db.commit()
     return dismissed
+
+
+@router.post(
+    "/suggestions/{suggestion_id}/undo",
+    response_model=schemas.IngestSuggestionUndone,
+    dependencies=[Depends(require_auth(workspace_name="workspace_id"))],
+    responses=_SUGGESTION_RESPONSES,
+)
+async def undo(
+    workspace_id: str = Path(..., description="ID of the workspace"),
+    suggestion_id: str = Path(..., description="ID of the suggestion"),
+    db: AsyncSession = db,
+) -> schemas.IngestSuggestionUndone:
+    """Take back the link an applied or accepted `same_person` suggestion made.
+
+    Only during the dry run. Every account the link moved goes back to the
+    person it was on before, with its stored records and its places in
+    sessions; one unlinked by hand since stays where it is. The suggestion
+    becomes `dismissed`, so the organizer never applies it again.
+    Logged in `GET /ingest/decisions`. Only workspace and admin keys may call
+    it.
+
+    Experimental: ingest may change or stop working without notice.
+    """
+    await require_auto_workspace(db, workspace_id)
+    row, unlinked = await _with_retries(
+        db, workspace_id, lambda: undo_suggestion(db, workspace_id, suggestion_id)
+    )
+    # Read again: a retry's rollback expired what was read before it.
+    workspace = await require_auto_workspace(db, workspace_id)
+    peers = await current_peers(db, workspace_id, [a["subject"] for a in row.accounts])
+    undone = to_schema(row, peers, await excluded_subjects(db, workspace, [row]))
+    await db.commit()
+    for name in {*peers.values(), *(u.peer_id for u in unlinked)}:
+        await safe_cache_delete(peer_cache_key(workspace_id, name))
+    for name in {s for u in unlinked for s in u.sessions}:
+        await safe_cache_delete(session_cache_key(workspace_id, name))
+    return schemas.IngestSuggestionUndone(suggestion=undone, unlinked=unlinked)
+
+
+@router.get(
+    "/decisions",
+    response_model=Page[schemas.IngestDecision] | CursorPage[schemas.IngestDecision],
+    dependencies=[Depends(require_auth(workspace_name="workspace_id"))],
+    responses={
+        404: {"model": schemas.ErrorResponse, "description": "Workspace not found"},
+        409: {"model": schemas.ErrorResponse, "description": "Not an auto workspace"},
+    },
+)
+async def list_decisions(
+    workspace_id: str = Path(..., description="ID of the workspace"),
+    peer_id: str | None = Query(
+        None,
+        max_length=512,
+        description="Only decisions about this person: kept, merged, or the"
+        + " person one of its accounts mapped to when decided",
+    ),
+    params: AbstractParams = Depends(pagination_params),
+    db: AsyncSession = read_db,
+):
+    """Who decided who is who, and why: the workspace's decision log, newest first.
+
+    Every suggestion the organizer applied, and every one a person accepted,
+    dismissed or undid, with the suggestion's evidence as it was then; and
+    every link and unlink a person made directly. Like the suggestions, it can
+    reveal that two accounts are one person, so only workspace and admin keys
+    may call it.
+
+    Experimental: ingest may change or stop working without notice.
+    """
+    await require_auto_workspace(db, workspace_id)
+
+    async def resolve(
+        rows: list[models.IngestDecision],
+    ) -> list[schemas.IngestDecision]:
+        return [decision_schema(row) for row in rows]
+
+    return await paginate_offset_or_cursor(
+        db,
+        decisions_query(workspace_id, peer_name=peer_id),
+        params,
+        transformer=resolve,
+    )

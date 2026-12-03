@@ -86,6 +86,10 @@ def workspace_ingest_suggestion(
     )
 
 
+def workspace_ingest_decisions(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/decisions"
+
+
 def workspace_schedule_dream(workspace_id: str) -> str:
     return f"/{API_VERSION}/workspaces/{workspace_id}/schedule_dream"
 

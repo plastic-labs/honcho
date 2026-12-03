@@ -187,54 +187,67 @@ Excluding a person (`observe_me` off) or a session (reasoning off) before `inges
 
 ## One person, several accounts
 
-The same person can show up as two accounts: Alex on Discord and alexdev on GitHub. Linking them makes every account of the other people map to the first, so the next import puts their records on one person. A link never moves what was already imported, so during a dry run you reset, link, and import again; before anything is derived that costs nothing.
+The same person can show up as two accounts: Alex on Discord and alexdev on GitHub. Linking them makes every account of the other people map to the first. During the dry run, before anything is derived, a link also moves the records already stored for review to the first person, with their sessions; the result says how many (`moved_records`). `ingest_unlink()` takes one account back out the same way, with its records.
 
 <CodeGroup>
 ```python Python
-honcho.ingest_reset()  # deletes the imported sessions; people, their exclusions and links stay
-# ... wait until ingest_status().sessions_being_deleted is 0 ...
-honcho.ingest_link(["alex-018a0fc9e0", "alexdev-41c0b2d7e1"])
-honcho.ingest(records, derive="later")  # Alex now has both accounts
+linked = honcho.ingest_link(["alex-018a0fc9e0", "alexdev-41c0b2d7e1"])
+print(linked.moved_records)  # Alex now has both accounts and their records
 ```
 
 ```typescript TypeScript
-await honcho.ingestReset();
-// ... wait until (await honcho.ingestStatus()).sessionsBeingDeleted is 0 ...
-await honcho.ingestLink(['alex-018a0fc9e0', 'alexdev-41c0b2d7e1']);
-await honcho.ingest(records, { derive: 'later' });
+const linked = await honcho.ingestLink(['alex-018a0fc9e0', 'alexdev-41c0b2d7e1']);
+console.log(linked.movedRecords);
 ```
 </CodeGroup>
 
-`ingest_unlink()` takes one account back out the same way. A link is refused while the people being merged have imported messages (reset first), or once anything has been derived about them. A reset deletes the imported sessions in the background, with their messages; people, their exclusions and links stay, and a session's own settings go with it.
+After the dry run a link never moves what was already imported: it is refused while the people being merged have imported messages, so you reset, link, and import again, and it is refused once anything has been derived about them. A link in the dry run is refused too when a person being merged has messages that aren't stored records, such as ones written through the messages API. A reset deletes the imported sessions in the background, with their messages; people, their exclusions and links stay, and a session's own settings go with it.
 
 ### Suggested links
 
-Honcho can suggest which accounts are one person, with the evidence: the same email, an account that gives its handle on another source as its own ("I'm alexdev on GitHub"), names only those two accounts share, or someone linking their own pull requests right after opening them. `ingest_refresh_suggestions()` queues a refresh that reads the imported records, so run it after importing and before a reset. `ingest_suggestions()` lists them, strongest first. Each has a `stage`, what made it, and a `confidence`; together they name a group, such as `rules:high`. `rules:high` ones have evidence to accept at a glance, `rules:low` ones need a closer look.
+Honcho can suggest which accounts are one person, with the evidence: the same email, an account that gives its handle on another source as its own ("I'm alexdev on GitHub"), names only those two accounts share, or someone linking their own pull requests right after opening them. `ingest_refresh_suggestions()` queues a refresh that reads the imported records. `ingest_suggestions()` lists them, strongest first. Each has a `stage`, what made it, and a `confidence`; together they name a group, such as `rules:high`. `rules:high` ones have evidence to accept at a glance, `rules:low` ones need a closer look.
 
-A model then reads the whole roster: every account's tool, names and handle, which accounts share an email, how much each wrote, and a few of its messages that link somewhere or name another tool. It groups the accounts it finds to be one person, whether or not the rules compared them, and each pair it groups becomes `model:high` (or `model:low` when the two accounts are in one source, for a person to decide), with its reason as the last item of the evidence. `model:high` suggestions go through the same check as `rules:high` ones, so accepting them all never joins two accounts of one source, two that talk to each other, or two a person dismissed. How much model work a refresh does is the organizer's level: `off`, `low` (a smaller model), `medium` (the default) or `high` (two roster passes, and a model judging each pair they disagree on). The server sets it with `ORGANIZER_LEVEL`, and a workspace with `{"organizer": {"level": "..."}}` in its configuration. Each suggestion records the model tokens it cost. Accepting one is a link, refused the same way while the people have imported messages; a dismissed one never comes back. Each suggestion's `keeps` names the person accepting it keeps, whose name and configuration stay: a peer a link can't merge away, else the account with the most complete name ("Alex Kim" over "alexk"), then the one with more records. Pass `keep` to keep the other. Nothing is linked until you accept. A walkthrough with two sources is in [One Workspace from Several Sources](/v3/contributing/experimental/ingest-sources).
+A model then reads the whole roster: every account's tool, names and handle, which accounts share an email, how much each wrote, and a few of its messages that link somewhere or name another tool. It groups the accounts it finds to be one person, whether or not the rules compared them, and each pair it groups becomes `model:high` (or `model:low` when the two accounts are in one source, for a person to decide), with its reason as the last item of the evidence. `model:high` suggestions go through the same check as `rules:high` ones, so accepting them all never joins two accounts of one source, two that talk to each other, or two a person dismissed. How much model work a refresh does is the organizer's level: `off`, `low` (a smaller model), `medium` (the default) or `high` (two roster passes, and a model judging each pair they disagree on). The server sets it with `ORGANIZER_LEVEL`, and a workspace with `{"organizer": {"level": "..."}}` in its configuration. Each suggestion records the model tokens it cost. Each suggestion's `keeps` names the person accepting it keeps, whose name and configuration stay: a peer a link can't merge away, else the account with the most complete name ("Alex Kim" over "alexk"), then the one with more records. Pass `keep` to keep the other. A walkthrough with two sources is in [One Workspace from Several Sources](/v3/contributing/experimental/ingest-sources).
+
+Accepting a same-person suggestion is a link, moving records and refused the same way. A dismissed one never comes back.
+
+During the dry run the organizer applies the `high` same-person suggestions on its own after each refresh, `rules:high` and `model:high` alike: it links them and marks them `applied`. Everything else waits for a person. Accepting an applied suggestion confirms it; dismissing it is refused, because the link stands. To take it back, `ingest_undo_suggestion()` puts every account the link moved back on the person it was on before, with its records, and dismisses the suggestion so the organizer never links that pair again. Undo works only during the dry run; an account unlinked by hand since stays where it is. Once the dry run ends the organizer only suggests. A workspace with `{"organizer": {"apply": false}}` in its configuration turns this off, so nothing is linked until a person accepts.
 
 <CodeGroup>
 ```python Python
 honcho.ingest_refresh_suggestions()
 # ... wait until ingest_status().suggestions.refreshing is False ...
-high = list(honcho.ingest_suggestions(stage="rules", confidence="high"))
-for s in high:
+applied = list(honcho.ingest_suggestions(status="applied"))
+for s in applied:
     print([a.display_name for a in s.accounts], s.keeps, [e.detail for e in s.evidence])
-honcho.ingest_reset()
-# ... wait for the reset ...
-for s in high:
-    honcho.ingest_accept_suggestion(s.id)
-honcho.ingest(records, derive="later")
+honcho.ingest_undo_suggestion(applied[0].id)  # say the organizer got this one wrong
+for s in honcho.ingest_suggestions(stage="rules", confidence="low"):
+    honcho.ingest_accept_suggestion(s.id)  # after a closer look
 ```
 
 ```typescript TypeScript
 await honcho.ingestRefreshSuggestions();
 // ... wait until (await honcho.ingestStatus()).suggestions.refreshing is false ...
-const page = await honcho.ingestSuggestions({ stage: 'rules', confidence: 'high' });
-await honcho.ingestReset();
-// ... wait for the reset ...
-for (const s of page.items) await honcho.ingestAcceptSuggestion(s.id);
-await honcho.ingest(records, { derive: 'later' });
+const applied = await honcho.ingestSuggestions({ status: 'applied' });
+await honcho.ingestUndoSuggestion(applied.items[0].id);
+const low = await honcho.ingestSuggestions({ stage: 'rules', confidence: 'low' });
+for (const s of low.items) await honcho.ingestAcceptSuggestion(s.id);
+```
+</CodeGroup>
+
+### The decision log
+
+Every decision about who is who is logged: each link the organizer applied, each suggestion a person accepted, dismissed or undid, and each direct link and unlink. A decision keeps the accounts it was about, the person each mapped to then, the evidence and confidence as they were, who decided (`organizer` or `person`), and how many records moved. `ingest_decisions()` lists them newest first; `peer` narrows them to the decisions about one person, including people merged away since.
+
+<CodeGroup>
+```python Python
+for d in honcho.ingest_decisions(peer="alex-018a0fc9e0"):
+    print(d.created_at, d.actor, d.action, d.peer_id, d.merged, d.moved_records)
+```
+
+```typescript TypeScript
+const log = await honcho.ingestDecisions({ peer: 'alex-018a0fc9e0' });
+for (const d of log.items) console.log(d.createdAt, d.actor, d.action, d.peerId);
 ```
 </CodeGroup>
 
@@ -283,18 +296,20 @@ honcho ingest import records.jsonl -w acme
 honcho ingest import edits.jsonl -w acme         # edits and deletes, during the dry run
 honcho ingest status -w acme                     # also lists synced sources
 honcho ingest suggestions -w acme                # one person, bots, noisy sessions
-honcho ingest suggestions accept 1 --reset -w acme   # links them: resets the import
-honcho ingest suggestions accept rules:high --reset -w acme   # every rules:high link
+honcho ingest suggestions --no-refresh --status applied -w acme   # links the organizer made
+honcho ingest suggestions undo 2 -w acme         # take one back, with its records
+honcho ingest suggestions accept 1 -w acme       # links them: their records move
+honcho ingest suggestions accept rules:low -w acme   # every rules:low link
 honcho ingest suggestions --kind bot -w acme     # only the bots
-honcho ingest suggestions accept 3 -w acme       # a bot: stops modeling it, no reset
-honcho ingest link 1 2 --reset -w acme          # or link two people yourself
-honcho ingest import records.jsonl -w acme       # their records now go to one person
-honcho ingest status -w acme                     # numbers change after a reset
+honcho ingest suggestions accept 3 -w acme       # a bot: stops modeling it
+honcho ingest link 1 2 -w acme                  # or link two people yourself
+honcho ingest decisions -w acme                  # who decided who is who, and why
+honcho ingest status -w acme                     # numbers change after a link
 honcho peer exclude "Usage Stats" -w acme
 honcho session exclude 12 -w acme                # after the last reset: a reset deletes sessions
 honcho ingest derive -w acme --watch
 ```
 
-A label such as `rules:high` accepts same-person suggestions only; `--kind bot` or `--kind noisy_session` accepts that kind instead, so a bot is never accepted along with the links by accident.
+After the dry run, `accept` and `link` take `--reset`: it resets the import first, and you import again so the records go to one person. A label such as `rules:high` accepts same-person suggestions only; `--kind bot` or `--kind noisy_session` accepts that kind instead, so a bot is never accepted along with the links by accident.
 
 `honcho ingest import FILE --check` validates a file without a workspace or credentials and sends nothing. Installed connectors run straight from the CLI: `honcho ingest from` lists them, and `honcho ingest from github --repo OWNER/NAME --token-file FILE -w acme` reads and imports in one step, holding back unanswered bot records the same way. To write your own exporter or connector, see [Writing an Exporter](/v3/contributing/experimental/ingest-exporters).

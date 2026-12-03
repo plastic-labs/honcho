@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models
+from src.crud.ingest_dry_run import end_dry_run
 from src.organizer.run import refresh_suggestions
 
 ALEX = {"id": "u1", "name": "Alex", "handle": "alex_d"}
@@ -20,9 +21,21 @@ ALEX_GITHUB = {"id": "g1", "name": "alexdev", "handle": "alexdev"}
 SAM_GITHUB = {"id": "g2", "name": "samwise", "handle": "samwise"}
 
 
-def _workspace(client: TestClient, *, auto: bool = True) -> str:
+# These tests look at what each stage suggests, so the organizer leaves every
+# suggestion open; the ones about applying turn it back on.
+NO_APPLY = {"organizer": {"apply": False}}
+
+
+def _workspace(client: TestClient, *, auto: bool = True, apply: bool = False) -> str:
     name = f"ws-{generate_nanoid(size=10).replace('_', 'a')}"
-    response = client.post("/v3/workspaces", json={"id": name, "auto": auto})
+    response = client.post(
+        "/v3/workspaces",
+        json={
+            "id": name,
+            "auto": auto,
+            **({} if apply else {"configuration": NO_APPLY}),
+        },
+    )
     assert response.status_code in (200, 201), response.text
     return name
 
@@ -81,8 +94,8 @@ async def _reset(client: TestClient, db: AsyncSession, workspace: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_suggestion_accepted_after_a_reset_links_the_accounts(
-    client: TestClient, db_session: AsyncSession
+async def test_an_accepted_suggestion_links_the_accounts(
+    client: TestClient,
 ) -> None:
     workspace = _workspace(client)
     _import(client, workspace)
@@ -109,13 +122,8 @@ async def test_a_suggestion_accepted_after_a_reset_links_the_accounts(
     status = client.get(f"/v3/workspaces/{workspace}/ingest/status").json()
     assert status["suggestions"]["rules"] == {"high": 1, "low": 1}
 
-    # Accepting is linking: refused while the people hold imported messages.
+    # Accepting is linking: in the dry run, the stored records move at once.
     url = f"/v3/workspaces/{workspace}/ingest/suggestions/{high['id']}/accept"
-    refused = client.post(url)
-    assert refused.status_code == 409, refused.text
-    assert "reset" in refused.json()["detail"].lower()
-
-    await _reset(client, db_session, workspace)
     accepted = client.post(url)
     assert accepted.status_code == 200, accepted.text
     body = accepted.json()
@@ -125,8 +133,8 @@ async def test_a_suggestion_accepted_after_a_reset_links_the_accounts(
     kept = body["link"]["peer_id"]
     assert kept in peers
     assert body["link"]["merged"] == sorted(peers - {kept})
+    assert body["link"]["moved_records"] == 1
 
-    _import(client, workspace)
     people = client.get(f"/v3/workspaces/{workspace}/ingest/people").json()["items"]
     alex = next(p for p in people if p["peer_id"] == kept)
     assert {a["source"] for a in alex["accounts"]} == {"discord", "github"}
@@ -403,7 +411,10 @@ async def test_a_refresh_writes_nothing_to_a_workspace_deleted_meanwhile(
 
 
 def _workspace_named(client: TestClient, name: str) -> None:
-    response = client.post("/v3/workspaces", json={"id": name, "auto": True})
+    response = client.post(
+        "/v3/workspaces",
+        json={"id": name, "auto": True, "configuration": NO_APPLY},
+    )
     assert response.status_code in (200, 201), response.text
 
 
@@ -780,7 +791,7 @@ async def test_a_workspace_can_turn_the_model_work_off(
     workspace = _workspace(client)
     response = client.put(
         f"/v3/workspaces/{workspace}",
-        json={"configuration": {"organizer": {"level": "off"}}},
+        json={"configuration": {"organizer": {"level": "off", "apply": False}}},
     )
     assert response.status_code == 200, response.text
     _import(client, workspace)
@@ -802,7 +813,7 @@ async def test_low_reads_the_roster_with_the_smaller_model(
     workspace = _workspace(client)
     response = client.put(
         f"/v3/workspaces/{workspace}",
-        json={"configuration": {"organizer": {"level": "low"}}},
+        json={"configuration": {"organizer": {"level": "low", "apply": False}}},
     )
     assert response.status_code == 200, response.text
     _import(client, workspace)
@@ -1445,3 +1456,290 @@ async def test_a_pair_of_participants_only_drops_to_low_when_the_passes_disagree
         await _refresh(client, workspace)
     [again] = [s for s in _suggestions(client, workspace) if s["id"] == found["id"]]
     assert again["confidence"] == "low"
+
+
+# ---------------------------------------------------------------------------
+# The organizer applying what it is confident about
+# ---------------------------------------------------------------------------
+
+
+def _people(client: TestClient, workspace: str) -> dict[str, dict[str, Any]]:
+    response = client.get(f"/v3/workspaces/{workspace}/ingest/people")
+    assert response.status_code == 200, response.text
+    return {p["display_name"]: p for p in response.json()["items"]}
+
+
+def _decisions(client: TestClient, workspace: str, **params: str) -> list[Any]:
+    response = client.get(f"/v3/workspaces/{workspace}/ingest/decisions", params=params)
+    assert response.status_code == 200, response.text
+    return response.json()["items"]
+
+
+@pytest.mark.asyncio
+async def test_the_organizer_applies_a_high_link_in_the_dry_run(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client, apply=True)
+    _import(client, workspace)
+    before = _people(client, workspace)
+    alex, alexdev = before["Alex"]["peer_id"], before["alexdev"]["peer_id"]
+
+    await _refresh(client, workspace)
+
+    [applied] = _suggestions(client, workspace, status="applied")
+    assert (applied["stage"], applied["confidence"]) == ("rules", "high")
+    assert applied["linked"] is True
+    # Only `high` applies: the shared handle stays for a person.
+    [low] = _suggestions(client, workspace)
+    assert low["confidence"] == "low"
+    [decision] = _decisions(client, workspace)
+    assert (decision["action"], decision["actor"]) == ("applied", "organizer")
+    assert decision["suggestion_id"] == applied["id"]
+    # Both names are one word with one record each: the tie keeps either.
+    kept, [merged] = decision["peer_id"], decision["merged"]
+    assert {kept, merged} == {alex, alexdev}
+    assert decision["moved_records"] == 1
+    people = {p["peer_id"]: p for p in _people(client, workspace).values()}
+    assert merged not in people
+    assert people[kept]["messages"] == 2
+    assert decision["evidence"][0]["signal"] == "self_reference"
+    # Each account as it was: on its own person before the link.
+    assert {a["peer_id"] for a in decision["accounts"]} == {alex, alexdev}
+    assert _decisions(client, workspace, peer_id=merged) == [decision]
+
+
+@pytest.mark.asyncio
+async def test_a_person_confirms_an_applied_link_by_accepting_it(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client, apply=True)
+    _import(client, workspace)
+    await _refresh(client, workspace)
+    [applied] = _suggestions(client, workspace, status="applied")
+    base = f"/v3/workspaces/{workspace}/ingest/suggestions/{applied['id']}"
+
+    dismissed = client.post(f"{base}/dismiss")
+    assert dismissed.status_code == 409, dismissed.text
+    assert "undo" in dismissed.json()["detail"]
+
+    accepted = client.post(f"{base}/accept")
+
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["suggestion"]["status"] == "accepted"
+    assert accepted.json()["link"] is None  # already one person
+    confirmed, _ = _decisions(client, workspace)
+    assert (confirmed["action"], confirmed["actor"]) == ("accepted", "person")
+
+
+@pytest.mark.asyncio
+async def test_undoing_an_applied_link_gives_each_account_its_records_back(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client, apply=True)
+    _import(client, workspace)
+    before = _people(client, workspace)
+    await _refresh(client, workspace)
+    [applied] = _suggestions(client, workspace, status="applied")
+
+    undone = client.post(
+        f"/v3/workspaces/{workspace}/ingest/suggestions/{applied['id']}/undo"
+    )
+
+    assert undone.status_code == 200, undone.text
+    body = undone.json()
+    assert body["suggestion"]["status"] == "dismissed"
+    assert body["suggestion"]["linked"] is False
+    [_, applied_decision] = _decisions(client, workspace)
+    [unlinked] = body["unlinked"]
+    assert [unlinked["peer_id"]] == applied_decision["merged"]
+    assert unlinked["moved_records"] == 1
+    people = _people(client, workspace)
+    for name in ("Alex", "alexdev"):
+        assert people[name]["peer_id"] == before[name]["peer_id"]
+        assert people[name]["messages"] == before[name]["messages"]
+    undo, _ = _decisions(client, workspace)
+    assert (undo["action"], undo["actor"]) == ("undone", "person")
+    assert undo["merged"] == applied_decision["merged"]
+
+    # A person said no: the organizer never applies it again.
+    await _refresh(client, workspace)
+    assert _suggestions(client, workspace, status="applied") == []
+    [kept_dismissed] = _suggestions(client, workspace, status="dismissed")
+    assert kept_dismissed["id"] == applied["id"]
+    assert "alexdev" in _people(client, workspace)
+
+
+@pytest.mark.asyncio
+async def test_after_the_dry_run_the_organizer_only_suggests(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client, apply=True)
+    _import(client, workspace)
+    await end_dry_run(db_session, workspace)
+
+    await _refresh(client, workspace)
+
+    [high] = _suggestions(client, workspace, confidence="high")
+    assert high["status"] == "open"
+    assert _decisions(client, workspace) == []
+    assert "alexdev" in _people(client, workspace)
+
+
+@pytest.mark.asyncio
+async def test_undo_takes_back_only_a_link_made_in_the_dry_run(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client, apply=True)
+    _import(client, workspace)
+    await _refresh(client, workspace)
+    [applied] = _suggestions(client, workspace, status="applied")
+    [low] = _suggestions(client, workspace)
+    base = f"/v3/workspaces/{workspace}/ingest/suggestions"
+
+    still_open = client.post(f"{base}/{low['id']}/undo")
+    assert still_open.status_code == 409, still_open.text
+
+    await end_dry_run(db_session, workspace)
+    too_late = client.post(f"{base}/{applied['id']}/undo")
+    assert too_late.status_code == 409, too_late.text
+    assert "dry run" in too_late.json()["detail"]
+    assert _suggestions(client, workspace, status="applied") == [applied]
+
+
+@pytest.mark.asyncio
+async def test_undo_takes_back_an_applied_link_a_person_confirmed(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client, apply=True)
+    _import(client, workspace)
+    before = _people(client, workspace)
+    await _refresh(client, workspace)
+    [applied] = _suggestions(client, workspace, status="applied")
+    base = f"/v3/workspaces/{workspace}/ingest/suggestions/{applied['id']}"
+    assert client.post(f"{base}/accept").status_code == 200
+
+    undone = client.post(f"{base}/undo")
+
+    assert undone.status_code == 200, undone.text
+    [unlinked] = undone.json()["unlinked"]
+    assert unlinked["moved_records"] == 1
+    people = _people(client, workspace)
+    for name in ("Alex", "alexdev"):
+        assert people[name]["peer_id"] == before[name]["peer_id"]
+        assert people[name]["messages"] == before[name]["messages"]
+
+
+@pytest.mark.asyncio
+async def test_undo_gives_back_every_account_the_link_moved(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client)
+    slack = _record(5, {"id": "s1", "name": "a.k"}, "Hello from slack", "slack")
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={"derive": "later", "records": [*RECORDS, slack]},
+    )
+    assert response.status_code == 200, response.text
+    before = _people(client, workspace)
+    alex, alexdev = before["Alex"]["peer_id"], before["alexdev"]["peer_id"]
+    # alexdev already holds the Slack account, from an earlier link.
+    linked = client.post(
+        f"/v3/workspaces/{workspace}/ingest/link",
+        json={"peers": [alexdev, before["a.k"]["peer_id"]]},
+    )
+    assert linked.status_code == 200, linked.text
+    await _refresh(client, workspace)
+    [suggestion] = _suggestions(client, workspace, confidence="high")
+    base = f"/v3/workspaces/{workspace}/ingest/suggestions/{suggestion['id']}"
+    accepted = client.post(f"{base}/accept", json={"keep": alex})
+    assert accepted.status_code == 200, accepted.text
+    # A person's display name comes from one of its accounts: look people up
+    # by ID.
+    by_id = {p["peer_id"]: p for p in _people(client, workspace).values()}
+    assert len(by_id[alex]["accounts"]) == 3
+
+    undone = client.post(f"{base}/undo")
+
+    assert undone.status_code == 200, undone.text
+    assert {u["peer_id"] for u in undone.json()["unlinked"]} == {alexdev}
+    by_id = {p["peer_id"]: p for p in _people(client, workspace).values()}
+    assert [a["id"] for a in by_id[alex]["accounts"]] == ["u1"]
+    assert sorted(a["id"] for a in by_id[alexdev]["accounts"]) == ["g1", "s1"]
+    assert by_id[alexdev]["messages"] == 2
+    # The Slack account is linked into alexdev again, so it unlinks from there.
+    unlinked = client.post(
+        f"/v3/workspaces/{workspace}/ingest/unlink",
+        json={
+            "peer": alexdev,
+            "account": {"source": "slack", "source_instance": "acme", "id": "s1"},
+        },
+    )
+    assert unlinked.status_code == 200, unlinked.text
+    assert unlinked.json()["peer_id"] == before["a.k"]["peer_id"]
+
+
+def _unlink(client: TestClient, workspace: str, peer: str, source: str, id_: str):
+    return client.post(
+        f"/v3/workspaces/{workspace}/ingest/unlink",
+        json={
+            "peer": peer,
+            "account": {"source": source, "source_instance": "acme", "id": id_},
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_accepting_again_after_an_unlink_is_logged_and_undone(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client)
+    _import(client, workspace)
+    before = _people(client, workspace)
+    alex, alexdev = before["Alex"]["peer_id"], before["alexdev"]["peer_id"]
+    await _refresh(client, workspace)
+    [suggestion] = _suggestions(client, workspace, confidence="high")
+    base = f"/v3/workspaces/{workspace}/ingest/suggestions/{suggestion['id']}"
+    assert client.post(f"{base}/accept", json={"keep": alex}).status_code == 200
+    assert _unlink(client, workspace, alex, "github", "g1").status_code == 200
+
+    again = client.post(f"{base}/accept", json={"keep": alexdev})
+
+    assert again.status_code == 200, again.text
+    latest = _decisions(client, workspace)[0]
+    assert (latest["action"], latest["peer_id"]) == ("accepted", alexdev)
+    undone = client.post(f"{base}/undo")
+    assert undone.status_code == 200, undone.text
+    by_id = {p["peer_id"]: p for p in _people(client, workspace).values()}
+    assert [a["id"] for a in by_id[alex]["accounts"]] == ["u1"]
+    assert [a["id"] for a in by_id[alexdev]["accounts"]] == ["g1"]
+
+
+@pytest.mark.asyncio
+async def test_undo_refuses_to_restore_to_a_person_merged_elsewhere_since(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client)
+    slack = _record(5, {"id": "s1", "name": "a.k"}, "Hello from slack", "slack")
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={"derive": "later", "records": [*RECORDS, slack]},
+    )
+    assert response.status_code == 200, response.text
+    before = _people(client, workspace)
+    alex, alexdev = before["Alex"]["peer_id"], before["alexdev"]["peer_id"]
+    sam = before["Sam"]["peer_id"]
+    link = f"/v3/workspaces/{workspace}/ingest/link"
+    peers = [alexdev, before["a.k"]["peer_id"]]
+    assert client.post(link, json={"peers": peers}).status_code == 200
+    await _refresh(client, workspace)
+    [suggestion] = _suggestions(client, workspace, confidence="high")
+    base = f"/v3/workspaces/{workspace}/ingest/suggestions/{suggestion['id']}"
+    assert client.post(f"{base}/accept", json={"keep": alex}).status_code == 200
+    # alexdev gets its own account back, then is linked into Sam.
+    assert _unlink(client, workspace, alex, "github", "g1").status_code == 200
+    assert client.post(link, json={"peers": [sam, alexdev]}).status_code == 200
+
+    undone = client.post(f"{base}/undo")
+
+    assert undone.status_code == 409, undone.text
+    assert alexdev in undone.json()["detail"]

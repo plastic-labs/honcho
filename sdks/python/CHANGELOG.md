@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 - `Honcho.experimental_features()` (and `aio.experimental_features()`) lists the server's experimental features, each with its name, description and whether the server has it on. Needs no workspace. Requires a server with `GET /v3/experimental`
 - Ingest (experimental): `ingest_suggestions(kind=...)` lists one kind: `same_person`, `bot` (an account that looks like a bot its source didn't flag) or `noisy_session` (a session whose records come mostly from bots). `IngestSuggestion` gains `excluded`, `keeps` (the person accepting a same-person suggestion keeps) and `session` (`IngestSuggestionSession`), and `IngestSuggestionCounts` gains `bots` and `noisy_sessions`. Accepting a bot or noisy-session suggestion with `ingest_accept_suggestion()` stops modeling it. Sync and async
+- Ingest (experimental): `ingest_undo_suggestion()` takes back a link the organizer applied or a person accepted during the dry run, returning `IngestSuggestionUndone`, and `ingest_decisions(peer=...)` lists the workspace's decision log as `IngestDecision` items. `IngestLinkResponse` and `IngestUnlinkResponse` gain `moved_records` and `sessions`, `IngestSuggestion.status` can be `applied`, and `OrganizerConfiguration.apply` turns the organizer's own links off; `ingest_suggestions(status="applied")` lists the links the organizer made. Sync and async
 
 ## [2.11.0] - 2026-12-01
 

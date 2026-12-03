@@ -94,6 +94,8 @@ def test_every_ingest_route_refuses(
         ("get", f"{base}/suggestions", None),
         ("post", f"{base}/suggestions/s1/accept", None),
         ("post", f"{base}/suggestions/s1/dismiss", None),
+        ("post", f"{base}/suggestions/s1/undo", None),
+        ("get", f"{base}/decisions", None),
     ]
     for method, url, body in calls:
         response = client.request(method, url, json=body)

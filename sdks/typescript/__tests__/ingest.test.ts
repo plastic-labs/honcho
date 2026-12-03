@@ -168,22 +168,48 @@ describe('ingest', () => {
     ])
   })
 
-  test('link and unlink wait for a reset; reset shows in status at once', async () => {
+  test('in the dry run, link and unlink move stored records and are logged', async () => {
     const client = sdk(generateWorkspaceId('ingest-link'), true)
     await client.ingest(records(8), { derive: 'later' })
     const people = await (await client.ingestPeople()).toArray()
     const [keep, merge] = people.map((p) => p.peerId)
+    const account = people[1].accounts[0]
 
-    // Already imported: refused until a reset (the deriver runs the deletion).
-    await expect(client.ingestLink([keep, merge])).rejects.toBeInstanceOf(
-      ConflictError
+    const linked = await client.ingestLink([keep, merge])
+    expect(linked.merged).toEqual([merge])
+    expect(linked.movedRecords).toBe(2)
+    expect(linked.sessions.length).toBeGreaterThan(0)
+    expect((await (await client.ingestPeople()).toArray()).length).toBe(3)
+
+    const unlinked = await client.ingestUnlink({
+      peer: keep,
+      account: {
+        source: account.source,
+        sourceInstance: account.sourceInstance,
+        id: account.id ?? '',
+      },
+    })
+    expect(unlinked.peerId).toBe(merge)
+    expect(unlinked.movedRecords).toBe(2)
+
+    const decisions = await (await client.ingestDecisions()).toArray()
+    expect(decisions.map((d) => [d.action, d.actor])).toEqual([
+      ['unlinked', 'person'],
+      ['linked', 'person'],
+    ])
+    expect(decisions[1].accounts.map((a) => a.peerId)).toEqual([merge])
+    const aboutMerge = await (
+      await client.ingestDecisions({ peer: merge })
+    ).toArray()
+    expect(aboutMerge.length).toBe(2)
+    await expect(client.ingestUndoSuggestion('missing')).rejects.toBeInstanceOf(
+      NotFoundError
     )
-    await expect(
-      client.ingestUnlink({
-        peer: keep,
-        account: { source: 'discord', sourceInstance: 'guild1', id: 'user-0' },
-      })
-    ).rejects.toBeInstanceOf(ConflictError)
+  })
+
+  test('reset shows in status at once', async () => {
+    const client = sdk(generateWorkspaceId('ingest-reset'), true)
+    await client.ingest(records(8), { derive: 'later' })
 
     const reset = await client.ingestReset()
     expect(reset.sessions.length).toBe(3)
@@ -276,5 +302,13 @@ describe('ingest', () => {
     expect(status.sources.map((s) => s.sourceInstance)).toEqual(['guild1'])
     expect(await client.ingestForgetSyncState('discord', 'guild1')).toBe(true)
     expect(await client.ingestForgetSyncState('discord', 'guild1')).toBe(false)
+  })
+
+  test('the organizer can be told to only suggest', async () => {
+    const client = sdk(generateWorkspaceId('organizer-apply'), true)
+    await client.ingest(records(1), { derive: 'later' }) // creates it as an auto workspace
+    await client.setConfiguration({ organizer: { apply: false } })
+    const config = await client.getConfiguration()
+    expect(config.organizer?.apply).toBe(false)
   })
 })

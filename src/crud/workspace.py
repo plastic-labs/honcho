@@ -570,6 +570,7 @@ async def delete_workspace(
             models.IngestSessionBinding,
             models.IngestPeerBinding,
             models.IngestSuggestion,
+            models.IngestDecision,
             models.IngestSyncState,
         ):
             await db.execute(

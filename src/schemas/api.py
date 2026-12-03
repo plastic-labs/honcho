@@ -965,6 +965,17 @@ class IngestLinkResult(BaseModel):
     peer_id: str
     merged: list[str] = Field(..., description="The people linked into it")
     accounts: list[IngestAccount]
+    moved_records: int = Field(
+        default=0,
+        description="Stored records that now have the kept person as author:"
+        + " during the dry run, a link moves the merged people's records instead"
+        + " of waiting for the next import",
+    )
+    sessions: list[str] = Field(
+        default_factory=list,
+        description="Sessions whose members changed: the kept person took the"
+        + " merged people's places",
+    )
 
 
 class IngestAccountRef(BaseModel):
@@ -985,10 +996,20 @@ class IngestUnlink(BaseModel):
 
 
 class IngestUnlinkResult(BaseModel):
-    """The person the account maps to again, from the next import on."""
+    """The person the account maps to again."""
 
     peer_id: str
     account: IngestAccount
+    moved_records: int = Field(
+        default=0,
+        description="Stored records that went back to the account's person:"
+        + " during the dry run, an unlink moves them instead of waiting for the"
+        + " next import",
+    )
+    sessions: list[str] = Field(
+        default_factory=list,
+        description="Sessions whose members changed",
+    )
 
 
 class IngestSuggestionAccount(BaseModel):
@@ -1046,7 +1067,9 @@ class IngestSuggestionSession(BaseModel):
 class IngestSuggestion(BaseModel):
     """Something the organizer noticed about an import, and why.
 
-    Nothing changes until a person accepts it.
+    During the dry run the organizer applies a `same_person` suggestion it is
+    confident about (`applied`), unless the workspace turns that off; anything
+    else waits for a person.
     """
 
     id: str
@@ -1068,7 +1091,13 @@ class IngestSuggestion(BaseModel):
         + " look",
     )
     score: float = Field(..., description="Orders suggestions; higher is stronger")
-    status: Literal["open", "accepted", "dismissed"]
+    status: Literal["open", "applied", "accepted", "dismissed"] = Field(
+        ...,
+        description="`open`: waiting. `applied`: the organizer linked the accounts"
+        + " and no person has confirmed it; accepting confirms it, undoing takes"
+        + " it back. `accepted`: a person did. `dismissed`: a person said no, and"
+        + " the organizer won't apply it",
+    )
     linked: bool = Field(
         ...,
         description="For `same_person`: the two accounts map to one person now,"
@@ -1120,6 +1149,54 @@ class IngestSuggestionAccepted(BaseModel):
 
     suggestion: IngestSuggestion
     link: IngestLinkResult | None
+
+
+class IngestDecision(BaseModel):
+    """One decision about who is who, from the workspace's decision log."""
+
+    id: str
+    suggestion_id: str | None = Field(
+        default=None,
+        description="The suggestion decided, or null for a direct link or unlink",
+    )
+    kind: Literal["same_person", "bot", "noisy_session"]
+    action: Literal["applied", "accepted", "dismissed", "undone", "linked", "unlinked"]
+    actor: Literal["organizer", "person"] = Field(
+        ..., description="Who decided: the organizer, or a person through the API"
+    )
+    peer_id: str | None = Field(
+        default=None,
+        description="For a link, the person kept; for an unlink or an undo, the"
+        + " person kept before",
+    )
+    merged: list[str] = Field(
+        default_factory=list,
+        description="For a link, the people merged into `peer_id`; for an unlink or"
+        + " an undo, the people given their accounts back",
+    )
+    accounts: list[IngestSuggestionAccount] = Field(
+        ..., description="The accounts it was about, as they were when decided"
+    )
+    confidence: Literal["high", "low"] | None = None
+    score: float | None = None
+    stage: Literal["rules", "model"] | None = None
+    evidence: list[IngestSuggestionEvidence] = Field(
+        default_factory=list, description="Why, as the suggestion said when decided"
+    )
+    organizer_tokens: int = Field(
+        default=0, description="Model tokens the suggestion cost, 0 for rules"
+    )
+    moved_records: int = Field(
+        default=0, description="Stored records whose author it changed"
+    )
+    created_at: datetime.datetime
+
+
+class IngestSuggestionUndone(BaseModel):
+    """The undone suggestion, now dismissed, and the accounts given back."""
+
+    suggestion: IngestSuggestion
+    unlinked: list[IngestUnlinkResult]
 
 
 class IngestSyncState(IngestSyncSource):

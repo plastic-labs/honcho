@@ -520,6 +520,8 @@ When an auto workspace's suggestions are refreshed, the organizer works out who 
 - `medium` (the default): the same call with `ORGANIZER_MODEL_CONFIG` (Claude Sonnet 5.5 by default).
 - `high`: two such calls. A pair both make is linked; a pair only one makes, and a pair the rules leave at `low` that neither makes, goes to a model that judges that one pair, reading more of both accounts' messages.
 
+During a workspace's dry run, the organizer applies the `high` same-person suggestions after each refresh: it links them, and a person can undo each one. A workspace with `{"organizer": {"apply": false}}` in its configuration only gets suggestions. After the dry run the organizer only suggests.
+
 A model's pairs go through the same check as the rules': accepting every `high` suggestion never joins two accounts of one source instance (those stay `low` for a person to decide), two accounts that talk to each other, or two that a person or a model said are two people. A level whose model has no API key for its transport (`LLM_ANTHROPIC_API_KEY` for the defaults) and no base URL runs as `off`. On one team's real data (four sources, about 7M ingested tokens), `medium` costs about 8,000 model tokens per million ingested, a few cents per refresh. A roster longer than `ORGANIZER_ROSTER_MAX_TOKENS` is read in overlapping batches, sorted by name.
 
 ```bash

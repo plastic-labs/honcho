@@ -79,6 +79,10 @@ class OrganizerConfiguration(BaseModel):
     workspace's accounts, with a smaller or larger model), or ``high`` (two such
     calls, and a model judging each pair they disagree on). Unset follows the
     server's setting, ``medium`` by default."""
+    apply: bool | None = None
+    """Whether the organizer links the ``high`` same-person suggestions on its
+    own during the dry run (each one can be undone). Unset means ``true``;
+    ``false`` leaves every suggestion for a person."""
 
 
 class _SharedConfiguration(BaseModel):
@@ -948,6 +952,11 @@ class IngestLinkResponse(BaseModel):
     merged: list[str]
     """The people linked into it."""
     accounts: list[IngestAccount]
+    moved_records: int = 0
+    """Stored records that now have the kept person as author: during the dry
+    run, a link moves them instead of waiting for the next import."""
+    sessions: list[str] = Field(default_factory=list)
+    """Sessions whose members changed."""
 
 
 class IngestSuggestionAccount(BaseModel):
@@ -986,7 +995,9 @@ class IngestSuggestionSession(BaseModel):
 class IngestSuggestion(BaseModel):
     """Something the organizer noticed about an import, and why.
 
-    Nothing changes until it is accepted.
+    During the dry run the organizer applies a ``high`` ``same_person``
+    suggestion on its own (``applied``) unless the workspace's
+    ``organizer.apply`` is false; anything else waits for a person.
 
     Experimental: ingest may change or stop working without notice.
     """
@@ -1003,7 +1014,11 @@ class IngestSuggestion(BaseModel):
     confidence: Literal["high", "low"]
     """``high``: evidence to accept at a glance. ``low``: needs a closer look."""
     score: float
-    status: Literal["open", "accepted", "dismissed"]
+    status: Literal["open", "applied", "accepted", "dismissed"]
+    """``open``: waiting. ``applied``: the organizer linked the accounts and no
+    person has confirmed it; accepting confirms it, undoing takes it back.
+    ``accepted``: a person did. ``dismissed``: a person said no, and the
+    organizer won't apply it."""
     linked: bool
     """For ``same_person``: the two accounts map to one person now, however it
     happened."""
@@ -1033,11 +1048,54 @@ class IngestSuggestionAccepted(BaseModel):
     link: IngestLinkResponse | None = None
 
 
+class IngestSuggestionUndone(BaseModel):
+    """The undone suggestion, now dismissed, and the accounts given back."""
+
+    suggestion: IngestSuggestion
+    unlinked: list[IngestUnlinkResponse]
+
+
+class IngestDecision(BaseModel):
+    """One decision about who is who, from the workspace's decision log.
+
+    Experimental: ingest may change or stop working without notice.
+    """
+
+    id: str
+    suggestion_id: str | None = None
+    """The suggestion decided, or None for a direct link or unlink."""
+    kind: Literal["same_person", "bot", "noisy_session"]
+    action: Literal["applied", "accepted", "dismissed", "undone", "linked", "unlinked"]
+    actor: Literal["organizer", "person"]
+    """Who decided: the organizer, or a person through the API."""
+    peer_id: str | None = None
+    """For a link, the person kept; for an unlink or an undo, the person kept
+    before."""
+    merged: list[str] = Field(default_factory=list)
+    """For a link, the people merged into ``peer_id``; for an unlink or an
+    undo, the people given their accounts back."""
+    accounts: list[IngestSuggestionAccount]
+    """The accounts it was about, each with the person it mapped to when
+    decided."""
+    confidence: Literal["high", "low"] | None = None
+    score: float | None = None
+    stage: Literal["rules", "model"] | None = None
+    evidence: list[IngestSuggestionEvidence] = Field(default_factory=list)
+    organizer_tokens: int = 0
+    moved_records: int = 0
+    created_at: datetime.datetime
+
+
 class IngestUnlinkResponse(BaseModel):
-    """The person a linked account maps to again, from the next import on."""
+    """The person a linked account maps to again."""
 
     peer_id: str
     account: IngestAccount
+    moved_records: int = 0
+    """Stored records that went back to the account's person during the dry
+    run."""
+    sessions: list[str] = Field(default_factory=list)
+    """Sessions whose members changed."""
 
 
 class IngestResetResponse(BaseModel):

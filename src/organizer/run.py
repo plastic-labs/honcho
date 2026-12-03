@@ -15,9 +15,11 @@ asks for (`ORGANIZER_LEVEL`, or the workspace's `organizer.level`):
   when one is configured.
 
 It then runs the bot rules over a sample of each account's latest messages and
-writes the suggestions in one short transaction (`crud.ingest_suggestions`). A
-workspace that is gone or isn't an auto workspace has nothing to organize.
-Experimental.
+writes the suggestions in one short transaction (`crud.ingest_suggestions`).
+Last, during the dry run, it applies every open `high` `same_person`
+suggestion, each in a transaction of its own, unless the workspace sets
+`organizer.apply` to false (`apply_confident`). A workspace that is gone or
+isn't an auto workspace has nothing to organize. Experimental.
 """
 
 import asyncio
@@ -29,8 +31,10 @@ from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
 
 from src import models
+from src.cache.client import safe_cache_delete
 from src.config import (
     ConfiguredModelSettings,
     OrganizerLevel,
@@ -39,6 +43,7 @@ from src.config import (
 )
 from src.crud.ingest_status import session_summaries, sessions_query
 from src.crud.ingest_suggestions import (
+    accept_suggestion,
     decided_bots,
     dismissed_pairs,
     excluded_peers,
@@ -49,7 +54,10 @@ from src.crud.ingest_suggestions import (
     sample_posts,
     save_suggestions,
 )
+from src.crud.peer import peer_cache_key
+from src.crud.session import session_cache_key
 from src.dependencies import tracked_db
+from src.exceptions import HonchoException
 from src.llm.credentials import default_transport_api_key, resolve_credentials
 from src.organizer import bots, decision, roster
 from src.organizer.identity import (
@@ -97,6 +105,63 @@ def organizer_level(configuration: dict[str, Any] | None) -> OrganizerLevel:
         if value == level:
             return level
     return settings.ORGANIZER.LEVEL
+
+
+def organizer_applies(configuration: dict[str, Any] | None) -> bool:
+    """Whether the organizer applies its confident links: the workspace's
+    `organizer.apply`, true unless set to false."""
+    organizer = (configuration or {}).get("organizer")
+    if not isinstance(organizer, dict):
+        return True
+    return cast(dict[str, object], organizer).get("apply") is not False
+
+
+async def apply_confident(workspace_name: str) -> int:
+    """Apply the workspace's open `high` `same_person` suggestions; how many applied.
+
+    Strongest first, each in a transaction of its own, so one the link refuses
+    (or that an earlier one made moot) stays open for a person and the rest
+    still apply. Does nothing outside the dry run: `accept_suggestion` refuses
+    the organizer there.
+    """
+    table = models.IngestSuggestion
+    async with tracked_db("organize_apply_read", read_only=True) as db:
+        ids = list(
+            await db.scalars(
+                select(table.id)
+                .where(
+                    table.tenant_id == models.scoped_tenant_id(),
+                    table.workspace_name == workspace_name,
+                    table.kind == "same_person",
+                    table.status == "open",
+                    table.confidence == "high",
+                )
+                .order_by(table.score.desc(), table.id)
+            )
+        )
+    applied = 0
+    for suggestion_id in ids:
+        try:
+            async with tracked_db("organize_apply") as db:
+                _, result = await accept_suggestion(
+                    db, workspace_name, suggestion_id, None, actor="organizer"
+                )
+                await db.commit()
+        except (HonchoException, DBAPIError) as e:
+            logger.info(
+                "Left suggestion %s of %s for a person: %s",
+                suggestion_id,
+                workspace_name,
+                e,
+            )
+            continue
+        applied += 1
+        if result is not None:
+            for name in (result.peer_id, *result.merged):
+                await safe_cache_delete(peer_cache_key(workspace_name, name))
+            for name in result.sessions:
+                await safe_cache_delete(session_cache_key(workspace_name, name))
+    return applied
 
 
 SampleLoader = Callable[[set[str]], Awaitable[dict[str, list[Post]]]]
@@ -363,15 +428,19 @@ async def refresh_suggestions(workspace_name: str) -> None:
             present,
         )
         await db.commit()
+    applied = (
+        await apply_confident(workspace_name) if organizer_applies(configuration) else 0
+    )
     logger.info(
-        "Organized %s: %d accounts, %d records, %d suggestions (%d written),"
-        + " %d bots, %d noisy sessions,"
+        "Organized %s: %d accounts, %d records, %d suggestions (%d written,"
+        + " %d applied), %d bots, %d noisy sessions,"
         + " %d judged by a model (level %s) for %d tokens, in %.1fs",
         workspace_name,
         len(inputs.accounts),
         len(inputs.posts),
         len(found),
         written,
+        applied,
         len(found_bots),
         len(noisy),
         len(judgments),

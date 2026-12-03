@@ -140,6 +140,10 @@ class OrganizerConfiguration(BaseModel):
         default=None,
         description="How much model work the organizer does to tell who is who in an auto workspace (experimental): `off` (the identity rules only), `low` and `medium` (one model call over the workspace's accounts, with a smaller or larger model), or `high` (two such calls, and a model judging each pair they disagree on). Unset follows the server's setting, `medium` by default.",
     )
+    apply: bool | None = Field(
+        default=None,
+        description="Whether the organizer links two accounts it is confident are one person (a `high` `same_person` suggestion) on its own during the dry run, instead of waiting for a person. Each one can be undone, and a dismissed suggestion is never applied. `false` leaves every suggestion for a person. Unset means `true`.",
+    )
 
 
 class _SharedConfiguration(BaseModel):

@@ -1861,8 +1861,10 @@ class IngestSuggestion(Base, TenantPartitioned):
     the session's name. `accounts` keeps how each subject looked when the
     suggestion was last made, including how many records it had: a reset
     deletes the records, not the suggestion. For a noisy session it holds the
-    session. A refresh changes only `open` suggestions; `accepted` and
-    `dismissed` stay as the person left them.
+    session. `status` is `open`, `applied` (the organizer acted on it and no
+    person has confirmed it), `accepted` (a person did) or `dismissed`. A
+    refresh changes only `open` suggestions; the others stay as they were
+    decided. Every decision is also logged in `ingest_decisions`.
     """
 
     __tablename__: str = "ingest_suggestions"
@@ -1913,8 +1915,88 @@ class IngestSuggestion(Base, TenantPartitioned):
         ),
         CheckConstraint("confidence IN ('high', 'low')", name="confidence_valid"),
         CheckConstraint(
-            "status IN ('open', 'accepted', 'dismissed')", name="status_valid"
+            "status IN ('open', 'applied', 'accepted', 'dismissed')",
+            name="status_valid",
         ),
+        {"postgresql_partition_by": "HASH (tenant_id)"},
+    )
+
+
+@final
+class IngestDecision(Base, TenantPartitioned):
+    """One decision about who is who in an auto workspace, kept as a log.
+
+    A row is written whenever a suggestion is applied by the organizer, accepted,
+    dismissed or undone, and whenever a person links or unlinks accounts
+    directly (`suggestion_id` is then null). `actor` says who decided:
+    `organizer` or `person`. For a link, `peer_name` is the person kept and
+    `merged` the people merged into it; for an unlink, `peer_name` is the person
+    the account went back to. `accounts`, `confidence`, `score`, `stage`,
+    `evidence` and `organizer_tokens` copy the suggestion as it was decided, so
+    the log still answers "why are these one person?" after a refresh changes
+    the suggestion. `moved_records` counts the stored records whose author the
+    decision changed. For a link, `moved_bindings` lists every account binding
+    it moved, each with the person it mapped to before and whether it was
+    linked then, which is what undoing the link restores. Rows are never
+    updated.
+    """
+
+    __tablename__: str = "ingest_decisions"
+
+    tenant_id: Mapped[str] = mapped_column(
+        TEXT,
+        ForeignKey("tenants.tenant_id"),
+        nullable=False,
+        default=_default_tenant_id,
+    )
+    id: Mapped[str] = mapped_column(TEXT, default=generate_nanoid)
+    workspace_name: Mapped[str] = mapped_column(TEXT, nullable=False)
+    suggestion_id: Mapped[str | None] = mapped_column(TEXT, nullable=True)
+    kind: Mapped[str] = mapped_column(TEXT, nullable=False)
+    action: Mapped[str] = mapped_column(TEXT, nullable=False)
+    actor: Mapped[str] = mapped_column(TEXT, nullable=False)
+    peer_name: Mapped[str | None] = mapped_column(TEXT, nullable=True)
+    merged: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    accounts: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    confidence: Mapped[str | None] = mapped_column(TEXT, nullable=True)
+    score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    stage: Mapped[str | None] = mapped_column(TEXT, nullable=True)
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    organizer_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    moved_records: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    moved_bindings: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        Index(
+            "ix_ingest_decisions_workspace_created",
+            "tenant_id",
+            "workspace_name",
+            "created_at",
+            "id",
+        ),
+        CheckConstraint(
+            "kind IN ('same_person', 'bot', 'noisy_session')", name="kind_valid"
+        ),
+        CheckConstraint(
+            "action IN ('applied', 'accepted', 'dismissed', 'undone', 'linked',"
+            + " 'unlinked')",
+            name="action_valid",
+        ),
+        CheckConstraint("actor IN ('organizer', 'person')", name="actor_valid"),
         {"postgresql_partition_by": "HASH (tenant_id)"},
     )
 

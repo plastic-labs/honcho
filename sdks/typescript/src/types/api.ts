@@ -799,11 +799,15 @@ export interface IngestLinkResponse {
   peer_id: string
   merged: string[]
   accounts: IngestAccountResponse[]
+  moved_records?: number
+  sessions?: string[]
 }
 
 export interface IngestUnlinkResponse {
   peer_id: string
   account: IngestAccountResponse
+  moved_records?: number
+  sessions?: string[]
 }
 
 /** The kept person and every account that now maps to it. */
@@ -812,12 +816,23 @@ export interface IngestLinkResult {
   /** The people linked into it. */
   merged: string[]
   accounts: IngestAccount[]
+  /**
+   * Stored records that now have the kept person as author: during the dry
+   * run, a link moves them instead of waiting for the next import.
+   */
+  movedRecords: number
+  /** Sessions whose members changed. */
+  sessions: string[]
 }
 
-/** The person a linked account maps to again, from the next import on. */
+/** The person a linked account maps to again. */
 export interface IngestUnlinkResult {
   peerId: string
   account: IngestAccount
+  /** Stored records that went back to the account's person during the dry run. */
+  movedRecords: number
+  /** Sessions whose members changed. */
+  sessions: string[]
 }
 
 export interface IngestSuggestionAccountResponse {
@@ -844,7 +859,7 @@ export interface IngestSuggestionResponse {
   stage: 'rules' | 'model'
   confidence: 'high' | 'low'
   score: number
-  status: 'open' | 'accepted' | 'dismissed'
+  status: IngestSuggestionStatus
   linked: boolean
   excluded?: boolean
   keeps?: string | null
@@ -878,8 +893,21 @@ export interface IngestSuggestionSession {
 }
 
 /**
- * Something the organizer noticed about an import, and why. Nothing changes
- * until the suggestion is accepted.
+ * `open`: waiting. `applied`: the organizer linked the accounts and no person
+ * has confirmed it; accepting confirms it, undoing takes it back. `accepted`:
+ * a person did. `dismissed`: a person said no, and the organizer won't apply it.
+ */
+export type IngestSuggestionStatus =
+  | 'open'
+  | 'applied'
+  | 'accepted'
+  | 'dismissed'
+
+/**
+ * Something the organizer noticed about an import, and why. During the dry run
+ * the organizer applies a `high` `same_person` suggestion on its own
+ * (`applied`) unless the workspace's `organizer.apply` is false; anything else
+ * waits for a person.
  *
  * @experimental Ingest may change or stop working without notice.
  */
@@ -900,7 +928,7 @@ export interface IngestSuggestion {
   /** `high`: evidence to accept at a glance. `low`: needs a closer look. */
   confidence: 'high' | 'low'
   score: number
-  status: 'open' | 'accepted' | 'dismissed'
+  status: IngestSuggestionStatus
   /** For `same_person`: the two accounts map to one person now, however it happened. */
   linked: boolean
   /**
@@ -929,6 +957,69 @@ export interface IngestSuggestion {
 export interface IngestSuggestionAccepted {
   suggestion: IngestSuggestion
   link?: IngestLinkResult
+}
+
+/** The undone suggestion, now dismissed, and the accounts given back. */
+export interface IngestSuggestionUndone {
+  suggestion: IngestSuggestion
+  unlinked: IngestUnlinkResult[]
+}
+
+export interface IngestDecisionResponse {
+  id: string
+  suggestion_id?: string | null
+  kind: IngestSuggestionKind
+  action: IngestDecisionAction
+  actor: 'organizer' | 'person'
+  peer_id?: string | null
+  merged?: string[]
+  accounts: IngestSuggestionAccountResponse[]
+  confidence?: 'high' | 'low' | null
+  score?: number | null
+  stage?: 'rules' | 'model' | null
+  evidence?: { signal: string; level: string; detail: string }[]
+  organizer_tokens?: number
+  moved_records?: number
+  created_at: string
+}
+
+export type IngestDecisionAction =
+  | 'applied'
+  | 'accepted'
+  | 'dismissed'
+  | 'undone'
+  | 'linked'
+  | 'unlinked'
+
+/**
+ * One decision about who is who, from the workspace's decision log.
+ *
+ * @experimental Ingest may change or stop working without notice.
+ */
+export interface IngestDecision {
+  id: string
+  /** The suggestion decided, or undefined for a direct link or unlink. */
+  suggestionId?: string
+  kind: IngestSuggestionKind
+  action: IngestDecisionAction
+  /** Who decided: the organizer, or a person through the API. */
+  actor: 'organizer' | 'person'
+  /** For a link, the person kept; for an unlink or an undo, the person kept before. */
+  peerId?: string
+  /**
+   * For a link, the people merged into `peerId`; for an unlink or an undo,
+   * the people given their accounts back.
+   */
+  merged: string[]
+  /** The accounts it was about, each with the person it mapped to when decided. */
+  accounts: IngestSuggestionAccount[]
+  confidence?: 'high' | 'low'
+  score?: number
+  stage?: 'rules' | 'model'
+  evidence: { signal: string; level: string; detail: string }[]
+  organizerTokens: number
+  movedRecords: number
+  createdAt: string
 }
 
 /** How many deferred records were released for derivation. */

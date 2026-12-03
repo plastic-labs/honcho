@@ -157,6 +157,12 @@ export const OrganizerConfigSchema = z
      * follows the server's setting, `medium` by default.
      */
     level: z.enum(['off', 'low', 'medium', 'high']).nullable().optional(),
+    /**
+     * Whether the organizer links the `high` same-person suggestions on its
+     * own during the dry run (each one can be undone). Unset means `true`;
+     * `false` leaves every suggestion for a person.
+     */
+    apply: z.boolean().nullable().optional(),
   })
   .strict()
 
@@ -989,6 +995,7 @@ export type DialecticConfigApi = {
  */
 export type OrganizerConfigApi = {
   level?: 'off' | 'low' | 'medium' | 'high' | null
+  apply?: boolean | null
 }
 
 /**
@@ -1180,7 +1187,7 @@ function organizerConfigToApi(
 ): OrganizerConfigApi | null | undefined {
   if (config === null) return null
   if (config === undefined) return undefined
-  return { level: config.level }
+  return { level: config.level, apply: config.apply }
 }
 
 /**
@@ -1191,7 +1198,7 @@ function organizerConfigFromApi(
 ): OrganizerConfig | null | undefined {
   if (config === null) return null
   if (config === undefined) return undefined
-  return { level: config.level }
+  return { level: config.level, apply: config.apply }
 }
 
 /**

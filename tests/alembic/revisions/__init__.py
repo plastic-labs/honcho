@@ -52,6 +52,7 @@ from . import (
     test_e9b705f9adf9_add_server_defaults_to_timestamp_,
     test_ec8f94139b02_codify_workspace_name_and_message_id_in_,
     test_f1a2b3c4d5e6_add_reasoning_tree_columns,
+    test_f56e3a1e49e8_log_ingest_decisions,
 )
 
 __all__ = [
@@ -106,4 +107,5 @@ __all__ = [
     "test_f1a2b3c4d5e6_add_reasoning_tree_columns",
     "test_34f66b471abf_suggest_bots_and_noisy_sessions",
     "test_c4d9e1a7b2f6_ingest_live_sync",
+    "test_f56e3a1e49e8_log_ingest_decisions",
 ]

@@ -49,8 +49,14 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models, schemas
+from src.crud.ingest_decisions import Actor, log_decision
 from src.crud.ingest_fence import take_workspace_fence
-from src.crud.ingest_link import link_peers
+from src.crud.ingest_link import (
+    in_dry_run,
+    link_peers_logged,
+    lock_memberships,
+    restore_bindings,
+)
 from src.exceptions import (
     ConflictException,
     ResourceNotFoundException,
@@ -821,6 +827,31 @@ async def excluded_subjects(
     return found
 
 
+async def _lock_suggestion_memberships(
+    db: AsyncSession, workspace_name: str, suggestion_id: str
+) -> None:
+    """Take the membership locks a link of the suggestion's people can need.
+
+    Read without a row lock: the caller holds the exclusive workspace fence,
+    which every writer of links and suggestions takes, so the suggestion and
+    who its accounts map to can't change before the row locks.
+    """
+    table = models.IngestSuggestion
+    row = await db.scalar(
+        select(table).where(
+            table.tenant_id == models.scoped_tenant_id(),
+            table.workspace_name == workspace_name,
+            table.id == suggestion_id,
+        )
+    )
+    if row is None or row.kind != "same_person":
+        return
+    peers = await current_peers(
+        db, workspace_name, [a["subject"] for a in row.accounts]
+    )
+    await lock_memberships(db, workspace_name, peers=sorted(set(peers.values())))
+
+
 async def _locked(
     db: AsyncSession, workspace_name: str, suggestion_id: str
 ) -> models.IngestSuggestion:
@@ -1058,9 +1089,14 @@ async def _exclude_session(
 
 
 async def accept_suggestion(
-    db: AsyncSession, workspace_name: str, suggestion_id: str, keep: str | None
+    db: AsyncSession,
+    workspace_name: str,
+    suggestion_id: str,
+    keep: str | None,
+    *,
+    actor: Actor = "person",
 ) -> tuple[models.IngestSuggestion, schemas.IngestLinkResult | None]:
-    """Act on a suggestion, and mark it accepted.
+    """Act on a suggestion, and mark it decided; log the decision.
 
     A `same_person` suggestion links its two accounts into one person (a pair
     already on one person has nothing to link); a `bot` one turns `observe_me`
@@ -1068,15 +1104,21 @@ async def accept_suggestion(
     for the session. Takes the exclusive workspace fence before any row lock,
     as link does.
 
+    A person's accept marks it `accepted`, which also confirms one the
+    organizer applied. The organizer (`actor="organizer"`) acts only on an
+    open, `high`, `same_person` suggestion during the dry run, and marks it
+    `applied`; anything else is refused, and the suggestion is left as it was.
+
     Raises:
         ResourceNotFoundException: no such suggestion, or its account or session
             is gone.
         ConflictException: it was dismissed, `keep` isn't one of its people, the
-            link is refused (the people have imported messages: reset first),
-            or a bot's person holds other accounts too.
+            link is refused (see `link_peers_logged`), a bot's person holds
+            other accounts too, or the organizer may not act on it.
         ValidationException: `keep` given for a suggestion that links no one.
     """
     await take_workspace_fence(db, workspace_name, mode="exclusive")
+    await _lock_suggestion_memberships(db, workspace_name, suggestion_id)
     row = await _locked(db, workspace_name, suggestion_id)
     if row.status == "dismissed":
         instead = {
@@ -1087,16 +1129,27 @@ async def accept_suggestion(
         raise ConflictException(
             f"Suggestion {suggestion_id} was dismissed; {instead[row.kind]}"
         )
+    if actor == "organizer" and (
+        row.status != "open"
+        or row.kind != "same_person"
+        or row.confidence != "high"
+        or not await in_dry_run(db, workspace_name)
+    ):
+        raise ConflictException(
+            "The organizer applies only open, high, same_person suggestions during"
+            + f" the dry run; {suggestion_id} is left for a person"
+        )
     if keep is not None and row.kind != "same_person":
         raise ValidationException("keep applies only to a same_person suggestion")
+    subjects = [a["subject"] for a in row.accounts]
+    peers = await current_peers(db, workspace_name, subjects)
     result: schemas.IngestLinkResult | None = None
+    moved: list[dict[str, Any]] = []
     if row.kind == "bot":
         await _exclude_account(db, workspace_name, row)
     elif row.kind == "noisy_session":
         await _exclude_session(db, workspace_name, row)
     else:
-        subjects = [a["subject"] for a in row.accounts]
-        peers = await current_peers(db, workspace_name, subjects)
         if missing := [s for s in subjects if s not in peers]:
             raise ResourceNotFoundException(
                 f"An account of suggestion {suggestion_id} no longer exists: {missing}"
@@ -1111,15 +1164,30 @@ async def accept_suggestion(
                         f"Keep one of the suggestion's people: {', '.join(order)}"
                     )
                 order = [keep, *(p for p in order if p != keep)]
-            result = await link_peers(db, workspace_name, order)
-    if row.status != "accepted":
+            result, moved = await link_peers_logged(db, workspace_name, order)
+    status = "applied" if actor == "organizer" else "accepted"
+    # Logged when the status changes, and whenever the accept moved bindings:
+    # accepting again after an unlink links again, and undo reads that link.
+    if row.status != status or moved:
         await db.execute(
             update(models.IngestSuggestion)
             .where(
                 models.IngestSuggestion.tenant_id == row.tenant_id,
                 models.IngestSuggestion.id == row.id,
             )
-            .values(status="accepted", decided_at=func.statement_timestamp())
+            .values(status=status, decided_at=func.statement_timestamp())
+        )
+        await log_decision(
+            db,
+            workspace_name,
+            action=status,
+            actor=actor,
+            suggestion=row,
+            peers=peers,
+            peer_name=result.peer_id if result is not None else None,
+            merged=result.merged if result is not None else (),
+            moved_records=result.moved_records if result is not None else 0,
+            moved_bindings=moved,
         )
     await db.refresh(row)
     return row, result
@@ -1128,14 +1196,19 @@ async def accept_suggestion(
 async def dismiss_suggestion(
     db: AsyncSession, workspace_name: str, suggestion_id: str
 ) -> models.IngestSuggestion:
-    """Mark an open suggestion dismissed; a refresh never brings it back.
+    """Mark an open suggestion dismissed, and log it; a refresh never brings it back.
 
     Raises:
         ResourceNotFoundException: no such suggestion.
-        ConflictException: it was already accepted.
+        ConflictException: it was already accepted, or applied.
     """
     await take_workspace_fence(db, workspace_name, mode="shared")
     row = await _locked(db, workspace_name, suggestion_id)
+    if row.status == "applied":
+        raise ConflictException(
+            f"Suggestion {suggestion_id} was applied by the organizer; undo it"
+            + f" with POST /ingest/suggestions/{suggestion_id}/undo."
+        )
     if row.status == "accepted":
         undo = {
             "same_person": "take an account back out with POST /ingest/unlink.",
@@ -1154,8 +1227,103 @@ async def dismiss_suggestion(
             )
             .values(status="dismissed", decided_at=func.statement_timestamp())
         )
+        await log_decision(
+            db,
+            workspace_name,
+            action="dismissed",
+            actor="person",
+            suggestion=row,
+            peers=await current_peers(
+                db, workspace_name, [a["subject"] for a in row.accounts]
+            ),
+        )
         await db.refresh(row)
     return row
+
+
+async def undo_suggestion(
+    db: AsyncSession, workspace_name: str, suggestion_id: str
+) -> tuple[models.IngestSuggestion, list[schemas.IngestUnlinkResult]]:
+    """Take back the link an applied or accepted `same_person` suggestion made.
+
+    Only during the dry run, when the link moved stored records: every account
+    binding the link moved goes back to the person it mapped to before, with
+    its records and sessions (`restore_bindings`), so people merged into a
+    merged person by an earlier link go back to that person too. The
+    suggestion is marked dismissed, so the organizer never applies it again.
+    An account unlinked by hand since stays where it is. Logged as `undone`.
+
+    Raises:
+        ResourceNotFoundException: no such suggestion.
+        ConflictException: it isn't an applied or accepted `same_person`
+            suggestion, the dry run has ended, the kept person has since been
+            linked into another, or an account can't go back.
+    """
+    await take_workspace_fence(db, workspace_name, mode="exclusive")
+    # The link to take back: the decision that moved bindings. A person's
+    # accept that confirmed an applied link moved none.
+    decision = models.IngestDecision
+    linked = await db.scalar(
+        select(decision)
+        .where(
+            decision.tenant_id == models.scoped_tenant_id(),
+            decision.workspace_name == workspace_name,
+            decision.suggestion_id == suggestion_id,
+            decision.action.in_(("applied", "accepted")),
+            func.jsonb_array_length(decision.moved_bindings) > 0,
+        )
+        .order_by(decision.created_at.desc(), decision.id.desc())
+        .limit(1)
+    )
+    moved = list(linked.moved_bindings) if linked is not None else []
+    kept = linked.peer_name if linked is not None else None
+    if kept is not None:
+        await lock_memberships(
+            db,
+            workspace_name,
+            peers=[kept],
+            binding_ids=[m["subject"] for m in moved],
+        )
+    row = await _locked(db, workspace_name, suggestion_id)
+    if row.kind != "same_person" or row.status not in ("applied", "accepted"):
+        raise ConflictException(
+            "Only an applied or accepted same_person suggestion can be undone;"
+            + f" {suggestion_id} is a {row.status} {row.kind} suggestion"
+        )
+    if not await in_dry_run(db, workspace_name):
+        raise ConflictException(
+            "The workspace's dry run has ended: a link can't be undone once memory"
+            + " may have been built from it."
+        )
+    peers = await current_peers(
+        db, workspace_name, [a["subject"] for a in row.accounts]
+    )
+    unlinked = (
+        await restore_bindings(db, workspace_name, kept, moved)
+        if kept is not None and moved
+        else []
+    )
+    await db.execute(
+        update(models.IngestSuggestion)
+        .where(
+            models.IngestSuggestion.tenant_id == row.tenant_id,
+            models.IngestSuggestion.id == row.id,
+        )
+        .values(status="dismissed", decided_at=func.statement_timestamp())
+    )
+    await log_decision(
+        db,
+        workspace_name,
+        action="undone",
+        actor="person",
+        suggestion=row,
+        peers=peers,
+        peer_name=kept,
+        merged=sorted({u.peer_id for u in unlinked}),
+        moved_records=sum(u.moved_records for u in unlinked),
+    )
+    await db.refresh(row)
+    return row, unlinked
 
 
 async def suggestion_counts(

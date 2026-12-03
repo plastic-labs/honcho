@@ -1,4 +1,4 @@
-"""Ingest commands: import, from, status, suggestions, derive, reset, link, unlink.
+"""Ingest commands: import, from, status, suggestions, decisions, derive, reset, link, unlink.
 
 Experimental, and off unless `HONCHO_EXPERIMENTAL=1` is set (see
 `honcho_cli.experimental`).
@@ -1147,11 +1147,13 @@ def link_people(
     workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
-    """Treat several imported accounts as one person, from the next import on.
+    """Treat several imported accounts as one person.
 
-    Every account of the other people maps to the first. Nothing already
-    imported moves, so an import that already holds their records is reset
-    first: `honcho ingest link 1 24 --reset`, then `honcho ingest import` again.
+    Every account of the other people maps to the first. During the dry run
+    (before anything is derived) their stored records move to the first person
+    at once. After it, nothing already imported moves, so an import that holds
+    their records is reset first: `honcho ingest link 1 24 --reset`, then
+    `honcho ingest import` again.
     """
     handle_cmd_flags(json_output=json_output, workspace=workspace)
     if len(refs) + (1 if keep else 0) < 2:
@@ -1206,7 +1208,10 @@ def link_people(
         f"{a.source} {a.display_name or a.id}" for a in linked.accounts
     )
     stdout_console.print(f"{name} ({linked.peer_id}) now has: {accounts}")
-    status("Run `honcho ingest import` again: their records go to one person.")
+    if linked.moved_records:
+        status(f"Moved {linked.moved_records} stored records to {name}.")
+    elif reset:
+        status("Run `honcho ingest import` again: their records go to one person.")
 
 
 @app.command("unlink")
@@ -1223,9 +1228,10 @@ def unlink_account(
     workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
-    """Take a linked account back out of a person, from the next import on.
+    """Take a linked account back out of a person.
 
-    As for a link, an import that already holds its records is reset first:
+    During the dry run its stored records go back at once. After it, as for a
+    link, an import that holds its records is reset first:
     `honcho ingest unlink 1 alexdev --reset`, then import again.
     """
     handle_cmd_flags(json_output=json_output, workspace=workspace)
@@ -1280,10 +1286,16 @@ def unlink_account(
     if use_json():
         print_json(unlinked.model_dump(mode="json"))
         return
-    stdout_console.print(
-        f"{chosen.source} {chosen.display_name or chosen.id} goes back to"
-        + f" {unlinked.peer_id} from the next import on."
-    )
+    label = f"{chosen.source} {chosen.display_name or chosen.id}"
+    if unlinked.moved_records:
+        stdout_console.print(
+            f"{label} is back on {unlinked.peer_id}, with its"
+            + f" {unlinked.moved_records} stored records."
+        )
+    else:
+        stdout_console.print(
+            f"{label} goes back to {unlinked.peer_id} from the next import on."
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1407,6 +1419,12 @@ def _print_suggestions(
             row.append(s.keeps or "")
         table.add_row(*row, why)
     stdout_console.print(table)
+    if any(s.status == "applied" for s in found):
+        status(
+            "The organizer linked the `applied` ones on its own: confirm with"
+            + " `honcho ingest suggestions accept N`, or take one back with"
+            + " `honcho ingest suggestions undo N`."
+        )
     if show_status and any(
         s.kind == "same_person" and s.status == "dismissed" for s in found
     ):
@@ -1414,12 +1432,12 @@ def _print_suggestions(
             "A dismissed suggestion can't be accepted; to link that pair anyway, use"
             + " `honcho ingest link`."
         )
-    if any(s.kind == "same_person" for s in found):
+    if any(s.kind == "same_person" and s.status == "open" for s in found):
         status(
-            "Accept links with `honcho ingest suggestions accept N --reset` (or a"
-            + " label, such as `accept rules:high --reset`; it keeps the person"
-            + " under `keeps`, or pass `--keep`), then run `honcho ingest"
-            + " import` again."
+            "Accept links with `honcho ingest suggestions accept N` (or a label,"
+            + " such as `accept rules:high`; it keeps the person under `keeps`, or"
+            + " pass `--keep`). Before anything is derived the records move at"
+            + " once; after, add `--reset` and run `honcho ingest import` again."
         )
     if any(s.kind != "same_person" for s in found):
         status(
@@ -1450,10 +1468,10 @@ def list_suggestions(
         help="Only suggestions of this kind: " + ", ".join(SUGGESTION_KINDS),
     ),
     state: str = typer.Option(
-        "open", "--status", help="open (default), accepted, dismissed or all"
+        "open", "--status", help="open (default), applied, accepted, dismissed or all"
     ),
     limit: int = typer.Option(50, "--limit", help="Suggestions to list, strongest first"),
-    workspace: str | None = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """What the organizer noticed about the imports, with the evidence.
@@ -1467,7 +1485,10 @@ def list_suggestions(
     ones have evidence to accept at a glance; `rules:low` ones need a closer
     look. Unless it's turned off, a model judges the `rules:low` same-person ones
     first: `model:high` when it finds them one person, `model:low` when it isn't
-    sure. Nothing changes until you accept one.
+    sure. Before anything is derived, the organizer links the `high`
+    same-person ones on its own (status `applied`) unless the workspace's
+    `organizer.apply` is false; `--status applied` lists them. Nothing else
+    changes until you accept one.
     """
     # Before any subcommand runs: `-w` here applies to `accept` and `dismiss` too.
     handle_cmd_flags(json_output=json_output, workspace=workspace)
@@ -1475,9 +1496,10 @@ def list_suggestions(
         return
     stage, confidence = _parse_label(only) if only else (None, None)
     kind = _parse_kind(kind)
-    if state not in ("open", "accepted", "dismissed", "all"):
+    if state not in ("open", "applied", "accepted", "dismissed", "all"):
         print_error(
-            "INVALID_ARGUMENT", "--status must be open, accepted, dismissed or all"
+            "INVALID_ARGUMENT",
+            "--status must be open, applied, accepted, dismissed or all",
         )
         raise typer.Exit(1)
     client, config = get_client()
@@ -1490,6 +1512,12 @@ def list_suggestions(
                     "Still refreshing (is the deriver running?); showing the"
                     + " suggestions as they are now."
                 )
+        # Links the organizer made are not open: point to them from the table.
+        applied = (
+            client.ingest_suggestions(status="applied", size=1).total or 0
+            if state == "open" and not use_json()
+            else 0
+        )
         page = client.ingest_suggestions(
             status=None if state == "all" else state,  # pyright: ignore[reportArgumentType]
             confidence=confidence,  # pyright: ignore[reportArgumentType]
@@ -1508,6 +1536,11 @@ def list_suggestions(
         )
         return
     _print_suggestions(found, total, show_status=state == "all")
+    if applied:
+        status(
+            f"The organizer linked {applied} on its own; see them with"
+            + " `honcho ingest suggestions --no-refresh --status applied`."
+        )
 
 
 def _suggestion_ids(client: Honcho, wid: str, refs: list[str]) -> list[str]:
@@ -1541,20 +1574,22 @@ def accept_suggestions(
         False,
         "--reset",
         help="Reset the import first (deletes the imported sessions and waits):"
-        + " accepting a link needs the people without imported records",
+        + " once something is derived, accepting a link needs the people without"
+        + " imported records",
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before --reset"),
-    workspace: str | None = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Accept suggestions.
 
     Name them by number, by ID, or by label: `rules:high` accepts every open
     same-person suggestion with that label (`--kind bot` for bots). Accepting a
-    same-person suggestion is `honcho ingest link` for its two people, so it
-    applies from the next import on: reset first (`--reset`), accept, then run
-    `honcho ingest import` again. The suggestions are found before the reset, so
-    their numbers stay right. Accepting a bot stops modeling the account's
+    same-person suggestion is `honcho ingest link` for its two people: before
+    anything is derived their stored records move at once; after, reset first
+    (`--reset`), accept, then run `honcho ingest import` again. The suggestions
+    are found before the reset, so their numbers stay right. Accepting one the
+    organizer `applied` confirms it. Accepting a bot stops modeling the account's
     person, as `honcho peer exclude` does; accepting a noisy session stops
     reasoning about it, as `honcho session exclude` does.
     """
@@ -1625,13 +1660,20 @@ def accept_suggestions(
                 accounts = ", ".join(
                     f"{a.source} {a.display_name or a.id}" for a in result.link.accounts
                 )
-                stdout_console.print(f"{result.link.peer_id} now has: {accounts}")
+                moved = (
+                    f" ({result.link.moved_records} stored records moved)"
+                    if result.link.moved_records
+                    else ""
+                )
+                stdout_console.print(
+                    f"{result.link.peer_id} now has: {accounts}{moved}"
+                )
     if use_json():
         print_json({"accepted": accepted, "failed": failed})
     else:
         for failure in failed:
             print_error("ACCEPT_REFUSED", f"{failure['suggestion']}: {failure['reason']}")
-        if any(a["suggestion"]["kind"] == "same_person" for a in accepted):
+        if reset and any(a["suggestion"]["kind"] == "same_person" for a in accepted):
             status("Run `honcho ingest import` again: linked records go to one person.")
     if failed:
         raise typer.Exit(1)
@@ -1668,3 +1710,122 @@ def dismiss_suggestions(
             print_error("DISMISS_REFUSED", f"{failure['suggestion']}: {failure['reason']}")
     if failed:
         raise typer.Exit(1)
+
+
+@suggestions_app.command("undo")
+@experimental
+def undo_suggestions(
+    refs: list[str] = typer.Argument(
+        help="Suggestions: numbers from `ingest suggestions`, or IDs"
+    ),
+    workspace: str | None = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
+) -> None:
+    """Take back links that applied or accepted suggestions made.
+
+    Only before anything is derived. Every account the link moved goes back to
+    the person it was on, with its stored records, and the suggestion is
+    dismissed, so the organizer never links that pair again.
+    """
+    handle_cmd_flags(json_output=json_output, workspace=workspace)
+    client, config = get_client()
+    wid = config.workspace_id
+    undone: list[dict[str, Any]] = []
+    failed: list[dict[str, str]] = []
+    for suggestion_id in _suggestion_ids(client, wid, refs):
+        try:
+            result = client.ingest_undo_suggestion(suggestion_id)
+        except Exception as e:
+            failed.append({"suggestion": suggestion_id, "reason": str(e)})
+            continue
+        undone.append(result.model_dump(mode="json"))
+        if not use_json():
+            moved = sum(u.moved_records for u in result.unlinked)
+            stdout_console.print(
+                f"Undone: {_subject(result.suggestion)} ({moved} stored records"
+                + " moved back)"
+            )
+    if use_json():
+        print_json({"undone": undone, "failed": failed})
+    else:
+        for failure in failed:
+            print_error("UNDO_REFUSED", f"{failure['suggestion']}: {failure['reason']}")
+    if failed:
+        raise typer.Exit(1)
+
+
+@app.command("decisions")
+@experimental
+def list_decisions(
+    person: str | None = typer.Option(
+        None,
+        "--person",
+        "-p",
+        help="Only decisions about this person: number from `ingest status`, peer"
+        + " ID, or display name",
+    ),
+    limit: int = typer.Option(20, "--limit", help="Decisions to list, newest first"),
+    workspace: str | None = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
+) -> None:
+    """Who decided who is who, and why: the decision log, newest first.
+
+    Every link the organizer applied, every suggestion you accepted, dismissed
+    or undid, and every `honcho ingest link` and `unlink`, with the evidence
+    as it was when decided.
+    """
+    handle_cmd_flags(json_output=json_output, workspace=workspace)
+    client, config = get_client()
+    wid = config.workspace_id
+    peer_id = None
+    if person is not None:
+        try:
+            people = _people(client)
+        except Exception as e:
+            _ingest_error(e, wid)
+        candidates = [(p.peer_id, p.display_name) for p in people]
+        known = {i for i, _ in candidates} | {
+            (name or "").casefold() for _, name in candidates
+        }
+        # A person merged away is no longer listed, but decisions still name
+        # them: an ID that isn't listed is taken as it is.
+        peer_id = (
+            resolve(
+                person, kind="people", base_url=str(client.base_url),
+                credential=_credential(client), workspace_id=wid,
+                candidates=candidates,
+            )
+            if person.isdigit() or person in known or person.casefold() in known
+            else person
+        )
+    try:
+        page = client.ingest_decisions(peer=peer_id, size=min(limit, 100))
+        found = _first(page, limit)
+    except Exception as e:
+        _ingest_error(e, wid)
+    if use_json():
+        print_json([d.model_dump(mode="json") for d in found])
+        return
+    table = Table(title=f"Decisions ({len(found)})", show_header=True, header_style="bold")
+    table.add_column("when", style="dim")
+    table.add_column("who")
+    table.add_column("did")
+    table.add_column("about", overflow="fold")
+    table.add_column("why", overflow="fold")
+    for d in found:
+        about = " + ".join(_account_label(a) for a in d.accounts)
+        if d.action in ("applied", "accepted", "linked") and d.merged:
+            about += f" -> {d.peer_id}"
+        elif d.action in ("undone", "unlinked") and d.merged:
+            about += f" -> back to {', '.join(d.merged)}"
+        if d.moved_records:
+            about += f" ({d.moved_records} records moved)"
+        label = d.action if d.stage is None else f"{d.action} ({d.stage}:{d.confidence})"
+        table.add_row(
+            _ago(d.created_at),
+            d.actor,
+            label,
+            about,
+            "; ".join(e.detail for e in d.evidence),
+        )
+    stdout_console.print(table)

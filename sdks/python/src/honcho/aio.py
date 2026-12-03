@@ -35,10 +35,12 @@ from .api_types import (
     DreamRunDetailResponse,
     DreamRunResponse,
     ExperimentalFeature,
+    IngestDecision,
     IngestDeriveResponse,
     IngestLinkResponse,
     IngestSuggestion,
     IngestSuggestionAccepted,
+    IngestSuggestionUndone,
     IngestPerson,
     IngestRecord,
     IngestRecordDelete,
@@ -1020,7 +1022,7 @@ class HonchoAio(AsyncMetadataConfigMixin):
     async def ingest_suggestions(
         self,
         *,
-        status: Literal["open", "accepted", "dismissed"] | None = "open",
+        status: Literal["open", "applied", "accepted", "dismissed"] | None = "open",
         confidence: Literal["high", "low"] | None = None,
         stage: Literal["rules", "model"] | None = None,
         kind: Literal["same_person", "bot", "noisy_session"] | None = None,
@@ -1089,6 +1091,53 @@ class HonchoAio(AsyncMetadataConfigMixin):
                 )
             )
         )
+
+    async def ingest_undo_suggestion(
+        self, suggestion_id: str
+    ) -> IngestSuggestionUndone:
+        """Take back the link a suggestion made, asynchronously.
+
+        Experimental: ingest may change or stop working without notice.
+
+        See `Honcho.ingest_undo_suggestion`.
+        """
+        return IngestSuggestionUndone.model_validate(
+            await self._honcho._async_http_client.post(
+                routes.workspace_ingest_suggestion(
+                    self._honcho.workspace_id, suggestion_id, "undo"
+                )
+            )
+        )
+
+    async def ingest_decisions(
+        self,
+        *,
+        peer: str | PeerBase | None = None,
+        page: int = 1,
+        size: int = 50,
+    ) -> AsyncPage[IngestDecision, IngestDecision]:
+        """The workspace's decision log, newest first, asynchronously.
+
+        Experimental: ingest may change or stop working without notice.
+
+        See `Honcho.ingest_decisions`.
+        """
+        query: dict[str, Any] = {"page": page, "size": size}
+        if peer is not None:
+            query["peer_id"] = resolve_id(peer)
+
+        async def fetch(next_page: int) -> dict[str, Any]:
+            return await self._honcho._async_http_client.get(
+                routes.workspace_ingest_decisions(self._honcho.workspace_id),
+                query={**query, "page": next_page},
+            )
+
+        async def fetch_next(
+            next_page: int,
+        ) -> AsyncPage[IngestDecision, IngestDecision]:
+            return AsyncPage(await fetch(next_page), IngestDecision, None, fetch_next)
+
+        return AsyncPage(await fetch(page), IngestDecision, None, fetch_next)
 
     async def ingest_sessions(
         self, *, page: int = 1, size: int = 50
