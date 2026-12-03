@@ -6,6 +6,7 @@ import datetime
 import json
 from unittest.mock import MagicMock
 
+import click
 import pytest
 from honcho import ConflictError, ServerError, UnprocessableEntityError
 from honcho.api_types import IngestSyncState
@@ -409,5 +410,7 @@ def test_follow_names_the_container_of_an_invalid_record(cfg, runner):
 def test_follow_help_mentions_it(cfg, runner):
     result = runner.invoke(app, ["ingest", "from", "--help"])
     assert result.exit_code == 0
-    assert "--follow" in result.stdout
-    assert "--bot-window" in result.stdout
+    # With color on (as in CI), Rich styles each dash of an option on its own.
+    text = click.unstyle(result.stdout)
+    assert "--follow" in text
+    assert "--bot-window" in text
