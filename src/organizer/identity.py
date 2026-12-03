@@ -28,8 +28,8 @@ A pair of accounts gets at most one level of evidence from each family:
 A `high` suggestion has evidence a person can accept at a glance: an email, a
 self-reference, two agreeing names, a specific name plus shared work, or a
 rare first name plus strong shared work. A `low` one needs a closer look;
-the organizer's model work (`roster.py`, `judge.py`) reviews those, and finds
-pairs the rules never compared. Nothing is applied here.
+the organizer's roster call (`roster.py`) can make one `high`, and finds pairs
+the rules never compared. Nothing is applied here.
 
 What keeps two people apart:
 
