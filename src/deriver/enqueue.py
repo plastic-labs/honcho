@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models, schemas
 from src.config import settings
+from src.crud.write_receipt import stage_write_receipt
 from src.dependencies import service_db, tracked_db
 from src.dreamer.dream_scheduler import get_dream_scheduler
 from src.exceptions import ValidationException
@@ -92,28 +93,41 @@ async def stage_enqueue(
     payload: list[dict[str, Any]],
     *,
     session: models.Session | None = None,
-) -> None:
+) -> str | None:
     """Insert the queue rows for one session's messages in the caller's transaction.
 
-    Does not commit. A caller whose transaction created the session passes it
-    as ``session``: looking it up would cache the uncommitted row, and the
-    cached copy would outlive a rollback.
+    Also inserts the write receipt that tracks their work (crud.write_receipt),
+    before the queue rows. Does not commit. A caller whose transaction created
+    the session passes it as ``session``: looking it up would cache the
+    uncommitted row, and the cached copy would outlive a rollback.
+
+    Returns:
+        The receipt id, or None for an empty payload.
 
     Raises:
         ValidationException: If the payload names no session or workspace
         ResourceNotFoundException: If the session doesn't exist or is inactive
     """
     if not payload:
-        return
+        return None
     workspace_name = payload[0]["workspace_name"]
     session_name = payload[0]["session_name"]
     if session_name is None or workspace_name is None:
         raise ValidationException("Session and workspace are required")
+    if session is None:
+        session = await crud.get_session(db_session, session_name, workspace_name)
 
     queue_records = await handle_session(
         db_session, payload, workspace_name, session_name, session=session
     )
+    receipt_id = await stage_write_receipt(
+        db_session,
+        workspace_name=workspace_name,
+        session_id=session.id,
+        queue_records=queue_records,
+    )
     await insert_queue_records_in_transaction(db_session, queue_records)
+    return receipt_id
 
 
 async def cancel_dreams_for_activity(

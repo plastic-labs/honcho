@@ -96,6 +96,8 @@ _RLS_REQUIRED_TABLES: tuple[str, ...] = (
     "ingest_session_bindings",
     "ingest_peer_bindings",
     "ingest_suggestions",
+    "write_receipts",
+    "write_receipt_entries",
 )
 
 # region ai

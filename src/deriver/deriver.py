@@ -54,7 +54,7 @@ async def process_representation_tasks_batch(
     hit_batch_token_cap: bool = False,
     was_flush_enabled: bool = False,
     batch_max_tokens: int = 0,
-) -> None:
+) -> dict[str, str]:
     """
     Process messages with minimal overhead - single LLM call, save to multiple collections.
 
@@ -69,9 +69,17 @@ async def process_representation_tasks_batch(
         hit_batch_token_cap: queue batcher clamped this batch to fit
         was_flush_enabled: DERIVER.FLUSH_ENABLED snapshot at batch time
         batch_max_tokens: DERIVER.REPRESENTATION_BATCH_TARGET_INPUT_TOKENS snapshot
+
+    Returns:
+        The observers whose save failed while another's succeeded, each with its
+        error. Empty when every save succeeded or there was nothing to save.
+
+    Raises:
+        The first retryable save error, or RepresentationSaveError when every
+        observer's save failed.
     """
     if not messages:
-        return
+        return {}
 
     overall_start = time.perf_counter()
 
@@ -99,7 +107,7 @@ async def process_representation_tasks_batch(
 
     # Skip if disabled
     if message_level_configuration.reasoning.enabled is False:
-        return
+        return {}
 
     custom_instructions = message_level_configuration.reasoning.custom_instructions
 
@@ -411,3 +419,6 @@ async def process_representation_tasks_batch(
             f"save_representation failed for all {len(save_errors)} observer(s): "
             + details
         ) from save_errors[0][1]
+    return {
+        observer: f"{exc.__class__.__name__}: {exc}" for observer, exc in save_errors
+    }

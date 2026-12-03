@@ -123,6 +123,8 @@ STALE_SESSION_TIMEOUT_MINUTES = 5
 # every seconds-scale poll (0.0 = run every poll, legacy behavior).
 STALE_WORK_UNIT_CLEANUP_INTERVAL_SECONDS = 60.0
 # QUEUE_ERROR_RETENTION_SECONDS = 2592000  # 30 days
+# How long a message write's receipt and its outcomes are kept, from the write
+# RECEIPT_RETENTION_SECONDS = 518400  # 6 days
 DEDUPLICATE = true
 LOG_OBSERVATIONS = false
 MAX_INPUT_TOKENS = 25000
