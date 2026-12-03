@@ -7,8 +7,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
-from sdks.python.src.honcho.api_types import QueueStatusResponse
+from sdks.python.src.honcho.api_types import ExperimentalFeature, QueueStatusResponse
 from sdks.python.src.honcho.client import Honcho
 from sdks.python.src.honcho.message import Message
 from sdks.python.src.honcho.pagination import AsyncPage, SyncPage
@@ -185,6 +186,29 @@ async def test_workspace_search(client_fixture: tuple[Honcho, str]):
         assert isinstance(search_results, list)
         assert len(search_results) >= 1
         assert search_query in search_results[0].content
+
+
+@pytest.mark.asyncio
+async def test_experimental_features(client_fixture: tuple[Honcho, str]):
+    """The server's experimental features, and whether each is on."""
+    honcho_client, client_type = client_fixture
+
+    if client_type == "async":
+        features = await honcho_client.aio.experimental_features()
+    else:
+        features = honcho_client.experimental_features()
+
+    assert all(isinstance(f, ExperimentalFeature) for f in features)
+    # The suite runs with auto workspaces on (tests/conftest.py).
+    assert {f.name: f.enabled for f in features} == {"auto_workspaces": True}
+
+
+def test_queue_status_validates_its_arguments(client_fixture: tuple[Honcho, str]):
+    """A wrong-typed scope is a validation error before any request."""
+    honcho_client, _ = client_fixture
+
+    with pytest.raises(ValidationError):
+        honcho_client.queue_status(observer=123)  # pyright: ignore[reportArgumentType]
 
 
 @pytest.mark.asyncio

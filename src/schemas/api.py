@@ -1730,6 +1730,17 @@ class ErrorResponse(BaseModel):
     detail: str = Field(description="What went wrong")
 
 
+class ExperimentalFeature(BaseModel):
+    """An experimental feature this server knows about, and whether it is on."""
+
+    name: str = Field(description="The feature's name, such as `auto_workspaces`")
+    description: str = Field(description="What the feature is")
+    enabled: bool = Field(
+        description="Whether this server has it on. Its switch is"
+        + " `EXPERIMENTAL_<NAME>_ENABLED`, with the name in capitals."
+    )
+
+
 class QueueStatus(BaseModel):
     """Aggregated processing queue status.
 

@@ -36,6 +36,7 @@ from src.routers import (
     conclusions,
     deriver_metrics,
     dreams,
+    experimental,
     graph,
     ingest,
     keys,
@@ -247,6 +248,7 @@ app.include_router(conclusions.router, prefix="/v3")
 app.include_router(graph.router, prefix="/v3")
 app.include_router(dreams.router, prefix="/v3")
 app.include_router(keys.router, prefix="/v3")
+app.include_router(experimental.router, prefix="/v3")
 # The tenant registry is the hosting provisioner's API, not part of the public
 # surface: keep it out of the published schema. Its routes still refuse every
 # request unless MULTI_TENANT and TENANT_API.SECRET are set (require_tenant_api).

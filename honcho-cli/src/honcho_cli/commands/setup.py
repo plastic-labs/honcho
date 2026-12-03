@@ -16,6 +16,7 @@ from honcho import (
     AuthenticationError,
     ConnectionError as HonchoConnectionError,
     Honcho,
+    NotFoundError,
     TimeoutError as HonchoTimeoutError,
 )
 from rich.console import Console
@@ -84,6 +85,24 @@ def _test_connection(base_url: str, api_key: str) -> tuple[bool, str]:
         return False, f"API error ({e.status}): {e}"
     except Exception as e:
         return False, str(e)
+
+
+def _experimental_features(base_url: str, api_key: str) -> str:
+    """The server's experimental features that are on, for `doctor` to show.
+
+    Informational: a server without the listing (before it existed) or an
+    error reading it never fails `doctor`.
+    """
+    try:
+        client = Honcho(base_url=base_url, api_key=api_key, default_headers=identity_headers())
+        if not hasattr(client, "experimental_features"):
+            return "not readable with this honcho-ai SDK version; upgrade it to see them"
+        on = [f.name for f in client.experimental_features() if f.enabled]
+    except NotFoundError:
+        return "not reported by this server"
+    except Exception as e:
+        return f"couldn't read them (non-critical): {e}"
+    return f"{', '.join(on)} on" if on else "none on"
 
 
 def _pick(flag_val: str | None, file_val: str) -> str:
@@ -386,7 +405,10 @@ def doctor(
     _add("Credentials configured", bool(key), _auth_mode_detail(config))
 
     if config.base_url and key:
-        _add("API connectivity", *_test_connection(config.base_url, key))
+        connected, detail = _test_connection(config.base_url, key)
+        _add("API connectivity", connected, detail)
+        if connected:
+            _add("Experimental features", True, _experimental_features(config.base_url, key))
     else:
         _add("API connectivity", False, "skipped — no base_url or credentials")
 

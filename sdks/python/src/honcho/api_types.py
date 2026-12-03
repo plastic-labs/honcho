@@ -547,6 +547,16 @@ class SessionQueueStatus(BaseModel):
     pending_work_units: int
 
 
+class ExperimentalFeature(BaseModel):
+    """An experimental feature the server knows about, and whether it is on."""
+
+    name: str
+    """The feature's name, such as ``auto_workspaces``."""
+    description: str
+    enabled: bool
+    """Whether the server has it on. Its switch is ``EXPERIMENTAL_<NAME>_ENABLED``."""
+
+
 class QueueStatusResponse(BaseModel):
     """Queue status API response."""
 

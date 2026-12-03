@@ -16,4 +16,6 @@ export HONCHO_EXPERIMENTAL=1
 | --- | --- | --- | --- |
 | [Auto Workspaces](/v3/contributing/experimental/auto-workspaces) | Send records as other systems have them; Honcho picks the sessions and peers | 3.7.0 or newer | `EXPERIMENTAL_AUTO_WORKSPACES_ENABLED=true` |
 
+To see which are on for a server, `GET /v3/experimental` lists every experimental feature it knows about and whether each is on, as do the SDKs' `experimental_features()` (Python) and `experimentalFeatures()` (TypeScript). `honcho doctor` shows the ones that are on. A request to a feature that is off answers 405 and names its switch, which the CLI reports as `FEATURE_DISABLED`.
+
 When a feature is stable, its pages move into the regular feature docs.

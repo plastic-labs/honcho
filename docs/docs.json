@@ -571,7 +571,10 @@
           },
           {
             "group": "miscellaneous",
-            "pages": ["v3/api-reference/endpoint/keys/create-key"]
+            "pages": [
+              "v3/api-reference/endpoint/keys/create-key",
+              "v3/api-reference/endpoint/experimental/list-experimental-features"
+            ]
           }
         ]
       },

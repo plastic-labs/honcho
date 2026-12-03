@@ -6088,6 +6088,37 @@
         }
       }
     },
+    "/v3/experimental": {
+      "get": {
+        "tags": [
+          "experimental"
+        ],
+        "summary": "List Experimental Features",
+        "description": "List every experimental feature and whether this server has it on.\n\nA feature that is off answers its routes with 405. Its switch is\n`EXPERIMENTAL_<NAME>_ENABLED`, or `<NAME>_ENABLED` under `[experimental]`\nin `config.toml`.",
+        "operationId": "list_experimental_features_v3_experimental_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ExperimentalFeature"
+                  },
+                  "type": "array",
+                  "title": "Response List Experimental Features V3 Experimental Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/v3/workspaces/{workspace_id}/webhooks": {
       "post": {
         "tags": [
@@ -8151,6 +8182,33 @@
         ],
         "title": "ErrorResponse",
         "description": "The body returned for every raised HonchoException.\n\n`HTTPValidationError` is FastAPI's own 422 shape, whose `detail` is an array\nof per-field errors. Honcho's handler returns a single message string\ninstead (see `honcho_exception_handler` in `src/main.py`), so error codes\nraised from application code document this schema rather than that one."
+      },
+      "ExperimentalFeature": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The feature's name, such as `auto_workspaces`"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "description": "What the feature is"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "Whether this server has it on. Its switch is `EXPERIMENTAL_<NAME>_ENABLED`, with the name in capitals."
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "enabled"
+        ],
+        "title": "ExperimentalFeature",
+        "description": "An experimental feature this server knows about, and whether it is on."
       },
       "HTTPValidationError": {
         "properties": {
