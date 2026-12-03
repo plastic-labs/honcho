@@ -1,6 +1,10 @@
 """The identity rules: who looks like one person, and what keeps two people apart."""
 
 import datetime
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import pytest
 
 from src.organizer.identity import (
     Account,
@@ -644,16 +648,37 @@ def test_a_dismissed_email_pair_still_counts_as_two_people() -> None:
     )
 
 
-def test_one_person_s_many_linked_accounts_propose_nothing_quickly() -> None:
-    import time
+def test_one_person_s_many_linked_accounts_propose_nothing_quickly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # One person's 2,000 accounts share a name. Pairing them account by account
+    # would build about 2 million pairs; count the pairs built rather than time
+    # them, since a shared CI runner can be 20 times slower than a laptop.
+    import itertools
 
+    from src.organizer import identity
+
+    built = 0
+    limit = 2000
+
+    def counted(make: Callable[..., Iterator[Any]]) -> Callable[..., Iterator[Any]]:
+        def wrapped(*args: Any, **kwargs: Any) -> Iterator[Any]:
+            nonlocal built
+            for item in make(*args, **kwargs):
+                built += 1
+                # Fail at once rather than build the rest of the pairs.
+                assert built < limit, f"built over {limit} pairs"
+                yield item
+
+        return wrapped
+
+    monkeypatch.setattr(identity, "combinations", counted(itertools.combinations))
+    monkeypatch.setattr(identity, "product", counted(itertools.product))
     accounts = [
         discord(str(i), "Alex Nguyen", handle=f"alex{i}", peer="alex")
-        for i in range(2000)
+        for i in range(limit)
     ]
 
-    start = time.monotonic()
     found = suggest(accounts, [])
 
     assert found == []
-    assert time.monotonic() - start < 1.0

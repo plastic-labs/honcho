@@ -71,7 +71,8 @@ def test_the_roster_shows_every_person_with_an_email_marker_and_linking_messages
     alex = lines["d:1"]
     assert "| discord | Alex Kim, alexk | email E1 | 4 records" in alex
     # The two latest messages long enough to read; the first one is dropped.
-    assert "ping me there" in alex and "notes.example.com" in alex
+    assert "ping me there" in alex
+    assert "https://notes.example.com/acme/1 too" in alex
     assert "pull/7" not in alex
     assert "| email E1 |" in lines["g:1"]  # one address, one marker
     assert "email" not in lines["d:2"]
