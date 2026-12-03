@@ -49,7 +49,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models, schemas
-from src.crud.ingest_decisions import Actor, log_decision
+from src.crud.ingest_decisions import Action, Actor, log_decision
 from src.crud.ingest_fence import take_workspace_fence
 from src.crud.ingest_link import (
     in_dry_run,
@@ -541,7 +541,25 @@ async def save_suggestions(
         return 0
     rows.sort(key=lambda r: (r["kind"], r["subject_key"]))
     table = models.IngestSuggestion
+    # Each open same-person suggestion's confidence before this refresh, to log
+    # the ones it promotes or drops.
+    before: dict[str, str] = {
+        key: confidence
+        for key, confidence in (
+            await db.execute(
+                select(table.subject_key, table.confidence).where(
+                    table.tenant_id == models.scoped_tenant_id(),
+                    table.workspace_name == workspace_name,
+                    table.kind == "same_person",
+                    table.status == "open",
+                )
+            )
+        ).tuples()
+    }
+    after: dict[str, tuple[str, str]] = {}
+    """Subject key: (suggestion ID, confidence now), for the rows written."""
     written = 0
+    withdrawn_rows: list[models.IngestSuggestion] = []
     if gone := sorted({subject_key(pair) for pair in withdrawn}):
         result = await db.execute(
             delete(table)
@@ -552,9 +570,11 @@ async def save_suggestions(
                 table.status == "open",
                 table.subject_key.in_(gone),
             )
-            .returning(table.id)
+            .returning(table)
+            .execution_options(synchronize_session=False)
         )
-        written += len(result.all())
+        withdrawn_rows = list(result.scalars().all())
+        written += len(withdrawn_rows)
     for pair, reason in sorted((demoted or {}).items()):
         conflict = func.jsonb_build_array(
             func.jsonb_build_object(
@@ -578,7 +598,9 @@ async def save_suggestions(
             )
             .returning(table.id)
         )
-        written += len(result.all())
+        for (suggestion_id,) in result.tuples():
+            after[subject_key(pair)] = (suggestion_id, "low")
+            written += 1
     # A refresh that read no records for a pair (after a reset) never rewrites
     # its open suggestion. One that read records rewrites it, lowering a `high`
     # one to `low` when the rules or the conflict check now say so: keeping a
@@ -617,9 +639,67 @@ async def save_suggestions(
             },
             where=(table.status == "open")
             & (table.refreshed_at < statement.excluded.refreshed_at),
-        ).returning(table.id)
-        written += len((await db.execute(statement)).all())
+        ).returning(table.id, table.kind, table.subject_key, table.confidence)
+        for suggestion_id, kind, key, confidence in (
+            await db.execute(statement)
+        ).tuples():
+            written += 1
+            if kind == "same_person":
+                after[key] = (suggestion_id, confidence)
+    await _log_rescoring(db, workspace_name, before, after, withdrawn_rows)
     return written
+
+
+async def _log_rescoring(
+    db: AsyncSession,
+    workspace_name: str,
+    before: Mapping[str, str],
+    after: Mapping[str, tuple[str, str]],
+    withdrawn: Sequence[models.IngestSuggestion],
+) -> None:
+    """Log what a refresh did to open same-person suggestions: `promoted` for
+    one that rose from `low` to `high`, `dropped` for one that fell from `high`
+    to `low` or was withdrawn. A new suggestion isn't logged."""
+    changes: dict[str, Action] = {}
+    for key, (suggestion_id, confidence) in after.items():
+        was = before.get(key)
+        if was == "low" and confidence == "high":
+            changes[suggestion_id] = "promoted"
+        elif was == "high" and confidence == "low":
+            changes[suggestion_id] = "dropped"
+    if not changes and not withdrawn:
+        return
+    table = models.IngestSuggestion
+    changed = list(
+        await db.scalars(
+            select(table)
+            .where(
+                table.tenant_id == models.scoped_tenant_id(),
+                table.id.in_(sorted(changes)),
+            )
+            .order_by(table.id)
+        )
+    )
+    subjects = {a["subject"] for row in (*changed, *withdrawn) for a in row.accounts}
+    peers = await current_peers(db, workspace_name, sorted(subjects))
+    for row in changed:
+        await log_decision(
+            db,
+            workspace_name,
+            action=changes[row.id],
+            actor="organizer",
+            suggestion=row,
+            peers=peers,
+        )
+    for row in sorted(withdrawn, key=lambda r: r.id):
+        await log_decision(
+            db,
+            workspace_name,
+            action="dropped",
+            actor="organizer",
+            suggestion=row,
+            peers=peers,
+        )
 
 
 async def open_high_pairs(
@@ -630,6 +710,28 @@ async def open_high_pairs(
     return await _same_person_pairs(
         db, workspace_name, table.status == "open", table.confidence == "high"
     )
+
+
+async def applied_pairs(
+    db: AsyncSession, workspace_name: str
+) -> dict[tuple[str, str], str]:
+    """The workspace's links the organizer applied and no person has confirmed:
+    each account pair, with its suggestion's ID."""
+    table = models.IngestSuggestion
+    rows = await db.execute(
+        select(table.subject_key, table.id).where(
+            table.tenant_id == models.scoped_tenant_id(),
+            table.workspace_name == workspace_name,
+            table.kind == "same_person",
+            table.status == "applied",
+        )
+    )
+    applied: dict[tuple[str, str], str] = {}
+    for key, suggestion_id in rows.tuples():
+        first, _, second = key.partition("|")
+        if first and second:
+            applied[(first, second)] = suggestion_id
+    return applied
 
 
 async def open_model_pairs(
@@ -1260,6 +1362,42 @@ async def undo_suggestion(
             linked into another, an account can't go back, or no decision
             recorded an account it moved.
     """
+    return await _take_back(
+        db, workspace_name, suggestion_id, statuses=("applied", "accepted")
+    )
+
+
+async def drop_suggestion(
+    db: AsyncSession, workspace_name: str, suggestion_id: str, reason: str
+) -> tuple[models.IngestSuggestion, list[schemas.IngestUnlinkResult]]:
+    """Take back a link the organizer applied that evidence now contradicts.
+
+    As `undo_suggestion`, for an `applied` suggestion only: a link a person
+    accepted is theirs. The suggestion goes back to `open` at `low`, with
+    `reason` as conflict evidence, for a person to decide. Logged as
+    `dropped` by the organizer.
+
+    Raises:
+        ResourceNotFoundException: no such suggestion.
+        ConflictException: it isn't an applied `same_person` suggestion, the
+            dry run has ended, a later link into the same person still stands
+            on it (`_refuse_if_built_on`), an account can't go back, or no
+            decision recorded an account it moved.
+    """
+    return await _take_back(
+        db, workspace_name, suggestion_id, statuses=("applied",), reason=reason
+    )
+
+
+async def _take_back(
+    db: AsyncSession,
+    workspace_name: str,
+    suggestion_id: str,
+    *,
+    statuses: tuple[str, ...],
+    reason: str | None = None,
+) -> tuple[models.IngestSuggestion, list[schemas.IngestUnlinkResult]]:
+    """Undo (`reason` None, by a person) or drop (by the organizer) a link."""
     await take_workspace_fence(db, workspace_name, mode="exclusive")
     # The link to take back: the decision that moved bindings. A person's
     # accept that confirmed an applied link moved none.
@@ -1286,10 +1424,12 @@ async def undo_suggestion(
             binding_ids=[m["subject"] for m in moved],
         )
     row = await _locked(db, workspace_name, suggestion_id)
-    if row.kind != "same_person" or row.status not in ("applied", "accepted"):
+    if row.kind != "same_person" or row.status not in statuses:
+        wanted = " or ".join(statuses)
         raise ConflictException(
-            "Only an applied or accepted same_person suggestion can be undone;"
-            + f" {suggestion_id} is a {row.status} {row.kind} suggestion"
+            f"Only an {wanted} same_person suggestion can be"
+            + (" undone" if reason is None else " dropped")
+            + f"; {suggestion_id} is a {row.status} {row.kind} suggestion"
         )
     if not await in_dry_run(db, workspace_name):
         raise ConflictException(
@@ -1307,28 +1447,116 @@ async def undo_suggestion(
     peers = await current_peers(
         db, workspace_name, [a["subject"] for a in row.accounts]
     )
-    unlinked = await restore_bindings(db, workspace_name, kept, moved)
-    await db.execute(
-        update(models.IngestSuggestion)
-        .where(
-            models.IngestSuggestion.tenant_id == row.tenant_id,
-            models.IngestSuggestion.id == row.id,
+    # The bindings going back: those of the link still on the kept person.
+    now_on = await current_peers(db, workspace_name, [m["subject"] for m in moved])
+    restoring = sorted(s for s, name in now_on.items() if name == kept)
+    if reason is not None and linked is not None:
+        going_back = {m["subject"]: m["peer_id"] for m in moved}
+        await _refuse_if_built_on(
+            db, workspace_name, linked, {s: going_back[s] for s in restoring}
         )
-        .values(status="dismissed", decided_at=func.statement_timestamp())
+    unlinked = await restore_bindings(db, workspace_name, kept, moved)
+    table = models.IngestSuggestion
+    if reason is None:
+        values: dict[str, Any] = {
+            "status": "dismissed",
+            "decided_at": func.statement_timestamp(),
+        }
+    else:
+        conflict = func.jsonb_build_array(
+            func.jsonb_build_object(
+                "signal", "conflict", "level", "strong", "detail", reason
+            )
+        )
+        values = {
+            "status": "open",
+            "confidence": "low",
+            "evidence": table.evidence.op("||")(conflict),
+            "decided_at": None,
+        }
+    await db.execute(
+        update(table)
+        .where(table.tenant_id == row.tenant_id, table.id == row.id)
+        .values(**values)
     )
+    if reason is not None:
+        # Logged as it is now, with the conflict that dropped it.
+        await db.refresh(row)
     await log_decision(
         db,
         workspace_name,
-        action="undone",
-        actor="person",
+        action="undone" if reason is None else "dropped",
+        actor="person" if reason is None else "organizer",
         suggestion=row,
         peers=peers,
         peer_name=kept,
         merged=sorted({u.peer_id for u in unlinked}),
         moved_records=sum(u.moved_records for u in unlinked),
+        # Every binding sent back, with the person it was on until now, so the
+        # log of an account the link carried along shows it going back too.
+        moved_bindings=[{"subject": s, "peer_id": kept} for s in restoring],
     )
     await db.refresh(row)
     return row, unlinked
+
+
+async def _refuse_if_built_on(
+    db: AsyncSession,
+    workspace_name: str,
+    linked: models.IngestDecision,
+    going_back: Mapping[str, str],
+) -> None:
+    """Refuse to drop a link that a later link still stands on.
+
+    A later link (a person's accept or link, or another the organizer applied)
+    may have joined an account to one this link brought, or confirmed two
+    accounts this link put together; a person's direct link into the kept
+    person counts as joining every account it held. `going_back` maps each binding the drop
+    would send back to the person it goes to. If the accounts of a later link
+    that are on one person now would end up on different people, taking this
+    link back would split them, so a person decides.
+
+    Raises:
+        ConflictException: a later link still stands on this one.
+    """
+    decision = models.IngestDecision
+    later = (
+        await db.execute(
+            select(
+                decision.action,
+                decision.peer_name,
+                decision.accounts,
+                decision.moved_bindings,
+            ).where(
+                decision.tenant_id == models.scoped_tenant_id(),
+                decision.workspace_name == workspace_name,
+                decision.action.in_(("applied", "accepted", "linked")),
+                decision.created_at > linked.created_at,
+            )
+        )
+    ).all()
+    groups: list[set[str]] = [
+        {a["subject"] for a in accounts}
+        | {m["subject"] for m in moved}
+        # A person linked into the kept person joins every account it held,
+        # these among them.
+        | (
+            set(going_back)
+            if action == "linked" and into == linked.peer_name
+            else set()
+        )
+        for action, into, accounts, moved in later
+    ]
+    groups = [g for g in groups if g & going_back.keys()]
+    now_on = await current_peers(db, workspace_name, {s for g in groups for s in g})
+    for group in groups:
+        for person in {now_on[s] for s in group if s in now_on}:
+            together = [s for s in group if now_on.get(s) == person]
+            if len({going_back.get(s, person) for s in together}) > 1:
+                raise ConflictException(
+                    f"A later link still stands on this one at {person}; a person"
+                    + " decides whether to undo it"
+                )
 
 
 async def suggestion_counts(

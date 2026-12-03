@@ -1064,7 +1064,16 @@ class IngestDecision(BaseModel):
     suggestion_id: str | None = None
     """The suggestion decided, or None for a direct link or unlink."""
     kind: Literal["same_person", "bot", "noisy_session"]
-    action: Literal["applied", "accepted", "dismissed", "undone", "linked", "unlinked"]
+    action: Literal[
+        "applied",
+        "accepted",
+        "dismissed",
+        "undone",
+        "linked",
+        "unlinked",
+        "promoted",
+        "dropped",
+    ]
     actor: Literal["organizer", "person"]
     """Who decided: the organizer, or a person through the API."""
     peer_id: str | None = None

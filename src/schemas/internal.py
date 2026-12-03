@@ -23,6 +23,7 @@ class ReconcilerType(str, Enum):
     BACKFILL_DOCUMENT_SOURCES = "backfill_document_sources"
     BACKFILL = "backfill"
     ENQUEUE_INGEST = "enqueue_ingest"
+    ENQUEUE_ORGANIZE = "enqueue_organize"
 
 
 # ---------------------------------------------------------------------------

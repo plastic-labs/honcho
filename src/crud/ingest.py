@@ -41,6 +41,7 @@ from src import models, schemas
 from src.cache.client import safe_cache_delete
 from src.crud.ingest_dry_run import end_dry_run
 from src.crud.ingest_fence import take_session_fences, take_workspace_fence
+from src.crud.ingest_refresh import mark_refresh_due
 from src.crud.message import add_pending_embeddings, insert_messages_locked
 from src.crud.peer import peer_cache_key, reject_scope_observed
 from src.crud.session import session_cache_key, upsert_session_peers
@@ -64,6 +65,8 @@ _LONG_SUFFIX = 16
 _SLUG_MAX = 48
 _SLUG_INVALID = re.compile(r"[^a-z0-9_-]+")
 _NAME_PATTERN = re.compile(schemas.RESOURCE_NAME_PATTERN)
+# Record outcomes that change what a refresh of the suggestions would read.
+_CHANGES = frozenset({"created", "updated", "deleted"})
 
 IdentityKind = Literal["source_id", "content_hash"]
 _Identity = tuple[str, str, str, str]  # (source, source_instance, kind, identity)
@@ -738,6 +741,9 @@ async def ingest_batch(
         outcome.created_messages[session_name] = [m.public_id for m in created]
         outcome.created_token_counts[session_name] = sum(m.token_count for m in created)
 
+    # Last before the commit: the workspace row is locked only from here on.
+    if any(r.outcome in _CHANGES for r in results.values()):
+        await mark_refresh_due(db, tenant_id, workspace_name)
     await db.commit()
 
     for r, first in repeats:

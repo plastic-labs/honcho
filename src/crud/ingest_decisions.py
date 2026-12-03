@@ -12,8 +12,18 @@ from sqlalchemy import Select, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models, schemas
+from src.exceptions import ResourceNotFoundException
 
-Action = Literal["applied", "accepted", "dismissed", "undone", "linked", "unlinked"]
+Action = Literal[
+    "applied",
+    "accepted",
+    "dismissed",
+    "undone",
+    "linked",
+    "unlinked",
+    "promoted",
+    "dropped",
+]
 Actor = Literal["organizer", "person"]
 
 
@@ -70,18 +80,30 @@ async def log_decision(
 
 
 def decisions_query(
-    workspace_name: str, *, peer_name: str | None = None
+    workspace_name: str,
+    *,
+    peer_name: str | None = None,
+    account: str | None = None,
 ) -> Select[tuple[models.IngestDecision]]:
-    """The workspace's decisions, newest first; with `peer_name`, those about that person.
+    """The workspace's decisions, newest first; with `peer_name`, those about that
+    person; with `account` (a peer binding's ID), those about that account.
 
     A decision is about a person when it kept them, merged them, or names one
-    of their accounts as it was when decided.
+    of their accounts as it was when decided. It is about an account when it
+    names the account, or (a link) moved it.
     """
     table = models.IngestDecision
     query = select(table).where(
         table.tenant_id == models.scoped_tenant_id(),
         table.workspace_name == workspace_name,
     )
+    if account is not None:
+        query = query.where(
+            or_(
+                table.accounts.contains([{"subject": account}]),
+                table.moved_bindings.contains([{"subject": account}]),
+            )
+        )
     if peer_name is not None:
         query = query.where(
             or_(
@@ -91,6 +113,29 @@ def decisions_query(
             )
         )
     return query.order_by(table.created_at.desc(), table.id.desc())
+
+
+async def record_account(db: AsyncSession, workspace_name: str, record_id: str) -> str:
+    """The account (peer binding ID) that wrote a stored record, for
+    `decisions_query`. A record sent with an explicit peer_id has none: it gives
+    "", which no decision names.
+
+    Raises:
+        ResourceNotFoundException: no such record in the workspace.
+    """
+    record = models.IngestRecord
+    author = (
+        await db.execute(
+            select(record.author_binding_id).where(
+                record.tenant_id == models.scoped_tenant_id(),
+                record.workspace_name == workspace_name,
+                record.id == record_id,
+            )
+        )
+    ).one_or_none()
+    if author is None:
+        raise ResourceNotFoundException(f"Record {record_id} not found")
+    return author[0] or ""
 
 
 def to_schema(row: models.IngestDecision) -> schemas.IngestDecision:
@@ -125,4 +170,11 @@ def to_schema(row: models.IngestDecision) -> schemas.IngestDecision:
     )
 
 
-__all__ = ["Action", "Actor", "decisions_query", "log_decision", "to_schema"]
+__all__ = [
+    "Action",
+    "Actor",
+    "decisions_query",
+    "log_decision",
+    "record_account",
+    "to_schema",
+]

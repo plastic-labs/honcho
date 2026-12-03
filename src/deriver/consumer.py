@@ -10,6 +10,7 @@ from src.crud.lifecycle import live_message_row
 from src.dependencies import tracked_db
 from src.deriver.deriver import process_representation_tasks_batch
 from src.deriver.ingest_enqueue import sweep_pending_ingest
+from src.deriver.organize_due import queue_due_refreshes
 from src.deriver.scope_backfill import (
     process_scope_backfill,
     process_scope_removal,
@@ -490,6 +491,15 @@ async def process_reconciler(payload: ReconcilerPayload) -> None:
                 swept.orphaned,
                 swept.skipped,
                 swept.failed,
+            )
+    elif reconciler_type == ReconcilerType.ENQUEUE_ORGANIZE:
+        due = await queue_due_refreshes()
+        if due.workspaces:
+            logger.info(
+                "Suggestion refreshes due: %d workspaces, %d queued, %d failed",
+                due.workspaces,
+                due.queued,
+                due.failed,
             )
     elif (
         backfill := resolve_backfill(reconciler_type, payload.backfill_name)

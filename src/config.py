@@ -1576,6 +1576,13 @@ class OrganizerSettings(HonchoSettings):
     ROSTER_MAX_TOKENS: Annotated[int, Field(default=100_000, ge=1_000)] = 100_000
     # Model calls one refresh makes at a time.
     CONCURRENCY: Annotated[int, Field(default=4, gt=0, le=32)] = 4
+    # Refresh a workspace's suggestions on its own once ingest has changed its
+    # records: after REFRESH_QUIET_SECONDS with no further change, or after
+    # REFRESH_MAX_WAIT_SECONDS of changes that never stop (a source followed
+    # live). Off, a refresh runs only when asked for.
+    AUTO_REFRESH: bool = True
+    REFRESH_QUIET_SECONDS: Annotated[int, Field(default=300, ge=0)] = 300
+    REFRESH_MAX_WAIT_SECONDS: Annotated[int, Field(default=3600, gt=0)] = 3600
 
     @staticmethod
     def _MODEL_CONFIG_DEFAULT() -> ConfiguredModelSettings:
