@@ -595,6 +595,11 @@ def _handle_error(e: Exception, resource: str, resource_id: str) -> None:
     if isinstance(e, ServerError):
         print_error("SERVER_ERROR", f"Server error: {e}", {resource: resource_id})
         raise typer.Exit(2)
+    if isinstance(e, APIError) and e.status == 405:
+        # A feature this server has off, such as an experimental one; the
+        # server's message says which setting turns it on.
+        print_error("FEATURE_DISABLED", str(e), {resource: resource_id})
+        raise typer.Exit(1)
     if isinstance(e, APIError):
         # Catch-all for typed API errors we haven't special-cased
         # (BadRequest, Conflict, UnprocessableEntity, RateLimit, ...).

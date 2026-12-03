@@ -67,6 +67,7 @@ export type {
   EvidenceMessageRef,
   EvidenceObservation,
   EvidenceToolCall,
+  ExperimentalFeature,
   IngestAccount,
   IngestDeriveResult,
   IngestLinkResult,

@@ -239,3 +239,8 @@ def conclusions_query(workspace_id: str) -> str:
 
 def conclusion(workspace_id: str, conclusion_id: str) -> str:
     return f"/{API_VERSION}/workspaces/{workspace_id}/conclusions/{conclusion_id}"
+
+
+# Server routes
+def experimental() -> str:
+    return f"/{API_VERSION}/experimental"

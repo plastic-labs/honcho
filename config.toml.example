@@ -307,6 +307,13 @@ INCLUDE_LEVELS = ["explicit", "deductive"]
 SECRET = ""
 MAX_WORKSPACE_LIMIT = 10
 
+# Experimental features, each off unless turned on here or with its
+# EXPERIMENTAL_<FEATURE>_ENABLED environment variable.
+[experimental]
+# Auto workspaces and the ingest API. Off, no new workspace can be created auto
+# and every ingest route refuses (405).
+AUTO_WORKSPACES_ENABLED = false
+
 # Conclusion graph settings
 [graph]
 MAX_CONCLUSIONS = 150000

@@ -535,6 +535,15 @@ export interface SessionQueueStatusResponse {
   pending_work_units: number
 }
 
+/** An experimental feature the server knows about, and whether it is on. */
+export interface ExperimentalFeature {
+  /** The feature's name, such as `auto_workspaces`. */
+  name: string
+  description: string
+  /** Whether the server has it on. Its switch is `EXPERIMENTAL_<NAME>_ENABLED`. */
+  enabled: boolean
+}
+
 export interface QueueStatusResponse {
   total_work_units: number
   completed_work_units: number
