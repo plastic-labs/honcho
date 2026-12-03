@@ -1,18 +1,11 @@
 """The `organize` task: refresh a workspace's suggestions about its imports.
 
 Queued by `POST /ingest/suggestions/refresh` and run by the deriver, so a large
-import never ties up a request. It reads the import in a read-only window, runs
-the identity rules with no session held, then does the model work its level
-asks for (`ORGANIZER_LEVEL`, or the workspace's `organizer.level`):
-
-- `off`: none.
-- `low` and `medium`: one pass of the roster stage (`roster.py`), a model
-  reading every account and grouping one person's, with `LOW_MODEL_CONFIG` or
-  `MODEL_CONFIG`.
-- `high`: two roster passes with `MODEL_CONFIG`. A pair both make is `same`;
-  a pair only one makes, and a pair the rules leave at `low` that neither
-  makes, goes to the per-pair judge (`judge.py`), after the decision model
-  when one is configured.
+import never ties up a request. It reads the import in a read-only window and
+runs the identity rules with no session held. Unless the model is off
+(`ORGANIZER_MODEL_ENABLED`, or the workspace's `organizer.model_enabled`), one
+roster call (`roster.py`) then reads every account and groups the ones that are
+one person.
 
 It then runs the bot rules over a sample of each account's latest messages and
 writes the suggestions in one short transaction (`crud.ingest_suggestions`).
@@ -26,8 +19,7 @@ import asyncio
 import datetime
 import logging
 import time
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, cast
 
 from sqlalchemy import select
@@ -35,12 +27,7 @@ from sqlalchemy.exc import DBAPIError
 
 from src import models
 from src.cache.client import safe_cache_delete
-from src.config import (
-    ConfiguredModelSettings,
-    OrganizerLevel,
-    resolve_model_config,
-    settings,
-)
+from src.config import ConfiguredModelSettings, resolve_model_config, settings
 from src.crud.ingest_status import session_summaries, sessions_query
 from src.crud.ingest_suggestions import (
     accept_suggestion,
@@ -59,18 +46,8 @@ from src.crud.session import session_cache_key
 from src.dependencies import tracked_db
 from src.exceptions import HonchoException
 from src.llm.credentials import default_transport_api_key, resolve_credentials
-from src.organizer import bots, decision, roster
-from src.organizer.identity import (
-    Account,
-    Candidate,
-    Comparison,
-    Judgment,
-    Post,
-    compare,
-    suggest_from,
-    to_judge,
-)
-from src.organizer.judge import judge
+from src.organizer import bots, roster
+from src.organizer.identity import Account, Judgment, Post, compare, suggest_from
 
 logger = logging.getLogger(__name__)
 
@@ -90,21 +67,16 @@ def model_reachable(model_config: ConfiguredModelSettings) -> bool:
     )
 
 
-_LEVELS: tuple[OrganizerLevel, ...] = ("off", "low", "medium", "high")
-
-
-def organizer_level(configuration: dict[str, Any] | None) -> OrganizerLevel:
-    """The workspace's `organizer.level` if set, else the server's `ORGANIZER_LEVEL`."""
+def organizer_model_enabled(configuration: dict[str, Any] | None) -> bool:
+    """The workspace's `organizer.model_enabled` if set, else the server's
+    `ORGANIZER_MODEL_ENABLED`."""
     organizer = (configuration or {}).get("organizer")
     value: object = (
-        cast(dict[str, object], organizer).get("level")
+        cast(dict[str, object], organizer).get("model_enabled")
         if isinstance(organizer, dict)
         else None
     )
-    for level in _LEVELS:
-        if value == level:
-            return level
-    return settings.ORGANIZER.LEVEL
+    return value if isinstance(value, bool) else settings.ORGANIZER.MODEL_ENABLED
 
 
 def organizer_applies(configuration: dict[str, Any] | None) -> bool:
@@ -164,130 +136,46 @@ async def apply_confident(workspace_name: str) -> int:
     return applied
 
 
-SampleLoader = Callable[[set[str]], Awaitable[dict[str, list[Post]]]]
-"""Each account's latest messages in full, for the accounts given (`sample_posts`)."""
-
-
 @dataclass(frozen=True)
 class ModelWork:
-    """What a refresh's model work made of the workspace's pairs."""
+    """What a refresh's roster call made of the workspace's accounts."""
 
     judgments: dict[tuple[str, str], Judgment]
     tokens: int
-    """Every model call's tokens, including passes that grouped nothing."""
-    passes: tuple[roster.Proposal, ...] = ()
+    """The call's tokens, even when it grouped nothing."""
+    proposal: roster.Proposal
 
     def reconsidered(self, pair: tuple[str, str]) -> bool:
-        """Whether every roster pass read both accounts in one call."""
-        return bool(self.passes) and all(p.read_together(pair) for p in self.passes)
+        """Whether the call read both accounts together."""
+        return self.proposal.read_together(pair)
 
 
 async def model_judgments(
     workspace_name: str,
-    level: OrganizerLevel,
-    comparison: Comparison,
+    enabled: bool,
     accounts: list[Account],
     posts: list[Post],
-    dismissed: set[tuple[str, str]],
-    load_samples: SampleLoader,
 ) -> ModelWork | None:
-    """What the level's model work makes of the workspace's pairs; None when
-    none ran (the level is off, there is nothing to read, no key, a failed or
-    cut-off call), so the suggestions a model made earlier stay as they were.
-
-    A pair the rules make `high` is theirs: the judge never reads it.
-    `load_samples` is called only at `high`, for the accounts the judge reads.
-    """
-    if level == "off" or not posts:
+    """The pairs the roster call groups; None when it didn't run (the model is
+    off, there is nothing to read, no key, a failed or cut-off call), so the
+    suggestions a model made earlier stay as they were."""
+    if not enabled or not posts:
         # Right after a reset there is nothing to read.
         return None
-    model_config = (
-        settings.ORGANIZER.LOW_MODEL_CONFIG
-        if level == "low"
-        else settings.ORGANIZER.MODEL_CONFIG
-    )
+    model_config = settings.ORGANIZER.MODEL_CONFIG
     if not model_reachable(model_config):
         logger.info(
             "Organizer model work skipped for %s: no API key for its transport",
             workspace_name,
         )
         return None
-    passes = 2 if level == "high" else 1
-    # One limit for the whole refresh, however many passes and batches.
     limit = asyncio.Semaphore(settings.ORGANIZER.CONCURRENCY)
-    proposals = await asyncio.gather(
-        *(
-            roster.propose(workspace_name, accounts, posts, model_config, limit)
-            for _ in range(passes)
-        )
+    proposal = await roster.propose(
+        workspace_name, accounts, posts, model_config, limit
     )
-    done = [p for p in proposals if p is not None]
-    if len(done) < passes:
+    if proposal is None:
         return None
-    judgments = roster.judgments(done)
-    tokens = sum(p.tokens for p in done)
-    if level != "high":
-        return ModelWork(judgments, tokens, tuple(done))
-    # What the passes disagree on, and what the rules leave for a person that
-    # neither pass grouped, goes to the per-pair judge.
-    authors = {p.author for p in posts}
-    unsure = {pair for pair, j in judgments.items() if j.verdict == "unsure"}
-    candidates = {c.accounts: c for c in comparison.candidates}
-    people = comparison.people
-
-    def judgeable(pair: tuple[str, str]) -> bool:
-        """Not the rules' `high`, not dismissed, not one peer already."""
-        if (c := candidates.get(pair)) is not None and c.rules == "high":
-            return False
-        a, b = people.get(pair[0]), people.get(pair[1])
-        return (
-            pair not in comparison.dismissed
-            and a is not None
-            and b is not None
-            and (a.peer is None or a.peer != b.peer)
-        )
-
-    unsure = {pair for pair in unsure if judgeable(pair)}
-    pairs = [
-        candidates.get(pair)
-        or Candidate(
-            accounts=pair,
-            evidence=(),
-            rules=None,
-            score=0.0,
-            same_instance=False,
-            talk=pair in comparison.talks,
-        )
-        for pair in sorted(unsure)
-    ] + [c for c in to_judge(comparison) if c.accounts not in judgments]
-    pairs = [c for c in pairs if all(k in authors for k in c.accounts)]
-    if not pairs:
-        return ModelWork(judgments, tokens, tuple(done))
-    samples = await load_samples({k for c in pairs for k in c.accounts})
-    # A decision model, when configured, settles the pairs it's confident
-    # about; the LLM judges the rest.
-    asked: dict[tuple[str, str], decision.Probability] = {}
-    settled: dict[tuple[str, str], Judgment] = {}
-    if decision.configured():
-        asked = await decision.ask(pairs, accounts, posts, samples, dismissed=dismissed)
-        settled = decision.settled(asked)
-    rest = [c for c in pairs if c.accounts not in settled]
-    judged = (
-        await judge(workspace_name, rest, accounts, posts, samples, dismissed=dismissed)
-        if rest
-        else {}
-    )
-    tokens += sum(p.tokens for p in asked.values())
-    tokens += sum(j.tokens for j in judged.values())
-    for pair, j in {**settled, **judged}.items():
-        # A pair costs every call made about it.
-        spent = j.tokens + (
-            asked[pair].tokens if pair in asked and pair in judged else 0
-        )
-        if pair in judgments:
-            spent += judgments[pair].tokens
-        judgments[pair] = replace(j, tokens=spent)
-    return ModelWork(judgments, tokens, tuple(done))
+    return ModelWork(roster.judgments(proposal), proposal.tokens, proposal)
 
 
 async def refresh_suggestions(workspace_name: str) -> None:
@@ -335,23 +223,8 @@ async def refresh_suggestions(workspace_name: str) -> None:
 
     clock = time.monotonic()
     comparison = compare(inputs.accounts, inputs.posts, dismissed)
-    level = organizer_level(configuration)
-
-    async def load_samples(keys: set[str]) -> dict[str, list[Post]]:
-        async with tracked_db("organize_samples", read_only=True) as db:
-            return await sample_posts(
-                db, workspace_name, keys, settings.ORGANIZER.SAMPLE_MESSAGES
-            )
-
-    ran = await model_judgments(
-        workspace_name,
-        level,
-        comparison,
-        inputs.accounts,
-        inputs.posts,
-        set(dismissed),
-        load_samples,
-    )
+    enabled = organizer_model_enabled(configuration)
+    ran = await model_judgments(workspace_name, enabled, inputs.accounts, inputs.posts)
     judgments = ran.judgments if ran is not None else {}
     # A suggestion a model made earlier that this refresh's model work didn't
     # make again, and the rules don't make, has nothing behind it now: when
@@ -372,17 +245,7 @@ async def refresh_suggestions(workspace_name: str) -> None:
     # Checked with the `high` suggestions still open from earlier refreshes:
     # accepting them all must not join two people either.
     found, demoted = suggest_from(comparison, retained, judgments)
-    # A pair a model found to be two people is withdrawn, unless the rules
-    # still suggest it (their `high` is theirs to keep).
-    made = {s.accounts for s in found}
-    withdrawn = [
-        *(
-            pair
-            for pair, j in judgments.items()
-            if j.verdict == "different" and pair not in made
-        ),
-        *sorted(stale),
-    ]
+    withdrawn = sorted(stale)
 
     found_bots = bots.find_bots(inputs.accounts, inputs.posts, bot_samples, excluded)
     bot_authors = (
@@ -434,7 +297,7 @@ async def refresh_suggestions(workspace_name: str) -> None:
     logger.info(
         "Organized %s: %d accounts, %d records, %d suggestions (%d written,"
         + " %d applied), %d bots, %d noisy sessions,"
-        + " %d judged by a model (level %s) for %d tokens, in %.1fs",
+        + " %d grouped by the model (%s) for %d tokens, in %.1fs",
         workspace_name,
         len(inputs.accounts),
         len(inputs.posts),
@@ -444,7 +307,7 @@ async def refresh_suggestions(workspace_name: str) -> None:
         len(found_bots),
         len(noisy),
         len(judgments),
-        level,
+        "on" if enabled else "off",
         ran.tokens if ran is not None else 0,
         elapsed,
     )

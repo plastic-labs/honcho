@@ -251,28 +251,11 @@ async def propose(
     )
 
 
-def judgments(proposals: Sequence[Proposal]) -> dict[tuple[str, str], Judgment]:
-    """The pairs the passes grouped, as judgments.
-
-    With one pass, each pair it grouped is `same`. With more, a pair every pass
-    grouped is `same` and one only some grouped is `unsure`. Each judgment
-    carries an equal share of the passes' tokens.
-    """
-    if not proposals:
-        return {}
-    counts: defaultdict[tuple[str, str], int] = defaultdict(int)
-    reasons: dict[tuple[str, str], str] = {}
-    for proposal in proposals:
-        for pair, reason in proposal.pairs.items():
-            counts[pair] += 1
-            reasons.setdefault(pair, reason)
-    tokens = sum(p.tokens for p in proposals)
-    share = tokens // len(counts) if counts else 0
+def judgments(proposal: Proposal) -> dict[tuple[str, str], Judgment]:
+    """The pairs the roster call grouped, as judgments, each carrying an equal
+    share of the call's tokens."""
+    share = proposal.tokens // len(proposal.pairs) if proposal.pairs else 0
     return {
-        pair: Judgment(
-            verdict="same" if n == len(proposals) else "unsure",
-            reason=reasons[pair],
-            tokens=share,
-        )
-        for pair, n in counts.items()
+        pair: Judgment(reason=reason, tokens=share)
+        for pair, reason in proposal.pairs.items()
     }

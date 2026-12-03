@@ -28,8 +28,8 @@ A pair of accounts gets at most one level of evidence from each family:
 A `high` suggestion has evidence a person can accept at a glance: an email, a
 self-reference, two agreeing names, a specific name plus shared work, or a
 rare first name plus strong shared work. A `low` one needs a closer look;
-the organizer's model work (`roster.py`, `judge.py`) reviews those, and finds
-pairs the rules never compared. Nothing is applied here.
+the organizer's roster call (`roster.py`) can make one `high`, and finds pairs
+the rules never compared. Nothing is applied here.
 
 What keeps two people apart:
 
@@ -61,7 +61,6 @@ RULES_VERSION = 1
 Confidence = Literal["high", "low"]
 Stage = Literal["rules", "model"]
 """What made a suggestion: the rules, or a model (`roster`, `judge`)."""
-Verdict = Literal["same", "different", "unsure"]
 Signal = Literal[
     "email",
     "names",
@@ -161,9 +160,8 @@ class Suggestion:
 
 @dataclass(frozen=True)
 class Judgment:
-    """What a model made of a pair: one the rules left for a person, or one it found."""
+    """A pair the roster call grouped as one person, with its reason."""
 
-    verdict: Verdict
     reason: str
     tokens: int = 0
 
@@ -747,30 +745,19 @@ def candidates(
     return compare(accounts, posts, dismissed).candidates
 
 
-def to_judge(comparison: Comparison) -> list[Candidate]:
-    """The pairs a model judges: the ones the rules leave for a person (`low`)."""
-    return [c for c in comparison.candidates if c.rules == "low"]
-
-
 def _model_suggestion(
     pair: tuple[str, str],
     judgment: Judgment,
     evidence: tuple[Evidence, ...],
     score: float,
     same_instance: Account | None,
-) -> Suggestion | None:
-    """A pair as a model judged it: `same` is `high`, `unsure` is `low`, and
-    `different` is no suggestion. A model alone never makes two accounts of one
-    source instance (`same_instance`) `high`: a person decides those."""
-    if judgment.verdict == "different":
-        return None
-    same = judgment.verdict == "same"
-    noted = (
-        *evidence,
-        Evidence("model", "strong" if same else "weak", judgment.reason),
-    )
-    confidence: Confidence = "high" if same else "low"
-    if same and same_instance is not None:
+) -> Suggestion:
+    """A pair the model grouped: `high`, except two accounts of one source
+    instance (`same_instance`), which a model alone never makes `high`: a person
+    decides those."""
+    noted = (*evidence, Evidence("model", "strong", judgment.reason))
+    confidence: Confidence = "high"
+    if same_instance is not None:
         confidence = "low"
         noted = (
             *noted,
@@ -783,7 +770,7 @@ def _model_suggestion(
     return Suggestion(
         pair,
         confidence,
-        score + _WEIGHT[("model", "strong" if same else "weak")],
+        score + _WEIGHT[("model", "strong")],
         noted,
         stage="model",
         tokens=judgment.tokens,
@@ -797,22 +784,15 @@ def suggest_from(
 ) -> tuple[list[Suggestion], dict[tuple[str, str], str]]:
     """The suggestions from a comparison, best first, after the conflict check.
 
-    A model's judgment decides any pair the rules don't make `high`: one they
-    left at `low` or left out, or one they never compared (a pair the roster
-    found). `same` is `high`, `unsure` is `low`, and `different` is no
-    suggestion; two accounts of one source instance stay `low`. Model `high`
-    suggestions take part in the conflict check like the rules' own; a
-    `retained` pair the model now finds to be two people doesn't. A pair the
-    model finds to be two people, or a person dismissed, can't be joined through
-    other accounts either: the check makes `low` the suggestions that would.
-    Returns the suggestions and the `retained` pairs that must drop to `low`.
+    A pair the model grouped is `high` unless the rules already make it so: one
+    they left at `low` or left out, or one they never compared (a pair the
+    roster found). Two accounts of one source instance stay `low`. Model `high`
+    suggestions take part in the conflict check like the rules' own, so a pair a
+    person dismissed can't be joined through other accounts either: the check
+    makes `low` the suggestions that would. Returns the suggestions and the
+    `retained` pairs that must drop to `low`.
     """
     judged = judgments or {}
-    retained = [
-        pair
-        for pair in retained
-        if (j := judged.get(pair)) is None or j.verdict != "different"
-    ]
     people = comparison.people
     suggestions: list[Suggestion] = []
     compared: set[tuple[str, str]] = set()
@@ -823,34 +803,29 @@ def suggest_from(
             if c.rules is not None:
                 suggestions.append(Suggestion(c.accounts, c.rules, c.score, c.evidence))
             continue
-        made = _model_suggestion(
-            c.accounts,
-            judgment,
-            c.evidence,
-            c.score,
-            people[c.accounts[0]] if c.same_instance else None,
+        suggestions.append(
+            _model_suggestion(
+                c.accounts,
+                judgment,
+                c.evidence,
+                c.score,
+                people[c.accounts[0]] if c.same_instance else None,
+            )
         )
-        if made is not None:
-            suggestions.append(made)
     for pair, judgment in sorted(judged.items()):
         if pair in compared or pair in comparison.dismissed:
             continue
         a, b = people.get(pair[0]), people.get(pair[1])
         if a is None or b is None or (a.peer is not None and a.peer == b.peer):
             continue
-        made = _model_suggestion(
-            pair, judgment, (), 0.0, a if _instance(a) == _instance(b) else None
+        suggestions.append(
+            _model_suggestion(
+                pair, judgment, (), 0.0, a if _instance(a) == _instance(b) else None
+            )
         )
-        if made is not None:
-            suggestions.append(made)
     apart = dict.fromkeys(comparison.dismissed, "a person said")
-    apart.update(
-        (pair, "a model found")
-        for pair, j in judged.items()
-        if j.verdict == "different" and pair not in apart
-    )
     suggestions, demoted = _without_conflicts(
-        suggestions, comparison.people, comparison.talks, retained, apart
+        suggestions, comparison.people, comparison.talks, list(retained), apart
     )
     return sorted(suggestions, key=lambda s: (-s.score, s.accounts)), demoted
 

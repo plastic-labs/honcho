@@ -10865,23 +10865,17 @@
       },
       "OrganizerConfiguration": {
         "properties": {
-          "level": {
+          "model_enabled": {
             "anyOf": [
               {
-                "type": "string",
-                "enum": [
-                  "off",
-                  "low",
-                  "medium",
-                  "high"
-                ]
+                "type": "boolean"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Level",
-            "description": "How much model work the organizer does to tell who is who in an auto workspace (experimental): `off` (the identity rules only), `low` and `medium` (one model call over the workspace's accounts, with a smaller or larger model), or `high` (two such calls, and a model judging each pair they disagree on). Unset follows the server's setting, `medium` by default."
+            "title": "Model Enabled",
+            "description": "Whether the organizer works out who is who in an auto workspace past the identity rules (experimental): one model call reads the workspace's accounts and groups the ones that are one person. `false` leaves it to the rules. Unset follows the server's setting, on by default."
           },
           "apply": {
             "anyOf": [

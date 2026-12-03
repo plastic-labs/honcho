@@ -1553,47 +1553,19 @@ class SurprisalSettings(BaseModel):
     INCLUDE_LEVELS: list[str] = ["explicit", "deductive"]
 
 
-class DecisionModelSettings(BaseModel):
-    """A decision model (Jev, or a self-hosted Kev) over the System One API."""
-
-    # Off while unset: the System One server, such as http://localhost:8009.
-    BASE_URL: str | None = None
-    MODEL: str = "kev-latest"
-    API_KEY: str | None = None
-    # A pair at or above SAME_ABOVE is one person, at or below DIFFERENT_BELOW
-    # two; the rest go to the LLM judge. Set them from the model's calibrated
-    # probabilities on your own labeled pairs.
-    SAME_ABOVE: Annotated[float, Field(default=0.95, gt=0.0, le=1.0)] = 0.95
-    DIFFERENT_BELOW: Annotated[float, Field(default=0.05, ge=0.0, lt=1.0)] = 0.05
-    TIMEOUT_SECONDS: Annotated[float, Field(default=30.0, gt=0.0)] = 30.0
-
-    @model_validator(mode="after")
-    def _thresholds_apart(self) -> "DecisionModelSettings":
-        if self.DIFFERENT_BELOW >= self.SAME_ABOVE:
-            raise ValueError("DIFFERENT_BELOW must be below SAME_ABOVE")
-        return self
-
-
-OrganizerLevel = Literal["off", "low", "medium", "high"]
-
-
 class OrganizerSettings(HonchoSettings):
-    """How much model work the auto-workspace organizer does (experimental)."""
+    """The auto-workspace organizer (experimental)."""
 
     model_config = SettingsConfigDict(  # pyright: ignore
         env_prefix="ORGANIZER_", env_nested_delimiter="__", extra="ignore"
     )
 
-    # How hard the organizer works out who is who, past the identity rules. A
-    # workspace can set its own with `organizer.level` in its configuration.
-    #   off: the rules only.
-    #   low: one model call over the workspace's roster, with LOW_MODEL_CONFIG.
-    #   medium: the same with MODEL_CONFIG.
-    #   high: two roster calls with MODEL_CONFIG; a pair only one of them makes,
-    #     and a pair the rules leave at `low` that neither makes, goes to the
-    #     per-pair judge (the decision model first, when configured).
-    # A level whose model's transport has no API key and no base URL runs as off.
-    LEVEL: OrganizerLevel = "medium"
+    # Whether the organizer works out who is who past the identity rules: one
+    # model call (MODEL_CONFIG) reads the workspace's roster and groups the
+    # accounts that are one person. Off, the rules alone suggest. A workspace
+    # can set its own with `organizer.model_enabled` in its configuration. With
+    # no API key and no base URL for the model's transport it runs as off.
+    MODEL_ENABLED: bool = True
     # Output budget of one roster call: it lists every group it finds, and a
     # smaller model's reasons run long (Claude Haiku 5.5 needed more than 8,000
     # on a 700-account roster).
@@ -1602,11 +1574,8 @@ class OrganizerSettings(HonchoSettings):
     )
     # A roster longer than this is read in overlapping batches, by name.
     ROSTER_MAX_TOKENS: Annotated[int, Field(default=100_000, ge=1_000)] = 100_000
-    MAX_OUTPUT_TOKENS: Annotated[int, Field(default=2000, gt=0, le=16_000)] = 2000
     # Model calls one refresh makes at a time.
     CONCURRENCY: Annotated[int, Field(default=4, gt=0, le=32)] = 4
-    # At `high`, each judged account's latest messages read in full, to pick from.
-    SAMPLE_MESSAGES: Annotated[int, Field(default=12, gt=0, le=100)] = 12
 
     @staticmethod
     def _MODEL_CONFIG_DEFAULT() -> ConfiguredModelSettings:
@@ -1618,19 +1587,7 @@ class OrganizerSettings(HonchoSettings):
             model="claude-sonnet-5-5",
         )
 
-    @staticmethod
-    def _LOW_MODEL_CONFIG_DEFAULT() -> ConfiguredModelSettings:
-        return ConfiguredModelSettings(
-            transport="anthropic",
-            model="claude-haiku-5-5",
-        )
-
     MODEL_CONFIG: ConfiguredModelSettings = Field(default_factory=_MODEL_CONFIG_DEFAULT)
-    LOW_MODEL_CONFIG: ConfiguredModelSettings = Field(
-        default_factory=_LOW_MODEL_CONFIG_DEFAULT
-    )
-    # Asked first, when configured: it settles the pairs it is confident about.
-    DECISION_MODEL: DecisionModelSettings = Field(default_factory=DecisionModelSettings)
 
     @model_validator(mode="before")
     @classmethod
@@ -1640,11 +1597,6 @@ class OrganizerSettings(HonchoSettings):
                 cast(dict[str, Any], data),
                 "MODEL_CONFIG",
                 cls._MODEL_CONFIG_DEFAULT,
-            )
-            _fill_defaults_for_nested_field(
-                cast(dict[str, Any], data),
-                "LOW_MODEL_CONFIG",
-                cls._LOW_MODEL_CONFIG_DEFAULT,
             )
         return data  # pyright: ignore[reportUnknownVariableType]
 
@@ -2001,7 +1953,6 @@ class AppSettings(HonchoSettings):
             self.DREAM.INDUCTION_MODEL_CONFIG,
             *(level.MODEL_CONFIG for level in self.DIALECTIC.LEVELS.values()),
             self.ORGANIZER.MODEL_CONFIG,
-            self.ORGANIZER.LOW_MODEL_CONFIG,
         ]
         transports = {config.transport for config in model_configs}
         transports.update(

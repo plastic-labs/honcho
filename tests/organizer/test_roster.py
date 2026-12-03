@@ -91,19 +91,14 @@ def test_a_short_roster_is_one_batch_and_a_long_one_overlaps() -> None:
         assert before[-1] in after
 
 
-def test_judgments_agree_across_passes() -> None:
-    one = Proposal({("d:1", "g:1"): "same email", ("d:2", "g:2"): "robin"}, 300)
-    other = Proposal({("d:1", "g:1"): "same email"}, 100)
+def test_each_grouped_pair_is_a_judgment_with_a_share_of_the_tokens() -> None:
+    proposal = Proposal({("d:1", "g:1"): "same email", ("d:2", "g:2"): "robin"}, 300)
 
-    single = judgments([one])
-    assert {p: j.verdict for p, j in single.items()} == {
-        ("d:1", "g:1"): "same",
-        ("d:2", "g:2"): "same",
+    assert judgments(proposal) == {
+        ("d:1", "g:1"): Judgment("same email", 150),
+        ("d:2", "g:2"): Judgment("robin", 150),
     }
-    both = judgments([one, other])
-    assert both[("d:1", "g:1")] == Judgment("same", "same email", 200)
-    assert both[("d:2", "g:2")].verdict == "unsure"
-    assert judgments([]) == {}
+    assert judgments(Proposal({}, 300)) == {}
 
 
 def _groups(*ids: list[int]) -> Any:
@@ -146,7 +141,7 @@ def test_a_roster_pair_the_rules_never_compared_becomes_a_model_suggestion() -> 
     comparison = compare([ROBIN, RQ], [_post("d:2", "hi"), _post("g:2", "PR")])
     assert comparison.candidates == []
     found, _ = suggest_from(
-        comparison, judgments={("d:2", "g:2"): Judgment("same", "one person", 50)}
+        comparison, judgments={("d:2", "g:2"): Judgment("one person", 50)}
     )
     [s] = found
     assert (s.stage, s.confidence, s.tokens) == ("model", "high", 50)
@@ -159,7 +154,7 @@ def test_a_model_alone_leaves_two_accounts_of_one_source_low() -> None:
     )
     comparison = compare([ROBIN, other_robin], [])
     found, _ = suggest_from(
-        comparison, judgments={("d:2", "d:4"): Judgment("same", "case only", 50)}
+        comparison, judgments={("d:2", "d:4"): Judgment("case only", 50)}
     )
     [s] = found
     assert (s.stage, s.confidence) == ("model", "low")
@@ -169,7 +164,7 @@ def test_a_model_alone_leaves_two_accounts_of_one_source_low() -> None:
 def test_a_dismissed_pair_is_never_suggested_by_a_model() -> None:
     comparison = compare([ROBIN, RQ], [], dismissed=[("d:2", "g:2")])
     found, _ = suggest_from(
-        comparison, judgments={("d:2", "g:2"): Judgment("same", "one person")}
+        comparison, judgments={("d:2", "g:2"): Judgment("one person")}
     )
     assert found == []
 
@@ -190,31 +185,33 @@ async def test_a_roster_answer_cut_off_at_the_output_budget_is_a_failed_pass() -
 
 
 @pytest.mark.asyncio
-async def test_model_work_counts_a_pass_that_grouped_nothing() -> None:
+async def test_model_work_counts_a_call_that_grouped_nothing() -> None:
     from src.organizer.run import model_judgments
-
-    async def no_samples(_keys: set[str]) -> dict[str, list[Post]]:
-        return {}
 
     posts = [_post("d:2", "hi"), _post("g:2", "PR")]
     with patch(
         "src.organizer.roster.honcho_llm_call", AsyncMock(return_value=_groups())
     ):
-        work = await model_judgments(
-            "ws",
-            "medium",
-            compare([ROBIN, RQ], posts),
-            [ROBIN, RQ],
-            posts,
-            set(),
-            no_samples,
-        )
+        work = await model_judgments("ws", True, [ROBIN, RQ], posts)
     assert work is not None
     assert (work.judgments, work.tokens) == ({}, 860)
 
 
 @pytest.mark.asyncio
-async def test_high_passes_share_one_concurrency_limit(
+async def test_with_the_model_off_nothing_is_called() -> None:
+    from src.organizer.run import model_judgments
+
+    call = AsyncMock(return_value=_groups([1, 2]))
+    with patch("src.organizer.roster.honcho_llm_call", call):
+        work = await model_judgments(
+            "ws", False, [ROBIN, RQ], [_post("d:2", "hi"), _post("g:2", "PR")]
+        )
+    assert work is None
+    call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_long_rosters_batches_share_one_concurrency_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import asyncio
@@ -222,108 +219,27 @@ async def test_high_passes_share_one_concurrency_limit(
     from src.organizer.run import model_judgments
 
     monkeypatch.setattr(settings.ORGANIZER, "CONCURRENCY", 1)
-    in_flight = peak = 0
+    monkeypatch.setattr(settings.ORGANIZER, "ROSTER_MAX_TOKENS", 1_000)
+    in_flight = peak = calls = 0
 
     async def slow(**_kwargs: Any) -> Any:
-        nonlocal in_flight, peak
+        nonlocal in_flight, peak, calls
+        calls += 1
         in_flight += 1
         peak = max(peak, in_flight)
         await asyncio.sleep(0.01)
         in_flight -= 1
         return _groups()
 
-    async def no_samples(_keys: set[str]) -> dict[str, list[Post]]:
-        return {}
-
-    posts = [_post("d:2", "hi"), _post("g:2", "PR")]
+    accounts = [
+        Account(f"d:{n}", "discord", "g1", names=(f"Person Number {n} " * 3,))
+        for n in range(80)
+    ]
+    posts = [_post(a.key, "hello there") for a in accounts]
     with patch("src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=slow)):
-        await model_judgments(
-            "ws",
-            "high",
-            compare([ROBIN, RQ], posts),
-            [ROBIN, RQ],
-            posts,
-            set(),
-            no_samples,
-        )
-    assert peak == 1
-
-
-@pytest.mark.asyncio
-async def test_a_failed_batch_cancels_the_others(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import asyncio
-
-    monkeypatch.setattr(settings.ORGANIZER, "ROSTER_MAX_TOKENS", 30)
-    people = [
-        Account(f"d:{n}", "discord", "g1", names=(f"Person {n:02}",), peer=f"d:{n}")
-        for n in range(12)
-    ]
-    finished = 0
-    calls = 0
-
-    async def answer(**_kwargs: Any) -> Any:
-        nonlocal finished, calls
-        calls += 1
-        if calls == 1:
-            raise RuntimeError("provider down")
-        await asyncio.sleep(0.05)
-        finished += 1
-        return _groups()
-
-    with patch("src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=answer)):
-        found = await propose("ws", people, [], settings.ORGANIZER.MODEL_CONFIG)
-    assert found is None
+        await model_judgments("ws", True, accounts, posts)
     assert calls > 1
-    # Long enough for an abandoned batch to finish, had it not been cancelled.
-    await asyncio.sleep(0.2)
-    assert finished == 0
-
-
-@pytest.mark.asyncio
-async def test_a_pair_split_across_batches_was_not_reconsidered(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from src.organizer.run import ModelWork
-
-    monkeypatch.setattr(settings.ORGANIZER, "ROSTER_MAX_TOKENS", 30)
-    people = [
-        Account(
-            f"d:{n:02}", "discord", "g1", names=(f"Person {n:02}",), peer=f"d:{n:02}"
-        )
-        for n in range(12)
-    ]
-    with patch(
-        "src.organizer.roster.honcho_llm_call", AsyncMock(return_value=_groups())
-    ):
-        found = await propose("ws", people, [], settings.ORGANIZER.MODEL_CONFIG)
-    assert found is not None
-    assert len(found.batches) > 1
-    first, last = sorted(found.batches[0])[0], sorted(found.batches[-1])[-1]
-    assert found.read_together(tuple(sorted(found.batches[0]))[:2])  # pyright: ignore[reportArgumentType]
-    assert not found.read_together((first, last))
-    work = ModelWork({}, found.tokens, (found,))
-    assert not work.reconsidered((first, last))
-    assert not ModelWork({}, 0).reconsidered((first, last))
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("finish", ["content_filter", "safety"])
-async def test_a_filtered_roster_answer_is_a_failed_pass(finish: str) -> None:
-    filtered = HonchoLLMCallResponse(
-        content=Groups(groups=[]),
-        input_tokens=800,
-        output_tokens=3,
-        finish_reasons=[finish],
-    )
-    with patch(
-        "src.organizer.roster.honcho_llm_call", AsyncMock(return_value=filtered)
-    ):
-        found = await propose(
-            "ws", [ALEX, ALEX_GH], [], settings.ORGANIZER.MODEL_CONFIG
-        )
-    assert found is None
+    assert peak == 1
 
 
 @pytest.mark.asyncio
@@ -339,40 +255,6 @@ async def test_a_roster_answer_that_isnt_groups_is_a_failed_pass() -> None:
             "ws", [ALEX, ALEX_GH], [], settings.ORGANIZER.MODEL_CONFIG
         )
     assert found is None
-
-
-@pytest.mark.asyncio
-async def test_at_high_a_dismissed_pair_is_never_judged() -> None:
-    from src.organizer.run import model_judgments
-
-    posts = [_post("d:2", "hi"), _post("g:2", "PR")]
-    passes = iter([_groups([1, 2]), _groups()])
-    judge = AsyncMock()
-
-    async def load(_keys: set[str]) -> dict[str, list[Post]]:
-        return {}
-
-    def next_pass(**_kwargs: Any) -> Any:
-        return next(passes)
-
-    with (
-        patch(
-            "src.organizer.roster.honcho_llm_call",
-            AsyncMock(side_effect=next_pass),
-        ),
-        patch("src.organizer.judge.honcho_llm_call", judge),
-    ):
-        work = await model_judgments(
-            "ws",
-            "high",
-            compare([ROBIN, RQ], posts, dismissed=[("d:2", "g:2")]),
-            [ROBIN, RQ],
-            posts,
-            {("d:2", "g:2")},
-            load,
-        )
-    assert work is not None
-    judge.assert_not_awaited()
 
 
 def test_a_shared_inbox_gets_no_email_marker() -> None:

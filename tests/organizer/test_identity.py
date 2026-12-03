@@ -448,7 +448,7 @@ def test_a_dismissed_pair_neither_returns_nor_holds_others_to_low() -> None:
     assert _pairs(found, "high") == {("d:2", "g:1")}
 
 
-def test_a_model_judgment_relabels_only_what_the_rules_left_low() -> None:
+def test_a_model_grouping_relabels_only_what_the_rules_left_low() -> None:
     from src.organizer.identity import Judgment, compare, suggest_from
 
     accounts = [
@@ -460,27 +460,23 @@ def test_a_model_judgment_relabels_only_what_the_rules_left_low() -> None:
     comparison = compare(accounts, [])
     low, high = ("d:1", "g:1"), ("d:2", "g:2")
 
-    def run(verdict: str) -> dict[tuple[str, str], Suggestion]:
-        found, _ = suggest_from(
-            comparison,
-            judgments={
-                low: Judgment(verdict, "a reason", 120),  # pyright: ignore[reportArgumentType]
-                high: Judgment("different", "ignored: the rules settled it"),
-            },
-        )
-        return {s.accounts: s for s in found}
+    found, _ = suggest_from(
+        comparison,
+        judgments={low: Judgment("a reason", 120), high: Judgment("also grouped")},
+    )
+    by_pair = {s.accounts: s for s in found}
 
-    same = run("same")
-    assert (same[low].stage, same[low].confidence, same[low].tokens) == (
+    assert (by_pair[low].stage, by_pair[low].confidence, by_pair[low].tokens) == (
         "model",
         "high",
         120,
     )
-    assert same[low].evidence[-1].signal == "model"
-    assert (same[high].stage, same[high].confidence) == ("rules", "high")
-    unsure = run("unsure")
-    assert (unsure[low].stage, unsure[low].confidence) == ("model", "low")
-    assert low not in run("different")
+    assert by_pair[low].evidence[-1].signal == "model"
+    # The rules' own `high` is theirs.
+    assert (by_pair[high].stage, by_pair[high].confidence) == ("rules", "high")
+    # A pair the model didn't group keeps what the rules made of it.
+    found, _ = suggest_from(comparison)
+    assert {s.accounts: (s.stage, s.confidence) for s in found}[low] == ("rules", "low")
 
 
 def test_model_high_pairs_go_through_the_conflict_check() -> None:
@@ -506,9 +502,7 @@ def test_model_high_pairs_go_through_the_conflict_check() -> None:
     }
     found, _ = suggest_from(
         comparison,
-        judgments={
-            pair: Judgment("same", "fits") for pair in (("d:1", "g:1"), ("d:2", "g:1"))
-        },
+        judgments={pair: Judgment("fits") for pair in (("d:1", "g:1"), ("d:2", "g:1"))},
     )
     # Accepting both would make two Discord people one.
     assert {s.accounts: (s.stage, s.confidence) for s in found} == {
@@ -516,36 +510,6 @@ def test_model_high_pairs_go_through_the_conflict_check() -> None:
         ("d:2", "g:1"): ("model", "low"),
     }
     assert all(s.evidence[-1].signal == "conflict" for s in found)
-
-
-def test_an_earlier_high_the_model_now_rejects_holds_nothing_back() -> None:
-    from src.organizer.identity import Judgment, compare, suggest_from
-
-    accounts = [
-        discord("1", "Alex", handle="anguyen4821"),
-        github("1", "anguyen4821", handle="anguyen4821"),
-        discord("2", "Sam", handle="samk"),
-    ]
-    posts = [
-        _pr("g:1", 1, 0),
-        _pr("g:1", 2, 10),
-        _share("d:2", 1, 30),
-        _share("d:2", 2, 40),
-    ]
-    found, demoted = suggest_from(
-        compare(accounts, posts),
-        # d:1 + g:1 was open and high from an earlier refresh; now the model
-        # finds it two people, and d:2 + g:1 one.
-        retained=[("d:1", "g:1")],
-        judgments={
-            ("d:1", "g:1"): Judgment("different", "two people"),
-            ("d:2", "g:1"): Judgment("same", "fits"),
-        },
-    )
-    assert {s.accounts: (s.stage, s.confidence) for s in found} == {
-        ("d:2", "g:1"): ("model", "high")
-    }
-    assert demoted == {}
 
 
 def _three_sources_linked_through_github(
@@ -581,41 +545,6 @@ def _three_sources_linked_through_github(
         people=accounts,
         talks=set(),
         dismissed=dismissed,
-    )
-
-
-def test_a_pair_the_model_finds_two_people_is_not_joined_through_a_third() -> None:
-    from src.organizer.identity import Judgment, suggest_from
-
-    comparison = _three_sources_linked_through_github("low")
-    linked = {
-        ("d:1", "g:1"): Judgment("same", "fits"),
-        ("g:1", "l:1"): Judgment("same", "fits"),
-    }
-
-    def confidences(verdict: str) -> dict[tuple[str, str], str]:
-        found, _ = suggest_from(
-            comparison,
-            judgments={**linked, ("d:1", "l:1"): Judgment(verdict, "a reason")},  # pyright: ignore[reportArgumentType]
-        )
-        return {s.accounts: s.confidence for s in found}
-
-    assert confidences("unsure") == {
-        ("d:1", "g:1"): "high",
-        ("g:1", "l:1"): "high",
-        ("d:1", "l:1"): "low",
-    }
-    # Accepting both `high` pairs would make d:1 and l:1 one person.
-    found, _ = suggest_from(
-        comparison, judgments={**linked, ("d:1", "l:1"): Judgment("different", "no")}
-    )
-    assert {s.accounts: s.confidence for s in found} == {
-        ("d:1", "g:1"): "low",
-        ("g:1", "l:1"): "low",
-    }
-    assert all(
-        s.evidence[-1].signal == "conflict" and "a model found" in s.evidence[-1].detail
-        for s in found
     )
 
 

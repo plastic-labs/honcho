@@ -887,21 +887,20 @@ def mock_langfuse():
 
 @pytest.fixture(autouse=True)
 def organizer_model_work_off():
-    """The organizer makes no model calls unless a test sets a level.
+    """The organizer makes no model calls unless a test turns its model on.
 
-    The server's default is `medium`; a test that wants model work sets
-    `settings.ORGANIZER.LEVEL` (or a workspace's `organizer.level`) and fakes
-    `src.organizer.roster.honcho_llm_call`, and at `high`
-    `src.organizer.judge.honcho_llm_call` too. Set by hand, not with
-    `monkeypatch`: requesting it here would move its teardown after other
-    autouse fixtures', which some tests' cleanup depends on.
+    The server's default is on; a test that wants model work sets
+    `settings.ORGANIZER.MODEL_ENABLED` (or a workspace's
+    `organizer.model_enabled`) and fakes `src.organizer.roster.honcho_llm_call`.
+    Set by hand, not with `monkeypatch`: requesting it here would move its
+    teardown after other autouse fixtures', which some tests' cleanup depends on.
     """
     from src.config import settings
 
-    previous = settings.ORGANIZER.LEVEL
-    settings.ORGANIZER.LEVEL = "off"
+    previous = settings.ORGANIZER.MODEL_ENABLED
+    settings.ORGANIZER.MODEL_ENABLED = False
     yield
-    settings.ORGANIZER.LEVEL = previous
+    settings.ORGANIZER.MODEL_ENABLED = previous
 
 
 @pytest.fixture(autouse=True)
