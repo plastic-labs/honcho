@@ -170,7 +170,11 @@ def _bot_author(message: Json, bots: Mapping[str, Json]) -> dict[str, Any]:
 
 def _is_preview(attachment: Json) -> bool:
     """A preview Slack or an app unfurled from a link in the message: the
-    linked page's words, not the author's. The link itself stays in the text."""
+    linked page's words, not the author's. The link itself stays in the text.
+    A shared or forwarded message also carries `from_url` (its permalink), but
+    its text is what was shared, so it is kept."""
+    if attachment.get("is_share") or attachment.get("is_msg_unfurl"):
+        return False
     return bool(
         attachment.get("from_url")
         or attachment.get("original_url")
@@ -225,9 +229,11 @@ def _rich_text(elements: list[Json]) -> str:
     for element in elements:
         if element.get("type") == "rich_text_list":
             ordered = element.get("style") == "ordered"
+            # A sub-list splits an ordered list; Slack gives the rest an offset.
+            first = int(element.get("offset") or 0) + 1
             lines.extend(
                 f"{f'{n}.' if ordered else '-'} {_inline(items(item.get('elements')))}"
-                for n, item in enumerate(items(element.get("elements")), start=1)
+                for n, item in enumerate(items(element.get("elements")), start=first)
             )
         else:
             lines.append(_inline(items(element.get("elements"))))
