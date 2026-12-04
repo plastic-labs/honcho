@@ -18,6 +18,7 @@ from pathlib import Path
 
 from honcho_slack.client import TOKEN_ERRORS, SlackClient, SlackError
 from honcho_slack.export import JsonlSink, SelectionError, Sink, export, select
+from honcho_slack.mapping import Container
 from honcho_slack.options import (
     add_limit_option,
     add_read_options,
@@ -31,10 +32,17 @@ def _channels(args: argparse.Namespace) -> int:
         selection = select(client, channel_ids(args))
     for channel in selection.channels:
         kind = "private" if channel.private else "public"
-        print(f"{channel.id}\t#{channel.name}\t{kind}")
+        print(f"{channel.id}\t#{channel.name}\t{kind}{_archived(channel)}")
     for channel in selection.not_joined:
-        print(f"{channel.id}\t#{channel.name}\tpublic, the app isn't in it")
+        print(
+            f"{channel.id}\t#{channel.name}\tpublic{_archived(channel)},"
+            + " the app isn't in it"
+        )
     return 0
+
+
+def _archived(channel: Container) -> str:
+    return ", archived" if channel.archived else ""
 
 
 def _export(args: argparse.Namespace) -> int:

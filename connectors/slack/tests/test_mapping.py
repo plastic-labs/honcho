@@ -1,5 +1,7 @@
 """Slack messages as ingest records."""
 
+from typing import Any
+
 from honcho_slack.mapping import (
     MAX_CONTENT,
     Container,
@@ -246,3 +248,111 @@ def test_an_attachment_with_only_blocks_keeps_their_text() -> None:
     assert record is not None
     assert record["content"] == "Review <@U1JESS>"
     assert [p["id"] for p in record["participants"]] == ["U1JESS"]
+
+
+def test_a_link_preview_is_not_the_authors_words() -> None:
+    linked = message(
+        "1.000001",
+        "U1JESS",
+        "<https://github.com/plastic-labs/honcho|linky>",
+        attachments=[
+            {
+                "from_url": "https://github.com/plastic-labs/honcho",
+                "original_url": "https://github.com/plastic-labs/honcho",
+                "service_name": "GitHub",
+                "title": "GitHub - plastic-labs/honcho",
+                "text": "Memory library for building stateful agents",
+            },
+            {"title": "Build #42", "text": "passed"},
+        ],
+    )
+    record = to_record(linked, DEV, TEAM, USERS)
+
+    assert record is not None
+    assert record["content"] == (
+        "<https://github.com/plastic-labs/honcho|linky>\nBuild #42\npassed"
+    )
+
+
+def test_a_shared_message_is_kept_though_it_has_a_permalink() -> None:
+    shared = message(
+        "1.000001",
+        "U1JESS",
+        "",
+        attachments=[
+            {
+                "is_share": True,
+                "is_msg_unfurl": True,
+                "from_url": "https://dev.slack.com/archives/C1/p1",
+                "text": "the shared words",
+            }
+        ],
+    )
+    record = to_record(shared, DEV, TEAM, USERS)
+
+    assert record is not None
+    assert record["content"] == "the shared words"
+
+
+def test_an_ordered_list_continues_its_numbers_after_a_sub_list() -> None:
+    def item(text: str) -> dict[str, Any]:
+        return {
+            "type": "rich_text_section",
+            "elements": [{"type": "text", "text": text}],
+        }
+
+    blocks = [
+        {
+            "type": "rich_text",
+            "elements": [
+                {"type": "rich_text_list", "style": "ordered", "elements": [item("a")]},
+                {
+                    "type": "rich_text_list",
+                    "style": "bullet",
+                    "elements": [item("sub")],
+                },
+                {
+                    "type": "rich_text_list",
+                    "style": "ordered",
+                    "offset": 1,
+                    "elements": [item("b")],
+                },
+            ],
+        }
+    ]
+    record = to_record(
+        message("1.000001", "U1JESS", "", blocks=blocks), DEV, TEAM, USERS
+    )
+
+    assert record is not None
+    assert record["content"] == "1. a\n- sub\n2. b"
+
+
+def test_an_ordered_list_in_blocks_keeps_its_numbers() -> None:
+    blocks = [
+        {
+            "type": "rich_text",
+            "elements": [
+                {
+                    "type": "rich_text_list",
+                    "style": "ordered",
+                    "elements": [
+                        {
+                            "type": "rich_text_section",
+                            "elements": [{"type": "text", "text": "first"}],
+                        },
+                        {
+                            "type": "rich_text_section",
+                            "elements": [{"type": "text", "text": "second"}],
+                        },
+                    ],
+                }
+            ],
+        }
+    ]
+    record = to_record(
+        message("1.000001", "U1JESS", "", blocks=blocks), DEV, TEAM, USERS
+    )
+
+    assert record is not None
+    assert record["content"] == "1. first\n2. second"
