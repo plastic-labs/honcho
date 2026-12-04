@@ -1948,24 +1948,36 @@ export class Honcho {
    * Who decided who is who, and why: the workspace's decision log, newest first.
    *
    * Every suggestion the organizer applied, and every one a person accepted,
-   * dismissed or undid, with its evidence as it was then; and every direct
-   * link and unlink. `peer` keeps only decisions about that person.
+   * dismissed or undid, with its evidence as it was then; every suggestion a
+   * refresh promoted or dropped; and every direct link and unlink. `peer`
+   * keeps only decisions about that person; `recordId` (an ingested record's
+   * `recordId`) only those about the account that wrote it, which say why the
+   * record is on the person it is.
    *
    * @experimental Ingest may change or stop working without notice.
    */
   async ingestDecisions(options?: {
     peer?: string | Peer
+    recordId?: string
     page?: number
     size?: number
   }): Promise<Page<IngestDecision, IngestDecisionResponse>> {
     const peer = options?.peer ? resolveId(options.peer) : undefined
+    const recordId = options?.recordId
     const fetchPage = (
       page?: number,
       size?: number
     ): Promise<PageResponse<IngestDecisionResponse>> =>
       this._http.get<PageResponse<IngestDecisionResponse>>(
         `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/decisions`,
-        { query: { page, size, ...(peer ? { peer_id: peer } : {}) } }
+        {
+          query: {
+            page,
+            size,
+            ...(peer ? { peer_id: peer } : {}),
+            ...(recordId ? { record_id: recordId } : {}),
+          },
+        }
       )
     return new Page(
       await fetchPage(options?.page, options?.size),

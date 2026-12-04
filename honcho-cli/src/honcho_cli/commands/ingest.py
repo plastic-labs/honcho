@@ -1764,6 +1764,12 @@ def list_decisions(
         help="Only decisions about this person: number from `ingest status`, peer"
         + " ID, or display name",
     ),
+    record: str | None = typer.Option(
+        None,
+        "--record",
+        help="Only decisions about the account that wrote this record (its"
+        + " record_id from the import): why the record is on the person it is",
+    ),
     limit: int = typer.Option(20, "--limit", help="Decisions to list, newest first"),
     workspace: str | None = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
@@ -1771,7 +1777,9 @@ def list_decisions(
     """Who decided who is who, and why: the decision log, newest first.
 
     Every link the organizer applied, every suggestion you accepted, dismissed
-    or undid, and every `honcho ingest link` and `unlink`, with the evidence
+    or undid, every suggestion a refresh promoted to high or dropped (an applied
+    link is dropped, and taken back, when its two accounts start talking to
+    each other), and every `honcho ingest link` and `unlink`, with the evidence
     as it was when decided.
     """
     handle_cmd_flags(json_output=json_output, workspace=workspace)
@@ -1799,9 +1807,20 @@ def list_decisions(
             else person
         )
     try:
-        page = client.ingest_decisions(peer=peer_id, size=min(limit, 100))
+        page = client.ingest_decisions(
+            peer=peer_id, record_id=record, size=min(limit, 100)
+        )
         found = _first(page, limit)
     except Exception as e:
+        # The server's 404 names what is missing: the record, or the workspace.
+        if record is not None and isinstance(e, NotFoundError) and "Record" in str(e):
+            print_error(
+                "RECORD_NOT_FOUND",
+                f"Record '{record}' isn't in workspace '{wid}'. Use a record_id"
+                + " the import returned.",
+                {"record": record, "workspace": wid},
+            )
+            raise typer.Exit(1)
         _ingest_error(e, wid)
     if use_json():
         print_json([d.model_dump(mode="json") for d in found])
@@ -1816,7 +1835,7 @@ def list_decisions(
         about = " + ".join(_account_label(a) for a in d.accounts)
         if d.action in ("applied", "accepted", "linked") and d.merged:
             about += f" -> {d.peer_id}"
-        elif d.action in ("undone", "unlinked") and d.merged:
+        elif d.action in ("undone", "unlinked", "dropped") and d.merged:
             about += f" -> back to {', '.join(d.merged)}"
         if d.moved_records:
             about += f" ({d.moved_records} records moved)"

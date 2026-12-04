@@ -39,9 +39,10 @@ from src.crud.ingest import (
     ingest_batch,
     release_deferred,
 )
-from src.crud.ingest_decisions import decisions_query
+from src.crud.ingest_decisions import decisions_query, record_account
 from src.crud.ingest_decisions import to_schema as decision_schema
 from src.crud.ingest_link import link_directly, reset_import, unlink_account
+from src.crud.ingest_refresh import queue_refresh
 from src.crud.ingest_status import (
     get_ingest_status,
     people_query,
@@ -69,7 +70,6 @@ from src.crud.ingest_sync import (
 from src.crud.peer import peer_cache_key
 from src.crud.session import session_cache_key
 from src.dependencies import db, read_db
-from src.deriver.enqueue import insert_organize_task
 from src.deriver.ingest_enqueue import enqueue_session
 from src.dreamer.dream_scheduler import get_dream_scheduler
 from src.exceptions import ResourceNotFoundException
@@ -718,13 +718,15 @@ async def refresh_suggestions(
     The refresh runs in the background and reads the imports as they are when
     it runs: `GET /ingest/status` says `refreshing` until it's done. It adds new
     suggestions and updates open ones; it never reopens one a person accepted or
-    dismissed. Run it after importing and before a reset: the evidence comes
-    from the imported records. Only workspace and admin keys may call it.
+    dismissed. A refresh also runs on its own a few minutes after ingest last
+    changed the workspace's records (`ORGANIZER_AUTO_REFRESH`); ask for one to
+    see the result sooner, and before a reset: the evidence comes from the
+    imported records. Only workspace and admin keys may call it.
 
     Experimental: ingest may change or stop working without notice.
     """
     await require_auto_workspace(db, workspace_id)
-    queued = await insert_organize_task(db, workspace_id)
+    queued = await queue_refresh(db, workspace_id)
     await db.commit()
     return schemas.IngestSuggestionsRefresh(queued=queued)
 
@@ -931,7 +933,10 @@ async def undo(
     response_model=Page[schemas.IngestDecision] | CursorPage[schemas.IngestDecision],
     dependencies=[Depends(require_auth(workspace_name="workspace_id"))],
     responses={
-        404: {"model": schemas.ErrorResponse, "description": "Workspace not found"},
+        404: {
+            "model": schemas.ErrorResponse,
+            "description": "Workspace or record not found",
+        },
         409: {"model": schemas.ErrorResponse, "description": "Not an auto workspace"},
     },
 )
@@ -943,13 +948,21 @@ async def list_decisions(
         description="Only decisions about this person: kept, merged, or the"
         + " person one of its accounts mapped to when decided",
     ),
+    record_id: str | None = Query(
+        None,
+        max_length=64,
+        description="Only decisions about the account that wrote this record:"
+        + " why the record is on the person it is",
+    ),
     params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
 ):
     """Who decided who is who, and why: the workspace's decision log, newest first.
 
     Every suggestion the organizer applied, and every one a person accepted,
-    dismissed or undid, with the suggestion's evidence as it was then; and
+    dismissed or undid, with the suggestion's evidence as it was then; every
+    suggestion a refresh promoted to `high` or dropped (to `low`, withdrawn, or
+    an applied link taken back because its accounts talk to each other); and
     every link and unlink a person made directly. Like the suggestions, it can
     reveal that two accounts are one person, so only workspace and admin keys
     may call it.
@@ -957,6 +970,11 @@ async def list_decisions(
     Experimental: ingest may change or stop working without notice.
     """
     await require_auto_workspace(db, workspace_id)
+    account = (
+        await record_account(db, workspace_id, record_id)
+        if record_id is not None
+        else None
+    )
 
     async def resolve(
         rows: list[models.IngestDecision],
@@ -965,7 +983,7 @@ async def list_decisions(
 
     return await paginate_offset_or_cursor(
         db,
-        decisions_query(workspace_id, peer_name=peer_id),
+        decisions_query(workspace_id, peer_name=peer_id, account=account),
         params,
         transformer=resolve,
     )

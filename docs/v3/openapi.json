@@ -5149,7 +5149,7 @@
           "ingest"
         ],
         "summary": "Refresh Suggestions",
-        "description": "Queue a refresh of the suggested links between the workspace's accounts.\n\nThe refresh runs in the background and reads the imports as they are when\nit runs: `GET /ingest/status` says `refreshing` until it's done. It adds new\nsuggestions and updates open ones; it never reopens one a person accepted or\ndismissed. Run it after importing and before a reset: the evidence comes\nfrom the imported records. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Queue a refresh of the suggested links between the workspace's accounts.\n\nThe refresh runs in the background and reads the imports as they are when\nit runs: `GET /ingest/status` says `refreshing` until it's done. It adds new\nsuggestions and updates open ones; it never reopens one a person accepted or\ndismissed. A refresh also runs on its own a few minutes after ingest last\nchanged the workspace's records (`ORGANIZER_AUTO_REFRESH`); ask for one to\nsee the result sooner, and before a reset: the evidence comes from the\nimported records. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "refresh_suggestions_v3_workspaces__workspace_id__ingest_suggestions_refresh_post",
         "security": [
           {
@@ -5745,7 +5745,7 @@
           "ingest"
         ],
         "summary": "List Decisions",
-        "description": "Who decided who is who, and why: the workspace's decision log, newest first.\n\nEvery suggestion the organizer applied, and every one a person accepted,\ndismissed or undid, with the suggestion's evidence as it was then; and\nevery link and unlink a person made directly. Like the suggestions, it can\nreveal that two accounts are one person, so only workspace and admin keys\nmay call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Who decided who is who, and why: the workspace's decision log, newest first.\n\nEvery suggestion the organizer applied, and every one a person accepted,\ndismissed or undid, with the suggestion's evidence as it was then; every\nsuggestion a refresh promoted to `high` or dropped (to `low`, withdrawn, or\nan applied link taken back because its accounts talk to each other); and\nevery link and unlink a person made directly. Like the suggestions, it can\nreveal that two accounts are one person, so only workspace and admin keys\nmay call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "list_decisions_v3_workspaces__workspace_id__ingest_decisions_get",
         "security": [
           {
@@ -5782,6 +5782,25 @@
               "title": "Peer Id"
             },
             "description": "Only decisions about this person: kept, merged, or the person one of its accounts mapped to when decided"
+          },
+          {
+            "name": "record_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only decisions about the account that wrote this record: why the record is on the person it is",
+              "title": "Record Id"
+            },
+            "description": "Only decisions about the account that wrote this record: why the record is on the person it is"
           },
           {
             "name": "page",
@@ -5860,7 +5879,7 @@
             }
           },
           "404": {
-            "description": "Workspace not found",
+            "description": "Workspace or record not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -9169,9 +9188,12 @@
               "dismissed",
               "undone",
               "linked",
-              "unlinked"
+              "unlinked",
+              "promoted",
+              "dropped"
             ],
-            "title": "Action"
+            "title": "Action",
+            "description": "What was decided. `promoted` and `dropped` are a refresh's: a suggestion that rose to `high`, or one that fell back to `low`, was withdrawn, or (an applied link) was taken back"
           },
           "actor": {
             "type": "string",

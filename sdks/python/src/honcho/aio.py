@@ -1113,6 +1113,7 @@ class HonchoAio(AsyncMetadataConfigMixin):
         self,
         *,
         peer: str | PeerBase | None = None,
+        record_id: str | None = None,
         page: int = 1,
         size: int = 50,
     ) -> AsyncPage[IngestDecision, IngestDecision]:
@@ -1125,6 +1126,8 @@ class HonchoAio(AsyncMetadataConfigMixin):
         query: dict[str, Any] = {"page": page, "size": size}
         if peer is not None:
             query["peer_id"] = resolve_id(peer)
+        if record_id is not None:
+            query["record_id"] = record_id
 
         async def fetch(next_page: int) -> dict[str, Any]:
             return await self._honcho._async_http_client.get(
