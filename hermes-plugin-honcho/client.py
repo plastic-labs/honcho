@@ -208,7 +208,7 @@ class _HostLookup:
 def _coerce_string_list(value: Any) -> list[str]:
     if not isinstance(value, list):
         if value is not None:
-            logger.warning("Honcho config: observationOptOutPhrases must be a list")
+            logger.warning("Honcho config: expected a list of strings for observationOptOutPhrases")
         return []
     return [item.strip() for item in value if isinstance(item, str) and item.strip()]
 
