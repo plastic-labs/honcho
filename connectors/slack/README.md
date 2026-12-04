@@ -1,0 +1,70 @@
+# Slack connector
+
+Reads a Slack workspace's channels as Honcho ingest records, each thread's
+replies in its channel, and writes them to JSONL files or hands them to the
+Honcho CLI to import. It has no install flow yet: it runs with your own Slack
+app's bot token.
+
+> **Experimental.** Ingest into auto workspaces is experimental, and so is
+> this connector: its records, its options and the ingest API it sends to may
+> change or stop working without notice. The CLI commands that import and review
+> its output run only with `HONCHO_EXPERIMENTAL=1` set.
+
+## What it needs
+
+A Slack app installed in the workspace, and its bot token (`xoxb-...`) in a
+file, with these bot scopes:
+
+- `channels:read` and `channels:history`, for public channels;
+- `groups:read` and `groups:history`, for private channels;
+- `users:read` and `users:read.email`, for names and for the email that links a
+  Slack account to the same person's accounts on other sources. Without
+  `users:read.email` accounts are still named, but not linked by email.
+
+The app reads only channels it has been added to (`/invite @app` in the
+channel). Direct messages and group DMs are never read.
+
+## Use
+
+```bash
+# The channels an export would read, and the public ones the app isn't in
+honcho-slack channels --token-file ~/.slack.token
+
+# Export to files (refuses a directory inside a git checkout)
+honcho-slack export --token-file ~/.slack.token \
+    [--channel ID ... | --channels-file FILE] --out ~/slack-export
+
+# Or, installed next to the Honcho CLI, read and import in one step
+# with the CLI's own workspace and key
+export HONCHO_EXPERIMENTAL=1
+honcho ingest from slack --token-file ~/.slack.token -w acme
+```
+
+The package registers itself as the `slack` source for `honcho ingest from`
+(`pip install honcho-cli ./connectors/slack`). There the CLI sends the records
+and holds back bot records no person interacted with (`--bots`).
+
+**Which channels.** By default, every public channel the app is in, archived
+ones included. `--channel` (repeatable) or `--channels-file` (one ID per line,
+`#` starts a comment) names channels instead. A private channel is read only
+when it's named: who can see a channel isn't who can query the workspace, so
+each private channel is added on purpose.
+
+## What a record holds
+
+| Ingest field | From Slack |
+| --- | --- |
+| `source` | `slack` |
+| `source_instance` | the workspace's team ID |
+| `source_id` | `CHANNEL:ts`: a message's `ts` is unique only within its channel |
+| `created_at` / `revised_at` | the message's `ts`, and its last edit |
+| `container` | the channel: `id` and `name` |
+| `author` | the account, with its display name, its username as `handle`, its other names as `aliases`, its profile email, and `bot` for bots, apps and Slackbot. An integration posting without an account of its own is named for the integration |
+| `participants` | the accounts its text mentions (`<@U123>`), and, for a thread reply, whoever started the thread |
+| `content` | the text as written (mentions stay `<@U123>`); when empty, its blocks' text; then attachments' text and a `[file: name]` line per file |
+| `metadata` | `reply_to` and `thread` (the parent's `source_id`) for a thread reply (the parent itself has neither); `broadcast` for a reply also sent to the channel; `slack_subtype`, `files`, `truncated` |
+
+A thread's replies stay in their channel's session, merged in by time, so a
+channel's records arrive oldest first. A reply also sent to the channel is one
+record. Join, leave, topic and pin notices, and the placeholder left by a
+deleted thread parent, aren't records.
