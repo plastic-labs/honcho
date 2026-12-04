@@ -43,8 +43,10 @@ _MEMORY_FILES = (
 def has_memory_files(memory_dir) -> bool:
     """Whether ``memory_dir`` holds a non-empty MEMORY.md, USER.md or SOUL.md."""
     path = Path(memory_dir)
-    return any((path / name).is_file() and (path / name).read_text(encoding="utf-8").strip()
-               for name, _upload, _desc, _target in _MEMORY_FILES)
+    return any(
+        (path / name).is_file() and (path / name).read_text(encoding="utf-8").strip()
+        for name, _upload, _desc, _target in _MEMORY_FILES
+    )
 
 
 @contextmanager
@@ -120,16 +122,10 @@ class SessionMigrationMixin:
         )
         member_ids = {peer.id for peer in marker.peers()}
         conversation = self._sdk_session(session.honcho_session_id)
-        flags = self._observation_flags(session.honcho_session_id)
         entries = []
-        for kind, peer_id in (
-            ("user", session.user_peer_id),
-            ("ai", session.assistant_peer_id),
-        ):
+        for peer_id in (session.user_peer_id, session.assistant_peer_id):
             peer = self._get_or_create_peer(peer_id)
             policies = [
-                getattr(self, f"_{kind}_observe_me"),
-                flags[f"{kind}_observe_me"],
                 conversation.get_peer_configuration(peer_id).observe_me,
                 peer.get_configuration().observe_me,
             ]
@@ -151,11 +147,13 @@ class SessionMigrationMixin:
         return marker
 
     def migrate_memory_files(self, session_key: str, memory_dir: str) -> bool:
-        """Upload local memory files once per source and Honcho destination.
+        """Complete local memory-file migration once per source and Honcho destination.
 
         A local ledger prevents repeat uploads across sessions. Before each upload,
         a deterministic remote migration marker is reconciled so a successful
         upload followed by a failed ledger write cannot produce a duplicate.
+        True means all present files are recorded complete, including prior uploads;
+        the provider must not stamp its native host marker after a partial success.
         """
         memory_path = Path(memory_dir).expanduser().resolve()
         if not memory_path.exists():
@@ -229,7 +227,7 @@ class SessionMigrationMixin:
                 return False
 
             marker_ready = False
-            uploaded = False
+            complete = True
             for filename, upload_name, description, target_kind in _MEMORY_FILES:
                 if completed_files.get(filename) is True:
                     continue
@@ -282,6 +280,7 @@ class SessionMigrationMixin:
                         "Honcho memory migration stopped before %s: auth failed",
                         filename,
                     )
+                    complete = False
                     break
                 except Exception as exc:
                     logger.warning(
@@ -289,6 +288,7 @@ class SessionMigrationMixin:
                         filename,
                         exc,
                     )
+                    complete = False
                     continue
 
                 if len(remote_messages) > 0:
@@ -301,6 +301,7 @@ class SessionMigrationMixin:
                             filename,
                             exc,
                         )
+                        complete = False
                         break
                     logger.info("Reconciled prior Honcho migration for %s", filename)
                     continue
@@ -344,12 +345,13 @@ class SessionMigrationMixin:
                         "Honcho memory migration stopped after %s: auth failed",
                         filename,
                     )
+                    complete = False
                     break
                 except Exception as exc:
                     logger.error("Failed to upload %s to Honcho: %s", filename, exc)
+                    complete = False
                     continue
 
-                uploaded = True
                 completed_files[filename] = True
                 try:
                     atomic_json_write(state_path, state, mode=0o600, sort_keys=True)
@@ -357,6 +359,7 @@ class SessionMigrationMixin:
                     logger.warning(
                         "Failed to record Honcho migration for %s: %s", filename, exc
                     )
+                    complete = False
                     break
                 logger.info(
                     "Uploaded %s to Honcho for %s (%s peer)",
@@ -365,4 +368,4 @@ class SessionMigrationMixin:
                     target_kind,
                 )
 
-            return uploaded
+            return complete and bool(completed_files)

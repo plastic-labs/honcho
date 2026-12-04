@@ -16,7 +16,7 @@ def _conversation(manager):
     [
         (kind, origin)
         for kind in ("user", "ai")
-        for origin in ("local", "conversation", "peer", "marker")
+        for origin in ("conversation", "peer", "marker")
     ],
 )
 def test_migration_preserves_each_observation_opt_out(
@@ -27,9 +27,7 @@ def test_migration_preserves_each_observation_opt_out(
     _write_memory_files(memory_dir, "MEMORY.md", "SOUL.md")
     manager, marker = _manager(tmp_path, monkeypatch)
     peer_id = "user" if kind == "user" else "assistant"
-    if origin == "local":
-        setattr(manager, f"_{kind}_observe_me", False)
-    elif origin == "conversation":
+    if origin == "conversation":
         _conversation(manager).get_peer_configuration.side_effect = lambda peer: (
             SimpleNamespace(observe_me=False if peer == peer_id else None)
         )

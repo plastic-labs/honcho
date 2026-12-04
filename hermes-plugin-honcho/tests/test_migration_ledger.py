@@ -38,7 +38,6 @@ def _manager(
         environment=environment,
         workspace_id=workspace_id,
         peer_name=user_peer_id,
-        write_frequency="turn",
     )
     honcho = MagicMock()
     monkeypatch.setattr(
@@ -97,7 +96,7 @@ def test_same_destination_uploads_each_file_once(tmp_path, monkeypatch):
     assert first.migrate_memory_files("cli:first", str(memory_dir)) is True
 
     second, second_remote = _manager(tmp_path, monkeypatch, session_key="cli:second")
-    assert second.migrate_memory_files("cli:second", str(memory_dir)) is False
+    assert second.migrate_memory_files("cli:second", str(memory_dir)) is True
 
     assert _uploaded_names(first_remote) == [
         "consolidated_memory.md",
@@ -125,8 +124,8 @@ def test_same_named_files_from_different_sources_each_upload(tmp_path, monkeypat
 
     assert manager.migrate_memory_files("cli:test", str(first_dir)) is True
     assert manager.migrate_memory_files("cli:test", str(second_dir)) is True
-    assert manager.migrate_memory_files("cli:test", str(first_dir)) is False
-    assert manager.migrate_memory_files("cli:test", str(second_dir)) is False
+    assert manager.migrate_memory_files("cli:test", str(first_dir)) is True
+    assert manager.migrate_memory_files("cli:test", str(second_dir)) is True
 
     assert _uploaded_names(remote) == [
         "consolidated_memory.md",
@@ -146,7 +145,7 @@ def test_partial_failure_retries_only_failed_file(tmp_path, monkeypatch):
             raise RuntimeError("upload failed")
 
     first_remote.upload_file.side_effect = fail_user_file
-    assert first.migrate_memory_files("cli:first", str(memory_dir)) is True
+    assert first.migrate_memory_files("cli:first", str(memory_dir)) is False
 
     second, second_remote = _manager(tmp_path, monkeypatch, session_key="cli:second")
     assert second.migrate_memory_files("cli:second", str(memory_dir)) is True
@@ -165,7 +164,7 @@ def test_destination_changes_get_independent_state(tmp_path, monkeypatch):
         session_key="cli:normalized",
         base_url="http://127.0.0.1:8000/",
     )
-    assert normalized.migrate_memory_files("cli:normalized", str(memory_dir)) is False
+    assert normalized.migrate_memory_files("cli:normalized", str(memory_dir)) is True
     normalized_remote.upload_file.assert_not_called()
 
     changed_workspace, workspace_remote = _manager(
@@ -211,7 +210,7 @@ def test_environment_and_equivalent_url_share_destination_state(tmp_path, monkey
         base_url="https://api.honcho.dev/v3",
     )
     assert (
-        explicit_manager.migrate_memory_files("cli:explicit", str(memory_dir)) is False
+        explicit_manager.migrate_memory_files("cli:explicit", str(memory_dir)) is True
     )
     explicit_remote.upload_file.assert_not_called()
 
@@ -261,7 +260,7 @@ def test_concurrent_initializations_upload_once(tmp_path, monkeypatch):
     for thread in threads:
         thread.join(timeout=2)
 
-    assert sorted(results) == [False, True]
+    assert results == [True, True]
     assert _uploaded_names(shared_remote) == [
         "consolidated_memory.md",
         "user_profile.md",
@@ -394,7 +393,7 @@ def test_state_write_failure_reconciles_remote_upload_after_session_changes(
         "hermes_plugin_honcho.session_migration.atomic_json_write",
         side_effect=OSError("disk full"),
     ):
-        assert first.migrate_memory_files("cli:test", str(memory_dir)) is True
+        assert first.migrate_memory_files("cli:test", str(memory_dir)) is False
 
     retry, retry_remote = _manager(
         tmp_path,
@@ -408,7 +407,7 @@ def test_state_write_failure_reconciles_remote_upload_after_session_changes(
     )
     retry._sessions_cache[marker_session_id] = first_remote
 
-    assert retry.migrate_memory_files("cli:retry", str(memory_dir)) is False
+    assert retry.migrate_memory_files("cli:retry", str(memory_dir)) is True
     assert _uploaded_names(first_remote) == [upload_name]
     retry_remote.upload_file.assert_not_called()
     assert "Failed to record Honcho migration" in caplog.text
@@ -444,7 +443,7 @@ def test_remote_reconciliation_continues_with_remaining_files(tmp_path, monkeypa
         "hermes_plugin_honcho.session_migration.atomic_json_write",
         side_effect=OSError("disk full"),
     ):
-        assert first.migrate_memory_files("cli:test", str(memory_dir)) is True
+        assert first.migrate_memory_files("cli:test", str(memory_dir)) is False
 
     retry, retry_remote = _manager(tmp_path, monkeypatch, session_key="cli:retry")
     marker_session_id = next(
@@ -527,7 +526,8 @@ def test_another_process_lock_prevents_upload(tmp_path, monkeypatch):
     try:
         assert child.stdout.readline().strip() == "locked"
         with patch(
-            "hermes_plugin_honcho.session_migration._MIGRATION_LOCK_TIMEOUT_SECONDS", 0.01
+            "hermes_plugin_honcho.session_migration._MIGRATION_LOCK_TIMEOUT_SECONDS",
+            0.01,
         ):
             assert manager.migrate_memory_files("cli:test", str(memory_dir)) is False
         remote.upload_file.assert_not_called()
