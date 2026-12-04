@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from src import crud
 from src.config import DialecticLevelSettings, ReasoningLevel, settings
@@ -49,6 +49,11 @@ _PREFETCH_ACTIVE_PEERS = 5
 
 # How many of a scope's sessions to list at prefetch, most recently active first.
 _PREFETCH_SCOPE_SESSIONS = 20
+
+
+_SERVER_TIMEOUT_QUERY = text(
+    "SELECT setting FROM pg_settings WHERE name = 'statement_timeout'"
+)
 
 
 class WorkspaceDialecticAgent(DialecticAgent):
@@ -122,12 +127,16 @@ class WorkspaceDialecticAgent(DialecticAgent):
             # to attach to (on the read engine it is a silent no-op), and it ends
             # with the transaction, so it never reaches the next user of the
             # pooled connection. Same reasoning as search_db in src/utils/search.
-            # The timeout is a backstop: the overview is optional, so a slow
-            # read drops it instead of holding up the answer.
+            # The timeout is a backstop, applied to each statement: the overview
+            # is optional, so a slow read drops it instead of holding up the
+            # answer. A stricter server or role statement_timeout is kept.
             # endregion
             async with tracked_db("dialectic.workspace_prefetch") as db:
                 timeout_ms = settings.DIALECTIC.WORKSPACE_PREFETCH_STATEMENT_TIMEOUT_MS
                 if timeout_ms:
+                    server_ms = int(await db.scalar(_SERVER_TIMEOUT_QUERY) or 0)
+                    if server_ms:
+                        timeout_ms = min(timeout_ms, server_ms)
                     await db.execute(
                         select(
                             func.set_config(
@@ -149,7 +158,8 @@ class WorkspaceDialecticAgent(DialecticAgent):
                         session_limit=_PREFETCH_SCOPE_SESSIONS,
                         peer_limit=_PREFETCH_ACTIVE_PEERS,
                     )
-                    if not activity.sessions:
+                    if not any(s.last_message_at for s in activity.sessions):
+                        # No scoped session has a message yet: nothing to route by.
                         return None
                     return format_workspace_overview(
                         activity.peers,

@@ -1299,21 +1299,30 @@ async def _scope_activity_fixture(
 ) -> dict[str, Any]:
     """Sessions and messages for the scoped overview tests.
 
-    In the allowlist: ``recent`` (alice, then bob most recently, then a deleted
-    message from carol), ``older`` (alice), ``empty`` (no messages). Outside it:
-    ``outside`` (dave, newest of all). A scope peer is a member of ``recent``.
+    In the allowlist: ``recent`` (alice, then bob, then a deleted message from
+    carol, then the newest messages: one from the tombstoned peer erin and one
+    from the scope peer), ``older`` (alice), ``empty`` (no messages). Outside
+    it: ``outside`` (dave, newest of all).
     """
     from src.utils.scopes import SCOPE_KIND, scope_peer_name
 
     now = datetime.now(UTC)
     names = {
-        k: f"{k}-{generate_nanoid(size=8)}" for k in ("alice", "bob", "carol", "dave")
+        k: f"{k}-{generate_nanoid(size=8)}"
+        for k in ("alice", "bob", "carol", "dave", "erin")
     }
-    for name in names.values():
-        db_session.add(models.Peer(name=name, workspace_name=workspace.name))
+    for key, name in names.items():
+        db_session.add(
+            models.Peer(
+                name=name,
+                workspace_name=workspace.name,
+                deleted_at=datetime.now(UTC) if key == "erin" else None,
+            )
+        )
+    scope_peer = scope_peer_name("public")
     db_session.add(
         models.Peer(
-            name=scope_peer_name("public"),
+            name=scope_peer,
             workspace_name=workspace.name,
             internal_metadata={"kind": SCOPE_KIND},
         )
@@ -1333,7 +1342,7 @@ async def _scope_activity_fixture(
             models.Message(
                 workspace_name=workspace.name,
                 session_name=sessions[session],
-                peer_name=names[peer],
+                peer_name=scope_peer if peer == "scope" else names[peer],
                 content=f"{peer} in {session}",
                 seq_in_session=seq,
                 token_count=1,
@@ -1345,10 +1354,12 @@ async def _scope_activity_fixture(
     msg("recent", "alice", 1, 30)
     msg("recent", "bob", 2, 10)
     msg("recent", "carol", 3, 5, deleted=True)
+    msg("recent", "erin", 4, 3)
+    msg("recent", "scope", 5, 2)
     msg("older", "alice", 1, 60 * 24 * 3)
     msg("outside", "dave", 1, 1)
     await db_session.commit()
-    return {"peers": names, "sessions": sessions}
+    return {"peers": names, "sessions": sessions, "scope_peer": scope_peer}
 
 
 @pytest.mark.asyncio
@@ -1429,12 +1440,32 @@ async def test_workspace_prefetch_scoped_overview(
     for absent in (
         peers["carol"],
         peers["dave"],
+        peers["erin"],
+        data["scope_peer"],
         sessions["outside"],
         "secret fact",
         "messages",
         "Peers:",
     ):
         assert absent not in result
+
+
+@pytest.mark.asyncio
+async def test_workspace_prefetch_scope_without_messages_has_no_overview(
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+) -> None:
+    """A scope whose sessions hold no messages gives no overview."""
+    from src.dialectic.workspace import WorkspaceDialecticAgent
+
+    workspace, _ = sample_data
+    data = await _scope_activity_fixture(db_session, workspace)
+
+    agent = WorkspaceDialecticAgent(
+        workspace_name=workspace.name,
+        session_allowlist=[data["sessions"]["empty"]],
+    )
+    assert await agent._prefetch_relevant_observations("q") is None  # pyright: ignore[reportPrivateUsage]
 
 
 class TestWorkspaceChatPrompt:
