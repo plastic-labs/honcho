@@ -60,20 +60,20 @@ from honcho import TimeoutError as HonchoTimeoutError
 from honcho.api_types import IngestRecord, IngestRecordDelete, parse_ingest_record
 from pydantic import ValidationError
 
+# Records per request: the most the ingest route takes at once.
 BATCH = 100
-"""Records per request: the most the ingest route takes at once."""
 
+# Bot records remembered as sent, so their edits are sent too; the oldest go first.
 _ADMITTED_MAX = 100_000
-"""Bot records remembered as sent, so their edits are sent too; the oldest go first."""
 
+# The position key that tells one save from another, even at the same position.
 _SAVE_TAG = "_follow_save"
-"""The position key that tells one save from another, even at the same position."""
 
+# Saves sent without an answer that are still recognized as this runner's.
 _UNCONFIRMED_MAX = 100
-"""Saves sent without an answer that are still recognized as this runner's."""
 
+# Failures that may pass: the follower keeps what's pending and tries again.
 _TRANSIENT = (HonchoConnectionError, HonchoTimeoutError, RateLimitError, ServerError)
-"""Failures that may pass: the follower keeps what's pending and tries again."""
 
 
 class FollowConflict(Exception):

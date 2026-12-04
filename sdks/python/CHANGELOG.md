@@ -5,18 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
-## [Unreleased]
-
-### Added
-
-- Ingest (experimental): `ingest_suggestions(kind=...)` lists one kind: `same_person`, `bot` (an account that looks like a bot its source didn't flag) or `noisy_session` (a session whose records come mostly from bots). `IngestSuggestion` gains `excluded`, `keeps` (the person accepting a same-person suggestion keeps) and `session` (`IngestSuggestionSession`), and `IngestSuggestionCounts` gains `bots` and `noisy_sessions`. Accepting a bot or noisy-session suggestion with `ingest_accept_suggestion()` stops modeling it. Sync and async
-- Ingest (experimental): `ingest_undo_suggestion()` takes back a link the organizer applied or a person accepted during the dry run, returning `IngestSuggestionUndone`, and `ingest_decisions(peer=...)` lists the workspace's decision log as `IngestDecision` items. `IngestLinkResponse` and `IngestUnlinkResponse` gain `moved_records` and `sessions`, `IngestSuggestion.status` can be `applied`, `OrganizerConfiguration.apply` turns the organizer's own links off, and `OrganizerConfiguration.model_enabled` its model work; `ingest_suggestions(status="applied")` lists the links the organizer made. Sync and async
-
-### Fixed
-
-- `filter_bot_records()` counts Slack's labeled mention, `<@U123|name>`, as a mention of the bot, as it does `<@U123>`, so a bot a person mentions that way keeps its answer
-
-## [2.11.0] - 2026-12-03
+## [2.11.0] - 2026-12-04
 
 ### Added
 
@@ -24,6 +13,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - `page.total_kind` says what `page.total` is: `"exact"`, `"estimate"` (a background count past the server's count limit), `"at_least"` or `"at_most"`. Display anything but `"exact"` as approximate. For older servers it is `"at_least"` past 100,000 and `"exact"` otherwise. `page.next_cursor` returns the cursor that reads the rest of the list (#1619)
 - `Honcho.experimental_features()` (and `aio.experimental_features()`) lists the server's experimental features, each with its name, description and whether the server has it on. Needs no workspace. Requires a server with `GET /v3/experimental` (#1662)
 - Ingest suggestions (experimental): `ingest_refresh_suggestions()`, `ingest_suggestions()`, `ingest_accept_suggestion()` and `ingest_dismiss_suggestion()` refresh, list, accept and dismiss the server's suggestions of which imported accounts are one person. A person on an ingest record takes `handle`, `aliases` (up to 10) and `email`, used only for suggestions. Requires Honcho v3.8.0+ (#1626)
+- Ingest (experimental): `ingest_suggestions(kind=...)` lists one kind: `same_person`, `bot` (an account that looks like a bot its source didn't flag) or `noisy_session` (a session whose records come mostly from bots). `IngestSuggestion` gains `excluded`, `keeps` (the person accepting a same-person suggestion keeps) and `session` (`IngestSuggestionSession`), and `IngestSuggestionCounts` gains `bots` and `noisy_sessions`. Accepting a bot or noisy-session suggestion with `ingest_accept_suggestion()` stops modeling it. Sync and async (#1630)
+- Ingest (experimental): `ingest_undo_suggestion()` takes back a link the organizer applied or a person accepted during the dry run, returning `IngestSuggestionUndone`, and `ingest_decisions(peer=...)` lists the workspace's decision log as `IngestDecision` items. `IngestLinkResponse` and `IngestUnlinkResponse` gain `moved_records` and `sessions`, `IngestSuggestion.status` can be `applied`, `OrganizerConfiguration.apply` turns the organizer's own links off, and `OrganizerConfiguration.model_enabled` its model work; `ingest_suggestions(status="applied")` lists the links the organizer made. Sync and async (#1630, #1670)
+
+### Fixed
+
+- `filter_bot_records()` counts Slack's labeled mention, `<@U123|name>`, as a mention of the bot, as it does `<@U123>`, so a bot a person mentions that way keeps its answer (#1673)
 
 ## [2.10.0] - 2026-11-24
 

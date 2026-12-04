@@ -35,8 +35,8 @@ from typing import Any, Literal, TypeVar
 
 from .api_types import IngestParticipant, IngestRecord, IngestRecordDelete
 
+# Which bot records to keep: those a person interacted with, all, or none.
 BotRecords = Literal["interacted", "all", "none"]
-"""Which bot records to keep: those a person interacted with, all, or none."""
 
 R = TypeVar("R", bound=IngestRecord | IngestRecordDelete | Mapping[str, Any])
 

@@ -234,8 +234,8 @@ dreamer_tokens_processed_counter = TenantScopedCounter(
     ["namespace", "tenant_id", "specialist_name", "token_type"],
 )
 
+# The organizer decisions a model makes: which accounts are one person.
 ORGANIZER_DECISIONS = ("identity",)
-"""The organizer decisions a model makes: which accounts are one person."""
 
 organizer_tokens_processed_counter = TenantScopedCounter(
     "organizer_tokens_processed",

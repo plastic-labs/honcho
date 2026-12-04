@@ -13,8 +13,8 @@ from .api_types import (
     parse_ingest_record,
 )
 
+# Records per request: the most the ingest route takes at once.
 INGEST_BATCH_SIZE = 100
-"""Records per request: the most the ingest route takes at once."""
 
 
 def ingest_batches(
