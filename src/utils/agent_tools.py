@@ -1390,6 +1390,20 @@ def _message_session(ctx: ToolContext) -> str | None:
     return ctx.session_name if ctx.pin_message_search else None
 
 
+def _message_observer(ctx: ToolContext) -> str | None:
+    """The peer whose session memberships scope message reads, if any.
+
+    A message allowlist already names the sessions: an unpinned dream's, built
+    from the sessions its own conclusions came from, which the observer may not
+    have joined. A scope peer keeps its membership check either way.
+    """
+    if ctx.message_session_allowlist is not None and not is_scope_peer_name(
+        ctx.observer
+    ):
+        return None
+    return ctx.observer or None
+
+
 def _message_allowlist(ctx: ToolContext) -> list[str] | None:
     """The sessions message reads may use: `session_allowlist` and
     `message_session_allowlist` together, None when neither is set."""
@@ -2031,7 +2045,7 @@ async def _handle_search_memory(
                 limit=limit,
                 context_window=0,
                 embedding=query_embedding,
-                observer=ctx.observer,
+                observer=_message_observer(ctx),
                 session_allowlist=_message_allowlist(ctx),
             )
             _record_snippet_evidence(ctx, snippets)
@@ -2078,7 +2092,7 @@ async def _handle_get_observation_context(
             workspace_name=ctx.workspace_name,
             session_name=_message_session(ctx),
             message_ids=tool_input["message_ids"],
-            observer=ctx.observer or None,
+            observer=_message_observer(ctx),
             session_allowlist=_message_allowlist(ctx),
         )
         _record_message_evidence(ctx, messages)
@@ -2122,7 +2136,7 @@ async def _handle_search_messages(
         limit=limit,
         context_window=2,
         embedding=query_embedding,
-        observer=ctx.observer or None,
+        observer=_message_observer(ctx),
         session_allowlist=_message_allowlist(ctx),
     )
     _record_snippet_evidence(ctx, snippets)
@@ -2163,7 +2177,7 @@ async def _handle_grep_messages(
         text=text,
         limit=limit,
         context_window=context_window,
-        observer=ctx.observer or None,
+        observer=_message_observer(ctx),
         session_allowlist=_message_allowlist(ctx),
     )
     _record_snippet_evidence(ctx, snippets)
@@ -2229,7 +2243,7 @@ async def _handle_get_messages_by_date_range(
             before_date=before_date,
             limit=limit,
             order=order,
-            observer=ctx.observer or None,
+            observer=_message_observer(ctx),
             session_allowlist=_message_allowlist(ctx),
         )
         _record_message_evidence(ctx, messages)
@@ -2306,7 +2320,7 @@ async def _handle_search_messages_temporal(
         context_window=context_window,
         session_allowlist=_message_allowlist(ctx),
         embedding=query_embedding,
-        observer=ctx.observer or None,
+        observer=_message_observer(ctx),
     )
     _record_snippet_evidence(ctx, snippets)
     date_filter: list[str] = []

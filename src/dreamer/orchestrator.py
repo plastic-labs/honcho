@@ -125,35 +125,46 @@ def _start_dream_trace(
     )
 
 
+# The most sessions an unpinned dream reads messages from.
+DREAM_MESSAGE_SESSIONS_LIMIT = 200
+
+
 async def _dream_readable_sessions(
     db: AsyncSession,
     *,
     workspace_name: str,
     observer: str,
+    observed: str,
     workspace: models.Workspace | None,
     configured_session: str | None,
 ) -> list[str]:
-    """The observer's sessions an unpinned dream may read messages from.
+    """The sessions an unpinned dream may read messages from.
 
-    A dream checks only its configuration session's settings, so each other
-    session has to pass the same two checks (dreaming and reasoning enabled)
-    before its messages reach the dream. The configuration session already
-    passed the first and is kept as is.
+    Those the collection's explicit conclusions came from, newest first and at
+    most DREAM_MESSAGE_SESSIONS_LIMIT. The deriver formed those conclusions
+    under each session's opt-outs, including whether the observed peer is
+    modeled there, and the observer need not have joined a session its
+    conclusions were written into. A dream checks only its configuration
+    session's settings, so each other session must also allow dreaming and
+    reasoning now.
 
     Returns:
         Session names, possibly empty, which makes message reads return nothing.
     """
     allowed: list[str] = []
-    for name, raw in await crud.get_peer_session_configurations(
-        db, workspace_name, observer
+    for name, raw in await crud.get_recent_explicit_sessions(
+        db,
+        workspace_name,
+        observer=observer,
+        observed=observed,
+        limit=DREAM_MESSAGE_SESSIONS_LIMIT,
     ):
-        if name == configured_session:
-            allowed.append(name)
-            continue
-        stand_in = models.Session(configuration=raw)
-        resolved = get_configuration(None, stand_in, workspace)
-        if resolved.dream.enabled and resolved.reasoning.enabled:
-            allowed.append(name)
+        if name != configured_session:
+            stand_in = models.Session(configuration=raw)
+            resolved = get_configuration(None, stand_in, workspace)
+            if not (resolved.dream.enabled and resolved.reasoning.enabled):
+                continue
+        allowed.append(name)
     return allowed
 
 
@@ -221,6 +232,7 @@ async def run_dream(
                 db,
                 workspace_name=workspace_name,
                 observer=observer,
+                observed=observed,
                 workspace=workspace,
                 configured_session=session_name,
             )

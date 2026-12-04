@@ -1331,46 +1331,6 @@ async def is_peer_in_session(
     return result is not None
 
 
-async def get_peer_session_configurations(
-    db: AsyncSession,
-    workspace_name: str,
-    peer_name: str,
-) -> list[tuple[str, dict[str, Any]]]:
-    """
-    Get the name and own configuration of every live session a peer has a
-    membership record in, in the loose sense `get_peer_session_names` uses.
-
-    Args:
-        db: Database session
-        workspace_name: Name of the workspace
-        peer_name: Name of the peer
-
-    Returns:
-        (session_name, session_configuration) pairs. The configuration is the
-        session's own, not merged with the workspace's or the defaults.
-    """
-    stmt = (
-        select(models.Session.name, models.Session.configuration)
-        .join(
-            models.SessionPeer,
-            and_(
-                models.Session.tenant_id == models.SessionPeer.tenant_id,
-                models.Session.workspace_name == models.SessionPeer.workspace_name,
-                models.Session.name == models.SessionPeer.session_name,
-            ),
-        )
-        .where(models.Session.tenant_id == models.scoped_tenant_id())
-        .where(models.Session.workspace_name == workspace_name)
-        .where(live_session_row())
-        .where(models.SessionPeer.peer_name == peer_name)
-        .where(live_session_peer_row())
-        .distinct()
-        .order_by(models.Session.name)
-    )
-    result = await db.execute(stmt)
-    return [(row[0], row[1] or {}) for row in result.all()]
-
-
 async def get_session_peer_configuration(
     workspace_name: str,
     session_name: str,
