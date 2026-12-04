@@ -20,7 +20,7 @@ from honcho_linear.export import (
 )
 from honcho_linear.source import SOURCE
 
-from .fakes import KEY, FakeLinear
+from .fakes import KEY, SAM, FakeLinear
 from .fakes import client_for as _client
 
 
@@ -85,7 +85,9 @@ def test_export_writes_a_team_as_one_session_in_time_order(tmp_path: Path) -> No
 
     reply = by_id["c-2"]
     assert reply["content"] == "Comment on ENG-1:\nOn it, @newbie and `@alex`."
-    assert reply["revised_at"] == "2026-10-20T11:05:00.000Z"
+    # The later of its own edit and its issue's last update: an issue moved to
+    # another team renames every comment's header.
+    assert reply["revised_at"] == "2026-11-05T00:00:00.000Z"
     assert reply["metadata"]["reply_to"] == "c-1"
     # The comment it answers, then the mention; `@alex` in code is no mention.
     assert [p["id"] for p in reply["participants"]] == ["u-sam", "u-new"]
@@ -93,7 +95,11 @@ def test_export_writes_a_team_as_one_session_in_time_order(tmp_path: Path) -> No
     assert by_id["c-3"]["author"]["id"] == "external:x-1"
     assert "bot" not in by_id["c-3"]["author"]
     assert by_id["i-3"]["author"]["name"] == "Pat Customer"
-    assert by_id["i-2"]["author"] == {"id": "bot:sentry", "name": "Sentry", "bot": True}
+    assert by_id["i-2"]["author"] == {
+        "id": "bot:sentry:Sentry",
+        "name": "Sentry",
+        "bot": True,
+    }
     assert by_id["i-2"]["content"] == "Opened ENG-2: Error spike"
     assert by_id["c-4"]["author"]["bot"] is True
 
@@ -104,7 +110,7 @@ def test_export_writes_a_team_as_one_session_in_time_order(tmp_path: Path) -> No
         "u-new",
         "u-agent",
         "external:x-1",
-        "bot:sentry",
+        "bot:sentry:Sentry",
     }
     assert accounts["u-agent"]["bot"] is True
     # A name that's just an email address gives way to the display name.
@@ -142,7 +148,7 @@ def test_github_synced_records_can_be_kept(tmp_path: Path) -> None:
     by_id = {r["source_id"]: r for r in _read(out, "records.jsonl")}
     assert "synced_from_github" not in stats.skipped
     assert by_id["i-4"]["author"] == {
-        "id": "bot:integration:gh-1",
+        "id": "bot:integration:github:gh-1",
         "name": "GitHub",
         "bot": True,
     }
@@ -484,9 +490,9 @@ def test_projects_are_their_own_sessions_with_updates_and_documents(
     )
     version = documents[0]["metadata"]["version"]
     assert [d["source_id"] for d in documents] == [
-        f"d-1:{version}:1",
-        f"d-1:{version}:2",
-        f"d-1:{version}:3",
+        f"d-1:{version}:001",
+        f"d-1:{version}:002",
+        f"d-1:{version}:003",
     ]
     assert documents[0]["author"]["id"] == "u-alex"
     assert [p["id"] for p in documents[0]["participants"]] == ["u-new"]
@@ -568,3 +574,38 @@ def test_projects_can_be_left_out(tmp_path: Path) -> None:
     )
     assert stats.projects == 0
     assert {r["container"]["id"] for r in _read(out, "records.jsonl")} == {"t-eng"}
+
+
+def test_a_person_mentioning_an_agent_by_its_handle_lets_its_record_in() -> None:
+    fake = FakeLinear()
+    fake.issues[1]["comments"]["nodes"].append(
+        {
+            **fake.issues[1]["comments"]["nodes"][0],
+            "id": "c-6b",
+            "createdAt": "2026-11-02T08:00:00.000Z",
+            "body": "Thanks @helper, that's it.",
+            "user": SAM,
+        }
+    )
+    ingester = _FakeIngester()
+    sink = IngestSink("http://x", "acme", client=ingester)
+
+    export(_client(fake), ["ENG"], False, lambda: sink, projects=False)
+
+    sent = {r["source_id"] for batch, _ in ingester.batches for r in batch}
+    assert "c-4" in sent  # the agent's comment, answered by name
+
+
+def test_project_members_past_the_first_page_are_read(tmp_path: Path) -> None:
+    fake = FakeLinear()
+    fake.projects["p-1"]["members"] = {
+        "pageInfo": {"hasNextPage": True, "endCursor": "m2"},
+        "nodes": [{"id": "u-alex"}],
+    }
+    fake.more_members["p-1"] = [{"id": "u-alex"}, {"id": "u-sam"}, {"id": "u-new"}]
+    out = tmp_path / "export"
+
+    export(_client(fake), ["ENG"], False, lambda: JsonlSink(out))
+
+    containers = {c["id"]: c for c in _read(out, "containers.jsonl")}
+    assert containers["p-1"]["members"] == ["u-alex", "u-new", "u-sam"]

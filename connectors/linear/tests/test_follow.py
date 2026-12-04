@@ -120,11 +120,10 @@ def test_the_first_poll_reads_everything_and_saves_a_watermark() -> None:
     assert {"i-1", "c-3", "u-1", "uc-1", "dc-1"} <= set(ids)
     assert any(i.startswith("p-1:") for i in ids)
     assert len(ids) == len(set(ids))
+    mark = {"updated_since": "2026-11-20T11:59:00.000Z"}
     assert sink.state == {
-        "teams": {
-            "t-eng": {"updated_since": "2026-11-20T11:59:00.000Z"},
-            "t-ops": {"updated_since": "2026-11-20T11:59:00.000Z"},
-        }
+        "teams": {"t-eng": mark, "t-ops": mark},
+        "projects": {"p-1": mark, "p-2": mark},
     }
     # The project both teams have is sent once, with the first.
     assert sink.containers.count("Launch") == 1
@@ -219,3 +218,30 @@ def test_mentions_resolve_while_following() -> None:
 
     by_id = {r["source_id"]: r for r in sink.sent}
     assert [p["id"] for p in by_id["i-1"]["participants"]] == ["u-new", SAM["id"]]
+
+
+def test_a_project_keeps_its_own_watermark_whichever_team_reads_it() -> None:
+    sink = FakeSink()
+    follow(FakeLinear(), sink, times=[T0])
+    assert sink.state is not None
+    assert sink.state["projects"]["p-1"] == {
+        "updated_since": "2026-11-20T11:59:00.000Z"
+    }
+
+    # A restart that follows only OPS reads the shared project from its own
+    # watermark, not from scratch.
+    fake = FakeLinear()
+    restarted = FakeSink()
+    restarted.state = {
+        "teams": {},
+        "projects": {"p-1": {"updated_since": "2026-11-20T11:59:00.000Z"}},
+    }
+    follow(fake, restarted, keys=["OPS"], times=[T0 + datetime.timedelta(hours=1)])
+
+    assert not any(
+        i.startswith(("p-1:", "d-1:")) or i == "u-1" for i in restarted.ids()
+    )
+    update_filters = [v["filter"] for q, v in fake.queries if "projectUpdates(" in q]
+    assert update_filters[0]["or"][0] == {
+        "updatedAt": {"gte": "2026-11-20T11:59:00.000Z"}
+    }

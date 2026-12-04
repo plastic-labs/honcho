@@ -5,10 +5,12 @@ from typing import Any
 from honcho_linear.mapping import (
     MAX_CONTENT,
     Issue,
+    Project,
     Team,
     bot_actor,
     clean,
     comment_record,
+    document_records,
     external_user,
     issue_record,
     mentions,
@@ -127,3 +129,41 @@ def test_an_empty_comment_is_no_record() -> None:
         "user": None,
     }
     assert comment_record(comment, "ENG-7", {}, TEAM, "org-1", _nobody) is None
+
+
+def test_integrations_linear_gives_no_id_stay_apart() -> None:
+    slack = bot_actor({"type": "integration", "subType": "slack", "name": "Slack"})
+    github = bot_actor({"type": "integration", "subType": "github", "name": "GitHub"})
+    imported = bot_actor({"type": "import", "name": "Jira import"})
+    assert slack and github and imported
+    assert len({slack["id"], github["id"], imported["id"]}) == 3
+    assert imported["id"] == "bot:import:Jira import"
+
+
+def test_an_app_user_is_named_by_its_handle() -> None:
+    agent = user(
+        {"id": "u", "name": "Helper Agent", "displayName": "helper", "app": True}
+    )
+    assert agent is not None
+    assert agent["name"] == "helper"
+    assert agent["bot"] is True
+
+
+def test_a_long_document_keeps_its_parts_in_order() -> None:
+    project = Project(id="p", name="P", url="", status="", organization_id="o")
+    text = "\n\n".join(f"# Section {n}\n" + "x " * 11_000 for n in range(12))
+    node = {
+        "id": "d",
+        "title": "Long",
+        "content": text,
+        "createdAt": "2026-11-01T00:00:00.000Z",
+        "updatedAt": "2026-11-02T00:00:00.000Z",
+        "creator": None,
+        "updatedBy": None,
+    }
+    records = document_records(node, project, "o", _nobody)
+    assert len(records) >= 10
+    # Sorted as the export sorts a session, the parts stay in order.
+    ordered = sorted(records, key=lambda r: (r["created_at"], r["source_id"]))
+    assert [r["metadata"]["part"] for r in ordered] == list(range(1, len(records) + 1))
+    assert all(len(r["content"]) <= MAX_CONTENT for r in records)

@@ -111,10 +111,14 @@ def user(node: Any) -> Person | None:
 
     The display name (Linear's @-handle) is the handle, and the email lets
     ingest suggest the same person in other sources (it keeps only a digest).
-    An app user, such as an agent or an integration's user, is a bot.
+    An app user, such as an agent or an integration's user, is a bot, named by
+    its handle: people @-mention it by its handle, and the bot filter knows a
+    bot was mentioned by `@` and its name.
     """
     node = obj(node)
     name = _person_name(node)
+    if node.get("app"):
+        name = clean_name(node.get("displayName")) or name
     if name is None or not node.get("id"):
         return None
     found: Person = {"id": str(node["id"]), "name": name}
@@ -154,16 +158,24 @@ def external_user(node: Any) -> Person | None:
 def bot_actor(node: Any) -> Person | None:
     """The integration that wrote something (Linear's `botActor`): a bot.
 
-    Named by what Linear shows (`GitHub`, `Sentry`); its ID is the integration
-    type and, when Linear gives one, the actor's own ID.
+    Named by what Linear shows (`GitHub`, `Sentry`). Its ID is the actor's
+    category (`integration`, `import`), the service (`subType`), and the actor's
+    own ID; without a service or an ID, its name: two integrations Linear gives
+    no ID never share one.
     """
     node = obj(node)
     kind = clean_name(node.get("type"))
     if kind is None:
         return None
-    name = clean_name(node.get("name")) or kind
-    actor_id = f"bot:{kind}" + (f":{node['id']}" if node.get("id") else "")
-    return {"id": actor_id, "name": name, "bot": True}
+    name = clean_name(node.get("name")) or clean_name(node.get("subType")) or kind
+    sub_type = clean_name(node.get("subType"))
+    actor_id = clean_name(node.get("id"))
+    parts = [kind, sub_type, actor_id] if sub_type or actor_id else [kind, name]
+    return {
+        "id": "bot:" + ":".join(p for p in parts if p),
+        "name": name,
+        "bot": True,
+    }
 
 
 def synced_from_github(node: Json) -> bool:
@@ -416,6 +428,12 @@ def issue_record(
     )
 
 
+def _later(*moments: Any) -> str | None:
+    """The latest of these Linear timestamps, or None if there are none."""
+    found = [utc(m) for m in moments if isinstance(m, str) and m]
+    return max(found) if found else None
+
+
 def comment_record(
     node: Json,
     about: str,
@@ -424,12 +442,19 @@ def comment_record(
     instance: str,
     resolve: Resolve,
     replied_to: Json | None = None,
+    *,
+    about_revised_at: str | None = None,
 ) -> dict[str, Any] | None:
     """A comment, or None if it has no text.
 
     `about` names what it's on (`ENG-12`, `a project update`) in its header;
     `thread` is that thing's metadata. `replied_to` is the comment it answers
     (the top of its thread), whose author becomes a participant.
+
+    When `about` can change (an issue moved to another team gets a new
+    identifier), `about_revised_at` is when what it names last changed: the
+    comment's revision is the later of that and its own edit, so a comment
+    whose header changed comes as a newer revision, not a conflict.
     """
     body = clean(node.get("body"))
     if not body:
@@ -452,7 +477,7 @@ def comment_record(
         instance,
         source_id=str(node["id"]),
         created_at=str(node["createdAt"]),
-        revised_at=node.get("editedAt"),
+        revised_at=_later(node.get("editedAt"), about_revised_at),
         author=author_of(node, user_field="user", external_field="externalUser"),
         header=f"Comment on {about}:",
         body=body,
@@ -565,7 +590,7 @@ def _versioned(
             _record(
                 place,
                 instance,
-                source_id=f"{source_id}:{version}" + (f":{index}" if many else ""),
+                source_id=f"{source_id}:{version}" + (f":{index:03d}" if many else ""),
                 created_at=updated_at,
                 revised_at=None,
                 author=author,

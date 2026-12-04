@@ -139,8 +139,10 @@ Every `--interval` seconds (300 by default) it reads, for each team, what
 changed since its last poll, as `--since` does, and sends what's new or edited.
 Records are sent with `--derive auto`. The first poll reads everything, or what
 changed since `--since`. Stop it with Ctrl-C; run it again, on any machine, and
-it carries on from the position it saved in Honcho: per team, the time its last
-complete poll began (less a minute, for clock skew).
+it carries on from the position it saved in Honcho: per team, for its issues,
+and per project, the time its last complete poll began (less a minute, for
+clock skew). A project has its own because several teams can share it; one new
+to the follower is read in full, or since `--since`.
 
 It doesn't see deletions: polling can't.
 

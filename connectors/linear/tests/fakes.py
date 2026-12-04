@@ -318,6 +318,8 @@ class FakeLinear:
                 "comments": page([]),
             },
         ]
+        # A project's members past the first page, read on their own.
+        self.more_members: dict[str, list[dict[str, Any]]] = {}
         # Comments by when they last changed, with what they're on: for `since`.
         self.changed_comments: list[dict[str, Any]] = []
         self.comments_rest = {
@@ -422,6 +424,11 @@ class FakeLinear:
             since = cast(str, where["updatedAt"]["gte"])
             found = [c for c in self.changed_comments if c["updatedAt"] >= since]
             return httpx.Response(200, json={"data": {"comments": page(found)}})
+        if "project(id:" in query:
+            rest = self.more_members.get(variables["id"], [])
+            return httpx.Response(
+                200, json={"data": {"project": {"members": page(rest)}}}
+            )
         if "organization {" in query:
             return httpx.Response(200, json={"data": {"organization": ORG}})
         if "users(first:" in query:

@@ -14,7 +14,7 @@ import json
 import logging
 import os
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, final
@@ -111,9 +111,16 @@ query($team: String!, $after: String) {{
       {_PAGE}
       nodes {{
         id name url updatedAt status {{ type }}
-        members(first: 100, includeDisabled: true) {{ nodes {{ id }} }}
+        members(first: 100, includeDisabled: true) {{ {_PAGE} nodes {{ id }} }}
       }}
     }}
+  }}
+}}"""
+
+PROJECT_MEMBERS_QUERY = f"""
+query($id: String!, $after: String) {{
+  project(id: $id) {{
+    members(first: 100, after: $after, includeDisabled: true) {{ {_PAGE} nodes {{ id }} }}
   }}
 }}"""
 
@@ -370,17 +377,34 @@ def _changed(
     return found
 
 
+def _project_members(client: LinearClient, node: Json) -> list[str]:
+    """A project's members' user IDs: the first page read with it, or, when
+    there are more, all of them."""
+    first = obj(node.get("members"))
+    found = nodes(first)
+    if obj(first.get("pageInfo")).get("hasNextPage"):
+        found = _paged(
+            client,
+            PROJECT_MEMBERS_QUERY,
+            {"id": str(node["id"])},
+            lambda d: obj(obj(d.get("project")).get("members")),
+        )
+    return sorted(str(m["id"]) for m in found if m.get("id"))
+
+
 def fetch_projects(
     client: LinearClient,
     team: Team,
     since: str | None,
     seen: set[str],
     organization_id: str,
+    project_since: Mapping[str, str | None] | None = None,
 ) -> list[ProjectFetched]:
     """A team's projects not read already (`seen`, which this adds to), each
-    with its updates and documents: all of them, or what changed since `since`.
+    with its updates and documents: all of them, or what changed since `since`
+    (or, for a project in `project_since`, since its own time there).
 
-    A project's own text is sent when it changed since `since`. A document only
+    A project's own text is sent when it changed since then. A document only
     one person can see (Linear's private documents) is never read.
     """
     listed = [
@@ -401,13 +425,29 @@ def fetch_projects(
         str(node["id"]): ProjectFetched(
             node=node,
             project=Project.from_node(node, organization_id),
-            members=sorted(
-                str(m["id"]) for m in nodes(node.get("members")) if m.get("id")
-            ),
+            members=_project_members(client, node),
             changed=False,
         )
         for node in listed
     }
+    # Projects read since the same time are read together.
+    by_since: dict[str | None, list[str]] = {}
+    for project_id in ids:
+        own = (project_since or {}).get(project_id, since)
+        by_since.setdefault(own, []).append(project_id)
+    for group_since, group in by_since.items():
+        _fill_projects(client, projects, group, group_since)
+    return [projects[i] for i in ids]
+
+
+def _fill_projects(
+    client: LinearClient,
+    projects: dict[str, ProjectFetched],
+    ids: list[str],
+    since: str | None,
+) -> None:
+    """Read these projects' text if it changed since `since`, and their
+    updates and documents changed or commented on since."""
     changed = [
         i
         for i in ids
@@ -446,7 +486,6 @@ def fetch_projects(
         owner = projects.get(str(obj(node.get("project")).get("id")))
         if owner is not None and not node.get("trashed"):
             owner.documents.append((node, _comments(client, "document", node)))
-    return [projects[i] for i in ids if i in projects]
 
 
 def fetch(
@@ -456,6 +495,7 @@ def fetch(
     *,
     projects_seen: set[str] | None = None,
     organization_id: str = "",
+    project_since: Mapping[str, str | None] | None = None,
 ) -> Fetched:
     """Read a team's issues, archived ones too, with every comment, and (with
     `projects_seen`) its projects not read already.
@@ -479,7 +519,9 @@ def fetch(
     )
     issues = [(node, _comments(client, "issue", node)) for node in found]
     projects = (
-        fetch_projects(client, team, since, projects_seen, organization_id)
+        fetch_projects(
+            client, team, since, projects_seen, organization_id, project_since
+        )
         if projects_seen is not None
         else []
     )
@@ -507,6 +549,8 @@ def _comment_records(
     resolve: Callable[[str], Person | None],
     skipped: Counter[str],
     keep_github_synced: bool,
+    *,
+    about_revised_at: str | None = None,
 ) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     by_id = {str(c["id"]): c for c in comments}
@@ -516,7 +560,14 @@ def _comment_records(
             continue
         replied = by_id.get(str(obj(comment.get("parent")).get("id")))
         record = comment_record(
-            comment, about, thread, place, instance, resolve, replied
+            comment,
+            about,
+            thread,
+            place,
+            instance,
+            resolve,
+            replied,
+            about_revised_at=about_revised_at,
         )
         if record is None:
             skipped["empty"] += 1
@@ -577,6 +628,7 @@ def records_for(
             resolve,
             skipped,
             keep_github_synced,
+            about_revised_at=node.get("updatedAt"),
         )
     records.sort(key=lambda r: (r["created_at"], r["source_id"]))
     sessions: list[tuple[Place, list[str], list[dict[str, Any]]]] = [
