@@ -31,7 +31,7 @@ RULE = "─" * 40
 _RETRY_HINT = "  Re-run 'hermes honcho setup' to retry, or choose an API key instead.\n"
 
 # A cloned profile's block carries the operator's runtime-to-peer routing intent from the default block.
-_CLONE_KEYS = ("pinUserPeer", "userPeerAliases", "runtimePeerPrefix")
+_CLONE_KEYS = ("pinUserPeer", "userPeerAliases", "runtimePeerPrefix", "observationOptOutPhrases")
 _IDENTITY_MAPPING_KEYS = (
     "pinPeerName",
     "pinUserPeer",
@@ -530,7 +530,7 @@ def cmd_enable(args) -> None:
         "aiPeer"
     ):  # fresh profile block: take the user peer and workspace from default
         default_block = _default_block()
-        _inherit_defaults(block, default_block, {}, ())
+        _inherit_defaults(block, default_block, {}, ("observationOptOutPhrases",))
         block.setdefault("aiPeer", host.split(".", 1)[1] if "." in host else host)
         block.setdefault("workspace", default_block.get("workspace") or HOST)
     _write_config(cfg)

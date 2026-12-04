@@ -111,3 +111,13 @@ committed, not stamped at release time:
    bumps are reviewed there.
 4. Publish the draft release once that PR merges. That creates the tag. Users get the
    new version with `hermes plugins update honcho`.
+
+### Per-turn observation opt-out
+
+Set `observationOptOutPhrases` to an array of case-insensitive substrings in the
+active host block. It defaults to `[]` (off). An explicit empty or null host
+value overrides legacy root phrases. Matching uses sanitized user text; every
+chunk of both sides of a matching turn has `reasoning.enabled: false`. Messages
+remain stored and searchable, and may be used as context for other messages.
+A server rejecting this configuration leaves the batch unsynced; it is never
+retried without the flag.

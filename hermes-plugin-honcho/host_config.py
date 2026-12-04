@@ -45,10 +45,11 @@ _SETTINGS = (
     ("logging",),
     ("dialecticCadence",),
     ("autoRecall",),
+    ("observationOptOutPhrases",),
 )
 # How 1.1.0 decided the block's value counted: when truthy, when present; otherwise when not None.
 _TRUTHY = set(_CONNECTION)
-_PRESENT = {"userPeerAliases", "runtimePeerPrefix"}
+_PRESENT = {"userPeerAliases", "runtimePeerPrefix", "observationOptOutPhrases"}
 # Settings 1.1.0 had and this release fixes (sessions, recall, injection, capture): the migration removes them.
 # ``recallMode`` becomes ``autoRecall``, and ``dialecticReasoningLevel`` stays where the heuristic was off.
 DEAD_KEYS = (
