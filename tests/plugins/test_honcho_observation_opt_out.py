@@ -95,7 +95,7 @@ def plugin(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
         },
         "agent.turn_author": {"a2a_key": a2a_key},
         "agent.secret_scope": {"get_secret": get_secret},
-        "agent.redact": {"redact_sensitive_text": redact_sensitive_text},
+        "agent.redact": {"redact_sensitive_text": redact_sensitive_text, "register_redaction_patterns": _noop},
     }
     for name, attrs in stub_modules.items():
         child = _stub(monkeypatch, name, **attrs)
@@ -184,6 +184,7 @@ def _provider(
     provider._config = SimpleNamespace(
         message_max_chars=limit, observation_opt_out_phrases=phrases
     )
+    provider._MESSAGE_MAX_CHARS = limit
     provider._session_key = "telegram:123"
     provider._turn_author = {}
     provider._sync_thread = None
