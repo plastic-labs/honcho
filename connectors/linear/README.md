@@ -140,9 +140,11 @@ changed since its last poll, as `--since` does, and sends what's new or edited.
 Records are sent with `--derive auto`. The first poll reads everything, or what
 changed since `--since`. Stop it with Ctrl-C; run it again, on any machine, and
 it carries on from the position it saved in Honcho: per team, for its issues,
-and per project, the time its last complete poll began (less a minute, for
-clock skew). A project has its own because several teams can share it; one new
-to the follower is read in full, or since `--since`.
+and for projects, the time its last complete poll began (less a minute, for
+clock skew). Projects settled to the same time share one saved time, so the
+position stays small however many projects there are; a project behind it, with
+records not yet accepted, keeps its own. A project of a team new to the
+follower is read in full, or since `--since`.
 
 It doesn't see deletions: polling can't.
 

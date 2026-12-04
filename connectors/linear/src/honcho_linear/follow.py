@@ -158,6 +158,7 @@ class LinearFollower:
         self.projects_state: dict[str, _State] = {}
         self._loaded: dict[str, Any] = {}
         self._loaded_projects: dict[str, Any] = {}
+        self._shared: str | None = None
         self._people: dict[str, Person] = {}
         # What was handed over this run, by source ID: its revision (edit time,
         # else creation time), so a poll that reads it again doesn't resend it.
@@ -183,6 +184,8 @@ class LinearFollower:
         saved = self.sink.position(self.instance) or {}
         self._loaded = dict(obj(saved.get("teams")))
         self._loaded_projects = dict(obj(saved.get("projects")))
+        shared = saved.get("project_since")
+        self._shared = str(shared) if shared else None
         first = True
         while not self.sink.stop.is_set():
             if self._failures and not self._flush_and_save():
@@ -235,14 +238,14 @@ class LinearFollower:
     ) -> None:
         state = self._state(self.teams, self._loaded, team.id)
         since = state.saved.get("updated_since") or self.since
-        project_since: dict[str, str | None] = {
-            key: str(value["updated_since"])
-            for key, value in {
-                **self._loaded_projects,
-                **{k: v.saved for k, v in self.projects_state.items()},
-            }.items()
-            if obj(value).get("updated_since")
+        # A project with an entry is read from it (a null entry: from the start);
+        # one without is read from the shared time, if its team is followed
+        # already, else from --since.
+        project_since = {
+            key: entry.get("updated_since")
+            for key, entry in self._project_entries().items()
         }
+        project_default = self._shared if state.saved else self.since
         before = set(projects_seen) if projects_seen is not None else None
         try:
             fetched = fetch(
@@ -251,8 +254,8 @@ class LinearFollower:
                 since,
                 projects_seen=projects_seen,
                 organization_id=self.instance,
-                project_since={k: v for k, v in project_since.items() if v is not None},
-                project_default=self.since,
+                project_since=project_since,
+                project_default=project_default,
             )
             sessions, skipped = records_for(
                 team,
@@ -307,6 +310,21 @@ class LinearFollower:
         if sent:
             logger.info("%s: %d new or changed records", team.key, sent)
 
+    def _project_entries(self) -> dict[str, dict[str, Any]]:
+        """Each project's watermark, saved or this run's: `updated_since` is
+        its time, or `self.since` for one whose first records aren't settled."""
+        entries: dict[str, dict[str, Any]] = {
+            key: {"updated_since": obj(value).get("updated_since")}
+            for key, value in self._loaded_projects.items()
+            if "updated_since" in obj(value)
+        }
+        for key, state in self.projects_state.items():
+            if state.saved:
+                entries[key] = {"updated_since": state.saved.get("updated_since")}
+            else:
+                entries[key] = {"updated_since": self.since}
+        return entries
+
     def _flush_and_save(self) -> bool:
         """Send what's pending, move the watermarks it settled, and save them.
 
@@ -343,15 +361,25 @@ class LinearFollower:
                 if state.saved
             }
         )
-        projects = dict(self._loaded_projects)
-        projects.update(
-            {
-                key: state.saved
-                for key, state in self.projects_state.items()
-                if state.saved
-            }
-        )
+        entries = self._project_entries()
+        stamps = [
+            str(e["updated_since"]) for e in entries.values() if e["updated_since"]
+        ]
+        if self._shared:
+            stamps.append(self._shared)
+        if stamps:
+            # Every project settled to the newest time shares it; only those
+            # behind it (unsettled records) keep an entry, so the position
+            # stays small however many projects there are.
+            self._shared = max(stamps)
+        projects = {
+            key: entry
+            for key, entry in entries.items()
+            if entry["updated_since"] != self._shared
+        }
         position: dict[str, Any] = {"teams": dict(sorted(teams.items()))}
+        if self._shared:
+            position["project_since"] = self._shared
         if projects:
             position["projects"] = dict(sorted(projects.items()))
         problems = [f"{name}: {why}" for name, why in sorted(self._problems.items())]

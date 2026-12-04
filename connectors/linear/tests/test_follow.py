@@ -123,7 +123,7 @@ def test_the_first_poll_reads_everything_and_saves_a_watermark() -> None:
     mark = {"updated_since": "2026-11-20T11:59:00.000Z"}
     assert sink.state == {
         "teams": {"t-eng": mark, "t-ops": mark},
-        "projects": {"p-1": mark, "p-2": mark},
+        "project_since": mark["updated_since"],
     }
     # The project both teams have is sent once, with the first.
     assert sink.containers.count("Launch") == 1
@@ -156,7 +156,7 @@ def test_a_restart_carries_on_from_the_saved_watermark() -> None:
     fake = FakeLinear()
     sink = FakeSink()
     mark = {"updated_since": "2026-11-15T00:00:00.000Z"}
-    sink.state = {"teams": {"t-eng": mark}, "projects": {"p-1": mark, "p-2": mark}}
+    sink.state = {"teams": {"t-eng": mark}, "project_since": mark["updated_since"]}
 
     follow(fake, sink, keys=["ENG"], times=[T0])
 
@@ -225,17 +225,18 @@ def test_a_project_keeps_its_own_watermark_whichever_team_reads_it() -> None:
     sink = FakeSink()
     follow(FakeLinear(), sink, times=[T0])
     assert sink.state is not None
-    assert sink.state["projects"]["p-1"] == {
-        "updated_since": "2026-11-20T11:59:00.000Z"
-    }
+    # Projects settled to the same time share one entry, so the position
+    # doesn't grow with the number of projects.
+    assert "projects" not in sink.state
+    assert sink.state["project_since"] == "2026-11-20T11:59:00.000Z"
 
     # A restart that follows only OPS reads the shared project from its own
     # watermark, not from scratch.
     fake = FakeLinear()
     restarted = FakeSink()
     restarted.state = {
-        "teams": {},
-        "projects": {"p-1": {"updated_since": "2026-11-20T11:59:00.000Z"}},
+        "teams": {"t-ops": {"updated_since": "2026-11-20T11:59:00.000Z"}},
+        "project_since": "2026-11-20T11:59:00.000Z",
     }
     follow(fake, restarted, keys=["OPS"], times=[T0 + datetime.timedelta(hours=1)])
 
@@ -260,3 +261,40 @@ def test_a_project_without_a_watermark_is_read_from_the_start() -> None:
     ids = sink.ids()
     assert "u-1" in ids and "dc-1" in ids
     assert any(i.startswith("p-1:") for i in ids)
+
+
+def test_a_project_behind_the_shared_time_keeps_its_own_entry_until_it_catches_up() -> (
+    None
+):
+    older = "2026-11-10T00:00:00.000Z"
+    newer = "2026-11-20T11:59:00.000Z"
+    fake = FakeLinear()
+    sink = FakeSink()
+    sink.state = {
+        "teams": {"t-eng": {"updated_since": newer}},
+        "project_since": newer,
+        "projects": {"p-1": {"updated_since": older}},
+    }
+
+    follow(fake, sink, keys=["ENG"], times=[T0])
+
+    update_filters = [v["filter"] for q, v in fake.queries if "projectUpdates(" in q]
+    assert {"updatedAt": {"gte": older}} in [f["or"][0] for f in update_filters]
+    # Once it has caught up, it joins the shared time.
+    assert sink.state is not None
+    assert "projects" not in sink.state
+    assert sink.state["project_since"] == "2026-11-20T11:59:00.000Z"
+
+
+def test_a_project_of_a_team_new_to_the_follower_is_read_from_the_start() -> None:
+    fake = FakeLinear()
+    sink = FakeSink()
+    sink.state = {
+        "teams": {"t-eng": {"updated_since": "2026-11-30T00:00:00.000Z"}},
+        "project_since": "2026-11-30T00:00:00.000Z",
+    }
+
+    follow(fake, sink, keys=["OPS"], times=[T0])
+
+    ids = sink.ids()
+    assert "u-1" in ids and any(i.startswith("p-1:") for i in ids)
