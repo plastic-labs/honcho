@@ -399,10 +399,14 @@ def fetch_projects(
     seen: set[str],
     organization_id: str,
     project_since: Mapping[str, str | None] | None = None,
+    project_default: str | None = None,
 ) -> list[ProjectFetched]:
     """A team's projects not read already (`seen`, which this adds to), each
-    with its updates and documents: all of them, or what changed since `since`
-    (or, for a project in `project_since`, since its own time there).
+    with its updates and documents: all of them, or what changed since `since`.
+
+    With `project_since` (following), each project is read from its own time
+    there instead, and one not in it from `project_default`: never from the
+    team's time, which can pass a project's record that wasn't settled.
 
     A project's own text is sent when it changed since then. A document only
     one person can see (Linear's private documents) is never read.
@@ -433,7 +437,11 @@ def fetch_projects(
     # Projects read since the same time are read together.
     by_since: dict[str | None, list[str]] = {}
     for project_id in ids:
-        own = (project_since or {}).get(project_id, since)
+        own = (
+            project_since.get(project_id, project_default)
+            if project_since is not None
+            else since
+        )
         by_since.setdefault(own, []).append(project_id)
     for group_since, group in by_since.items():
         _fill_projects(client, projects, group, group_since)
@@ -496,6 +504,7 @@ def fetch(
     projects_seen: set[str] | None = None,
     organization_id: str = "",
     project_since: Mapping[str, str | None] | None = None,
+    project_default: str | None = None,
 ) -> Fetched:
     """Read a team's issues, archived ones too, with every comment, and (with
     `projects_seen`) its projects not read already.
@@ -520,7 +529,13 @@ def fetch(
     issues = [(node, _comments(client, "issue", node)) for node in found]
     projects = (
         fetch_projects(
-            client, team, since, projects_seen, organization_id, project_since
+            client,
+            team,
+            since,
+            projects_seen,
+            organization_id,
+            project_since,
+            project_default,
         )
         if projects_seen is not None
         else []

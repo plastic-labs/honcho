@@ -155,7 +155,8 @@ def test_a_later_poll_sends_only_what_changed() -> None:
 def test_a_restart_carries_on_from_the_saved_watermark() -> None:
     fake = FakeLinear()
     sink = FakeSink()
-    sink.state = {"teams": {"t-eng": {"updated_since": "2026-11-15T00:00:00.000Z"}}}
+    mark = {"updated_since": "2026-11-15T00:00:00.000Z"}
+    sink.state = {"teams": {"t-eng": mark}, "projects": {"p-1": mark, "p-2": mark}}
 
     follow(fake, sink, keys=["ENG"], times=[T0])
 
@@ -245,3 +246,17 @@ def test_a_project_keeps_its_own_watermark_whichever_team_reads_it() -> None:
     assert update_filters[0]["or"][0] == {
         "updatedAt": {"gte": "2026-11-20T11:59:00.000Z"}
     }
+
+
+def test_a_project_without_a_watermark_is_read_from_the_start() -> None:
+    # The team's issues are settled past the project's records; the project
+    # never saved a watermark (its records were held when the follower stopped).
+    fake = FakeLinear()
+    sink = FakeSink()
+    sink.state = {"teams": {"t-eng": {"updated_since": "2026-11-30T00:00:00.000Z"}}}
+
+    follow(fake, sink, keys=["ENG"], times=[T0])
+
+    ids = sink.ids()
+    assert "u-1" in ids and "dc-1" in ids
+    assert any(i.startswith("p-1:") for i in ids)

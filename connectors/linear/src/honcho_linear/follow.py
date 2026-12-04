@@ -252,6 +252,7 @@ class LinearFollower:
                 projects_seen=projects_seen,
                 organization_id=self.instance,
                 project_since={k: v for k, v in project_since.items() if v is not None},
+                project_default=self.since,
             )
             sessions, skipped = records_for(
                 team,
