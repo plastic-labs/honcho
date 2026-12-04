@@ -12,7 +12,8 @@ first). Per session, in batches, each its own transaction:
    (`generate_queue_records`), resolving configuration and observers now, as the
    message route's enqueue does. Stage a write receipt for it
    (src/crud/write_receipt.py), then insert it in work_unit_key order.
-4. Mark the records `queued`, delete any whose message no longer exists, commit.
+4. Mark the records `queued` with the receipt's id, delete any whose message
+   no longer exists, commit.
 
 Its lock order is fence, then receipts and queue, then ingest rows: the same as
 deletion's, so the two can't cycle, and holding the session fence means it never queues work
@@ -141,6 +142,7 @@ async def _enqueue_batch(
     tenant_id = models.scoped_tenant_id()
     record = models.IngestRecord
     message = models.Message
+    receipt_id: str | None = None
     rows = (
         await db.execute(
             select(
@@ -199,7 +201,7 @@ async def _enqueue_batch(
         )
         if live:
             # One receipt per batch: the batch is the write that queues the work.
-            await stage_write_receipt(
+            receipt_id = await stage_write_receipt(
                 db,
                 workspace_name=workspace_name,
                 session_id=session.id,
@@ -214,7 +216,9 @@ async def _enqueue_batch(
                 record.tenant_id == tenant_id, record.id.in_([row[0] for row in live])
             )
             .values(
-                derivation="queued", derivation_changed_at=func.statement_timestamp()
+                derivation="queued",
+                derivation_changed_at=func.statement_timestamp(),
+                receipt_id=receipt_id,
             )
         )
     if orphaned_ids:

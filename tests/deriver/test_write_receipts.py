@@ -717,6 +717,15 @@ async def test_ingested_messages_get_a_receipt_their_processing_applies(
         )
     ).all()
     assert receipt_ids and None not in receipt_ids and len(set(receipt_ids)) == 1
+    # Each ingested record names the receipt of the batch that queued it.
+    record_receipts = (
+        await db_session.scalars(
+            select(models.IngestRecord.receipt_id).where(
+                models.IngestRecord.workspace_name == workspace
+            )
+        )
+    ).all()
+    assert record_receipts == [receipt_ids[0]] * 3
 
     with _deriver_returns({}):
         await _drain()
