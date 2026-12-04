@@ -1194,6 +1194,14 @@ class DialecticSettings(HonchoSettings):
     # "minimal", whose single round is the point of the level.
     WORKSPACE_EXTRA_TOOL_ITERATIONS: Annotated[int, Field(default=3, ge=0, le=20)] = 3
 
+    # Statement timeout for each query of the workspace-chat prefetch (stats,
+    # active peers, peer cards), in milliseconds; 0 disables it. The overview is
+    # optional context, so a slow query drops it instead of holding up the
+    # answer.
+    WORKSPACE_PREFETCH_STATEMENT_TIMEOUT_MS: Annotated[
+        int, Field(default=3_000, ge=0, le=600_000)
+    ] = 3_000
+
     # Show a tool-call budget line after each round, at levels allowing three
     # or more tool iterations.
     BUDGET_ENABLED: bool = False

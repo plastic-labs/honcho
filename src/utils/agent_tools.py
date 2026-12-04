@@ -3166,37 +3166,41 @@ async def _handle_get_peer_card_by_name(
 _STATS_CARD_FACTS = 8
 
 
-def format_workspace_stats(
-    stats: "crud.WorkspaceStats",
-    peers: "Sequence[crud.ActivePeer]",
+def _last_active(at: datetime | None) -> str:
+    return f" (last active {at:%Y-%m-%d})" if at else ""
+
+
+def format_workspace_overview(
+    peers: "Sequence[crud.ActivePeer | crud.RecentActivity]",
     cards: dict[str, list[str]] | None = None,
+    sessions: "Sequence[crud.RecentActivity] | None" = None,
+    session_count: int | None = None,
 ) -> str:
-    """Render workspace counts and most-active peers as prompt-ready lines.
+    """Render the most recently active peers (and, under a scope, sessions).
 
     Used by WorkspaceDialecticAgent's routing prefetch; ``cards`` nests each
-    peer's known biographical facts under it.
+    peer's known biographical facts under it. Counts are left out on purpose:
+    the agent routes on peer names, and counting messages under a large
+    session allowlist is what made the prefetch slow.
     """
-    lines = [
-        f"Peers: {stats.peer_count}",
-        f"Sessions: {stats.session_count}",
-        f"Messages: {stats.message_count}",
-    ]
-    if stats.oldest_message_at and stats.newest_message_at:
-        lines.append(
-            f"Date range: {stats.oldest_message_at:%Y-%m-%d} to {stats.newest_message_at:%Y-%m-%d}"
-        )
+    lines: list[str] = []
     if peers:
-        lines.append("")
-        lines.append(f"Most active peers (top {len(peers)}):")
+        lines.append(f"Most recently active peers (top {len(peers)}):")
         for peer in peers:
-            last_active = (
-                f", last active {peer.last_message_at:%Y-%m-%d}"
-                if peer.last_message_at
-                else ""
-            )
-            lines.append(f"- {peer.name} ({peer.message_count} messages{last_active})")
+            lines.append(f"- {peer.name}{_last_active(peer.last_message_at)}")
             for fact in (cards or {}).get(peer.name, [])[:_STATS_CARD_FACTS]:
                 lines.append(f"    - {fact}")
+    if sessions:
+        if lines:
+            lines.append("")
+        shown = (
+            f"{len(sessions)} most recently active of {session_count}"
+            if session_count is not None and session_count > len(sessions)
+            else f"{len(sessions)}"
+        )
+        lines.append(f"Sessions in scope ({shown}):")
+        for session in sessions:
+            lines.append(f"- {session.name}{_last_active(session.last_message_at)}")
     return "\n".join(lines)
 
 
