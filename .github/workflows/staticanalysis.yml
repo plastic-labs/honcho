@@ -87,3 +87,17 @@ jobs:
         run: uv sync --all-extras --dev
       - name: check migrations have a single alembic head
         run: uv run python scripts/check_alembic_heads.py
+
+  changelog-dates:
+    runs-on: ubuntu-latest
+    # Every entry on the docs changelog shows its release date. Fails when an
+    # entry has none, or one that differs from its CHANGELOG.md heading.
+    # Standard library only, so no project install.
+    steps:
+      - uses: actions/checkout@v4
+      - name: "Set up Python"
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+      - name: check docs changelog entries carry their release dates
+        run: python scripts/check_changelog_dates.py
