@@ -21,8 +21,9 @@ from typing import Any
 
 import sentry_sdk
 from nanoid import generate as generate_nanoid
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from src import crud
+from src import crud, models
 from src.config import settings
 from src.dependencies import tracked_db
 from src.dreamer.dream_scheduler import (
@@ -124,6 +125,38 @@ def _start_dream_trace(
     )
 
 
+async def _dream_readable_sessions(
+    db: AsyncSession,
+    *,
+    workspace_name: str,
+    observer: str,
+    workspace: models.Workspace | None,
+    configured_session: str | None,
+) -> list[str]:
+    """The observer's sessions an unpinned dream may read messages from.
+
+    A dream checks only its configuration session's settings, so each other
+    session has to pass the same two checks (dreaming and reasoning enabled)
+    before its messages reach the dream. The configuration session already
+    passed the first and is kept as is.
+
+    Returns:
+        Session names, possibly empty, which makes message reads return nothing.
+    """
+    allowed: list[str] = []
+    for name, raw in await crud.get_peer_session_configurations(
+        db, workspace_name, observer
+    ):
+        if name == configured_session:
+            allowed.append(name)
+            continue
+        stand_in = models.Session(configuration=raw)
+        resolved = get_configuration(None, stand_in, workspace)
+        if resolved.dream.enabled and resolved.reasoning.enabled:
+            allowed.append(name)
+    return allowed
+
+
 async def run_dream(
     workspace_name: str,
     observer: str,
@@ -182,6 +215,15 @@ async def run_dream(
         workspace = await crud.get_workspace(db, workspace_name=workspace_name)
         configuration = get_configuration(None, session, workspace)
         resolved_session_id = session.id if session else None
+        message_sessions: list[str] | None = None
+        if not session_scoped:
+            message_sessions = await _dream_readable_sessions(
+                db,
+                workspace_name=workspace_name,
+                observer=observer,
+                workspace=workspace,
+                configured_session=session_name,
+            )
     if not configuration.dream.enabled:
         logger.info(
             f"[{run_id}] Dreams disabled for {workspace_name}/{session_name}, skipping dream"
@@ -307,6 +349,7 @@ async def run_dream(
                 state=state,
                 history=history,
                 pin_message_search=session_scoped,
+                message_session_allowlist=message_sessions,
             )
             logger.info(
                 f"[{run_id}] Deduction completed: {deduction_result.content[:200]}..."
@@ -340,6 +383,7 @@ async def run_dream(
                 state=state,
                 history=history,
                 pin_message_search=session_scoped,
+                message_session_allowlist=message_sessions,
             )
             logger.info(
                 f"[{run_id}] Induction completed: {induction_result.content[:200]}..."

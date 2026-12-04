@@ -165,8 +165,13 @@ def create_dream_payload(
     document_threshold: int | None = None,
     rebuild: bool = False,
 ) -> dict[str, Any]:
-    """Create a dream payload."""
-    return DreamPayload(
+    """Create a dream payload.
+
+    `session_scoped` is written only when False. A deriver worker still on a
+    build without the field rejects an unknown key (`extra="forbid"`), so a
+    payload that does not need it leaves it out and runs there too.
+    """
+    payload = DreamPayload(
         dream_type=dream_type,
         observer=observer,
         observed=observed,
@@ -178,6 +183,9 @@ def create_dream_payload(
         document_threshold=document_threshold,
         rebuild=rebuild,
     ).model_dump(mode="json", exclude_none=True)
+    if payload["session_scoped"]:
+        del payload["session_scoped"]
+    return payload
 
 
 def create_scope_task_payload(

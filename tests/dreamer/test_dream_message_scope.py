@@ -5,6 +5,7 @@ configuration, and searches messages across every session the observer is in.
 A dream requested for one session stays in it.
 """
 
+import asyncio
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -16,6 +17,10 @@ from src.dreamer.specialists import SPECIALISTS, DeductionSpecialist, Specialist
 from src.llm import HonchoLLMCallResponse
 from src.models import Peer, Workspace
 from src.schemas import DreamType
+from src.utils.agent_tools import (  # pyright: ignore[reportPrivateUsage]
+    ToolContext,
+    _message_allowlist,
+)
 from src.utils.queue_payload import DreamPayload, create_dream_payload
 
 
@@ -41,6 +46,23 @@ def test_a_payload_queued_before_the_flag_stays_in_its_session():
 
 
 @pytest.mark.parametrize("session_scoped", [True, False])
+def test_a_scoped_payload_has_no_new_key_for_an_older_worker():
+    """`extra="forbid"` makes a worker without the field reject the key."""
+    scoped = create_dream_payload(
+        DreamType.OMNI, observer="alice", observed="alice", session_name="chat-1"
+    )
+    unscoped = create_dream_payload(
+        DreamType.OMNI,
+        observer="alice",
+        observed="alice",
+        session_name="chat-1",
+        session_scoped=False,
+    )
+
+    assert "session_scoped" not in scoped
+    assert unscoped["session_scoped"] is False
+
+
 def test_the_payload_carries_the_session_scope(session_scoped: bool):
     payload = DreamPayload.model_validate(
         create_dream_payload(
@@ -86,9 +108,11 @@ async def test_run_dream_pins_both_specialists_only_when_session_scoped(
     monkeypatch.setattr(settings.DREAM.SURPRISAL, "ENABLED", False)
     monkeypatch.setattr(settings.DREAM, "HISTORY_ENABLED", False)
     seen: list[bool] = []
+    allowlists: list[list[str] | None] = []
 
     async def run(**kwargs: Any) -> SpecialistResult:
         seen.append(kwargs["pin_message_search"])
+        allowlists.append(kwargs["message_session_allowlist"])
         return SpecialistResult(
             run_id="r",
             specialist_type="x",
@@ -108,6 +132,9 @@ async def test_run_dream_pins_both_specialists_only_when_session_scoped(
         )
 
     assert seen == [session_scoped, session_scoped]
+    # No sessions to read from here, so an unpinned dream gets an empty list
+    # (nothing readable) and a pinned one gets no list.
+    assert allowlists == [None if session_scoped else []] * 2
 
 
 async def test_the_specialist_hands_the_pin_to_its_tools():
@@ -145,3 +172,46 @@ async def test_the_specialist_hands_the_pin_to_its_tools():
     assert unpinned.kwargs["session_name"] == default.kwargs["session_name"] == "chat-1"
     assert unpinned.kwargs["pin_message_search"] is False
     assert default.kwargs["pin_message_search"] is True
+
+
+async def test_an_unpinned_dream_reads_only_sessions_that_allow_dreaming_and_reasoning():
+    sessions = [
+        ("config", {"dream": {"enabled": True}}),
+        ("plain", {}),
+        ("no-dream", {"dream": {"enabled": False}}),
+        ("no-reasoning", {"reasoning": {"enabled": False}}),
+        # The configuration session was checked by the dream itself.
+        ("config-no-reasoning", {"reasoning": {"enabled": False}}),
+    ]
+    with patch(
+        "src.dreamer.orchestrator.crud.get_peer_session_configurations",
+        new=AsyncMock(return_value=sessions),
+    ):
+        allowed = await orchestrator._dream_readable_sessions(  # pyright: ignore[reportPrivateUsage]
+            AsyncMock(),
+            workspace_name="w",
+            observer="alice",
+            workspace=None,
+            configured_session="config-no-reasoning",
+        )
+
+    assert allowed == ["config", "plain", "config-no-reasoning"]
+
+
+def test_the_message_allowlist_narrows_the_session_allowlist():
+    ctx = ToolContext(
+        workspace_name="w",
+        observer="alice",
+        observed="alice",
+        session_name="chat-1",
+        current_messages=None,
+        include_observation_ids=False,
+        db_lock=asyncio.Lock(),
+    )
+    assert _message_allowlist(ctx) is None
+    ctx.message_session_allowlist = ["a", "b"]
+    assert _message_allowlist(ctx) == ["a", "b"]
+    ctx.session_allowlist = ["b", "c"]
+    assert _message_allowlist(ctx) == ["b"]
+    ctx.message_session_allowlist = None
+    assert _message_allowlist(ctx) == ["b", "c"]
