@@ -59,10 +59,7 @@ def _no_metrics(  # pyright: ignore[reportUnusedFunction]
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("specialist", [DeductionSpecialist(), InductionSpecialist()])
-async def test_brief_adds_layout_and_counts(
-    specialist: BaseSpecialist, monkeypatch: pytest.MonkeyPatch
-):
-    monkeypatch.setattr(settings.DREAM, "BRIEF_ENABLED", True)
+async def test_brief_adds_layout_and_counts(specialist: BaseSpecialist):
     system, user = await _run(specialist)
     assert "## HOW MEMORY IS ORGANIZED" in system["content"]
     assert "`get_recent_observations`" in system["content"]
@@ -70,15 +67,7 @@ async def test_brief_adds_layout_and_counts(
 
 
 @pytest.mark.asyncio
-async def test_brief_off_by_default():
-    system, user = await _run(DeductionSpecialist())
-    assert "HOW MEMORY IS ORGANIZED" not in system["content"]
-    assert "Memory counts" not in user["content"]
-
-
-@pytest.mark.asyncio
-async def test_card_refresh_never_gets_the_brief(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(settings.DREAM, "BRIEF_ENABLED", True)
+async def test_card_refresh_never_gets_the_brief():
     system, user = await _run(CardRefreshSpecialist())
     assert "HOW MEMORY IS ORGANIZED" not in system["content"]
     assert "Memory counts" not in user["content"]
@@ -94,16 +83,15 @@ async def test_specialist_event_reports_its_iteration_limit(
     event = emit.call_args.args[0]
     assert event.iteration_limit == 9
     assert event.hit_iteration_limit is False
-    assert event.budget_line_enabled is False
+    assert event.budget_line_enabled is True
 
 
 @pytest.mark.asyncio
-async def test_brief_includes_the_work_list(monkeypatch: pytest.MonkeyPatch):
+async def test_brief_includes_the_work_list():
     import datetime
 
     from src.dreamer.working_memory import DreamState, NotesCursor, WorkItem, WorkList
 
-    monkeypatch.setattr(settings.DREAM, "BRIEF_ENABLED", True)
     work_list = WorkList(
         items=[
             WorkItem(

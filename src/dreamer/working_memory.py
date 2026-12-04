@@ -333,8 +333,8 @@ def plan_cursor_move(
     )
     work_list = state.work_list
     if work_list is None:
-        # The brief is off. Clear the position so that turning it back on
-        # starts from the scheduler's last dream, not a stale position.
+        # No work list was loaded. Clear the position so the next one starts
+        # from the scheduler's last dream, not a stale position.
         return cursor.model_copy(update={**update, **_CLEARED_POSITION}), 0
     through = work_list.through()
     if through is None:
@@ -366,22 +366,6 @@ def plan_cursor_move(
         cursor.model_copy(update=update),
         work_list.remaining + len(work_list.items),
     )
-
-
-def clear_position(stored: Any) -> dict[str, Any] | None:
-    """The stored `dream_notes` value with its position cleared.
-
-    For dreams that run with working memory off and so never call
-    `advance_cursor`: turning it back on must not resume from a position those
-    dreams have moved past. Returns None when there is no position to clear.
-    """
-    if not isinstance(stored, dict):
-        return None
-    cursor = parse_cursor(stored)
-    if cursor.position() is None:
-        return None
-    cleared = cursor.model_copy(update=_CLEARED_POSITION)
-    return {**cast(dict[str, Any], stored), "cursor": cleared.model_dump(mode="json")}
 
 
 async def advance_cursor(
@@ -770,22 +754,6 @@ async def load_map_entries(
     ]
 
 
-def _evict_oldest(
-    entries: list[NoteEntry], specialist: str, cap: int
-) -> tuple[list[NoteEntry], int]:
-    """Drop the specialist's least recently updated entries until its own fit.
-
-    Returns the remaining entries and the size of the specialist's own.
-    """
-    kept = list(entries)
-    own = sorted(_own(kept, specialist), key=lambda entry: entry.updated_at)
-    size = notes_tokens(own)
-    while own and size > cap:
-        kept.remove(own.pop(0))
-        size = notes_tokens(own)
-    return kept, size
-
-
 _NOTES_RESET_ERROR = (
     "ERROR: your notes were reset during this dream, so they can't be edited "
     + "until the next one. No notes were changed."
@@ -806,9 +774,7 @@ def make_update_notes_handler(
     Each call reads the stored notes, drops expired entries, applies the
     operations and writes the result back, so the notes survive a pass that
     fails later. A call that is malformed, or that grows the specialist's own
-    entries past its share of the cap, changes nothing. In shadow mode the
-    model never sees entry ids and so can't remove anything: the specialist's
-    oldest entries are evicted to fit instead. Once the notes were reset since
+    entries past its share of the cap, changes nothing. Once the notes were reset since
     the dream started (`epoch`), every call is refused: the model may still
     hold the old notes and would write them back.
     """
@@ -839,8 +805,6 @@ def make_update_notes_handler(
 
         cap = notes_share_tokens()
         size = notes_tokens(_own(updated, specialist))
-        if size > cap and settings.DREAM.NOTES_MODE == "shadow":
-            updated, size = _evict_oldest(updated, specialist, cap)
         # An edit that shrinks the entries is let through even over the cap,
         # so they can still be trimmed after the cap is lowered.
         if size > cap and size > notes_tokens(_own(current, specialist)):
