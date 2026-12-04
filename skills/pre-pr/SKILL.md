@@ -24,6 +24,7 @@ Pick one primary kind: bug, feature, docs. Then decide layers:
 | queue, config hierarchy, multi-turn, SDK contract | unified (`uv run python -m tests.unified.run`) |
 | `/v3` HTTP or deriver queue behavior | `/verify` skill (runtime, not just pytest) |
 | public API, SDK exports, `config.toml` / settings, mintlify `docs/` | documentation in the matching file |
+| an experimental (off-by-default) feature | the audit in the `experimental-features` skill (section 4) |
 
 Skip a layer only with a one-line reason (e.g. "docs-only", "comment-only"). "When appropriate" is not a skip.
 
