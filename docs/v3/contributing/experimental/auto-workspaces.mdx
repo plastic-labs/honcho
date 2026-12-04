@@ -16,7 +16,7 @@ A workspace is auto only if it was created that way. Regular workspaces work as 
 
 - **Create** an auto workspace with the SDKs (`auto=True`) or the API.
 - **Import** records through the ingest API, the SDKs or `honcho ingest import`. `honcho ingest import FILE --check` validates a file without sending it.
-- **Run a connector** from the CLI: `honcho ingest from discord` reads a Discord server, and `honcho ingest from github` reads GitHub repositories.
+- **Run a connector** from the CLI: `honcho ingest from discord` reads a Discord server, `honcho ingest from slack` a Slack workspace's channels, and `honcho ingest from github` GitHub repositories.
 - **Review before memory is built.** Records imported with `derive="later"` wait until you derive them. The CLI imports this way by default; the API and SDKs derive right away unless you ask for `later`. In the meantime, list the people and sessions an import created, exclude bots and noise, and link accounts that belong to one person. Honcho suggests which accounts are one person, with the evidence, and you accept or dismiss each suggestion. Rules settle the clear cases, and a model judges the ones they can't. It also suggests accounts that look like bots their source didn't flag, and sessions whose records come mostly from bots; each of those waits for you to accept it.
 - **Derive** when the workspace looks right.
 

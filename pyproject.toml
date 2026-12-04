@@ -90,6 +90,7 @@ members = [
     "honcho-cli",
     "connectors/discord",
     "connectors/github",
+    "connectors/slack",
 ]
 
 [tool.uv.sources]

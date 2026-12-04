@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Slack connector (experimental), `connectors/slack`: `honcho ingest from slack` imports a Slack workspace's channels through the CLI, and `honcho-slack export` writes them to JSONL files. It reads the public channels the app is in, or the channels named; a private channel only when named. A thread's replies stay in their channel, merged in by time and linked to the thread's parent (`metadata.reply_to`, `metadata.thread`), and each account carries its profile email, so a Slack account links to the same person on other sources. It doesn't follow a workspace live yet
+
 ## [3.8.0] - 2026-12-03
 
 ### Added
