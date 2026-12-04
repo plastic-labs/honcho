@@ -26,6 +26,10 @@ Action = Literal[
 ]
 Actor = Literal["organizer", "person"]
 
+# The subject prefix of an explicit peer's account: it has no binding, so
+# suggestions and decisions name it by the peer.
+EXPLICIT = "peer:"
+
 
 async def log_decision(
     db: AsyncSession,
@@ -116,26 +120,40 @@ def decisions_query(
 
 
 async def record_account(db: AsyncSession, workspace_name: str, record_id: str) -> str:
-    """The account (peer binding ID) that wrote a stored record, for
-    `decisions_query`. A record sent with an explicit peer_id has none: it gives
-    "", which no decision names.
+    """The account that wrote a stored record, as `decisions_query` matches it:
+    its peer binding's ID, or for a record sent with an explicit peer_id (which
+    has no binding) `EXPLICIT` and the peer's name, as the organizer names it.
+    A record with neither gives "", which no decision names.
 
     Raises:
         ResourceNotFoundException: no such record in the workspace.
     """
-    record = models.IngestRecord
-    author = (
+    tenant_id = models.scoped_tenant_id()
+    record, message = models.IngestRecord, models.Message
+    found = (
         await db.execute(
-            select(record.author_binding_id).where(
-                record.tenant_id == models.scoped_tenant_id(),
+            select(record.author_binding_id, record.message_public_id).where(
+                record.tenant_id == tenant_id,
                 record.workspace_name == workspace_name,
                 record.id == record_id,
             )
         )
     ).one_or_none()
-    if author is None:
+    if found is None:
         raise ResourceNotFoundException(f"Record {record_id} not found")
-    return author[0] or ""
+    author, message_id = found
+    if author is not None:
+        return author
+    if message_id is None:
+        return ""
+    peer_name = await db.scalar(
+        select(message.peer_name).where(
+            message.tenant_id == tenant_id,
+            message.workspace_name == workspace_name,
+            message.public_id == message_id,
+        )
+    )
+    return EXPLICIT + peer_name if peer_name else ""
 
 
 def to_schema(row: models.IngestDecision) -> schemas.IngestDecision:
@@ -171,6 +189,7 @@ def to_schema(row: models.IngestDecision) -> schemas.IngestDecision:
 
 
 __all__ = [
+    "EXPLICIT",
     "Action",
     "Actor",
     "decisions_query",

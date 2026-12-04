@@ -1712,6 +1712,26 @@ async def test_the_log_answers_why_a_record_is_on_its_person(
     assert missing.status_code == 404, missing.text
 
 
+@pytest.mark.asyncio
+async def test_the_log_answers_for_a_record_sent_with_an_explicit_peer_id(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client, apply=True)
+    explicit = {
+        **_record(1, ALEX, "From the app", "app"),
+        "author": None,
+        "peer_id": "alex-nguyen-4f2a",
+    }
+    username = {"id": "u9", "name": "Alex", "handle": "alex-nguyen-4f2a"}
+    sent, _ = _ingest(client, workspace, explicit, _record(2, username, "hi"))
+    await _refresh(client, workspace)
+
+    # The record has no account of its own: the log names it by its peer.
+    [why] = _decisions(client, workspace, record_id=sent["record_id"])
+    assert (why["action"], why["actor"]) == ("applied", "organizer")
+    assert {a["source"] for a in why["accounts"]} == {"explicit", "discord"}
+
+
 CASEY = {"id": "u9", "name": "Casey"}
 JO_REPLIES = {**_record(3, JO, "Thanks, that fixed it."), "participants": [JO_ALT]}
 

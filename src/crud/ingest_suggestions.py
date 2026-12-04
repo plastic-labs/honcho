@@ -49,7 +49,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models, schemas
-from src.crud.ingest_decisions import Action, Actor, log_decision
+from src.crud.ingest_decisions import EXPLICIT, Action, Actor, log_decision
 from src.crud.ingest_fence import take_workspace_fence
 from src.crud.ingest_link import (
     in_dry_run,
@@ -77,8 +77,6 @@ _KINDS: dict[str, AccountKind] = {
     "provisional_name": "provisional",
     "source_peer": "source",
 }
-# The key prefix of an explicit peer: it has no binding.
-EXPLICIT = "peer:"
 # What may join or end the letters of a name word ("Mary-Jane", "O'Brien", "J.").
 _NAME_JOINERS = frozenset("-'.\u2019")
 
