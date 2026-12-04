@@ -1375,6 +1375,44 @@ class ToolContext:
     # History. Write handlers record their changes to it in the same
     # transaction as the change.
     history: DreamHistoryTarget | None = None
+    # Whether message reads stay in `session_name`. False lets them read every
+    # session the observer is in, while `session_name` still stamps what the
+    # agent writes: a scheduled dream takes its session only for configuration.
+    pin_message_search: bool = True
+    # Sessions message reads are further limited to, on top of `session_allowlist`
+    # and observer membership. None adds no limit; an empty list fails closed.
+    # Unlike `session_allowlist` it leaves conclusion recall alone.
+    message_session_allowlist: list[str] | None = None
+
+
+def _message_session(ctx: ToolContext) -> str | None:
+    """The one session message reads are limited to, or None for all of the observer's."""
+    return ctx.session_name if ctx.pin_message_search else None
+
+
+def _message_observer(ctx: ToolContext) -> str | None:
+    """The peer whose session memberships scope message reads, if any.
+
+    A message allowlist already names the sessions: an unpinned dream's, built
+    from the sessions its own conclusions came from, which the observer may not
+    have joined. A scope peer keeps its membership check either way.
+    """
+    if ctx.message_session_allowlist is not None and not is_scope_peer_name(
+        ctx.observer
+    ):
+        return None
+    return ctx.observer or None
+
+
+def _message_allowlist(ctx: ToolContext) -> list[str] | None:
+    """The sessions message reads may use: `session_allowlist` and
+    `message_session_allowlist` together, None when neither is set."""
+    if ctx.message_session_allowlist is None:
+        return ctx.session_allowlist
+    if ctx.session_allowlist is None:
+        return ctx.message_session_allowlist
+    allowed = set(ctx.session_allowlist)
+    return [s for s in ctx.message_session_allowlist if s in allowed]
 
 
 def _normalize_observation_id(obs_id: str) -> str:
@@ -2002,13 +2040,13 @@ async def _handle_search_memory(
             msg_original = 0
             snippets = await crud.search_messages(
                 workspace_name=ctx.workspace_name,
-                session_name=ctx.session_name,
+                session_name=_message_session(ctx),
                 query=query,
                 limit=limit,
                 context_window=0,
                 embedding=query_embedding,
-                observer=ctx.observer,
-                session_allowlist=ctx.session_allowlist,
+                observer=_message_observer(ctx),
+                session_allowlist=_message_allowlist(ctx),
             )
             _record_snippet_evidence(ctx, snippets)
             if snippets:
@@ -2052,10 +2090,10 @@ async def _handle_get_observation_context(
         messages = await get_observation_context(
             db,
             workspace_name=ctx.workspace_name,
-            session_name=ctx.session_name,
+            session_name=_message_session(ctx),
             message_ids=tool_input["message_ids"],
-            observer=ctx.observer or None,
-            session_allowlist=ctx.session_allowlist,
+            observer=_message_observer(ctx),
+            session_allowlist=_message_allowlist(ctx),
         )
         _record_message_evidence(ctx, messages)
         if not messages:
@@ -2093,13 +2131,13 @@ async def _handle_search_messages(
         query_embedding = await embedding_client.embed(query)
     snippets = await crud.search_messages(
         workspace_name=ctx.workspace_name,
-        session_name=ctx.session_name,
+        session_name=_message_session(ctx),
         query=query,
         limit=limit,
         context_window=2,
         embedding=query_embedding,
-        observer=ctx.observer or None,
-        session_allowlist=ctx.session_allowlist,
+        observer=_message_observer(ctx),
+        session_allowlist=_message_allowlist(ctx),
     )
     _record_snippet_evidence(ctx, snippets)
     search_meta: dict[str, Any] = {
@@ -2135,12 +2173,12 @@ async def _handle_grep_messages(
 
     snippets = await crud.grep_messages(
         workspace_name=ctx.workspace_name,
-        session_name=ctx.session_name,
+        session_name=_message_session(ctx),
         text=text,
         limit=limit,
         context_window=context_window,
-        observer=ctx.observer or None,
-        session_allowlist=ctx.session_allowlist,
+        observer=_message_observer(ctx),
+        session_allowlist=_message_allowlist(ctx),
     )
     _record_snippet_evidence(ctx, snippets)
     if not snippets:
@@ -2200,13 +2238,13 @@ async def _handle_get_messages_by_date_range(
         messages = await crud.get_messages_by_date_range(
             db,
             workspace_name=ctx.workspace_name,
-            session_name=ctx.session_name,
+            session_name=_message_session(ctx),
             after_date=after_date,
             before_date=before_date,
             limit=limit,
             order=order,
-            observer=ctx.observer or None,
-            session_allowlist=ctx.session_allowlist,
+            observer=_message_observer(ctx),
+            session_allowlist=_message_allowlist(ctx),
         )
         _record_message_evidence(ctx, messages)
         msg_count = len(messages)
@@ -2274,15 +2312,15 @@ async def _handle_search_messages_temporal(
         query_embedding = await embedding_client.embed(query)
     snippets = await crud.search_messages_temporal(
         workspace_name=ctx.workspace_name,
-        session_name=ctx.session_name,
+        session_name=_message_session(ctx),
         query=query,
         after_date=after_date,
         before_date=before_date,
         limit=limit,
         context_window=context_window,
-        session_allowlist=ctx.session_allowlist,
+        session_allowlist=_message_allowlist(ctx),
         embedding=query_embedding,
-        observer=ctx.observer or None,
+        observer=_message_observer(ctx),
     )
     _record_snippet_evidence(ctx, snippets)
     date_filter: list[str] = []
@@ -2703,6 +2741,8 @@ async def create_tool_executor(
     handler_resolver: Callable[[str], Any] | None = None,
     evidence: EvidenceAccumulator | None = None,
     history: DreamHistoryTarget | None = None,
+    pin_message_search: bool = True,
+    message_session_allowlist: list[str] | None = None,
 ) -> Callable[[str, dict[str, Any]], Any]:
     """
     Create a unified tool executor function for all agent operations.
@@ -2734,6 +2774,12 @@ async def create_tool_executor(
             not requested and nothing is collected.
         history: Dream run that write handlers record their changes to, for
             Representation History. None records nothing.
+        pin_message_search: When False, message tools read every session the
+            observer is in rather than only `session_name`, which still stamps
+            the conclusions the agent creates
+        message_session_allowlist: When set, message tools read only these
+            sessions (and only those the observer is in); conclusion tools are
+            unaffected
 
     Returns:
         An async callable that executes tools with the captured context
@@ -2757,6 +2803,8 @@ async def create_tool_executor(
         parent_category=parent_category,
         evidence=evidence,
         history=history,
+        pin_message_search=pin_message_search,
+        message_session_allowlist=message_session_allowlist,
     )
 
     async def execute_tool(tool_name: str, tool_input: dict[str, Any]) -> str:

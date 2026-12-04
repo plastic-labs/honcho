@@ -21,8 +21,9 @@ from typing import Any
 
 import sentry_sdk
 from nanoid import generate as generate_nanoid
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from src import crud
+from src import crud, models
 from src.config import settings
 from src.dependencies import tracked_db
 from src.dreamer.dream_scheduler import (
@@ -124,12 +125,47 @@ def _start_dream_trace(
     )
 
 
+async def _dream_readable_sessions(
+    db: AsyncSession,
+    *,
+    workspace_name: str,
+    observer: str,
+    observed: str,
+    workspace: models.Workspace | None,
+    configured_session: str | None,
+) -> list[str]:
+    """The sessions an unpinned dream may read messages from.
+
+    Those the collection's explicit conclusions came from. The deriver formed
+    those conclusions under each session's opt-outs, including whether the
+    observed peer is modeled there, and the observer need not have joined a
+    session its conclusions were written into. A dream checks only its
+    configuration session's settings, so each other session must also allow
+    dreaming and reasoning now.
+
+    Returns:
+        Session names, possibly empty, which makes message reads return nothing.
+    """
+    allowed: list[str] = []
+    for name, raw in await crud.get_explicit_sessions(
+        db, workspace_name, observer=observer, observed=observed
+    ):
+        if name != configured_session:
+            stand_in = models.Session(configuration=raw)
+            resolved = get_configuration(None, stand_in, workspace)
+            if not (resolved.dream.enabled and resolved.reasoning.enabled):
+                continue
+        allowed.append(name)
+    return allowed
+
+
 async def run_dream(
     workspace_name: str,
     observer: str,
     observed: str,
     session_name: str | None = None,
     *,
+    session_scoped: bool = True,
     dream_type: str | None = None,
     trigger_reason: str | None = None,
     delay_reason: str | None = None,
@@ -151,7 +187,12 @@ async def run_dream(
         workspace_name: Workspace identifier
         observer: Observer peer name
         observed: Observed peer name
-        session_name: Session identifier if specified
+        session_name: The session whose configuration the dream runs under,
+            and the session stamped on the observations it creates
+        session_scoped: Whether message search stays in `session_name`. A
+            dream scheduled for one session does; a scheduled dream, which
+            takes the newest session only for configuration, reads every
+            session the observer is in
     """
     if not settings.DREAM.ENABLED:
         return None
@@ -176,6 +217,16 @@ async def run_dream(
         workspace = await crud.get_workspace(db, workspace_name=workspace_name)
         configuration = get_configuration(None, session, workspace)
         resolved_session_id = session.id if session else None
+        message_sessions: list[str] | None = None
+        if not session_scoped:
+            message_sessions = await _dream_readable_sessions(
+                db,
+                workspace_name=workspace_name,
+                observer=observer,
+                observed=observed,
+                workspace=workspace,
+                configured_session=session_name,
+            )
     if not configuration.dream.enabled:
         logger.info(
             f"[{run_id}] Dreams disabled for {workspace_name}/{session_name}, skipping dream"
@@ -300,6 +351,8 @@ async def run_dream(
                 queue_item_id=queue_item_id,
                 state=state,
                 history=history,
+                pin_message_search=session_scoped,
+                message_session_allowlist=message_sessions,
             )
             logger.info(
                 f"[{run_id}] Deduction completed: {deduction_result.content[:200]}..."
@@ -332,6 +385,8 @@ async def run_dream(
                 queue_item_id=queue_item_id,
                 state=state,
                 history=history,
+                pin_message_search=session_scoped,
+                message_session_allowlist=message_sessions,
             )
             logger.info(
                 f"[{run_id}] Induction completed: {induction_result.content[:200]}..."
@@ -653,6 +708,7 @@ DREAM: {payload.dream_type} documents for {workspace_name}/{payload.observer}/{p
                     observer=payload.observer,
                     observed=payload.observed,
                     session_name=payload.session_name,
+                    session_scoped=payload.session_scoped,
                     # scheduling context — propagated to DreamRunEvent.
                     dream_type=payload.dream_type.value,
                     trigger_reason=payload.trigger_reason,

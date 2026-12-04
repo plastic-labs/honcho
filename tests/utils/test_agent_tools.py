@@ -1,6 +1,7 @@
 """Tests for agent tools in src/utils/agent_tools.py"""
 
 import asyncio
+import dataclasses
 import inspect
 import json
 import re
@@ -1338,6 +1339,43 @@ class TestSearchMessages:
         await _handle_search_messages(ctx, {"query": "anything", "limit": 0})
 
         assert seen_limits == [1]
+
+    @pytest.mark.parametrize("pin", [True, False])
+    async def test_reads_only_its_session_when_pinned(
+        self,
+        make_tool_context: Callable[..., ToolContext],
+        monkeypatch: pytest.MonkeyPatch,
+        pin: bool,
+    ):
+        """Unpinned, the search scopes by the observer's sessions instead."""
+        ctx = dataclasses.replace(make_tool_context(), pin_message_search=pin)
+        seen: list[tuple[str | None, str | None]] = []
+
+        async def fake_embed(query: str) -> list[float]:
+            _ = query
+            return [0.1, 0.2, 0.3]
+
+        async def fake_search_messages(
+            workspace_name: str,
+            session_name: str | None,
+            query: str,
+            limit: int = 10,
+            *,
+            observer: str | None = None,
+            **_kwargs: Any,
+        ) -> list[Any]:
+            _ = (workspace_name, query, limit)
+            seen.append((session_name, observer))
+            return []
+
+        monkeypatch.setattr("src.utils.agent_tools.embedding_client.embed", fake_embed)
+        monkeypatch.setattr(
+            "src.utils.agent_tools.crud.search_messages", fake_search_messages
+        )
+
+        await _handle_search_messages(ctx, {"query": "anything"})
+
+        assert seen == [(ctx.session_name if pin else None, ctx.observer)]
 
 
 class TestFormatMessageSnippets:
