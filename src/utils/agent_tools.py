@@ -1375,6 +1375,15 @@ class ToolContext:
     # History. Write handlers record their changes to it in the same
     # transaction as the change.
     history: DreamHistoryTarget | None = None
+    # Whether message reads stay in `session_name`. False lets them read every
+    # session the observer is in, while `session_name` still stamps what the
+    # agent writes: a scheduled dream takes its session only for configuration.
+    pin_message_search: bool = True
+
+
+def _message_session(ctx: ToolContext) -> str | None:
+    """The one session message reads are limited to, or None for all of the observer's."""
+    return ctx.session_name if ctx.pin_message_search else None
 
 
 def _normalize_observation_id(obs_id: str) -> str:
@@ -2002,7 +2011,7 @@ async def _handle_search_memory(
             msg_original = 0
             snippets = await crud.search_messages(
                 workspace_name=ctx.workspace_name,
-                session_name=ctx.session_name,
+                session_name=_message_session(ctx),
                 query=query,
                 limit=limit,
                 context_window=0,
@@ -2052,7 +2061,7 @@ async def _handle_get_observation_context(
         messages = await get_observation_context(
             db,
             workspace_name=ctx.workspace_name,
-            session_name=ctx.session_name,
+            session_name=_message_session(ctx),
             message_ids=tool_input["message_ids"],
             observer=ctx.observer or None,
             session_allowlist=ctx.session_allowlist,
@@ -2093,7 +2102,7 @@ async def _handle_search_messages(
         query_embedding = await embedding_client.embed(query)
     snippets = await crud.search_messages(
         workspace_name=ctx.workspace_name,
-        session_name=ctx.session_name,
+        session_name=_message_session(ctx),
         query=query,
         limit=limit,
         context_window=2,
@@ -2135,7 +2144,7 @@ async def _handle_grep_messages(
 
     snippets = await crud.grep_messages(
         workspace_name=ctx.workspace_name,
-        session_name=ctx.session_name,
+        session_name=_message_session(ctx),
         text=text,
         limit=limit,
         context_window=context_window,
@@ -2200,7 +2209,7 @@ async def _handle_get_messages_by_date_range(
         messages = await crud.get_messages_by_date_range(
             db,
             workspace_name=ctx.workspace_name,
-            session_name=ctx.session_name,
+            session_name=_message_session(ctx),
             after_date=after_date,
             before_date=before_date,
             limit=limit,
@@ -2274,7 +2283,7 @@ async def _handle_search_messages_temporal(
         query_embedding = await embedding_client.embed(query)
     snippets = await crud.search_messages_temporal(
         workspace_name=ctx.workspace_name,
-        session_name=ctx.session_name,
+        session_name=_message_session(ctx),
         query=query,
         after_date=after_date,
         before_date=before_date,
@@ -2703,6 +2712,7 @@ async def create_tool_executor(
     handler_resolver: Callable[[str], Any] | None = None,
     evidence: EvidenceAccumulator | None = None,
     history: DreamHistoryTarget | None = None,
+    pin_message_search: bool = True,
 ) -> Callable[[str, dict[str, Any]], Any]:
     """
     Create a unified tool executor function for all agent operations.
@@ -2734,6 +2744,9 @@ async def create_tool_executor(
             not requested and nothing is collected.
         history: Dream run that write handlers record their changes to, for
             Representation History. None records nothing.
+        pin_message_search: When False, message tools read every session the
+            observer is in rather than only `session_name`, which still stamps
+            the conclusions the agent creates
 
     Returns:
         An async callable that executes tools with the captured context
@@ -2757,6 +2770,7 @@ async def create_tool_executor(
         parent_category=parent_category,
         evidence=evidence,
         history=history,
+        pin_message_search=pin_message_search,
     )
 
     async def execute_tool(tool_name: str, tool_input: dict[str, Any]) -> str:

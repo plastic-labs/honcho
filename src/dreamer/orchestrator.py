@@ -130,6 +130,7 @@ async def run_dream(
     observed: str,
     session_name: str | None = None,
     *,
+    session_scoped: bool = True,
     dream_type: str | None = None,
     trigger_reason: str | None = None,
     delay_reason: str | None = None,
@@ -151,7 +152,12 @@ async def run_dream(
         workspace_name: Workspace identifier
         observer: Observer peer name
         observed: Observed peer name
-        session_name: Session identifier if specified
+        session_name: The session whose configuration the dream runs under,
+            and the session stamped on the observations it creates
+        session_scoped: Whether message search stays in `session_name`. A
+            dream scheduled for one session does; a scheduled dream, which
+            takes the newest session only for configuration, reads every
+            session the observer is in
     """
     if not settings.DREAM.ENABLED:
         return None
@@ -300,6 +306,7 @@ async def run_dream(
                 queue_item_id=queue_item_id,
                 state=state,
                 history=history,
+                pin_message_search=session_scoped,
             )
             logger.info(
                 f"[{run_id}] Deduction completed: {deduction_result.content[:200]}..."
@@ -332,6 +339,7 @@ async def run_dream(
                 queue_item_id=queue_item_id,
                 state=state,
                 history=history,
+                pin_message_search=session_scoped,
             )
             logger.info(
                 f"[{run_id}] Induction completed: {induction_result.content[:200]}..."
@@ -653,6 +661,7 @@ DREAM: {payload.dream_type} documents for {workspace_name}/{payload.observer}/{p
                     observer=payload.observer,
                     observed=payload.observed,
                     session_name=payload.session_name,
+                    session_scoped=payload.session_scoped,
                     # scheduling context — propagated to DreamRunEvent.
                     dream_type=payload.dream_type.value,
                     trigger_reason=payload.trigger_reason,

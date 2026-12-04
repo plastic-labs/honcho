@@ -64,7 +64,14 @@ class DreamPayload(BasePayload):
     dream_type: DreamType
     observer: str
     observed: str
+    # The session whose configuration the dream runs under. With
+    # session_scoped, also the only session its message search reads; without,
+    # it reads every session the observer is in. Scheduled dreams take the
+    # newest session for configuration only; a dream requested for a session
+    # stays in it. True by default, so a payload queued before the field
+    # existed runs as it was queued.
     session_name: str | None = None
+    session_scoped: bool = True
     # scheduling context captured at schedule time so the
     # eventual DreamRunEvent can attribute the cycle back to *why* it was
     # scheduled (which threshold tripped) and *what* governed when it fired
@@ -151,6 +158,7 @@ def create_dream_payload(
     observer: str,
     observed: str,
     session_name: str | None = None,
+    session_scoped: bool = True,
     trigger_reason: str | None = None,
     delay_reason: str | None = None,
     documents_since_last_dream_at_schedule: int | None = None,
@@ -163,6 +171,7 @@ def create_dream_payload(
         observer=observer,
         observed=observed,
         session_name=session_name,
+        session_scoped=session_scoped,
         trigger_reason=trigger_reason,
         delay_reason=delay_reason,
         documents_since_last_dream_at_schedule=documents_since_last_dream_at_schedule,

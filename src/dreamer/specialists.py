@@ -425,6 +425,7 @@ The target observee is the peer identified above. When created observations need
         queue_item_id: int | None = None,
         state: DreamState | None = None,
         history: DreamHistoryTarget | None = None,
+        pin_message_search: bool = True,
     ) -> SpecialistResult:
         """
         Run the specialist agent.
@@ -443,6 +444,9 @@ The target observee is the peer identified above. When created observations need
                 the since-last-dream work list), when any of it is enabled
             history: The orchestrator's open Representation History run. Its
                 writes are recorded there under this specialist's name.
+            pin_message_search: When False, message search reads every session
+                the observer is in; `session_name` still resolves configuration
+                and stamps the observations created
 
         Returns:
             SpecialistResult with metrics and content
@@ -605,6 +609,7 @@ The target observee is the peer identified above. When created observations need
                 observer=observer,
                 observed=observed,
                 session_name=session_name,
+                pin_message_search=pin_message_search,
                 include_observation_ids=True,
                 configuration=configuration,
                 run_id=run_id,
