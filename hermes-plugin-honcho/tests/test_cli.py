@@ -259,20 +259,24 @@ class TestCloneHonchoForProfile:
         cfg = {"apiKey": "test-key", "hosts": {"hermes": {"peerName": "eri", **default}}}
         if root is not None:
             cfg["observationOptOutPhrases"] = root
-        if action == "enable":
-            cfg["hosts"]["hermes_coder"] = dict(profile)
         cli, written = self._setup_clone_env(monkeypatch, tmp_path, cfg)
         if action == "clone":
             assert cli.clone_honcho_for_profile("coder") is True
         else:
+            profile_home = tmp_path / "home" / ".hermes" / "profiles" / "coder"
+            profile_cfg = {"hosts": {"hermes_coder": {"schemaVersion": 2, "apiKey": "test-key", **profile}}}
+            (profile_home / "honcho.json").write_text(json.dumps(profile_cfg))
+            monkeypatch.setenv("HERMES_HOME", str(profile_home))
             monkeypatch.setattr(cli, "_host_key", lambda: "hermes_coder")
             cli.cmd_enable(SimpleNamespace())
-        block = written["cfg"]["hosts"]["hermes_coder"]
+        block = written()["hosts"]["hermes_coder"]
         if "observationOptOutPhrases" in profile or "observationOptOutPhrases" in default:
             assert block["observationOptOutPhrases"] == (profile if profile else default)["observationOptOutPhrases"]
+        elif root is not None:
+            assert block["observationOptOutPhrases"] == root
         else:
             assert "observationOptOutPhrases" not in block
-        assert _parse_string_list(block, cfg, "observationOptOutPhrases") == expected
+        assert _parse_string_list(block, written(), "observationOptOutPhrases") == expected
 
     def test_user_peer_aliases_carry_into_cloned_profile(self, monkeypatch, tmp_path):
         cfg = {
