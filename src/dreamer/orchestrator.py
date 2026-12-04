@@ -125,10 +125,6 @@ def _start_dream_trace(
     )
 
 
-# The most sessions an unpinned dream reads messages from.
-DREAM_MESSAGE_SESSIONS_LIMIT = 200
-
-
 async def _dream_readable_sessions(
     db: AsyncSession,
     *,
@@ -140,24 +136,19 @@ async def _dream_readable_sessions(
 ) -> list[str]:
     """The sessions an unpinned dream may read messages from.
 
-    Those the collection's explicit conclusions came from, newest first and at
-    most DREAM_MESSAGE_SESSIONS_LIMIT. The deriver formed those conclusions
-    under each session's opt-outs, including whether the observed peer is
-    modeled there, and the observer need not have joined a session its
-    conclusions were written into. A dream checks only its configuration
-    session's settings, so each other session must also allow dreaming and
-    reasoning now.
+    Those the collection's explicit conclusions came from. The deriver formed
+    those conclusions under each session's opt-outs, including whether the
+    observed peer is modeled there, and the observer need not have joined a
+    session its conclusions were written into. A dream checks only its
+    configuration session's settings, so each other session must also allow
+    dreaming and reasoning now.
 
     Returns:
         Session names, possibly empty, which makes message reads return nothing.
     """
     allowed: list[str] = []
-    for name, raw in await crud.get_recent_explicit_sessions(
-        db,
-        workspace_name,
-        observer=observer,
-        observed=observed,
-        limit=DREAM_MESSAGE_SESSIONS_LIMIT,
+    for name, raw in await crud.get_explicit_sessions(
+        db, workspace_name, observer=observer, observed=observed
     ):
         if name != configured_session:
             stand_in = models.Session(configuration=raw)

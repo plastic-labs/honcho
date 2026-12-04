@@ -191,7 +191,7 @@ async def test_an_unpinned_dream_reads_only_sessions_that_allow_dreaming_and_rea
         ("config-no-reasoning", {"reasoning": {"enabled": False}}),
     ]
     with patch(
-        "src.dreamer.orchestrator.crud.get_recent_explicit_sessions",
+        "src.dreamer.orchestrator.crud.get_explicit_sessions",
         new=AsyncMock(return_value=sessions),
     ) as recent:
         allowed = await orchestrator._dream_readable_sessions(  # pyright: ignore[reportPrivateUsage]
@@ -205,11 +205,7 @@ async def test_an_unpinned_dream_reads_only_sessions_that_allow_dreaming_and_rea
 
     assert allowed == ["config", "plain", "config-no-reasoning"]
     assert recent.await_args is not None
-    assert recent.await_args.kwargs == {
-        "observer": "alice",
-        "observed": "bob",
-        "limit": orchestrator.DREAM_MESSAGE_SESSIONS_LIMIT,
-    }
+    assert recent.await_args.kwargs == {"observer": "alice", "observed": "bob"}
 
 
 def test_the_message_allowlist_narrows_the_session_allowlist():
@@ -305,20 +301,8 @@ async def test_the_readable_sessions_are_those_its_explicit_conclusions_came_fro
     )
     await db_session.commit()
 
-    recent = await crud.get_recent_explicit_sessions(
-        db_session,
-        workspace.name,
-        observer=alice.name,
-        observed=alice.name,
-        limit=10,
-    )
-    newest_only = await crud.get_recent_explicit_sessions(
-        db_session,
-        workspace.name,
-        observer=alice.name,
-        observed=alice.name,
-        limit=1,
+    sessions = await crud.get_explicit_sessions(
+        db_session, workspace.name, observer=alice.name, observed=alice.name
     )
 
-    assert [name for name, _ in recent] == ["newer", "older"]
-    assert [name for name, _ in newest_only] == ["newer"]
+    assert [name for name, _ in sessions] == ["newer", "older"]

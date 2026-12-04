@@ -177,34 +177,31 @@ def get_documents_with_filters(
     return stmt
 
 
-async def get_recent_explicit_sessions(
+async def get_explicit_sessions(
     db: AsyncSession,
     workspace_name: str,
     *,
     observer: str,
     observed: str,
-    limit: int,
 ) -> list[tuple[str, dict[str, Any]]]:
-    """The live sessions a collection's explicit conclusions came from, newest first.
+    """The live sessions a collection's explicit conclusions came from.
 
-    A session ranks by its newest explicit conclusion. The deriver formed those
-    under each session's opt-outs, so these are the sessions whose messages
-    already reached this collection.
+    The deriver formed those under each session's opt-outs, so these are the
+    sessions whose messages already reached this collection.
 
     Args:
         db: Database session
         workspace_name: Name of the workspace
         observer: The collection's observer
         observed: The collection's observed peer
-        limit: The most sessions to return
 
     Returns:
-        (session_name, session_configuration) pairs. The configuration is the
-        session's own, not merged with the workspace's or the defaults.
+        (session_name, session_configuration) pairs by session name. The
+        configuration is the session's own, not merged with the workspace's or
+        the defaults.
     """
-    newest = func.max(models.Document.created_at).label("newest")
-    recent = (
-        select(models.Document.session_name, newest)
+    sources = (
+        select(models.Document.session_name)
         .where(
             live_document_row(workspace_name),
             models.Document.observer == observer,
@@ -212,19 +209,17 @@ async def get_recent_explicit_sessions(
             models.Document.level == "explicit",
             models.Document.session_name.is_not(None),
         )
-        .group_by(models.Document.session_name)
-        .order_by(newest.desc(), models.Document.session_name)
-        .limit(limit)
+        .distinct()
         .subquery()
     )
     stmt = (
         select(models.Session.name, models.Session.configuration)
-        .join(recent, models.Session.name == recent.c.session_name)
+        .join(sources, models.Session.name == sources.c.session_name)
         .where(
             models.Session.tenant_id == models.scoped_tenant_id(),
             models.Session.workspace_name == workspace_name,
         )
-        .order_by(recent.c.newest.desc(), models.Session.name)
+        .order_by(models.Session.name)
     )
     result = await db.execute(stmt)
     return [(name, configuration or {}) for name, configuration in result.all()]
