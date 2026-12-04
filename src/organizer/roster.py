@@ -49,8 +49,8 @@ Answer with every group of two or more accounts, by their numbers, each with a o
 _MESSAGES = 2
 _MESSAGE_CHARS = 160
 _MIN_CHARS = 15
+# The share of a batch the next one repeats, so a group split by the cut is still seen whole.
 _OVERLAP = 0.2
-"""The share of a batch the next one repeats, so a group split by the cut is still seen whole."""
 
 
 class Group(BaseModel):

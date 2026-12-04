@@ -189,7 +189,8 @@ async def save_sync_state(
                 + " it again before saving"
             )
     await db.commit()
-    assert saved is not None
+    if saved is None:
+        raise AssertionError("a saved sync has no row")
     return saved
 
 

@@ -49,13 +49,13 @@ logger = logging.getLogger(__name__)
 
 INTERVAL = 300.0
 OVERLAP = datetime.timedelta(minutes=1)
+# Commits read back to the saved head in one poll, at most.
 MAX_COMMITS = 1_000
-"""Commits read back to the saved head in one poll, at most."""
 FLUSH_RECORDS = 100
 MAX_BACKOFF = 600.0
+# Records remembered as sent; past this the memory starts afresh (ingest
+# takes a record sent again as a duplicate).
 MAX_SEEN = 200_000
-"""Records remembered as sent; past this the memory starts afresh (ingest
-takes a record sent again as a duplicate)."""
 
 
 def _utcnow() -> datetime.datetime:

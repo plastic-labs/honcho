@@ -59,8 +59,8 @@ from urllib.parse import urlsplit, urlunsplit
 RULES_VERSION = 1
 
 Confidence = Literal["high", "low"]
+# What made a suggestion: the rules, or a model (`roster`, `judge`).
 Stage = Literal["rules", "model"]
-"""What made a suggestion: the rules, or a model (`roster`, `judge`)."""
 Signal = Literal[
     "email",
     "names",
@@ -77,18 +77,18 @@ Signal = Literal[
 Level = Literal["strong", "medium", "weak"]
 AccountKind = Literal["external", "provisional", "explicit", "source"]
 
+# How soon after a record was created a link to it counts as sharing your own work.
 FRESH = datetime.timedelta(hours=6)
-"""How soon after a record was created a link to it counts as sharing your own work."""
 
+# A name held by more people than this tells nobody apart; it proposes no pairs.
 MAX_BLOCK = 50
-"""A name held by more people than this tells nobody apart; it proposes no pairs."""
 
+# The most account pairs one name block may propose.
 MAX_BLOCK_PAIRS = MAX_BLOCK * (MAX_BLOCK - 1) // 2
-"""The most account pairs one name block may propose."""
 
+# An address held by more accounts than this is shared (a team inbox, a noreply
+# address), not one person's: it counts as no evidence and proposes no pairs.
 MAX_EMAIL_BLOCK = 3
-"""An address held by more accounts than this is shared (a team inbox, a noreply
-address), not one person's: it counts as no evidence and proposes no pairs."""
 
 _WEIGHT: dict[tuple[Signal, Level], float] = {
     ("email", "strong"): 4.0,

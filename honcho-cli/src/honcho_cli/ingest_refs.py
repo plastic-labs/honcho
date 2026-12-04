@@ -24,8 +24,8 @@ from honcho_cli import config
 from honcho_cli.output import print_error
 
 
+# PBKDF2 rounds for the credential's part of the path (about 35 ms).
 _KEY_ITERATIONS = 600_000
-"""PBKDF2 rounds for the credential's part of the path (about 35 ms)."""
 
 
 @functools.cache

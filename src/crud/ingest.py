@@ -654,7 +654,8 @@ async def ingest_batch(
                 results[r.index] = _rejected(r.index, refusal.reason)
                 continue
             author = peer_names[r.author_key]
-            assert isinstance(author, str)
+            if not isinstance(author, str):
+                raise AssertionError("a record's author has no peer name")
             r.author_name = author
             group.append(r)
         await db.flush()
@@ -1407,7 +1408,8 @@ async def _bind(
         .returning(model.id)
     )
     bound = await _binding(db, model, tenant_id, workspace_name, key)
-    assert bound is not None
+    if bound is None:
+        raise AssertionError("a binding is missing after its upsert")
     return bound, inserted is not None
 
 
@@ -1561,7 +1563,8 @@ async def _ensure_session(
         internal_metadata: dict[str, Any] | None = provenance
     else:
         row = await _session_row(db, tenant_id, workspace_name, session_name)
-        assert row is not None
+        if row is None:
+            raise AssertionError("an existing session has no row")
         is_active, internal_metadata = row
         if not is_active:
             raise _Refused("session_inactive")
@@ -1715,7 +1718,8 @@ async def _ensure_peer(
             key,
             for_update=True,
         )
-        assert bound is not None
+        if bound is None:
+            raise AssertionError("a peer binding is missing after its upsert")
         exists, metadata = await _peer_metadata(
             db, tenant_id, workspace_name, bound.name
         )

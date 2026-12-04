@@ -77,10 +77,10 @@ _KINDS: dict[str, AccountKind] = {
     "provisional_name": "provisional",
     "source_peer": "source",
 }
+# The key prefix of an explicit peer: it has no binding.
 EXPLICIT = "peer:"
 # What may join or end the letters of a name word ("Mary-Jane", "O'Brien", "J.").
 _NAME_JOINERS = frozenset("-'.\u2019")
-"""The key prefix of an explicit peer: it has no binding."""
 
 
 @dataclass(frozen=True)
