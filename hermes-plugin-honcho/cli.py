@@ -356,7 +356,14 @@ def clone_honcho_for_profile(profile_name: str, *, in_hook: bool = False) -> boo
 
     ``in_hook``: called from ``on_profile_created`` with the new profile's home bound; the peer is created
     off-thread (the hook runs inside the dashboard's create request)."""
-    from .host_config import _hosts, legacy_path, locked_config, migrated_block
+    from .host_config import (
+        _hosts,
+        _legacy_block,
+        _source,
+        legacy_path,
+        locked_config,
+        migrated_block,
+    )
 
     default_block = _default_block()
     if not default_block and not os.environ.get("HONCHO_API_KEY"):
@@ -385,9 +392,10 @@ def clone_honcho_for_profile(profile_name: str, *, in_hook: bool = False) -> boo
     _refuse_unparseable(path)
     with locked_config(path) as file:
         # What the profile read until now (the top level of the file 1.1.0 read for it), then the clone.
-        block = migrated_block(file, new_host, path)
         key = "observationOptOutPhrases"
-        if key not in _explicit_block(_get_default_hermes_home() / "honcho.json", HOST) and key in block:
+        explicit = key in _legacy_block(_source(path, file), new_host)[1]
+        block = migrated_block(file, new_host, path)
+        if explicit or (key not in _explicit_block(_get_default_hermes_home() / "honcho.json", HOST) and key in block):
             new_block.pop(key, None)
         block.update(new_block)
         # The default host's apiKey is not inherited; the block stays unenabled until this profile signs in.
