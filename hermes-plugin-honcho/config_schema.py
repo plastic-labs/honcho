@@ -45,6 +45,9 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         _field("a2aSessions", "Bot DM sessions", KIND_BOOL,
                "Write DMs from other bots into their own Honcho session per sender. Off skips bot-authored turns.",
                default="true", group="Identity"),
+        _field("observationOptOutPhrases", "Observation opt-out phrases", KIND_JSON,
+               "User-message substrings suppress reasoning for that turn while retaining searchable messages.",
+               placeholder='["off the record"]', group="Observation"),
         # — Recall —
         _field("autoRecall", "Automatic recall", KIND_BOOL,
                "Add what Honcho knows about the user to each turn. Off, the agent reaches Honcho only through its "
