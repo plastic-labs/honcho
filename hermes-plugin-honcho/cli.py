@@ -21,7 +21,7 @@ RULE = "─" * 40
 _RETRY_HINT = "  Re-run 'hermes honcho setup' to retry, or choose an API key instead.\n"
 
 # A cloned profile's block carries the operator's runtime-to-peer routing intent from the default block.
-_CLONE_KEYS = ("pinUserPeer", "userPeerAliases", "runtimePeerPrefix")
+_CLONE_KEYS = ("pinUserPeer", "userPeerAliases", "runtimePeerPrefix", "observationOptOutPhrases")
 _IDENTITY_MAPPING_KEYS = ("pinPeerName", "pinUserPeer", "userPeerAliases", "runtimePeerPrefix")
 # Setup-wizard answer -> identity-mapping shape ("2"/pooled answers are handled inline).
 _SHAPE_CHOICES = {"1": "single", "me": "single", "just-me": "single", "3": "multi", "others": "multi",
@@ -123,7 +123,7 @@ def _apply_edits(base: dict, edited: dict, current: dict) -> dict:
         b, e = base_hosts.get(host) or {}, edited_hosts[host]
         block = out_hosts.setdefault(host, {})
         for key in set(b) | set(e):
-            if key in e and e[key] != b.get(key):
+            if key in e and (key not in b or e[key] != b[key]):
                 block[key] = copy.deepcopy(e[key])
             elif key not in e and key in b:
                 block.pop(key, None)
@@ -182,6 +182,13 @@ def _save(cfg: dict) -> None:
 def _default_block() -> dict:
     """The default profile's host block as the plugin reads it; {} when it holds no settings."""
     return _profile_block(_get_default_hermes_home() / "honcho.json", HOST)
+
+
+def _explicit_block(path: Path, host: str) -> dict:
+    """The host block before migration folds root settings into it."""
+    from .host_config import _legacy_block, legacy_path
+    source = legacy_path(path)
+    return _legacy_block(_refuse_unparseable(source), host)[1] if source else {}
 
 
 def _resolve_api_key(cfg: dict, block: dict | None = None, *, env: bool = True) -> str:
@@ -267,8 +274,10 @@ def _ensure_peer_exists(host_key: str | None = None, config_path: Path | None = 
 def _inherit_defaults(block: dict, default_block: dict, cfg: dict, keys: tuple[str, ...]) -> None:
     """Copy ``keys`` (and peerName) from the default host block into ``block`` where unset."""
     for key in keys:
-        if (val := default_block.get(key)) is not None and key not in block:
-            block[key] = val
+        if key not in block and key in default_block and (
+            default_block[key] is not None or key == "observationOptOutPhrases"
+        ):
+            block[key] = default_block[key]
     if (peer_name := _pref(default_block, cfg, "peerName")) and "peerName" not in block:
         block["peerName"] = peer_name
 
@@ -280,7 +289,14 @@ def clone_honcho_for_profile(profile_name: str, *, in_hook: bool = False) -> boo
 
     ``in_hook``: called from ``on_profile_created`` with the new profile's home bound; the peer is created
     off-thread (the hook runs inside the dashboard's create request)."""
-    from .host_config import _hosts, legacy_path, locked_config, migrated_block
+    from .host_config import (
+        _hosts,
+        _legacy_block,
+        _source,
+        legacy_path,
+        locked_config,
+        migrated_block,
+    )
     default_block = _default_block()
     if not default_block and not os.environ.get("HONCHO_API_KEY"):
         return False
@@ -305,7 +321,11 @@ def clone_honcho_for_profile(profile_name: str, *, in_hook: bool = False) -> boo
     _refuse_unparseable(path)
     with locked_config(path) as file:
         # What the profile read until now (the top level of the file 1.1.0 read for it), then the clone.
+        key = "observationOptOutPhrases"
+        explicit = key in _legacy_block(_source(path, file), new_host)[1]
         block = migrated_block(file, new_host, path)
+        if explicit or (key not in _explicit_block(_get_default_hermes_home() / "honcho.json", HOST) and key in block):
+            new_block.pop(key, None)
         block.update(new_block)
         # The default host's apiKey is not inherited; the block stays unenabled until this profile signs in.
         if _resolve_api_key({}, block, env=False):
@@ -423,7 +443,12 @@ def cmd_enable(args) -> None:
 
     if not block.get("aiPeer"):  # fresh profile block: take the user peer and workspace from default
         default_block = _default_block()
-        _inherit_defaults(block, default_block, {}, ())
+        key = "observationOptOutPhrases"
+        if key not in _explicit_block(_config_path(), host) and key in _explicit_block(
+            _get_default_hermes_home() / "honcho.json", HOST
+        ):
+            block[key] = copy.deepcopy(default_block[key])
+        _inherit_defaults(block, default_block, {}, ("observationOptOutPhrases",))
         block.setdefault("aiPeer", host.split(".", 1)[1] if "." in host else host)
         block.setdefault("workspace", default_block.get("workspace") or HOST)
     _write_config(cfg)

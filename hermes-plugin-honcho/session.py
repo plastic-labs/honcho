@@ -347,6 +347,10 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
             session._flush_lock.release()
         return True
 
+    @staticmethod
+    def _message_configuration_for(msg: dict[str, Any]) -> dict[str, Any] | None:
+        return {"reasoning": {"enabled": False}} if msg.get("no_observe") else None
+
     def _flush_session_locked(self, session: HonchoSession) -> bool:
         new_messages = [m for m in session.messages if not m.get("_synced")]
         if not new_messages:
@@ -362,12 +366,16 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
             honcho_messages = []
             for m in new_messages:
                 if m["role"] != "user":
-                    honcho_messages.append(assistant_peer.message(m["content"]))
-                    continue
-                author_peer_id = m.get("author_peer_id")
-                peer = (self._author_peer_for_session(honcho_session, session.honcho_session_id, author_peer_id)
-                        if author_peer_id else user_peer)
-                honcho_messages.append(peer.message(m["content"]))
+                    peer = assistant_peer
+                else:
+                    author_peer_id = m.get("author_peer_id")
+                    peer = (self._author_peer_for_session(honcho_session, session.honcho_session_id, author_peer_id)
+                            if author_peer_id else user_peer)
+                configuration = self._message_configuration_for(m)
+                if configuration is not None:
+                    honcho_messages.append(peer.message(m["content"], configuration=configuration))
+                else:
+                    honcho_messages.append(peer.message(m["content"]))
             honcho_session.add_messages(honcho_messages)
             return len(honcho_messages)
 
