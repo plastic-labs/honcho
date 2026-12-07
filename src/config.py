@@ -1575,6 +1575,13 @@ class OrganizerSettings(HonchoSettings):
     AUTO_REFRESH: bool = True
     REFRESH_QUIET_SECONDS: Annotated[int, Field(default=300, ge=0)] = 300
     REFRESH_MAX_WAIT_SECONDS: Annotated[int, Field(default=3600, gt=0)] = 3600
+    # After the dry run, an account first seen is held: its records wait outside
+    # the messages table until it's linked, released or discarded. The
+    # workspace's `organizer.hold_new_accounts` wins. A held account no
+    # suggestion names is released as a new person once it has waited
+    # HOLD_MINUTES (the workspace's `organizer.hold_minutes` wins).
+    HOLD_NEW_ACCOUNTS: bool = True
+    HOLD_MINUTES: Annotated[int, Field(default=60, ge=0)] = 60
 
     @staticmethod
     def _MODEL_CONFIG_DEFAULT() -> ConfiguredModelSettings:
