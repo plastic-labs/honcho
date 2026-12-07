@@ -374,3 +374,22 @@ def test_a_waiting_project_saves_the_time_its_projects_were_read_from() -> None:
 
     assert sink.state is not None
     assert sink.state["projects"] == {"p-1": {"updated_since": None}}
+
+
+def test_a_position_saved_with_one_shared_projects_time_reads_from_it() -> None:
+    # Saved before each team kept a projects time: the shared time bounds what
+    # a restart without --since reads, instead of the whole history.
+    shared = "2026-11-05T00:00:00.000Z"
+    newer = "2026-11-20T11:59:00.000Z"
+    fake = FakeLinear()
+    sink = FakeSink()
+    sink.state = {"teams": {"t-eng": {"updated_since": newer}}, "project_since": shared}
+
+    follow(fake, sink, keys=["ENG"], times=[T0])
+
+    update_filters = [v["filter"] for q, v in fake.queries if "projectUpdates(" in q]
+    assert update_filters
+    assert {"updatedAt": {"gte": shared}} in [f["or"][0] for f in update_filters]
+    assert sink.state is not None
+    assert sink.state["teams"]["t-eng"]["projects_since"] == newer
+    assert "project_since" not in sink.state
