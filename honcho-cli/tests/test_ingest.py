@@ -1694,3 +1694,47 @@ def test_decisions_for_an_unknown_record_say_the_record_is_missing(cfg, runner):
     error = json.loads(result.stdout or result.stderr)["error"]
     assert error["code"] == "RECORD_NOT_FOUND"
     assert error["details"]["record"] == "rec-9"
+
+
+def test_release_resolves_people(cfg, runner):
+    from honcho.api_types import IngestHoldResult
+
+    assert _status(runner, _review_client()).exit_code == 0
+    release = MagicMock(return_value=IngestHoldResult(peers=["alex-1"], records=4))
+    with patch(
+        "honcho_cli.commands.ingest.get_client",
+        return_value=(_review_client(ingest_release=release), _config()),
+    ):
+        result = runner.invoke(app, ["ingest", "release", "2", "-w", "ws1"])
+
+    assert result.exit_code == 0, result.stderr
+    release.assert_called_once_with(["alex-1"])
+    assert json.loads(result.stdout) == {"peers": ["alex-1"], "records": 4}
+
+
+def test_discard_resolves_people(cfg, runner):
+    from honcho.api_types import IngestHoldResult
+
+    discard = MagicMock(return_value=IngestHoldResult(peers=["stats-1"], records=3))
+    with patch(
+        "honcho_cli.commands.ingest.get_client",
+        return_value=(_review_client(ingest_discard=discard), _config()),
+    ):
+        result = runner.invoke(app, ["ingest", "discard", "Usage Stats", "-w", "ws1"])
+
+    assert result.exit_code == 0, result.stderr
+    discard.assert_called_once_with(["stats-1"])
+
+
+def test_a_refused_release_says_why(cfg, runner):
+    release = MagicMock(side_effect=ConflictError("Nothing is held for jess-1"))
+    with patch(
+        "honcho_cli.commands.ingest.get_client",
+        return_value=(_review_client(ingest_release=release), _config()),
+    ):
+        result = runner.invoke(app, ["ingest", "release", "jess-1", "-w", "ws1"])
+
+    assert result.exit_code == 1
+    error = json.loads(result.stderr)["error"]
+    assert error["code"] == "RELEASE_REFUSED"
+    assert "Nothing is held" in error["message"]

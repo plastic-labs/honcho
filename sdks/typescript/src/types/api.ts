@@ -632,10 +632,14 @@ export interface IngestStatusResponse {
     pending: number
     queued: number
     deleted?: number
+    held?: number
+    discarded?: number
   }
   deferred_tokens: number
+  held_tokens?: number
   people: number
   people_not_modeled: number
+  people_held?: number
   sessions: number
   sessions_not_modeled: number
   sessions_being_deleted?: number
@@ -692,6 +696,7 @@ export interface IngestPersonResponse {
   display_name?: string | null
   accounts: IngestAccountResponse[]
   messages: number
+  held?: number
   modeled: boolean
 }
 
@@ -708,20 +713,31 @@ export interface IngestSessionResponse {
 export interface IngestStatus {
   /**
    * Records by derivation state: `deferred` waits for `ingestDerive()`;
-   * `deleted` counts tombstones, records the source deleted.
+   * `deleted` counts tombstones, records the source deleted; `held` waits for
+   * review, from accounts first seen after the dry run; `discarded` came from
+   * accounts a person discarded and is never written.
    */
   records: {
     deferred: number
     pending: number
     queued: number
     deleted: number
+    held: number
+    discarded: number
   }
   /** Tokens in the messages of deferred records. */
   deferredTokens: number
+  /** Tokens in the messages of held records. */
+  heldTokens: number
   /** Peers created for imported accounts. */
   people: number
   /** Of those, peers with `observeMe` off: nothing is derived about them. */
   peopleNotModeled: number
+  /**
+   * Of those, people with accounts held for review: `ingestLink()`,
+   * `ingestRelease()` or `ingestDiscard()` them.
+   */
+  peopleHeld: number
   /** Sessions created for imported containers. */
   sessions: number
   /** Of those, sessions whose reasoning is off. */
@@ -778,6 +794,8 @@ export interface IngestPerson {
   accounts: IngestAccount[]
   /** Records its accounts wrote. */
   messages: number
+  /** Records its accounts wrote that are held for review, not written yet. */
+  held: number
   /** False when `observeMe` is off: nothing is derived about it. */
   modeled: boolean
 }
@@ -808,6 +826,14 @@ export interface IngestUnlinkResponse {
   account: IngestAccountResponse
   moved_records?: number
   sessions?: string[]
+}
+
+/** What `ingestRelease()` or `ingestDiscard()` did. */
+export interface IngestHoldResult {
+  /** The people it applied to. */
+  peers: string[]
+  /** Held records written (a release) or dropped (a discard). */
+  records: number
 }
 
 /** The kept person and every account that now maps to it. */
@@ -992,6 +1018,8 @@ export type IngestDecisionAction =
   | 'unlinked'
   | 'promoted'
   | 'dropped'
+  | 'released'
+  | 'discarded'
 
 /**
  * One decision about who is who, from the workspace's decision log.

@@ -753,6 +753,15 @@ def _print_status(
     )
     if r.deferred:
         stdout_console.print(f"{st.deferred_tokens:,} tokens waiting to be derived")
+    if r.held:
+        people = "1 new person" if st.people_held == 1 else f"{st.people_held:,} new people"
+        stdout_console.print(
+            f"{_n_records(r.held)} from {people} held for review"
+            + f" ({st.held_tokens:,} tokens): `honcho ingest link`, `release` or"
+            + " `discard` them"
+        )
+    if r.discarded:
+        stdout_console.print(f"{_n_records(r.discarded)} discarded")
     if st.sessions_being_deleted:
         stdout_console.print(
             f"{st.sessions_being_deleted:,} sessions still being deleted by a reset"
@@ -773,6 +782,7 @@ def _print_status(
     people_table.add_column("peer", no_wrap=True)
     people_table.add_column("accounts", style="dim", overflow="fold")
     people_table.add_column("messages", justify="right")
+    people_table.add_column("held", justify="right")
     people_table.add_column("modeled")
     for number, p in enumerate(people, start=1):
         accounts = ", ".join(
@@ -780,7 +790,7 @@ def _print_status(
         ) + (f" ({len(p.accounts)})" if len(p.accounts) > 1 else "")
         people_table.add_row(
             str(number), p.display_name or "", p.peer_id, accounts,
-            f"{p.messages:,}", _modeled(p.modeled),
+            f"{p.messages:,}", f"{p.held:,}" if p.held else "", _modeled(p.modeled),
         )
     stdout_console.print(people_table)
     if len(people) < st.people:
@@ -1122,6 +1132,87 @@ def reset_import(
         return
     stdout_console.print(f"Reset {len(reset.sessions):,} imported sessions.")
     status("Link or fix what you need, then run `honcho ingest import` again.")
+
+
+def _n_records(count: int, kind: str = "") -> str:
+    """``1 held record`` / ``2 held records``."""
+    noun = f"{kind} record" if kind else "record"
+    return f"{count:,} {noun}" + ("" if count == 1 else "s")
+
+
+def _settle_held(refs: list[str], *, discard: bool) -> None:
+    """Release or discard the held accounts of the people REFS name."""
+    client, config = get_client()
+    wid = config.workspace_id
+    try:
+        people = _people(client)
+    except Exception as e:
+        _ingest_error(e, wid)
+    candidates = [(p.peer_id, p.display_name) for p in people]
+    peer_ids = [
+        resolve(
+            ref, kind="people", base_url=str(client.base_url),
+            credential=_credential(client), workspace_id=wid, candidates=candidates,
+        )
+        for ref in refs
+    ]  # fmt: skip
+    try:
+        settled = (
+            client.ingest_discard(peer_ids) if discard else client.ingest_release(peer_ids)
+        )
+    except ConflictError as e:
+        _refused(e, "DISCARD_REFUSED" if discard else "RELEASE_REFUSED", hint=None)
+    except Exception as e:
+        _ingest_error(e, wid)
+    if use_json():
+        print_json(settled.model_dump(mode="json"))
+        return
+    names = dict(candidates)
+    who = ", ".join(names.get(p) or p for p in settled.peers)
+    held = _n_records(settled.records, "held")
+    if discard:
+        stdout_console.print(f"Discarded {who}: {held} dropped")
+    else:
+        stdout_console.print(f"Released {who}: {held} written and queued")
+
+
+@app.command("release")
+@experimental
+def release_people(
+    refs: list[str] = typer.Argument(
+        help="People: number from `ingest status`, peer ID, or display name"
+    ),
+    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
+) -> None:
+    """Release people whose new accounts were held for review.
+
+    After the dry run, records from an account the workspace hadn't seen wait,
+    unwritten, until someone decides who it is (`honcho ingest status` counts
+    them). Releasing writes them as that person's messages and derives them. To
+    put a held account on someone already in the workspace, `honcho ingest
+    link` them instead.
+    """
+    handle_cmd_flags(json_output=json_output, workspace=workspace)
+    _settle_held(refs, discard=False)
+
+
+@app.command("discard")
+@experimental
+def discard_people(
+    refs: list[str] = typer.Argument(
+        help="People: number from `ingest status`, peer ID, or display name"
+    ),
+    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
+) -> None:
+    """Discard people whose new accounts were held for review.
+
+    Their held records are dropped, and so is every later record from those
+    accounts: nothing about them is written or derived.
+    """
+    handle_cmd_flags(json_output=json_output, workspace=workspace)
+    _settle_held(refs, discard=True)
 
 
 @app.command("link")

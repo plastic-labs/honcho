@@ -768,3 +768,21 @@ async def test_apply_off_leaves_a_held_link_for_a_person(
     [found] = _suggestions(client, workspace, kind="same_person")
     assert (found["confidence"], found["status"]) == ("high", "open")
     assert (await _record_row(db_session, held["record_id"])).derivation == "held"
+
+
+@pytest.mark.asyncio
+async def test_status_counts_held_records_and_people(client: TestClient) -> None:
+    workspace = _derived_workspace(client)
+    [held] = _send(client, workspace, _record(2, SAM, "First post here."))
+
+    status = client.get(f"/v3/workspaces/{workspace}/ingest/status")
+    assert status.status_code == 200, status.text
+    body = status.json()
+    assert (body["records"]["held"], body["records"]["discarded"]) == (1, 0)
+    assert body["held_tokens"] > 0
+    assert body["people_held"] == 1
+    people = client.get(f"/v3/workspaces/{workspace}/ingest/people")
+    assert people.status_code == 200, people.text
+    held_by = {p["peer_id"]: p["held"] for p in people.json()["items"]}
+    assert held_by[held["peer_id"]] == 1
+    assert sum(held_by.values()) == 1

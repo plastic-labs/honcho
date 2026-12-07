@@ -447,3 +447,53 @@ def test_the_organizer_can_be_told_to_only_suggest_and_skip_the_model(
     organizer = sdk.get_configuration().organizer
     assert organizer is not None
     assert (organizer.apply, organizer.model_enabled) == (False, False)
+
+
+def _after_the_dry_run(sdk: Honcho) -> None:
+    """Derive Alex's first record, which ends the dry run."""
+    first, _ = _two_accounts()
+    sdk.ingest([first], derive="now")
+
+
+def test_release_and_discard_held_people(client: TestClient) -> None:
+    sdk = _sdk(client, _name(), auto=True)
+    _after_the_dry_run(sdk)
+    _, github = _two_accounts()
+    spam = {**github, "source_id": "github-9", "author": {"id": "g9", "name": "Spam"}}
+    held = sdk.ingest([github, spam], derive="auto").records
+    assert [r.derivation for r in held] == ["held", "held"]
+
+    released = sdk.ingest_release([held[0].peer_id or ""])
+    discarded = sdk.ingest_discard([held[1].peer_id or ""])
+
+    assert (released.peers, released.records) == ([held[0].peer_id], 1)
+    assert (discarded.peers, discarded.records) == ([held[1].peer_id], 1)
+    status = sdk.ingest_status()
+    assert (status.records.held, status.records.discarded) == (0, 1)
+    with pytest.raises(ConflictError):
+        sdk.ingest_release([held[0].peer_id or ""])
+
+
+@pytest.mark.asyncio
+async def test_async_release(client: TestClient) -> None:
+    sdk = _sdk(client, _name(), auto=True)
+    _after_the_dry_run(sdk)
+    _, github = _two_accounts()
+    [held] = sdk.ingest([github], derive="auto").records
+    async_client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=client.app),
+        base_url=str(client.base_url),
+        headers=client.headers,
+    )
+    sdk._async_http = AsyncHonchoHTTPClient(  # pyright: ignore[reportPrivateUsage]
+        base_url=str(client.base_url), api_key=None, http_client=async_client
+    )
+
+    try:
+        released = await sdk.aio.ingest_release([held.peer_id or ""])
+        status = await sdk.aio.ingest_status()
+    finally:
+        await async_client.aclose()
+
+    assert released.records == 1
+    assert status.people_held == 0

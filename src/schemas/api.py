@@ -814,6 +814,14 @@ class IngestRecordCounts(BaseModel):
         description="Tombstones: records the source deleted, kept so they don't"
         + " come back",
     )
+    held: int = Field(
+        default=0,
+        description="From accounts first seen after the dry run, waiting for review:"
+        + " written once the person is linked or released",
+    )
+    discarded: int = Field(
+        default=0, description="From accounts a person discarded: never written"
+    )
 
 
 class IngestSuggestionStageCounts(BaseModel):
@@ -870,7 +878,15 @@ class IngestStatus(BaseModel):
     deferred_tokens: int = Field(
         ..., description="Tokens in the messages of deferred records"
     )
+    held_tokens: int = Field(
+        default=0, description="Tokens in the messages of held records"
+    )
     people: int = Field(..., description="Peers created for imported accounts")
+    people_held: int = Field(
+        default=0,
+        description="Of those, people with accounts held for review: link, release"
+        + " or discard them (POST /ingest/link, /ingest/release, /ingest/discard)",
+    )
     people_not_modeled: int = Field(
         ...,
         description="Of those, peers with `observe_me` off: nothing is derived"
@@ -919,6 +935,11 @@ class IngestPerson(BaseModel):
     )
     accounts: list[IngestAccount]
     messages: int = Field(..., description="Records its accounts wrote")
+    held: int = Field(
+        default=0,
+        description="Records its accounts wrote that are held for review, not"
+        + " written yet",
+    )
     modeled: bool = Field(
         ..., description="False when `observe_me` is off: nothing is derived about it"
     )

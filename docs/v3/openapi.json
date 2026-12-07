@@ -4645,6 +4645,206 @@
         }
       }
     },
+    "/v3/workspaces/{workspace_id}/ingest/release": {
+      "post": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Release",
+        "description": "Release people whose accounts were held for review.\n\nAfter the dry run, records from an account the workspace hadn't seen wait,\nunwritten, until someone decides who it is. Releasing writes them as\nmessages by the person, in their sessions, and queues their derivation;\nthe person joins the sessions of the records it took part in. To put a held\naccount on a person who already exists, link them instead\n(`POST /ingest/link`). Logged in `GET /ingest/decisions`. Only workspace\nand admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "operationId": "release_v3_workspaces__workspace_id__ingest_release_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "ID of the workspace",
+              "title": "Workspace Id"
+            },
+            "description": "ID of the workspace"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IngestPeople"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestHoldResult"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not an auto workspace, or a person has nothing held",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Contention outlasted the retries; nothing changed. Calling again is safe.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v3/workspaces/{workspace_id}/ingest/discard": {
+      "post": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Discard",
+        "description": "Discard people whose accounts were held for review.\n\nTheir held records are dropped, with nothing kept, and every later record\nfrom those accounts is dropped as it arrives. Logged in\n`GET /ingest/decisions`. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "operationId": "discard_v3_workspaces__workspace_id__ingest_discard_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "ID of the workspace",
+              "title": "Workspace Id"
+            },
+            "description": "ID of the workspace"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IngestPeople"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestHoldResult"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not an auto workspace, or a person has nothing held",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Contention outlasted the retries; nothing changed. Calling again is safe.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v3/workspaces/{workspace_id}/ingest/reset": {
       "post": {
         "tags": [
@@ -9190,10 +9390,12 @@
               "linked",
               "unlinked",
               "promoted",
-              "dropped"
+              "dropped",
+              "released",
+              "discarded"
             ],
             "title": "Action",
-            "description": "What was decided. `promoted` and `dropped` are a refresh's: a suggestion that rose to `high`, or one that fell back to `low`, was withdrawn, or (an applied link) was taken back"
+            "description": "What was decided. `promoted` and `dropped` are a refresh's: a suggestion that rose to `high`, or one that fell back to `low`, was withdrawn, or (an applied link) was taken back. `released` and `discarded` are about a person whose accounts were held for review: their records were written, or dropped"
           },
           "actor": {
             "type": "string",
@@ -9331,6 +9533,30 @@
         ],
         "title": "IngestDeriveResponse",
         "description": "What one derive call released. Call again until `remaining` is 0."
+      },
+      "IngestHoldResult": {
+        "properties": {
+          "peers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Peers",
+            "description": "The people it applied to"
+          },
+          "records": {
+            "type": "integer",
+            "title": "Records",
+            "description": "Held records written (a release) or dropped (a discard)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "peers",
+          "records"
+        ],
+        "title": "IngestHoldResult",
+        "description": "What a release or a discard did."
       },
       "IngestLink": {
         "properties": {
@@ -9474,6 +9700,29 @@
         "title": "IngestParticipant",
         "description": "A person on a record. The `id` is what connects them across records."
       },
+      "IngestPeople": {
+        "properties": {
+          "peers": {
+            "items": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1,
+              "pattern": "^[a-zA-Z0-9_-]+$"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Peers",
+            "description": "Peer IDs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "peers"
+        ],
+        "title": "IngestPeople",
+        "description": "People whose held accounts to release or discard."
+      },
       "IngestPerson": {
         "properties": {
           "peer_id": {
@@ -9503,6 +9752,12 @@
             "type": "integer",
             "title": "Messages",
             "description": "Records its accounts wrote"
+          },
+          "held": {
+            "type": "integer",
+            "title": "Held",
+            "description": "Records its accounts wrote that are held for review, not written yet",
+            "default": 0
           },
           "modeled": {
             "type": "boolean",
@@ -9541,6 +9796,18 @@
             "type": "integer",
             "title": "Deleted",
             "description": "Tombstones: records the source deleted, kept so they don't come back",
+            "default": 0
+          },
+          "held": {
+            "type": "integer",
+            "title": "Held",
+            "description": "From accounts first seen after the dry run, waiting for review: written once the person is linked or released",
+            "default": 0
+          },
+          "discarded": {
+            "type": "integer",
+            "title": "Discarded",
+            "description": "From accounts a person discarded: never written",
             "default": 0
           }
         },
@@ -9851,7 +10118,9 @@
                   "pending",
                   "queued",
                   "deferred",
-                  "deleted"
+                  "deleted",
+                  "held",
+                  "discarded"
                 ]
               },
               {
@@ -9973,10 +10242,22 @@
             "title": "Deferred Tokens",
             "description": "Tokens in the messages of deferred records"
           },
+          "held_tokens": {
+            "type": "integer",
+            "title": "Held Tokens",
+            "description": "Tokens in the messages of held records",
+            "default": 0
+          },
           "people": {
             "type": "integer",
             "title": "People",
             "description": "Peers created for imported accounts"
+          },
+          "people_held": {
+            "type": "integer",
+            "title": "People Held",
+            "description": "Of those, people with accounts held for review: link, release or discard them (POST /ingest/link, /ingest/release, /ingest/discard)",
+            "default": 0
           },
           "people_not_modeled": {
             "type": "integer",
@@ -10910,6 +11191,31 @@
             ],
             "title": "Apply",
             "description": "Whether the organizer links two accounts it is confident are one person (a `high` `same_person` suggestion) on its own during the dry run, instead of waiting for a person. Each one can be undone, and a dismissed suggestion is never applied. `false` leaves every suggestion for a person. Unset means `true`."
+          },
+          "hold_new_accounts": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hold New Accounts",
+            "description": "Whether records from an account first seen after the dry run wait for review (experimental): they stay out of memory until the account is linked into a person, released, or discarded. The organizer links an account it is confident about and releases one that matches no one after `hold_minutes`. `false` writes them right away. Unset follows the server's setting, on by default."
+          },
+          "hold_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hold Minutes",
+            "description": "How long a held account that matches no one waits before the organizer releases it as a new person (experimental). Unset follows the server's setting, 60 by default."
           }
         },
         "type": "object",

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Added
 
 - Ingest (experimental): `ingest_decisions(record_id=...)` lists the decisions about the account that wrote one record, by the `record_id` an ingest result gave it, and `IngestDecision.action` can be `promoted` or `dropped`. Sync and async
+- Ingest (experimental): `ingest_release(peers)` and `ingest_discard(peers)` (sync and async) write or drop the records of people held for review after the dry run, returning `IngestHoldResult`. `IngestRecordCounts.held` and `.discarded`, `IngestStatusResponse.held_tokens` and `.people_held`, and `IngestPerson.held` count them, and `IngestDecision.action` can be `released` or `discarded`.
 
 ## [2.11.0] - 2026-12-04
 
