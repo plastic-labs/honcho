@@ -41,6 +41,12 @@ from src.crud.ingest import (
 )
 from src.crud.ingest_decisions import decisions_query, record_account
 from src.crud.ingest_decisions import to_schema as decision_schema
+from src.crud.ingest_hold import (
+    after_release,
+    announce_messages,
+    discard_people,
+    release_people,
+)
 from src.crud.ingest_link import link_directly, reset_import, unlink_account
 from src.crud.ingest_refresh import queue_refresh
 from src.crud.ingest_status import (
@@ -76,7 +82,6 @@ from src.exceptions import ResourceNotFoundException
 from src.reconciler.embed_now import embed_task_gate
 from src.security import require_auth
 from src.telemetry import prometheus_metrics
-from src.telemetry.events import MessageCreatedEvent, emit
 from src.utils.pagination import (
     CursorPage,
     Page,
@@ -247,21 +252,10 @@ async def ingest(
     if settings.METRICS.ENABLED:
         _record_outcomes(results)
 
-    for session_name, message_ids in outcome.created_messages.items():
-        if settings.METRICS.ENABLED:
-            prometheus_metrics.record_messages_created(
-                count=len(message_ids), workspace_name=workspace_id
-            )
-        emit(
-            MessageCreatedEvent(
-                workspace_name=workspace_id,
-                session_name=session_name,
-                message_count=len(message_ids),
-                total_tokens=outcome.created_token_counts[session_name],
-                source="ingest",
-                last_message_id=message_ids[-1],
-            )
-        )
+    announce_messages(
+        workspace_id, outcome.created_messages, outcome.created_token_counts
+    )
+    for message_ids in outcome.created_messages.values():
         # Embed immediately so ingested messages are searchable within seconds;
         # the reconciler is the fallback, as on the message route. Deferred
         # messages have no embedding rows until they're released.
@@ -483,6 +477,81 @@ async def unlink(
     for name in result.sessions:
         await safe_cache_delete(session_cache_key(workspace_id, name))
     return result
+
+
+_HOLD_RESPONSES: dict[int | str, dict[str, Any]] = {
+    404: {"model": schemas.ErrorResponse, "description": "Workspace not found"},
+    409: {
+        "model": schemas.ErrorResponse,
+        "description": "Not an auto workspace, or a person has nothing held",
+    },
+    503: {
+        "model": schemas.ErrorResponse,
+        "description": "Contention outlasted the retries; nothing changed. Calling"
+        + " again is safe.",
+    },
+}
+
+
+@router.post(
+    "/release",
+    response_model=schemas.IngestHoldResult,
+    dependencies=[Depends(require_auth(workspace_name="workspace_id"))],
+    responses=_HOLD_RESPONSES,
+)
+async def release(
+    workspace_id: str = Path(..., description="ID of the workspace"),
+    body: schemas.IngestPeople = Body(...),
+    db: AsyncSession = db,
+) -> schemas.IngestHoldResult:
+    """Release people whose accounts were held for review.
+
+    After the dry run, records from an account the workspace hadn't seen wait,
+    unwritten, until someone decides who it is. Releasing writes them as
+    messages by the person, in their sessions, and queues their derivation;
+    the person joins the sessions of the records it took part in. To put a held
+    account on a person who already exists, link them instead
+    (`POST /ingest/link`). Logged in `GET /ingest/decisions`. Only workspace
+    and admin keys may call it.
+
+    Experimental: ingest may change or stop working without notice.
+    """
+    await require_auto_workspace(db, workspace_id)
+    outcome = await _with_retries(
+        db, workspace_id, lambda: release_people(db, workspace_id, body.peers)
+    )
+    await db.commit()
+    await after_release(db, workspace_id, [outcome])
+    return schemas.IngestHoldResult(peers=outcome.peers, records=outcome.records)
+
+
+@router.post(
+    "/discard",
+    response_model=schemas.IngestHoldResult,
+    dependencies=[Depends(require_auth(workspace_name="workspace_id"))],
+    responses=_HOLD_RESPONSES,
+)
+async def discard(
+    workspace_id: str = Path(..., description="ID of the workspace"),
+    body: schemas.IngestPeople = Body(...),
+    db: AsyncSession = db,
+) -> schemas.IngestHoldResult:
+    """Discard people whose accounts were held for review.
+
+    Their held records are dropped, with nothing kept, and every later record
+    from those accounts is dropped as it arrives. Logged in
+    `GET /ingest/decisions`. Only workspace and admin keys may call it.
+
+    Experimental: ingest may change or stop working without notice.
+    """
+    await require_auto_workspace(db, workspace_id)
+    outcome = await _with_retries(
+        db, workspace_id, lambda: discard_people(db, workspace_id, body.peers)
+    )
+    await db.commit()
+    for name in outcome.peers:
+        await safe_cache_delete(peer_cache_key(workspace_id, name))
+    return schemas.IngestHoldResult(peers=outcome.peers, records=outcome.records)
 
 
 @router.post(

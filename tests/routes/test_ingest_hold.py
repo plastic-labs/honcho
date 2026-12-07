@@ -8,7 +8,7 @@ from nanoid import generate as generate_nanoid
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src import models
+from src import crud, models
 
 DANA = {"id": "u1", "name": "Dana", "email": "dana@team.example"}
 SAM = {"id": "u2", "name": "Sam"}
@@ -299,3 +299,160 @@ async def test_a_derive_now_batch_after_the_dry_run_holds_a_new_account(
     [record] = _send(client, workspace, _record(2, SAM, "Hello"), derive="now")
 
     assert record["derivation"] == "held"
+
+
+def _release(client: TestClient, workspace: str, *peers: str, verb: str = "release"):
+    return client.post(
+        f"/v3/workspaces/{workspace}/ingest/{verb}", json={"peers": list(peers)}
+    )
+
+
+def _decisions(client: TestClient, workspace: str) -> list[dict[str, Any]]:
+    response = client.get(f"/v3/workspaces/{workspace}/ingest/decisions")
+    assert response.status_code == 200, response.text
+    return response.json()["items"]
+
+
+@pytest.mark.asyncio
+async def test_release_writes_held_records_under_the_person(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _derived_workspace(client)
+    [held] = _send(client, workspace, _record(2, SAM, "First post."))
+    before = await _messages(db_session, workspace)
+
+    response = _release(client, workspace, held["peer_id"])
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"peers": [held["peer_id"]], "records": 1}
+    assert await _messages(db_session, workspace) == before + 1
+    row = await _record_row(db_session, held["record_id"])
+    assert row.derivation in ("pending", "queued")
+    assert row.held_message is None
+    assert row.message_public_id is not None
+    message = await db_session.scalar(
+        select(models.Message).where(models.Message.public_id == row.message_public_id)
+    )
+    assert message is not None
+    assert message.peer_name == held["peer_id"]
+    assert message.content == "First post."
+    assert message.created_at.isoformat().startswith("2026-12-04T10:02:00")
+    assert held["peer_id"] in await _members(db_session, workspace, held["session_id"])
+    assert (await _binding(db_session, workspace, "u2")).held_at is None
+
+
+@pytest.mark.asyncio
+async def test_release_adds_the_account_to_sessions_it_took_part_in(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _derived_workspace(client)
+    [record] = _send(
+        client, workspace, _record(2, DANA, "Riley, review?", participants=[RILEY])
+    )
+    riley = await _binding(db_session, workspace, "u3")
+
+    response = _release(client, workspace, riley.peer_name)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["records"] == 0
+    assert riley.peer_name in await _members(
+        db_session, workspace, record["session_id"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_release_refuses_a_person_with_nothing_held(client: TestClient) -> None:
+    workspace = _derived_workspace(client)
+    [dana] = _send(client, workspace, _record(2, DANA, "Still here."))
+
+    response = _release(client, workspace, dana["peer_id"])
+
+    assert response.status_code == 409, response.text
+    assert dana["peer_id"] in response.text
+
+
+@pytest.mark.asyncio
+async def test_releasing_twice_writes_nothing_more(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _derived_workspace(client)
+    [held] = _send(client, workspace, _record(2, SAM, "First post."))
+    assert _release(client, workspace, held["peer_id"]).status_code == 200
+    after_first = await _messages(db_session, workspace)
+
+    again = _release(client, workspace, held["peer_id"])
+
+    assert again.status_code == 409, again.text
+    assert await _messages(db_session, workspace) == after_first
+
+
+@pytest.mark.asyncio
+async def test_discard_drops_held_records_and_later_ones(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _derived_workspace(client)
+    [held] = _send(client, workspace, _record(2, SAM, "Buy cheap watches"))
+    before = await _messages(db_session, workspace)
+
+    response = _release(client, workspace, held["peer_id"], verb="discard")
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"peers": [held["peer_id"]], "records": 1}
+    row = await _record_row(db_session, held["record_id"])
+    assert row.derivation == "discarded"
+    assert row.held_message is None
+    [later] = _send(client, workspace, _record(3, SAM, "Buy more watches"))
+    assert later["derivation"] == "discarded"
+    assert (await _record_row(db_session, later["record_id"])).held_message is None
+    assert await _messages(db_session, workspace) == before
+    binding = await _binding(db_session, workspace, "u2")
+    assert (binding.held_at, binding.discarded_at is not None) == (None, True)
+
+
+@pytest.mark.asyncio
+async def test_release_and_discard_are_logged(client: TestClient) -> None:
+    workspace = _derived_workspace(client)
+    [sam] = _send(client, workspace, _record(2, SAM, "Hi"))
+    [spam] = _send(client, workspace, _record(3, {"id": "u9", "name": "Spam"}, "$$$"))
+    assert _release(client, workspace, sam["peer_id"]).status_code == 200
+    discard = _release(client, workspace, spam["peer_id"], verb="discard")
+    assert discard.status_code == 200, discard.text
+
+    logged = [
+        (d["action"], d["actor"], d["peer_id"], [a["id"] for a in d["accounts"]])
+        for d in _decisions(client, workspace)
+    ]
+    assert logged == [
+        ("discarded", "person", spam["peer_id"], ["u9"]),
+        ("released", "person", sam["peer_id"], ["u2"]),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_reset_keeps_accounts_held(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _derived_workspace(client)
+    _send(client, workspace, _record(2, SAM, "First post."))
+    response = client.post(f"/v3/workspaces/{workspace}/ingest/reset")
+    assert response.status_code == 202, response.text
+    for name in response.json()["sessions"]:
+        await crud.delete_session(db_session, workspace, name)
+    await db_session.commit()
+
+    [again] = _send(client, workspace, _record(2, SAM, "First post."))
+
+    assert again["derivation"] == "held"
+
+
+@pytest.mark.asyncio
+async def test_an_edit_after_release_is_refused(client: TestClient) -> None:
+    workspace = _derived_workspace(client)
+    [held] = _send(client, workspace, _record(2, SAM, "Frist post."))
+    assert _release(client, workspace, held["peer_id"]).status_code == 200
+
+    edit = {**_record(2, SAM, "First post."), "revised_at": "2026-12-04T11:00:00Z"}
+    [edited] = _send(client, workspace, edit)
+
+    assert edited["outcome"] == "rejected"
+    assert edited["reason"] == "edited_after_derivation"

@@ -961,6 +961,26 @@ class IngestLink(BaseModel):
     )
 
 
+class IngestPeople(BaseModel):
+    """People whose held accounts to release or discard."""
+
+    peers: list[
+        Annotated[
+            str, Field(min_length=1, max_length=512, pattern=RESOURCE_NAME_PATTERN)
+        ]
+    ] = Field(..., min_length=1, max_length=100, description="Peer IDs")
+
+
+class IngestHoldResult(BaseModel):
+    """What a release or a discard did."""
+
+    peers: list[str] = Field(..., description="The people it applied to")
+    records: int = Field(
+        ...,
+        description="Held records written (a release) or dropped (a discard)",
+    )
+
+
 class IngestLinkResult(BaseModel):
     """The kept person and every account that now maps to it."""
 
@@ -1171,11 +1191,15 @@ class IngestDecision(BaseModel):
         "unlinked",
         "promoted",
         "dropped",
+        "released",
+        "discarded",
     ] = Field(
         ...,
         description="What was decided. `promoted` and `dropped` are a refresh's:"
         + " a suggestion that rose to `high`, or one that fell back to `low`, was"
-        + " withdrawn, or (an applied link) was taken back",
+        + " withdrawn, or (an applied link) was taken back. `released` and"
+        + " `discarded` are about a person whose accounts were held for review:"
+        + " their records were written, or dropped",
     )
     actor: Literal["organizer", "person"] = Field(
         ..., description="Who decided: the organizer, or a person through the API"
