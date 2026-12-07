@@ -168,27 +168,150 @@ describe('ingest', () => {
     ])
   })
 
-  test('link and unlink wait for a reset; reset shows in status at once', async () => {
+  test('in the dry run, link and unlink move stored records and are logged', async () => {
     const client = sdk(generateWorkspaceId('ingest-link'), true)
     await client.ingest(records(8), { derive: 'later' })
     const people = await (await client.ingestPeople()).toArray()
     const [keep, merge] = people.map((p) => p.peerId)
+    const account = people[1].accounts[0]
 
-    // Already imported: refused until a reset (the deriver runs the deletion).
-    await expect(client.ingestLink([keep, merge])).rejects.toBeInstanceOf(
-      ConflictError
+    const linked = await client.ingestLink([keep, merge])
+    expect(linked.merged).toEqual([merge])
+    expect(linked.movedRecords).toBe(2)
+    expect(linked.sessions.length).toBeGreaterThan(0)
+    expect((await (await client.ingestPeople()).toArray()).length).toBe(3)
+
+    const unlinked = await client.ingestUnlink({
+      peer: keep,
+      account: {
+        source: account.source,
+        sourceInstance: account.sourceInstance,
+        id: account.id ?? '',
+      },
+    })
+    expect(unlinked.peerId).toBe(merge)
+    expect(unlinked.movedRecords).toBe(2)
+
+    const decisions = await (await client.ingestDecisions()).toArray()
+    expect(decisions.map((d) => [d.action, d.actor])).toEqual([
+      ['unlinked', 'person'],
+      ['linked', 'person'],
+    ])
+    expect(decisions[1].accounts.map((a) => a.peerId)).toEqual([merge])
+    const aboutMerge = await (
+      await client.ingestDecisions({ peer: merge })
+    ).toArray()
+    expect(aboutMerge.length).toBe(2)
+    await expect(client.ingestUndoSuggestion('missing')).rejects.toBeInstanceOf(
+      NotFoundError
     )
-    await expect(
-      client.ingestUnlink({
-        peer: keep,
-        account: { source: 'discord', sourceInstance: 'guild1', id: 'user-0' },
-      })
-    ).rejects.toBeInstanceOf(ConflictError)
+  })
+
+  test('reset shows in status at once', async () => {
+    const client = sdk(generateWorkspaceId('ingest-reset'), true)
+    await client.ingest(records(8), { derive: 'later' })
 
     const reset = await client.ingestReset()
     expect(reset.sessions.length).toBe(3)
     const status = await client.ingestStatus()
-    expect(status.records).toEqual({ deferred: 0, pending: 0, queued: 0 })
+    expect(status.records).toEqual({
+      deferred: 0,
+      pending: 0,
+      queued: 0,
+      deleted: 0,
+    })
     expect(status.sessions).toBe(0)
+  })
+
+  test('a suggestions refresh is queued once and shows in status', async () => {
+    const client = sdk(generateWorkspaceId('ingest-suggest'), true)
+    await client.ingest(records(4), { derive: 'later' })
+
+    // The deriver runs the refresh; this test server has none, so it waits.
+    expect(await client.ingestRefreshSuggestions()).toBe(true)
+    expect(await client.ingestRefreshSuggestions()).toBe(false)
+    const status = await client.ingestStatus()
+    expect(status.suggestions).toEqual({
+      rules: { high: 0, low: 0 },
+      model: { high: 0, low: 0 },
+      bots: { high: 0, low: 0 },
+      noisySessions: { high: 0, low: 0 },
+      refreshing: true,
+    })
+    expect((await client.ingestSuggestions()).items).toEqual([])
+    await expect(
+      client.ingestAcceptSuggestion('missing')
+    ).rejects.toBeInstanceOf(NotFoundError)
+    await expect(
+      client.ingestDismissSuggestion('missing')
+    ).rejects.toBeInstanceOf(NotFoundError)
+  })
+
+  test('a delete in the dry run removes the record for good', async () => {
+    const client = sdk(generateWorkspaceId('ingest-delete'), true)
+    await client.ingest(records(2), { derive: 'later' })
+
+    const deleted = await client.ingest([
+      {
+        op: 'delete',
+        source: 'discord',
+        sourceInstance: 'guild1',
+        sourceId: 'msg-0',
+      },
+    ])
+    expect(deleted.records[0].outcome).toBe('deleted')
+    const again = await client.ingest(
+      (function* () {
+        yield* records(1)
+      })(),
+      { derive: 'auto' }
+    )
+    expect(again.records[0].reason).toBe('deleted')
+  })
+
+  test('a sync state is saved, guarded by its revision, and forgotten', async () => {
+    const client = sdk(generateWorkspaceId('ingest-sync'), true)
+    await client.ingest(records(1), { derive: 'later' })
+    expect(await client.ingestSyncState('discord', 'guild1')).toBeNull()
+
+    const first = await client.ingestSaveSyncState('discord', 'guild1', {
+      'chan-0': 'msg-0',
+    })
+    const second = await client.ingestSaveSyncState(
+      'discord',
+      'guild1',
+      { 'chan-0': 'msg-1' },
+      {
+        revision: first.revision,
+        lastRecordAt: new Date(Date.UTC(2026, 10, 4)),
+      }
+    )
+    await expect(
+      client.ingestSaveSyncState(
+        'discord',
+        'guild1',
+        {},
+        { revision: first.revision }
+      )
+    ).rejects.toBeInstanceOf(ConflictError)
+
+    const state = await client.ingestSyncState('discord', 'guild1')
+    expect(state?.position).toEqual({ 'chan-0': 'msg-1' })
+    expect(state?.revision).toBe(second.revision)
+    const status = await client.ingestStatus()
+    expect(status.sources.map((s) => s.sourceInstance)).toEqual(['guild1'])
+    expect(await client.ingestForgetSyncState('discord', 'guild1')).toBe(true)
+    expect(await client.ingestForgetSyncState('discord', 'guild1')).toBe(false)
+  })
+
+  test('the organizer can be told to only suggest and skip the model', async () => {
+    const client = sdk(generateWorkspaceId('organizer-apply'), true)
+    await client.ingest(records(1), { derive: 'later' }) // creates it as an auto workspace
+    await client.setConfiguration({
+      organizer: { apply: false, modelEnabled: false },
+    })
+    const config = await client.getConfiguration()
+    expect(config.organizer?.apply).toBe(false)
+    expect(config.organizer?.modelEnabled).toBe(false)
   })
 })

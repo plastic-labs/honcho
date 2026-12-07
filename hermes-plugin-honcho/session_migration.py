@@ -17,6 +17,13 @@ _MEMORY_FILES = (
 )
 
 
+def has_memory_files(memory_dir) -> bool:
+    """Whether ``memory_dir`` holds a non-empty MEMORY.md, USER.md or SOUL.md."""
+    path = Path(memory_dir)
+    return any((path / name).is_file() and (path / name).read_text(encoding="utf-8").strip()
+               for name, _upload, _desc, _target in _MEMORY_FILES)
+
+
 class SessionMigrationMixin:
     def migrate_memory_files(self, session_key: str, memory_dir: str) -> bool:
         """Upload MEMORY.md / USER.md / SOUL.md to Honcho when it activates on an instance with

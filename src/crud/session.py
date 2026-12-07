@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from logging import getLogger
 from typing import Any
@@ -76,6 +76,7 @@ from .peer import (
 from .scope import (
     SCOPE_MEMBERSHIP_CONFIG,
     get_or_create_scopes,
+    session_in_no_scope_clause,
     session_in_scope_clause,
 )
 from .workspace import get_or_create_workspace
@@ -217,7 +218,7 @@ async def get_sessions(
     if scope_name is not None:
         stmt = stmt.where(session_in_scope_clause(scope_name))
     elif in_no_scope:
-        stmt = stmt.where(~session_in_scope_clause(None))
+        stmt = stmt.where(session_in_no_scope_clause(workspace_name))
 
     stmt = apply_filter(stmt, models.Session, filters)
 
@@ -1096,6 +1097,51 @@ async def _lock_session_membership(
     await db.execute(select(func.pg_advisory_xact_lock(cast(key, BigInteger))))
 
 
+async def lock_session_memberships(
+    db: AsyncSession, workspace_name: str, session_names: Iterable[str]
+) -> None:
+    """Take the membership lock of each session, in sorted order.
+
+    For a path outside this module that ends and adds memberships of sessions
+    in one transaction; like the replace and the remove, it must take these
+    before any row lock.
+    """
+    for session_name in sorted(set(session_names)):
+        await _lock_session_membership(db, workspace_name, session_name)
+
+
+async def count_session_observers(
+    db: AsyncSession, workspace_name: str, session_name: str
+) -> int:
+    """The session's active members that observe others, scopes not counted.
+
+    Scope memberships carry observe_others=True but don't count against
+    `SESSION_OBSERVERS_LIMIT`: the limit bounds per-observer deriver fan-out for
+    real peers, and a scope costs document rows, not LLM calls.
+    """
+    return (
+        await db.scalar(
+            select(func.count()).where(
+                models.SessionPeer.session_name == session_name,
+                models.SessionPeer.tenant_id == models.scoped_tenant_id(),
+                models.SessionPeer.workspace_name == workspace_name,
+                models.SessionPeer.left_at.is_(None),  # Only active peers
+                models.SessionPeer.configuration["observe_others"].astext.cast(
+                    Boolean
+                ),  # Only observers
+                ~exists(
+                    select(models.Peer.id)
+                    .where(models.Peer.workspace_name == workspace_name)
+                    .where(models.Peer.name == models.SessionPeer.peer_name)
+                    .where(scope_peer_clause())
+                    .correlate(models.SessionPeer)
+                ),
+            )
+        )
+        or 0
+    )
+
+
 def _session_membership_lock_key(workspace_name: str, session_name: str) -> int:
     """The signed 64-bit advisory key for one session's membership lock."""
     name = json.dumps(
@@ -1625,28 +1671,7 @@ async def _get_or_add_peers_to_session(
         for peer_name, config in peer_names.items()
         if peer_name not in scopes_being_added
     ):
-        observer_count = (
-            await db.scalar(
-                select(func.count()).where(
-                    models.SessionPeer.session_name == session_name,
-                    models.SessionPeer.tenant_id == models.scoped_tenant_id(),
-                    models.SessionPeer.workspace_name == workspace_name,
-                    models.SessionPeer.left_at.is_(None),  # Only active peers
-                    models.SessionPeer.configuration["observe_others"].astext.cast(
-                        Boolean
-                    ),  # Only observers
-                    # Scope memberships are excluded for the reason given above.
-                    ~exists(
-                        select(models.Peer.id)
-                        .where(models.Peer.workspace_name == workspace_name)
-                        .where(models.Peer.name == models.SessionPeer.peer_name)
-                        .where(scope_peer_clause())
-                        .correlate(models.SessionPeer)
-                    ),
-                )
-            )
-            or 0
-        )
+        observer_count = await count_session_observers(db, workspace_name, session_name)
         if observer_count > settings.SESSION_OBSERVERS_LIMIT:
             raise ObserverException(session_name, observer_count)
 

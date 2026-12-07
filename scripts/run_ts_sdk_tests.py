@@ -72,6 +72,8 @@ def _server_env(db_uri: str, mock_url: str) -> dict[str, str]:
         "PYTHON_DOTENV_DISABLED": "1",
         "DB_CONNECTION_URI": db_uri,
         "AUTH_USE_AUTH": "false",
+        # The ingest tests need auto workspaces, which are off by default.
+        "EXPERIMENTAL_AUTO_WORKSPACES_ENABLED": "true",
         "CACHE_ENABLED": "false",
         "SENTRY_ENABLED": "false",
         "METRICS_ENABLED": "false",
@@ -87,6 +89,8 @@ def _server_env(db_uri: str, mock_url: str) -> dict[str, str]:
         "DERIVER_MODEL_CONFIG__MODEL": "mock",
         "SUMMARY_MODEL_CONFIG__TRANSPORT": "openai",
         "SUMMARY_MODEL_CONFIG__MODEL": "mock",
+        "ORGANIZER_MODEL_CONFIG__TRANSPORT": "openai",
+        "ORGANIZER_MODEL_CONFIG__MODEL": "mock",
     }
     for level in ("minimal", "low", "medium", "high", "max"):
         env[f"DIALECTIC_LEVELS__{level}__MODEL_CONFIG__TRANSPORT"] = "openai"

@@ -17,8 +17,9 @@ from src.deriver.scope_backfill import (
 from src.dreamer import process_dream
 from src.exceptions import ResourceNotFoundException, ValidationException
 from src.models import Message
+from src.organizer.run import refresh_suggestions
 from src.reconciler.backfill import resolve_backfill, run_backfill_cycle
-from src.reconciler.queue_cleanup import cleanup_queue_items
+from src.reconciler.queue_cleanup import cleanup_queue_items, cleanup_write_receipts
 from src.reconciler.sync_vectors import run_vector_reconciliation_cycle
 from src.schemas import ReconcilerType, ResolvedConfiguration
 from src.telemetry.events import (
@@ -34,6 +35,7 @@ from src.utils.queue_payload import (
     RETRY_ATTEMPTS_PAYLOAD_KEY,
     DeletionPayload,
     DreamPayload,
+    OrganizePayload,
     ReconcilerPayload,
     ScopeBackfillPayload,
     ScopeRemovalPayload,
@@ -140,6 +142,7 @@ async def process_item(queue_item: models.QueueItem) -> None:
                 message_public_id,
                 validated.configuration,
                 queue_item_id=queue_item.id,
+                receipt_id=queue_item.receipt_id,
             )
             log_performance_metrics("summary", f"{workspace_name}_{message_id}")
 
@@ -199,6 +202,19 @@ async def process_item(queue_item: models.QueueItem) -> None:
                 raise ValueError(f"Invalid payload structure: {str(e)}") from e
             await process_scope_removal(validated, workspace_name)
 
+    elif task_type == "organize":
+        with sentry_sdk.start_transaction(name="process_organize_task", op="deriver"):
+            try:
+                OrganizePayload(**queue_payload)
+            except ValidationError as e:
+                logger.error(
+                    "Invalid organize payload received: %s. Payload: %s",
+                    str(e),
+                    queue_payload,
+                )
+                raise ValueError(f"Invalid payload structure: {str(e)}") from e
+            await refresh_suggestions(workspace_name)
+
     else:
         raise ValueError(f"Invalid task type: {task_type}")
 
@@ -215,7 +231,7 @@ async def process_representation_batch(
     hit_batch_token_cap: bool = False,
     was_flush_enabled: bool = False,
     batch_max_tokens: int = 0,
-) -> None:
+) -> dict[str, str]:
     """
     Prepares and processes a batch of messages for representation tasks.
 
@@ -230,15 +246,19 @@ async def process_representation_batch(
         hit_batch_token_cap: whether the queue batcher clamped this batch to fit
         was_flush_enabled: snapshot of DERIVER.FLUSH_ENABLED at fetch time
         batch_max_tokens: DERIVER.REPRESENTATION_BATCH_TARGET_INPUT_TOKENS snapshot
+
+    Returns:
+        The observers whose save failed while another's succeeded, with each
+        error (see process_representation_tasks_batch).
     """
     if not messages or not messages[0]:
         logger.debug("process_representation_batch received no messages")
-        return
+        return {}
 
     if observed is None or observers is None or len(observers) == 0:
         raise ValueError("observed and observers are required for representation tasks")
 
-    await process_representation_tasks_batch(
+    return await process_representation_tasks_batch(
         messages,
         message_level_configuration,
         observers=observers,
@@ -443,6 +463,7 @@ async def process_reconciler(payload: ReconcilerPayload) -> None:
     elif reconciler_type == ReconcilerType.CLEANUP_QUEUE:
         logger.debug("Processing cleanup_queue task")
         deleted_count = await cleanup_queue_items()
+        await cleanup_write_receipts()
 
         duration_ms = (time.perf_counter() - start_time) * 1000
 

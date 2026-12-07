@@ -4,7 +4,10 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from src.config import settings
+from src.crud.document import DocumentLevelSummary
 from src.dreamer.specialists import (
+    SEARCH_TOOL_NAMES,
+    CardRefreshSpecialist,
     DeductionSpecialist,
     InductionSpecialist,
     _handler_resolver,  # pyright: ignore[reportPrivateUsage]
@@ -75,6 +78,14 @@ async def _run(
         patch("src.dreamer.specialists.tracked_db") as tracked_db,
         patch("src.dreamer.specialists.crud.get_peer", new=AsyncMock()),
         patch("src.dreamer.specialists.crud.get_peer_card", new=AsyncMock()),
+        patch(
+            "src.dreamer.specialists.crud.summarize_documents_by_level",
+            new=AsyncMock(
+                return_value=DocumentLevelSummary(
+                    counts_by_level={}, earliest=None, latest=None
+                )
+            ),
+        ),
         patch("src.dreamer.specialists.create_tool_executor", new=make_executor),
         patch("src.dreamer.specialists.honcho_llm_call", new=llm_call),
     ):
@@ -104,16 +115,14 @@ def _no_metrics(  # pyright: ignore[reportUnusedFunction]
             [
                 "create_observations_deductive",
                 "delete_observations",
+                "edit_peer_card",
                 "update_peer_card",
             ],
         ),
         (InductionSpecialist(), ["create_observations_inductive"]),
     ],
 )
-async def test_budget_enabled_wires_the_window(
-    specialist: Any, write_tools: list[str], monkeypatch: pytest.MonkeyPatch
-):
-    monkeypatch.setattr(settings.DREAM, "BUDGET_ENABLED", True)
+async def test_budget_wires_the_window(specialist: Any, write_tools: list[str]):
     _, kwargs = await _run(specialist)
     assert kwargs["budget_line"] is not None
     assert [t["name"] for t in kwargs["final_call_tools"]] == write_tools
@@ -122,21 +131,21 @@ async def test_budget_enabled_wires_the_window(
 
 
 @pytest.mark.asyncio
-async def test_budget_off_by_default():
-    _, kwargs = await _run(DeductionSpecialist())
+async def test_card_refresh_gets_no_budget():
+    _, kwargs = await _run(CardRefreshSpecialist())
     assert kwargs["budget_line"] is None
-    assert kwargs["final_call_tools"] is None
+    # Card refresh opts into a write-only final call without the working-memory
+    # budget (``final_write_call``), so its final call carries no search tools.
+    assert kwargs["final_call_tools"] is not None
+    assert not {t["name"] for t in kwargs["final_call_tools"]} & set(SEARCH_TOOL_NAMES)
     assert kwargs["handler_resolver"] is None
     assert "## BUDGET" not in kwargs["messages"][0]["content"]
 
 
 @pytest.mark.asyncio
-async def test_write_only_final_call_reports_empty_content(
-    monkeypatch: pytest.MonkeyPatch,
-):
+async def test_write_only_final_call_reports_empty_content():
     # OpenAI returns content=None when the final call only makes tool calls;
     # run_dream slices the result's content, so it must stay a string.
-    monkeypatch.setattr(settings.DREAM, "BUDGET_ENABLED", True)
     result, _ = await _run(DeductionSpecialist(), content=None)
     assert result.success is True
     assert result.content == ""

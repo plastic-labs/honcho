@@ -135,12 +135,19 @@ class DialecticConfiguration(BaseModel):
     )
 
 
-class WorkspaceConfiguration(BaseModel):
-    """
-    The set of options that can be in a workspace DB-level configuration dictionary.
+class OrganizerConfiguration(BaseModel):
+    model_enabled: bool | None = Field(
+        default=None,
+        description="Whether the organizer works out who is who in an auto workspace past the identity rules (experimental): one model call reads the workspace's accounts and groups the ones that are one person. `false` leaves it to the rules. Unset follows the server's setting, on by default.",
+    )
+    apply: bool | None = Field(
+        default=None,
+        description="Whether the organizer links two accounts it is confident are one person (a `high` `same_person` suggestion) on its own during the dry run, instead of waiting for a person. Each one can be undone, and a dismissed suggestion is never applied. `false` leaves every suggestion for a person. Unset means `true`.",
+    )
 
-    All fields are optional. Session-level configuration overrides workspace-level configuration, which overrides global configuration.
-    """
+
+class _SharedConfiguration(BaseModel):
+    """The options a workspace and a session configuration share."""
 
     model_config = ConfigDict(extra="allow")  # pyright: ignore
 
@@ -176,7 +183,20 @@ class WorkspaceConfiguration(BaseModel):
     )
 
 
-class SessionConfiguration(WorkspaceConfiguration):
+class WorkspaceConfiguration(_SharedConfiguration):
+    """
+    The set of options that can be in a workspace DB-level configuration dictionary.
+
+    All fields are optional. Session-level configuration overrides workspace-level configuration, which overrides global configuration.
+    """
+
+    organizer: OrganizerConfiguration | None = Field(
+        default=None,
+        description="Configuration for the auto-workspace organizer (experimental). Workspace-level only.",
+    )
+
+
+class SessionConfiguration(_SharedConfiguration):
     """
     The set of options that can be in a session DB-level configuration dictionary.
 

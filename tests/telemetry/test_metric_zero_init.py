@@ -60,7 +60,7 @@ def metrics_enabled(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     yield ns
 
 
-# The six TenantScopedCounter metrics (`_total` names). `TenantScopedCounter.labels()`
+# The seven TenantScopedCounter metrics (`_total` names). `TenantScopedCounter.labels()`
 # always injects `tenant_id` -- "" when MULTI_TENANT is off or nothing is bound --
 # beside `namespace`. Prometheus treats an empty label value as
 # equivalent to an absent one, but the prometheus_client REGISTRY does not: it keeps
@@ -75,6 +75,7 @@ _TENANT_SCOPED_COUNTER_NAMES = frozenset(
         "deriver_tokens_processed_total",
         "dialectic_tokens_processed_total",
         "dreamer_tokens_processed_total",
+        "organizer_tokens_processed_total",
     }
 )
 
@@ -601,3 +602,21 @@ def test_pagination_offset_shim_init_follows_where_it_can_run(
     for outcome in PaginationShimOutcomes:
         value = sample("pagination_offset_shim_total", outcome=outcome.value)
         assert value == (0.0 if materialized else None)
+
+
+@pytest.mark.usefixtures("metrics_enabled")
+def test_deriver_init_materializes_organizer_tokens():
+    """The organize task runs in the deriver: its token series exist at 0 there."""
+    from src.telemetry.prometheus.metrics import ORGANIZER_DECISIONS
+
+    prometheus_metrics.initialize_bounded_metrics(instance_type="deriver")
+    for decision in ORGANIZER_DECISIONS:
+        for token_type in TokenTypes:
+            assert (
+                sample(
+                    "organizer_tokens_processed_total",
+                    decision=decision,
+                    token_type=token_type.value,
+                )
+                == 0.0
+            )

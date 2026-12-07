@@ -327,6 +327,22 @@ describe('Honcho Client', () => {
   })
 
   // ===========================================================================
+  // Experimental Features
+  // ===========================================================================
+
+  describe('GET /experimental', () => {
+    test('experimentalFeatures lists each feature and whether it is on', async () => {
+      const features = await client.experimentalFeatures()
+
+      // The test server turns auto workspaces on (scripts/run_ts_sdk_tests.py).
+      expect(features.map((f) => [f.name, f.enabled])).toEqual([
+        ['auto_workspaces', true],
+      ])
+      expect(typeof features[0].description).toBe('string')
+    })
+  })
+
+  // ===========================================================================
   // Queue Status
   // ===========================================================================
 

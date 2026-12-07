@@ -19,6 +19,11 @@ from honcho.api_types import (
     IngestResponse,
     IngestSession,
     IngestStatusResponse,
+    IngestSuggestion,
+    IngestSuggestionAccepted,
+    IngestSuggestionCounts,
+    IngestSuggestionSession,
+    IngestSuggestionStageCounts,
     PeerConfig,
     QueueStatusResponse,
     SessionConfiguration,
@@ -119,6 +124,8 @@ def test_import_sends_the_file_deferred_and_summarizes(cfg, runner, tmp_path):
         "workspace": "ws1",
         "records": 3,
         "created": 3,
+        "updated": 0,
+        "deleted": 0,
         "duplicate": 0,
         "rejected": 0,
         "rejected_reasons": {},
@@ -749,6 +756,9 @@ _EXPERIMENTAL = [
     ["ingest", "link", "1", "2", "-w", "ws1"],
     ["ingest", "unlink", "1", "alex", "-w", "ws1"],
     ["ingest", "from", "github", "-w", "ws1"],
+    ["ingest", "suggestions", "-w", "ws1"],
+    ["ingest", "suggestions", "accept", "1", "-w", "ws1"],
+    ["ingest", "suggestions", "dismiss", "1", "-w", "ws1"],
     ["peer", "exclude", "1", "-w", "ws1"],
     ["peer", "include", "1", "-w", "ws1"],
     ["session", "exclude", "1", "-w", "ws1"],
@@ -857,6 +867,24 @@ def test_import_check_lists_every_invalid_line(cfg, runner, tmp_path):
     assert summary["invalid"] == 2
     assert [e["line"] for e in summary["errors"]] == [2, 4]
     assert summary["errors"][0]["error"].startswith("source:")
+
+
+def test_import_check_takes_deletes_and_reports_lines_that_arent_objects(
+    cfg, runner, tmp_path
+):
+    delete = {"op": "delete", "source": "discord", "source_instance": "g1", "source_id": "m9"}
+    path = tmp_path / "records.jsonl"
+    path.write_text(
+        json.dumps(_record(0)) + "\n" + json.dumps(delete) + "\nnull\n[1, 2]\n"
+    )
+    with patch("honcho_cli.commands.ingest.get_client", _no_client):
+        result = runner.invoke(app, ["ingest", "import", str(path), "--check"])
+
+    assert result.exit_code == 1
+    summary = json.loads(result.stdout)
+    assert (summary["deletes"], summary["invalid"]) == (1, 2)
+    assert [e["line"] for e in summary["errors"]] == [3, 4]
+    assert "JSON object" in summary["errors"][0]["error"]
 
 
 # --- ingest from ----------------------------------------------------------------
@@ -1079,3 +1107,538 @@ def test_a_sources_help_needs_no_opt_in(cfg, runner, monkeypatch):
 
     assert result.exit_code == 0, result.output
     assert "usage: honcho ingest from fake" in result.stdout
+
+
+# --- suggestions --------------------------------------------------------------
+
+
+def _suggestion(n: int, confidence: str = "high", **changes) -> IngestSuggestion:
+    data = {
+        "id": f"sg{n}",
+        "kind": "same_person",
+        "confidence": confidence,
+        "score": 3.0 - n,
+        "status": "open",
+        "linked": False,
+        "accounts": [
+            {"source": "discord", "source_instance": "g1", "id": f"d{n}",
+             "display_name": "Alex", "handle": "alex_d", "peer_id": f"alex-{n}",
+             "records": 3},
+            {"source": "github", "source_instance": "github-com", "id": f"g{n}",
+             "display_name": "alexdev", "handle": "alexdev", "peer_id": f"alexdev-{n}",
+             "records": 1},
+        ],
+        "evidence": [
+            {"signal": "self_reference", "level": "strong",
+             "detail": "discord account alex_d gives alexdev on github as its own"},
+        ],
+        "stage": "rules",
+        "refreshed_at": "2026-11-19T20:00:00Z",
+    }  # fmt: skip
+    data.update(changes)
+    return IngestSuggestion.model_validate(data)
+
+
+SUGGESTIONS = [_suggestion(1), _suggestion(2, "low")]
+
+
+class _Page(list):
+    total = len(SUGGESTIONS)
+
+
+def _suggestions_client(**extra) -> MagicMock:
+    return _client(
+        ingest_refresh_suggestions=MagicMock(return_value=True),
+        ingest_status=MagicMock(return_value=STATUS),
+        ingest_suggestions=MagicMock(return_value=_Page(SUGGESTIONS)),
+        **extra,
+    )
+
+
+def _invoke(runner, client, *args: str):
+    with patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())):
+        return runner.invoke(app, ["ingest", "suggestions", *args, "-w", "ws1"])
+
+
+def test_suggestions_refresh_wait_and_list_numbered(cfg, runner):
+    refreshing = STATUS.model_copy(
+        update={
+            "suggestions": IngestSuggestionCounts(
+                rules=IngestSuggestionStageCounts(high=1, low=1), refreshing=True
+            )
+        }
+    )
+    client = _suggestions_client()
+    client.ingest_status = MagicMock(side_effect=[refreshing, STATUS])
+    with patch("honcho_cli.commands.ingest.REFRESH_POLL_SECONDS", 0):
+        result = _invoke(runner, client, "--json")
+
+    assert result.exit_code == 0, result.stderr
+    client.ingest_refresh_suggestions.assert_called_once()
+    assert client.ingest_status.call_count == 2
+    assert [s["id"] for s in json.loads(result.stdout)] == ["sg1", "sg2"]
+
+    # The numbers name the listed suggestions.
+    accept = MagicMock(
+        return_value=IngestSuggestionAccepted(suggestion=SUGGESTIONS[1], link=None)
+    )
+    result = _invoke(runner, _suggestions_client(ingest_accept_suggestion=accept),
+                     "accept", "2")  # fmt: skip
+    assert result.exit_code == 0, result.stderr
+    accept.assert_called_once_with("sg2", keep=None)
+
+
+def test_suggestions_without_refresh_show_the_label_and_evidence(cfg, runner):
+    client = _suggestions_client()
+    result = _invoke(runner, client, "--no-refresh", "--only", "rules:high")
+
+    assert result.exit_code == 0, result.stderr
+    client.ingest_refresh_suggestions.assert_not_called()
+    kwargs = client.ingest_suggestions.call_args.kwargs
+    assert (kwargs["stage"], kwargs["confidence"]) == ("rules", "high")
+    # Each suggestion carries its label, as `accept` takes it.
+    assert [s["label"] for s in json.loads(result.stdout)] == ["rules:high", "rules:low"]
+    assert "alexdev on github as its own" in result.stdout
+
+
+def test_the_suggestions_table_shows_a_status_column_for_all(cfg, capfd):
+    from honcho_cli.commands.ingest import _print_suggestions
+    from honcho_cli.output import stdout_console
+
+    found = [_suggestion(1), _suggestion(2, status="dismissed")]
+    with stdout_console.capture() as shown:
+        _print_suggestions(found, 2, show_status=True)
+    assert "status" in shown.get()
+    assert "dismissed" in shown.get()
+    # The hint for a dismissed pair goes to stderr, and may wrap.
+    assert "honcho ingest link" in " ".join(capfd.readouterr().err.split())
+
+    with stdout_console.capture() as plain:
+        _print_suggestions(found, 2)
+    assert "status" not in plain.get()
+
+
+def test_the_suggestions_table_shows_who_accepting_keeps(cfg):
+    from honcho_cli.commands.ingest import _print_suggestions
+    from honcho_cli.output import stdout_console
+
+    with stdout_console.capture() as shown:
+        _print_suggestions([_suggestion(1, keeps="alex-1")], 1)
+    lines = shown.get().splitlines()
+    assert "keeps" in next(line for line in lines if "about" in line)
+    assert "alex-1" in next(line for line in lines if "rules:high" in line)
+
+
+def test_an_unknown_label_is_refused(cfg, runner):
+    result = _invoke(runner, _suggestions_client(), "--no-refresh", "--only", "high")
+    assert result.exit_code == 1
+    assert json.loads(result.stderr)["error"]["code"] == "INVALID_ARGUMENT"
+
+    result = _invoke(runner, _suggestions_client(), "accept", "rules:medium")
+    assert result.exit_code == 1
+    assert "rules:high, rules:low" in json.loads(result.stderr)["error"]["message"]
+
+
+def test_accept_by_label_resets_once_then_links_each(cfg, runner):
+    from honcho.api_types import IngestLinkResponse, IngestResetResponse
+
+    calls: list[str] = []
+    done = STATUS.model_copy(update={"sessions_being_deleted": 0})
+
+    def accept(suggestion_id: str, keep=None):
+        calls.append(f"accept {suggestion_id}")
+        return IngestSuggestionAccepted(
+            suggestion=SUGGESTIONS[0],
+            link=IngestLinkResponse(peer_id="alex-1", merged=["alexdev-1"], accounts=[]),
+        )
+
+    client = _suggestions_client(
+        ingest_reset=MagicMock(
+            side_effect=lambda: calls.append("reset") or IngestResetResponse(sessions=["s"])
+        ),
+        ingest_accept_suggestion=MagicMock(side_effect=accept),
+    )
+    client.ingest_status = MagicMock(return_value=done)
+    client.ingest_suggestions = MagicMock(
+        return_value=_Page([SUGGESTIONS[0], _suggestion(3, linked=True)])
+    )
+    result = _invoke(runner, client, "accept", "rules:high", "--reset", "--yes")
+
+    assert result.exit_code == 0, result.stderr
+    kwargs = client.ingest_suggestions.call_args.kwargs
+    assert (kwargs["status"], kwargs["stage"], kwargs["confidence"]) == (
+        "open",
+        "rules",
+        "high",
+    )
+    # Already one person: nothing to accept for it.
+    assert calls == ["reset", "accept sg1"]
+
+
+def test_accept_mixes_numbers_and_labels_once_each(cfg, runner):
+    accept = MagicMock(
+        return_value=IngestSuggestionAccepted(suggestion=SUGGESTIONS[0], link=None)
+    )
+    client = _suggestions_client(ingest_accept_suggestion=accept)
+    client.ingest_suggestions = MagicMock(return_value=_Page([SUGGESTIONS[0]]))
+    result = _invoke(runner, client, "accept", "sg2", "rules:high", "sg1", "--json")
+
+    assert result.exit_code == 0, result.stderr
+    assert [c.args[0] for c in accept.call_args_list] == ["sg2", "sg1"]
+
+
+def test_nothing_to_accept_names_the_label(cfg, runner):
+    client = _suggestions_client()
+    client.ingest_suggestions = MagicMock(return_value=_Page([]))
+    result = _invoke(runner, client, "accept", "rules:low")
+
+    assert result.exit_code == 1
+    error = json.loads(result.stderr)["error"]
+    assert error["code"] == "NOTHING_TO_ACCEPT"
+    assert "rules:low" in error["message"]
+
+
+def test_a_refused_accept_is_reported_and_fails(cfg, runner):
+    refused = MagicMock(side_effect=ConflictError("Reset the import first."))
+    result = _invoke(
+        runner, _suggestions_client(ingest_accept_suggestion=refused),
+        "accept", "sg1", "--json",
+    )  # fmt: skip
+
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["failed"][0]["suggestion"] == "sg1"
+
+
+def test_accept_needs_a_suggestion_and_keep_needs_exactly_one(cfg, runner):
+    assert _invoke(runner, _suggestions_client(), "accept").exit_code == 1
+    result = _invoke(runner, _suggestions_client(), "accept", "sg1", "sg2", "--keep", "x")
+    assert result.exit_code == 1
+    assert json.loads(result.stderr)["error"]["code"] == "INVALID_ARGUMENT"
+    result = _invoke(runner, _suggestions_client(), "accept", "rules:high", "--keep", "x")
+    assert result.exit_code == 1
+    assert json.loads(result.stderr)["error"]["code"] == "INVALID_ARGUMENT"
+
+
+def test_dismiss_by_id(cfg, runner):
+    dismiss = MagicMock(return_value=SUGGESTIONS[0].model_copy(update={"status": "dismissed"}))
+    result = _invoke(runner, _suggestions_client(ingest_dismiss_suggestion=dismiss),
+                     "dismiss", "sg1")  # fmt: skip
+
+    assert result.exit_code == 0, result.stderr
+    dismiss.assert_called_once_with("sg1")
+
+
+def test_a_batch_reports_what_was_done_before_a_failure(cfg, runner):
+    def accept(suggestion_id: str, keep=None):
+        if suggestion_id == "sg2":
+            raise RuntimeError("server error")
+        return IngestSuggestionAccepted(suggestion=SUGGESTIONS[0], link=None)
+
+    client = _suggestions_client(ingest_accept_suggestion=MagicMock(side_effect=accept))
+    result = _invoke(runner, client, "accept", "sg1", "sg2", "--json")
+    assert result.exit_code == 1
+    body = json.loads(result.stdout)
+    assert [a["suggestion"]["id"] for a in body["accepted"]] == ["sg1"]
+    assert body["failed"][0]["suggestion"] == "sg2"
+
+    def dismiss(suggestion_id: str):
+        if suggestion_id == "sg2":
+            raise ConflictError("was accepted")
+        return SUGGESTIONS[0].model_copy(update={"status": "dismissed"})
+
+    client = _suggestions_client(ingest_dismiss_suggestion=MagicMock(side_effect=dismiss))
+    result = _invoke(runner, client, "dismiss", "sg1", "sg2", "--json")
+    assert result.exit_code == 1
+    body = json.loads(result.stdout)
+    assert [d["id"] for d in body["dismissed"]] == ["sg1"]
+    assert body["failed"][0]["suggestion"] == "sg2"
+
+
+def test_a_workspace_given_before_the_subcommand_applies_to_it(cfg, runner):
+    # `-w` before `accept` or `dismiss` names the workspace they act on.
+    from honcho_cli.common import get_flag_overrides
+
+    seen: list[str | None] = []
+    dismiss = MagicMock(return_value=SUGGESTIONS[0].model_copy(update={"status": "dismissed"}))
+    client = _suggestions_client(ingest_dismiss_suggestion=dismiss)
+
+    def get_client():
+        seen.append(get_flag_overrides()["workspace"])
+        return client, _config()
+
+    with patch("honcho_cli.commands.ingest.get_client", side_effect=get_client):
+        result = runner.invoke(
+            app, ["ingest", "suggestions", "-w", "target", "dismiss", "sg1"]
+        )
+
+    assert result.exit_code == 0, result.stderr
+    assert seen == ["target"]
+    dismiss.assert_called_once_with("sg1")
+
+
+def _bot_suggestion(**changes) -> IngestSuggestion:
+    data = {
+        "id": "sgb", "kind": "bot", "confidence": "high", "score": 2.0,
+        "status": "open", "linked": False, "excluded": False,
+        "accounts": [
+            {"source": "discord", "source_instance": "g1", "id": "b1",
+             "display_name": "Deploy Bot", "handle": "deploy_bot",
+             "peer_id": "deploy-bot", "records": 12},
+        ],
+        "evidence": [
+            {"signal": "bot_name", "level": "medium",
+             "detail": "its name says it's automated: bot"},
+        ],
+        "stage": "rules",
+        "refreshed_at": "2026-11-30T20:00:00Z",
+    }  # fmt: skip
+    data.update(changes)
+    return IngestSuggestion.model_validate(data)
+
+
+def _noisy_suggestion(**changes) -> IngestSuggestion:
+    return _bot_suggestion(
+        id="sgn",
+        kind="noisy_session",
+        confidence="low",
+        accounts=[],
+        session=IngestSuggestionSession(
+            session_id="alerts-1", display_name="#alerts", records=40
+        ),
+        evidence=[
+            {"signal": "mostly_bots", "level": "medium",
+             "detail": "36 of its 40 records come from bots"},
+        ],  # fmt: skip
+        **changes,
+    )
+
+
+def test_suggestions_show_bots_and_noisy_sessions_and_filter_by_kind(
+    cfg, runner, monkeypatch
+):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    client = _suggestions_client()
+    client.ingest_suggestions = MagicMock(
+        return_value=_Page([SUGGESTIONS[0], _bot_suggestion(), _noisy_suggestion()])
+    )
+    result = _invoke(runner, client, "--no-refresh", "--kind", "bot")
+
+    assert result.exit_code == 0, result.stderr
+    assert client.ingest_suggestions.call_args.kwargs["kind"] == "bot"
+    # The table folds long cells: check the words, not whole lines.
+    for words in ("Deploy Bot", "(deploy_bot)", "#alerts", "(40", "noisy", "bot"):
+        assert words in result.stdout
+
+    result = _invoke(runner, _suggestions_client(), "--no-refresh", "--kind", "bots")
+    assert result.exit_code == 1
+    assert "same_person, bot, noisy_session" in result.stderr
+
+
+def test_a_label_accepts_same_person_only_unless_kind_says_otherwise(cfg, runner):
+    accept = MagicMock(
+        return_value=IngestSuggestionAccepted(suggestion=_bot_suggestion(), link=None)
+    )
+    client = _suggestions_client(ingest_accept_suggestion=accept)
+    client.ingest_suggestions = MagicMock(return_value=_Page([SUGGESTIONS[0]]))
+    result = _invoke(runner, client, "accept", "rules:high", "--json")
+
+    assert result.exit_code == 0, result.stderr
+    assert client.ingest_suggestions.call_args.kwargs["kind"] == "same_person"
+
+    # With --kind bot, a bot already excluded by hand is left alone.
+    client.ingest_suggestions = MagicMock(
+        return_value=_Page([_bot_suggestion(), _bot_suggestion(id="sgx", excluded=True)])
+    )
+    accept.reset_mock()
+    result = _invoke(runner, client, "accept", "rules:high", "--kind", "bot", "--json")
+
+    assert result.exit_code == 0, result.stderr
+    assert client.ingest_suggestions.call_args.kwargs["kind"] == "bot"
+    assert [c.args[0] for c in accept.call_args_list] == ["sgb"]
+
+
+def test_accepting_a_bot_says_it_is_not_modeled(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    accept = MagicMock(
+        return_value=IngestSuggestionAccepted(
+            suggestion=_bot_suggestion(status="accepted", excluded=True), link=None
+        )
+    )
+    result = _invoke(
+        runner, _suggestions_client(ingest_accept_suggestion=accept), "accept", "sgb"
+    )
+
+    assert result.exit_code == 0, result.stderr
+    assert "Not modeled: discord Deploy Bot (deploy_bot)" in " ".join(
+        result.stdout.split()
+    )
+    assert "ingest import` again" not in result.stderr
+
+
+def test_status_counts_open_suggestions_by_kind(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    counted = STATUS.model_copy(
+        update={
+            "suggestions": IngestSuggestionCounts(
+                rules=IngestSuggestionStageCounts(high=1, low=1),
+                bots=IngestSuggestionStageCounts(high=1),
+                noisy_sessions=IngestSuggestionStageCounts(low=2),
+            )
+        }
+    )
+    client = _review_client()
+    client.ingest_status = MagicMock(return_value=counted)
+    result = _status(runner, client)
+
+    assert result.exit_code == 0, result.stderr
+    assert (
+        "Open suggestions: 2 same person (1 high) · 1 bot (1 high) · 2 noisy"
+        + " session (0 high)"
+    ) in " ".join(result.stdout.split())
+
+
+# --- the dry run: links move stored records, undo, the decision log ----------------
+
+
+def test_a_link_in_the_dry_run_says_the_records_moved(cfg, runner, capfd):
+    from honcho.api_types import IngestLinkResponse
+
+    link = MagicMock(
+        return_value=IngestLinkResponse(
+            peer_id="jess-1", merged=["stats-1"], accounts=PEOPLE[0].accounts,
+            moved_records=3, sessions=["s1"],
+        )
+    )  # fmt: skip
+    with (
+        patch(
+            "honcho_cli.commands.ingest.get_client",
+            return_value=(_review_client(ingest_link=link), _config()),
+        ),
+        patch("honcho_cli.commands.ingest.use_json", return_value=False),
+    ):
+        result = runner.invoke(app, ["ingest", "link", "jess-1", "stats-1", "-w", "ws1"])
+
+    assert result.exit_code == 0, result.stderr
+    said = " ".join((result.stderr + capfd.readouterr().err).split())
+    assert "Moved 3 stored records" in said
+    # Nothing to import again: the records already moved.
+    assert "import` again" not in said
+
+
+def test_undo_takes_back_each_suggestion(cfg, runner):
+    from honcho.api_types import IngestSuggestionUndone, IngestUnlinkResponse
+
+    undo = MagicMock(
+        side_effect=[
+            IngestSuggestionUndone(
+                suggestion=_suggestion(1, status="dismissed"),
+                unlinked=[
+                    IngestUnlinkResponse(
+                        peer_id="alexdev-1", account=PEOPLE[0].accounts[0],
+                        moved_records=1, sessions=["s1"],
+                    )
+                ],
+            ),  # fmt: skip
+            ConflictError("Undo takes back only a link made before anything is derived."),
+        ]
+    )
+    client = _suggestions_client(ingest_undo_suggestion=undo)
+    result = _invoke(runner, client, "undo", "sg1", "sg2", "--json")
+
+    assert result.exit_code == 1
+    assert [c.args[0] for c in undo.call_args_list] == ["sg1", "sg2"]
+    shown = json.loads(result.stdout)
+    assert shown["undone"][0]["unlinked"][0]["moved_records"] == 1
+    assert shown["failed"][0]["suggestion"] == "sg2"
+    assert "before anything is derived" in shown["failed"][0]["reason"]
+
+
+def test_suggestions_list_the_ones_the_organizer_applied(cfg, runner):
+    client = _suggestions_client()
+    result = _invoke(runner, client, "--no-refresh", "--status", "applied")
+
+    assert result.exit_code == 0, result.stderr
+    assert client.ingest_suggestions.call_args.kwargs["status"] == "applied"
+
+
+def test_the_suggestions_table_says_how_to_undo_an_applied_link(cfg, capfd):
+    from honcho_cli.commands.ingest import _print_suggestions
+    from honcho_cli.output import stdout_console
+
+    with stdout_console.capture():
+        _print_suggestions([_suggestion(1, status="applied")], 1, show_status=True)
+    said = " ".join(capfd.readouterr().err.split())
+    assert "honcho ingest suggestions undo N" in said
+    # An applied link needs no accepting to take effect.
+    assert "--reset" not in said
+
+
+def _decision(**changes):
+    from honcho.api_types import IngestDecision
+
+    data = {
+        "id": "d1",
+        "suggestion_id": "sg1",
+        "kind": "same_person",
+        "action": "applied",
+        "actor": "organizer",
+        "peer_id": "alex-1",
+        "merged": ["alexdev-1"],
+        "accounts": SUGGESTIONS[0].model_dump(mode="json")["accounts"],
+        "confidence": "high",
+        "score": 2.0,
+        "stage": "rules",
+        "evidence": SUGGESTIONS[0].model_dump(mode="json")["evidence"],
+        "organizer_tokens": 0,
+        "moved_records": 1,
+        "created_at": "2026-12-03T10:00:00Z",
+    }
+    data.update(changes)
+    return IngestDecision.model_validate(data)
+
+
+def test_decisions_list_the_log_for_a_person(cfg, runner):
+    decisions = MagicMock(return_value=_Page([_decision()]))
+    client = _review_client(ingest_decisions=decisions)
+
+    def run(*args: str):
+        with patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())):
+            return runner.invoke(app, ["ingest", "decisions", *args, "-w", "ws1"])
+
+    result = run("--json")
+    assert result.exit_code == 0, result.stderr
+    assert [d["action"] for d in json.loads(result.stdout)] == ["applied"]
+    assert decisions.call_args.kwargs["peer"] is None
+
+    # A listed person resolves by display name.
+    assert run("--person", "Jessica", "--json").exit_code == 0
+    assert decisions.call_args.kwargs["peer"] == "jess-1"
+    # A person merged away is no longer listed; their ID is taken as it is.
+    assert run("--person", "alexdev-1", "--json").exit_code == 0
+    assert decisions.call_args.kwargs["peer"] == "alexdev-1"
+
+
+def test_the_decisions_table_says_who_did_what(cfg, runner, monkeypatch):
+    from honcho_cli.output import stdout_console
+
+    monkeypatch.setattr(stdout_console, "_width", 250)
+
+    client = _review_client(
+        ingest_decisions=MagicMock(
+            return_value=_Page(
+                [_decision(action="undone", actor="person"), _decision()]
+            )
+        )
+    )
+    with (
+        patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())),
+        patch("honcho_cli.commands.ingest.use_json", return_value=False),
+        stdout_console.capture() as shown,
+    ):
+        result = runner.invoke(app, ["ingest", "decisions", "-w", "ws1"])
+
+    assert result.exit_code == 0, result.stderr
+    text = " ".join(shown.get().split())
+    assert "organizer" in text and "person" in text
+    assert "back to alexdev-1" in text
+    assert "gives alexdev on github as its own" in text

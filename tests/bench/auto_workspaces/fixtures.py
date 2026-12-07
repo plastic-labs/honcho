@@ -14,8 +14,10 @@ The cases:
 
 - `same_name`: two different people with one display name in one server, and a
   third mention of that name with no id, really the first person.
-- `shared_handle`: two different people with one username on two platforms,
-  and two explicit peers whose names differ only in case.
+- `shared_handle`: two different people with one common username (a first
+  name) on two platforms, and two more, explicit peers whose IDs differ only
+  in case. A distinctive username on two platforms is usually one person; a
+  common one often isn't.
 - `cross_source`: one person on Discord, Slack and GitHub. Sometimes a username
   or email ties the accounts, sometimes only the content does.
 - `outside_users`: a channel shared with a customer's users, one of whom has a
@@ -290,10 +292,10 @@ def same_name(b: _Builder, i: int) -> None:
 def shared_handle(b: _Builder, i: int) -> None:
     case, unit = "shared_handle", f"shared_handle#{i}"
     guild, org, app = b.id(), b.id(), b.id()
-    first, last = b.name()
-    handle = b.handle(first, last)
+    first, _ = b.name()
+    handle = first.lower()
     topic_a, topic_b = b.rng.sample(_PROJECTS, 2)
-    # One username, two people: it's free on each platform separately.
+    # One common username, two people: each platform hands it out separately.
     on_discord = b.account(
         unit, f"{unit}/discord-person", "discord", guild, name=first,
         external_id=b.id(), username=handle,
@@ -310,10 +312,11 @@ def shared_handle(b: _Builder, i: int) -> None:
         b.record(case, unit, "github", org, on_github, f"Review: {b.line(topic_b)}",
                  container=b.container(f"{topic_b} PR", parent=repo),
                  groups={f"{unit}/{topic_b}"})  # fmt: skip
-    # Peer names are case-sensitive: these are two different people.
-    peer_id = f"{first}-{last}-{b.id()[-6:]}"
-    upper = b.explicit(unit, f"{unit}/upper", peer_id)
-    lower = b.explicit(unit, f"{unit}/lower", peer_id.lower())
+    # Peer IDs are case-sensitive: an app's `Taylor_7` and `taylor_7` are two
+    # people, and neither is the Discord person.
+    other = b.rng.choice([n for n in _FIRST if n != first])
+    upper = b.explicit(unit, f"{unit}/upper", f"{other}_{i}")
+    lower = b.explicit(unit, f"{unit}/lower", f"{other.lower()}_{i}")
     session = b.container(topic_a)
     for author in (upper, lower, upper):
         b.record(case, unit, "app", app, author, b.line(topic_a),

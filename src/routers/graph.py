@@ -161,7 +161,12 @@ async def graph_text(
     ids: list[str] = Body(..., embed=True, max_length=TEXT_MAX_IDS),
     db: AsyncSession = read_db,
 ):
-    """Text and session for a batch of conclusion ids. Experimental."""
+    """Text, session and cited messages for a batch of conclusion ids. Experimental."""
     await require_graph_names(db, workspace_id, ())
     rows = await get_graph_text(db, workspace_id, ids)
-    return {"items": [{"id": i, "content": c, "session_id": s} for i, c, s in rows]}
+    return {
+        "items": [
+            {"id": i, "content": c, "session_id": s, "source_message_ids": m}
+            for i, c, s, m in rows
+        ]
+    }

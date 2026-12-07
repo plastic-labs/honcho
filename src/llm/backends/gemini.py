@@ -22,6 +22,7 @@ from src.llm.request_builder import (
 )
 from src.llm.structured_output import (
     StructuredOutputError,
+    note_attempt_usage,
     repair_response_model_json,
     schema_instruction,
     validate_structured_output,
@@ -340,6 +341,13 @@ class GeminiBackend:
         response_format: type[BaseModel] | None,
         model_name: str,
     ) -> CompletionResult:
+        billed = getattr(response, "usage_metadata", None)
+        cached = getattr(billed, "cached_content_token_count", 0) if billed else 0
+        note_attempt_usage(
+            getattr(billed, "prompt_token_count", 0) if billed else 0,
+            getattr(billed, "candidates_token_count", 0) if billed else 0,
+            cache_read=cached if isinstance(cached, int) else 0,
+        )
         candidate = response.candidates[0] if response.candidates else None
         finish_reason = (
             candidate.finish_reason.name

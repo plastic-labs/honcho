@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import datetime
 import logging
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from enum import Enum
 from typing import cast, final, get_args
 
@@ -235,6 +234,15 @@ dreamer_tokens_processed_counter = TenantScopedCounter(
     ["namespace", "tenant_id", "specialist_name", "token_type"],
 )
 
+# The organizer decisions a model makes: which accounts are one person.
+ORGANIZER_DECISIONS = ("identity",)
+
+organizer_tokens_processed_counter = TenantScopedCounter(
+    "organizer_tokens_processed",
+    "Total tokens the auto-workspace organizer's models spent, every call counted",
+    ["namespace", "tenant_id", "decision", "token_type"],
+)
+
 # CloudEvents emitter health metrics. Split intentional (sampled out) vs unintentional
 # (dropped) so the dropped counter remains a real alert signal.
 telemetry_events_emitted_counter = NamespacedCounter(
@@ -362,30 +370,6 @@ deriver_queue_work_units_claimed_gauge = NamespacedGauge(
     + "in flight. Service-wide DB count, reported independently by every API "
     + "replica — aggregate with max() or avg(), never sum()",
     ["namespace"],
-)
-
-# Per-tenant fairness (DERIVER_TENANT_FAIRNESS_METRICS). The claim runs on the
-# service session with no tenant bound, so tenant_id is passed explicitly, never
-# taken from TenantScopedCounter's ambient tenant.
-deriver_claims_counter = NamespacedCounter(
-    "deriver_claims",
-    "Work units claimed, by the tenant they belong to",
-    ["namespace", "tenant_id"],
-)
-
-deriver_claim_wait_seconds = NamespacedHistogram(
-    "deriver_claim_wait_seconds",
-    "Time from a work unit's oldest pending item to its claim, by tenant",
-    ["namespace", "tenant_id"],
-    buckets=(0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600),
-)
-
-deriver_inflight_units_gauge = NamespacedGauge(
-    "deriver_inflight_units",
-    "Work units held by a live claim, by tenant. A series exists only while the "
-    + "tenant has work in flight. Service-wide DB count, reported independently by "
-    + "every API replica — aggregate with max() or avg(), never sum()",
-    ["namespace", "tenant_id"],
 )
 
 deriver_queue_items_pending_gauge = NamespacedGauge(
@@ -572,21 +556,6 @@ class PrometheusMetrics:
         except Exception as e:
             self._handle_metric_error("record_dialectic_call", e)
 
-    def record_deriver_claims(
-        self, claims: Iterable[tuple[str | None, datetime.datetime]]
-    ) -> None:
-        """Count each claimed unit and its wait, from (tenant_id, oldest_created_at)."""
-        try:
-            now = datetime.datetime.now(datetime.UTC)
-            for tenant_id, oldest_created_at in claims:
-                tenant = tenant_id or ""
-                deriver_claims_counter.labels(tenant_id=tenant).inc()
-                deriver_claim_wait_seconds.labels(tenant_id=tenant).observe(
-                    max(0.0, (now - oldest_created_at).total_seconds())
-                )
-        except Exception as e:
-            self._handle_metric_error("record_deriver_claims", e)
-
     def record_deriver_queue_item(
         self,
         *,
@@ -658,6 +627,16 @@ class PrometheusMetrics:
             ).inc(count)
         except Exception as e:
             self._handle_metric_error("record_dreamer_tokens", e)
+
+    def record_organizer_tokens(
+        self, *, count: int, decision: str, token_type: str
+    ) -> None:
+        try:
+            organizer_tokens_processed_counter.labels(
+                decision=decision, token_type=token_type
+            ).inc(count)
+        except Exception as e:
+            self._handle_metric_error("record_organizer_tokens", e)
 
     def record_telemetry_event_emitted(self, *, event_type: str) -> None:
         try:
@@ -866,6 +845,14 @@ class PrometheusMetrics:
                         specialist_name=specialist.name,
                         token_type=token_type.value,
                     )
+            # organizer tokens: decision x token_type (the organize task runs here).
+            for decision in ORGANIZER_DECISIONS:
+                for token_type in TokenTypes:
+                    self._touch(
+                        organizer_tokens_processed_counter,
+                        decision=decision,
+                        token_type=token_type.value,
+                    )
             # summary rejections: summary_type x reason.
             for summary_type in ("short", "long"):
                 for reason in (
@@ -906,7 +893,6 @@ class PrometheusMetrics:
         excluded_work_units: int = 0,
         excluded_work_units_by_tenant: Mapping[str, int] | None = None,
         claimed_work_units: int = 0,
-        inflight_units_by_tenant: Mapping[str, int] | None = None,
         pending_items: int = 0,
         oldest_pending_age_seconds: float = 0.0,
         embeddings_pending: int = 0,
@@ -927,15 +913,6 @@ class PrometheusMetrics:
                     tenant_id=tenant_id
                 ).set(count)
             deriver_queue_work_units_claimed_gauge.labels().set(claimed_work_units)
-            # region ai
-            # None means the fairness flag is off, so the gauge keeps no series at
-            # all. Otherwise rebuilt each pass, like the excluded-by-tenant gauge:
-            # a tenant whose work finished must lose its series.
-            # endregion
-            if inflight_units_by_tenant is not None:
-                deriver_inflight_units_gauge.clear()
-                for tenant_id, count in inflight_units_by_tenant.items():
-                    deriver_inflight_units_gauge.labels(tenant_id=tenant_id).set(count)
             deriver_queue_items_pending_gauge.labels().set(pending_items)
             deriver_queue_oldest_pending_age_seconds_gauge.labels().set(
                 oldest_pending_age_seconds

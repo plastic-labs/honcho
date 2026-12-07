@@ -1,6 +1,6 @@
 [project]
 name = "honcho"
-version = "3.7.0"
+version = "3.8.0"
 description = "Honcho Server"
 authors = [
   {name = "Plastic Labs", email = "hello@plasticlabs.ai"},
@@ -90,6 +90,8 @@ members = [
     "honcho-cli",
     "connectors/discord",
     "connectors/github",
+    "connectors/linear",
+    "connectors/slack",
 ]
 
 [tool.uv.sources]

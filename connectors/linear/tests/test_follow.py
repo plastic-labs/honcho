@@ -1,0 +1,300 @@
+"""Following teams: polls since a watermark, what comments bring back, restarts."""
+
+import datetime
+import threading
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+from honcho_linear.follow import LinearFollower
+from honcho_linear.source import SOURCE
+
+from .fakes import ALEX, KEY, ORG, SAM, FakeLinear, client_for, comment
+
+T0 = datetime.datetime(2026, 11, 20, 12, 0, tzinfo=datetime.UTC)
+
+
+class Steps(threading.Event):
+    """The follower's stop: each wait between polls runs the next action; when
+    they run out, it stops."""
+
+    def __init__(self, actions: Iterable[Callable[[], None]]) -> None:
+        super().__init__()
+        self.actions: list[Callable[[], None]] = list(actions)
+
+    def wait(self, timeout: float | None = None) -> bool:
+        _ = timeout
+        if self.actions:
+            self.actions.pop(0)()
+            return False
+        self.set()
+        return True
+
+
+@dataclass
+class Flushed:
+    settled: set[str] = field(default_factory=set)
+    held: set[str] = field(default_factory=set)
+    error: str | None = None
+
+
+class FakeSink:
+    """The CLI's follow sink, with the sending faked."""
+
+    def __init__(self, actions: Iterable[Callable[[], None]] = ()) -> None:
+        self.steps: Steps = Steps(actions)
+        self.stop: threading.Event = self.steps
+        self.state: dict[str, Any] | None = None
+        self.containers: list[str] = []
+        self.pending: list[dict[str, Any]] = []
+        self.sent: list[dict[str, Any]] = []
+        self.saved: list[tuple[dict[str, Any], str | None]] = []
+        self.failing: int = 0
+
+    def container(self, name: str) -> None:
+        self.containers.append(name)
+
+    def record(self, record: Mapping[str, Any]) -> None:
+        self.pending.append(dict(record))
+
+    def flush(self, *, live: bool = True) -> Flushed:
+        assert live
+        if self.failing:
+            self.failing -= 1
+            return Flushed(error="ServerError: 503")
+        ready, self.pending = self.pending, []
+        self.sent.extend(ready)
+        return Flushed(settled={r["source_id"] for r in ready})
+
+    def position(self, instance: str) -> dict[str, Any] | None:
+        assert instance == ORG["id"]
+        return self.state
+
+    def save_position(
+        self,
+        instance: str,
+        position: dict[str, Any],
+        *,
+        last_record_at: datetime.datetime | None = None,
+        error: str | None = None,
+    ) -> bool:
+        assert instance == ORG["id"]
+        _ = last_record_at
+        self.state = position
+        self.saved.append((position, error))
+        return True
+
+    def ids(self) -> list[str]:
+        return [str(r["source_id"]) for r in self.sent]
+
+
+def follow(
+    fake: FakeLinear,
+    sink: FakeSink,
+    *,
+    keys: list[str] | None = None,
+    times: Iterable[datetime.datetime] = (),
+    since: str | None = None,
+) -> LinearFollower:
+    clock = iter([*times, *(T0 + datetime.timedelta(hours=h) for h in range(10, 20))])
+    with client_for(fake) as client:
+        follower = LinearFollower(
+            client,
+            keys or ["ENG", "OPS"],
+            False,
+            sink,
+            since=since,
+            now=lambda: next(clock),
+        )
+        follower.run()
+    return follower
+
+
+def test_the_first_poll_reads_everything_and_saves_a_watermark() -> None:
+    sink = FakeSink()
+    follow(FakeLinear(), sink, times=[T0])
+
+    ids = sink.ids()
+    assert {"i-1", "c-3", "u-1", "uc-1", "dc-1"} <= set(ids)
+    assert any(i.startswith("p-1:") for i in ids)
+    assert len(ids) == len(set(ids))
+    mark = {"updated_since": "2026-11-20T11:59:00.000Z"}
+    assert sink.state == {
+        "teams": {"t-eng": mark, "t-ops": mark},
+        "project_since": mark["updated_since"],
+    }
+    # The project both teams have is sent once, with the first.
+    assert sink.containers.count("Launch") == 1
+
+
+def test_a_later_poll_sends_only_what_changed() -> None:
+    fake = FakeLinear()
+    sent_before: list[int] = []
+
+    def change() -> None:
+        sent_before.append(len(sink.sent))
+        fake.issues[2]["updatedAt"] = "2026-11-20T12:30:00.000Z"
+        fake.issues[2]["description"] = "Please export CSV and XLSX."
+        fake.comments_rest["i-1"].append(
+            comment("c-9", "2026-11-20T12:40:00.000Z", "Shipped.", by=ALEX)
+        )
+
+    sink = FakeSink([change])
+    follow(fake, sink, times=[T0, T0 + datetime.timedelta(hours=1)])
+
+    second = sink.ids()[sent_before[0] :]
+    # The edited issue, and the new comment on another; the issue the comment
+    # is on is read whole, but what was sent already isn't sent again.
+    assert sorted(second) == ["c-9", "i-3"]
+    second_poll = sink.saved[-1][0]
+    assert second_poll["teams"]["t-eng"]["updated_since"] == "2026-11-20T12:59:00.000Z"
+
+
+def test_a_restart_carries_on_from_the_saved_watermark() -> None:
+    fake = FakeLinear()
+    sink = FakeSink()
+    mark = {"updated_since": "2026-11-15T00:00:00.000Z"}
+    sink.state = {"teams": {"t-eng": mark}, "project_since": mark["updated_since"]}
+
+    follow(fake, sink, keys=["ENG"], times=[T0])
+
+    issue_filters = [v["filter"] for q, v in fake.queries if "issues(first:" in q]
+    assert issue_filters[0]["or"][0] == {
+        "updatedAt": {"gte": "2026-11-15T00:00:00.000Z"}
+    }
+    # The project's own text, unchanged since, isn't read again.
+    assert not any("description content" in q for q, _ in fake.queries)
+
+
+def test_a_failed_send_keeps_the_watermark_until_it_settles() -> None:
+    sink = FakeSink()
+    sink.failing = 1
+
+    follow(FakeLinear(), sink, keys=["ENG"], times=[T0, T0])
+
+    # The first save waited until the records were accepted.
+    assert sink.saved[0][0]["teams"]["t-eng"]["updated_since"] == (
+        "2026-11-20T11:59:00.000Z"
+    )
+    assert len(sink.ids()) == len(set(sink.ids()))
+
+
+def test_an_unreadable_team_is_reported_and_tried_again() -> None:
+    fake = FakeLinear()
+    fake.forbidden = {"t-eng"}
+
+    def recover() -> None:
+        fake.forbidden = set()
+
+    sink = FakeSink([recover])
+    follow(fake, sink, times=[T0, T0 + datetime.timedelta(hours=1)])
+
+    assert sink.saved[0][1] is not None and "ENG" in sink.saved[0][1]
+    assert "FORBIDDEN" in sink.saved[0][1]
+    assert "i-1" in sink.ids()
+    assert sink.saved[-1][1] is None
+
+
+def test_follow_needs_the_clis_follow_sink(tmp_path: Path) -> None:
+    key_file = tmp_path / "key"
+    key_file.write_text(KEY)
+
+    class Plain:
+        def container(self, name: str) -> None:
+            del name
+
+        def record(self, record: Mapping[str, Any]) -> None:
+            del record
+
+    with pytest.raises(SystemExit) as raised:
+        SOURCE.main(["--key-file", str(key_file), "--team", "ENG", "--follow"], Plain())
+    assert "--follow needs" in str(raised.value)
+
+
+def test_mentions_resolve_while_following() -> None:
+    sink = FakeSink()
+    follow(FakeLinear(), sink, keys=["ENG"], times=[T0])
+
+    by_id = {r["source_id"]: r for r in sink.sent}
+    assert [p["id"] for p in by_id["i-1"]["participants"]] == ["u-new", SAM["id"]]
+
+
+def test_a_project_keeps_its_own_watermark_whichever_team_reads_it() -> None:
+    sink = FakeSink()
+    follow(FakeLinear(), sink, times=[T0])
+    assert sink.state is not None
+    # Projects settled to the same time share one entry, so the position
+    # doesn't grow with the number of projects.
+    assert "projects" not in sink.state
+    assert sink.state["project_since"] == "2026-11-20T11:59:00.000Z"
+
+    # A restart that follows only OPS reads the shared project from its own
+    # watermark, not from scratch.
+    fake = FakeLinear()
+    restarted = FakeSink()
+    restarted.state = {
+        "teams": {"t-ops": {"updated_since": "2026-11-20T11:59:00.000Z"}},
+        "project_since": "2026-11-20T11:59:00.000Z",
+    }
+    follow(fake, restarted, keys=["OPS"], times=[T0 + datetime.timedelta(hours=1)])
+
+    assert not any(
+        i.startswith(("p-1:", "d-1:")) or i == "u-1" for i in restarted.ids()
+    )
+    update_filters = [v["filter"] for q, v in fake.queries if "projectUpdates(" in q]
+    assert update_filters[0]["or"][0] == {
+        "updatedAt": {"gte": "2026-11-20T11:59:00.000Z"}
+    }
+
+
+def test_a_project_without_a_watermark_is_read_from_the_start() -> None:
+    # The team's issues are settled past the project's records; the project
+    # never saved a watermark (its records were held when the follower stopped).
+    fake = FakeLinear()
+    sink = FakeSink()
+    sink.state = {"teams": {"t-eng": {"updated_since": "2026-11-30T00:00:00.000Z"}}}
+
+    follow(fake, sink, keys=["ENG"], times=[T0])
+
+    ids = sink.ids()
+    assert "u-1" in ids and "dc-1" in ids
+    assert any(i.startswith("p-1:") for i in ids)
+
+
+def test_a_project_behind_the_shared_time_keeps_its_own_entry_until_it_catches_up() -> (
+    None
+):
+    older = "2026-11-10T00:00:00.000Z"
+    newer = "2026-11-20T11:59:00.000Z"
+    fake = FakeLinear()
+    sink = FakeSink()
+    sink.state = {
+        "teams": {"t-eng": {"updated_since": newer}},
+        "project_since": newer,
+        "projects": {"p-1": {"updated_since": older}},
+    }
+
+    follow(fake, sink, keys=["ENG"], times=[T0])
+
+    update_filters = [v["filter"] for q, v in fake.queries if "projectUpdates(" in q]
+    assert {"updatedAt": {"gte": older}} in [f["or"][0] for f in update_filters]
+    # Once it has caught up, it joins the shared time.
+    assert sink.state is not None
+    assert "projects" not in sink.state
+    assert sink.state["project_since"] == "2026-11-20T11:59:00.000Z"
+
+
+def test_a_project_of_a_team_new_to_the_follower_is_read_from_the_start() -> None:
+    fake = FakeLinear()
+    sink = FakeSink()
+    sink.state = {
+        "teams": {"t-eng": {"updated_since": "2026-11-30T00:00:00.000Z"}},
+        "project_since": "2026-11-30T00:00:00.000Z",
+    }
+
+    follow(fake, sink, keys=["OPS"], times=[T0])
+
+    ids = sink.ids()
+    assert "u-1" in ids and any(i.startswith("p-1:") for i in ids)

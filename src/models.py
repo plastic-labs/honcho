@@ -12,6 +12,7 @@ from sqlalchemy import (
     CheckConstraint,
     Column,
     DateTime,
+    Float,
     ForeignKey,
     ForeignKeyConstraint,
     Identity,
@@ -303,6 +304,13 @@ class Workspace(Base, TenantPartitioned):
     # column, not a configuration key, because PUT /workspaces replaces the whole
     # configuration and would drop a key it was not sent.
     auto_enabled_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # When an auto workspace started deriving, which ends its dry run: edits and
+    # deletes of imported records are refused after it, and `derive: "auto"`
+    # queues. Set once, under the exclusive ingest fence, and never cleared: a
+    # reset doesn't undo memory already built.
+    ingest_derived_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
 
@@ -1211,6 +1219,9 @@ class QueueItem(Base):
     )
     workspace_name: Mapped[str | None] = mapped_column(TEXT, nullable=True, index=True)
     message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # The write receipt this row's work reports to (WriteReceipt.id, same tenant);
+    # NULL for work no receipt waits on.
+    receipt_id: Mapped[str | None] = mapped_column(TEXT, nullable=True)
 
     __table_args__ = (
         # Mirrors the queue_workspace_reconciler_check migration: NULL
@@ -1592,7 +1603,10 @@ class IngestRecord(Base, TenantPartitioned):
 
     The unique identity is what makes ingest safe to retry. `derivation` is the
     durable outbox state: `pending` rows are turned into queue work by the
-    ingest enqueuer, `deferred` rows wait for an explicit derive call.
+    ingest enqueuer, `deferred` rows wait for an explicit derive call, and
+    `deleted` rows are tombstones: the source deleted the record, so it never
+    comes back. A tombstone for a record never seen has no session or content
+    hash.
     """
 
     __tablename__: str = "ingest_records"
@@ -1611,8 +1625,9 @@ class IngestRecord(Base, TenantPartitioned):
     identity: Mapped[str] = mapped_column(TEXT, nullable=False)
     # Set in the same transaction as the claim, once the message row exists.
     message_public_id: Mapped[str | None] = mapped_column(TEXT, nullable=True)
-    session_name: Mapped[str] = mapped_column(TEXT, nullable=False)
-    content_sha256: Mapped[str] = mapped_column(TEXT, nullable=False)
+    # Null only on a tombstone for a record never seen (or detached by a reset).
+    session_name: Mapped[str | None] = mapped_column(TEXT, nullable=True)
+    content_sha256: Mapped[str | None] = mapped_column(TEXT, nullable=True)
     revised_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -1691,8 +1706,13 @@ class IngestRecord(Base, TenantPartitioned):
             name="identity_kind_valid",
         ),
         CheckConstraint(
-            "derivation IN ('pending', 'queued', 'deferred')",
+            "derivation IN ('pending', 'queued', 'deferred', 'deleted')",
             name="derivation_valid",
+        ),
+        CheckConstraint(
+            "derivation = 'deleted'"
+            + " OR (session_name IS NOT NULL AND content_sha256 IS NOT NULL)",
+            name="tombstone_or_complete",
         ),
         {"postgresql_partition_by": "HASH (tenant_id)"},
     )
@@ -1831,6 +1851,274 @@ class IngestPeerBinding(Base, TenantPartitioned):
     )
 
 
+@final
+class IngestSuggestion(Base, TenantPartitioned):
+    """A suggestion about an import for a person to confirm.
+
+    `kind` says what it suggests: `same_person`, two accounts that look like
+    one person; `bot`, an account that looks like a bot its source didn't
+    flag; or `noisy_session`, a session whose records come mostly from bots.
+    `subject_key` names what it is about, so a refresh updates a suggestion
+    rather than adding it twice: the two accounts (peer-binding IDs, or
+    `peer:<name>` for an explicit peer) in sorted order, the one account, or
+    the session's name. `accounts` keeps how each subject looked when the
+    suggestion was last made, including how many records it had: a reset
+    deletes the records, not the suggestion. For a noisy session it holds the
+    session. `status` is `open`, `applied` (the organizer acted on it and no
+    person has confirmed it), `accepted` (a person did) or `dismissed`. A
+    refresh changes only `open` suggestions; the others stay as they were
+    decided. Every decision is also logged in `ingest_decisions`.
+    """
+
+    __tablename__: str = "ingest_suggestions"
+
+    tenant_id: Mapped[str] = mapped_column(
+        TEXT,
+        ForeignKey("tenants.tenant_id"),
+        nullable=False,
+        default=_default_tenant_id,
+    )
+    id: Mapped[str] = mapped_column(TEXT, default=generate_nanoid)
+    workspace_name: Mapped[str] = mapped_column(TEXT, nullable=False)
+    kind: Mapped[str] = mapped_column(TEXT, nullable=False)
+    subject_key: Mapped[str] = mapped_column(TEXT, nullable=False)
+    accounts: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    confidence: Mapped[str] = mapped_column(TEXT, nullable=False)
+    score: Mapped[float] = mapped_column(Float, nullable=False)
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    # Which stage made it (`rules`, later a judge), with its rules version and
+    # the model tokens it cost (0 for rules).
+    stage: Mapped[str] = mapped_column(TEXT, nullable=False)
+    rules_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    organizer_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    status: Mapped[str] = mapped_column(TEXT, nullable=False)
+    refreshed_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    decided_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        UniqueConstraint(
+            "tenant_id",
+            "workspace_name",
+            "kind",
+            "subject_key",
+            name="uq_ingest_suggestions_subject",
+        ),
+        CheckConstraint(
+            "kind IN ('same_person', 'bot', 'noisy_session')", name="kind_valid"
+        ),
+        CheckConstraint("confidence IN ('high', 'low')", name="confidence_valid"),
+        CheckConstraint(
+            "status IN ('open', 'applied', 'accepted', 'dismissed')",
+            name="status_valid",
+        ),
+        {"postgresql_partition_by": "HASH (tenant_id)"},
+    )
+
+
+@final
+class IngestDecision(Base, TenantPartitioned):
+    """One decision about who is who in an auto workspace, kept as a log.
+
+    A row is written whenever a suggestion is applied by the organizer, accepted,
+    dismissed or undone, and whenever a person links or unlinks accounts
+    directly (`suggestion_id` is then null). `actor` says who decided:
+    `organizer` or `person`. For a link, `peer_name` is the person kept and
+    `merged` the people merged into it; for an unlink, `peer_name` is the person
+    the account went back to. `accounts`, `confidence`, `score`, `stage`,
+    `evidence` and `organizer_tokens` copy the suggestion as it was decided, so
+    the log still answers "why are these one person?" after a refresh changes
+    the suggestion. `moved_records` counts the stored records whose author the
+    decision changed. For a link, `moved_bindings` lists every account binding
+    it moved, each with the person it mapped to before and whether it was
+    linked then, which is what undoing the link restores. Rows are never
+    updated.
+    """
+
+    __tablename__: str = "ingest_decisions"
+
+    tenant_id: Mapped[str] = mapped_column(
+        TEXT,
+        ForeignKey("tenants.tenant_id"),
+        nullable=False,
+        default=_default_tenant_id,
+    )
+    id: Mapped[str] = mapped_column(TEXT, default=generate_nanoid)
+    workspace_name: Mapped[str] = mapped_column(TEXT, nullable=False)
+    suggestion_id: Mapped[str | None] = mapped_column(TEXT, nullable=True)
+    kind: Mapped[str] = mapped_column(TEXT, nullable=False)
+    action: Mapped[str] = mapped_column(TEXT, nullable=False)
+    actor: Mapped[str] = mapped_column(TEXT, nullable=False)
+    peer_name: Mapped[str | None] = mapped_column(TEXT, nullable=True)
+    merged: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    accounts: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    confidence: Mapped[str | None] = mapped_column(TEXT, nullable=True)
+    score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    stage: Mapped[str | None] = mapped_column(TEXT, nullable=True)
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    organizer_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    moved_records: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    moved_bindings: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        Index(
+            "ix_ingest_decisions_workspace_created",
+            "tenant_id",
+            "workspace_name",
+            "created_at",
+            "id",
+        ),
+        CheckConstraint(
+            "kind IN ('same_person', 'bot', 'noisy_session')", name="kind_valid"
+        ),
+        CheckConstraint(
+            "action IN ('applied', 'accepted', 'dismissed', 'undone', 'linked',"
+            + " 'unlinked')",
+            name="action_valid",
+        ),
+        CheckConstraint("actor IN ('organizer', 'person')", name="actor_valid"),
+        {"postgresql_partition_by": "HASH (tenant_id)"},
+    )
+
+
+# region ai
+# Receipts carry no foreign key to sessions or workspaces, like `queue` and the
+# ingest tables: the message write inserts them, and a foreign key would take a
+# key-share lock on the session row that session deletion takes in the other
+# order. The tenants FK stays, as on every tenant table.
+# endregion
+
+
+@final
+class WriteReceipt(Base, TenantPartitioned):
+    """One message write that queued background work.
+
+    Its entries say what the work covers and how each part ended. A receipt
+    with no entries queued nothing to wait for. Retention deletes it with its
+    entries (DERIVER.RECEIPT_RETENTION_SECONDS).
+    """
+
+    __tablename__: str = "write_receipts"
+
+    tenant_id: Mapped[str] = mapped_column(
+        TEXT,
+        ForeignKey("tenants.tenant_id"),
+        nullable=False,
+        default=_default_tenant_id,
+    )
+    id: Mapped[str] = mapped_column(TEXT, default=generate_nanoid)
+    workspace_name: Mapped[str] = mapped_column(TEXT, nullable=False)
+    # The session's stable id, so a recreated session of the same name never
+    # inherits the receipts of the one before it.
+    session_id: Mapped[str] = mapped_column(TEXT, nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        # Retention, which runs across tenants.
+        Index("ix_write_receipts_created_at", "created_at"),
+        {"postgresql_partition_by": "HASH (tenant_id)"},
+    )
+
+
+@final
+class WriteReceiptEntry(Base, TenantPartitioned):
+    """One thing a write's queued work covers, and how it ended.
+
+    `representation` entries are one per (observer, observed) pair; `summary_short`
+    and `summary_long` one per tier, since the two summaries save separately.
+    `message_id` is the last message of the write the entry waits on: for a
+    representation, the last one `observed` sent; for a summary tier, the last
+    one at that tier's boundary.
+
+    `status` starts `pending` and is set once, to `applied` or `failed` (see
+    crud.write_receipt for when). A transient failure that will be retried
+    leaves it `pending`. An entry with `erased_at` set is never completed.
+    """
+
+    __tablename__: str = "write_receipt_entries"
+
+    tenant_id: Mapped[str] = mapped_column(
+        TEXT,
+        ForeignKey("tenants.tenant_id"),
+        nullable=False,
+        default=_default_tenant_id,
+    )
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), autoincrement=True)
+    receipt_id: Mapped[str] = mapped_column(TEXT, nullable=False)
+    kind: Mapped[str] = mapped_column(TEXT, nullable=False)
+    observer: Mapped[str | None] = mapped_column(TEXT, nullable=True)
+    observed: Mapped[str | None] = mapped_column(TEXT, nullable=True)
+    message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(
+        TEXT, nullable=False, server_default=text("'pending'")
+    )
+    error: Mapped[str | None] = mapped_column(TEXT, nullable=True)
+    completed_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    erased_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        # A partitioned parent cannot be referenced by `id` alone: every unique
+        # key on it must include the partition key.
+        ForeignKeyConstraint(
+            ["receipt_id", "tenant_id"],
+            ["write_receipts.id", "write_receipts.tenant_id"],
+            ondelete="CASCADE",
+            name="fk_write_receipt_entries_receipt_tenant_write_receipts",
+        ),
+        Index(
+            "ix_write_receipt_entries_tenant_receipt",
+            "tenant_id",
+            "receipt_id",
+            "kind",
+        ),
+        CheckConstraint(
+            "kind IN ('representation', 'summary_short', 'summary_long')",
+            name="kind_valid",
+        ),
+        CheckConstraint(
+            "(kind = 'representation') = "
+            + "(observer IS NOT NULL AND observed IS NOT NULL)",
+            name="representation_has_peers",
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'applied', 'failed', 'cancelled')",
+            name="status_valid",
+        ),
+        {"postgresql_partition_by": "HASH (tenant_id)"},
+    )
+
+
 @event.listens_for(OrmSession, "do_orm_execute")
 def _add_tenant_predicate(state: ORMExecuteState) -> None:  # pyright: ignore[reportUnusedFunction]
     """Add tenant_id = <bound tenant> for each TenantPartitioned model of a statement.
@@ -1872,4 +2160,52 @@ def _add_tenant_predicate(state: ORMExecuteState) -> None:  # pyright: ignore[re
             include_aliases=True,
             propagate_to_loaders=False,
         )
+    )
+
+
+class IngestSyncState(Base, TenantPartitioned):
+    """Where a connector following one source instance has got to, and its health.
+
+    `position` is the connector's own cursor, stored as sent: Honcho never reads
+    it. `revision` is a fresh opaque token on every write; a save that names the
+    revision it read is refused if another write came between, so two runners on
+    one source notice each other. A reset of the import forgets every state.
+    """
+
+    __tablename__: str = "ingest_sync_states"
+
+    tenant_id: Mapped[str] = mapped_column(
+        TEXT,
+        ForeignKey("tenants.tenant_id"),
+        nullable=False,
+        default=_default_tenant_id,
+    )
+    id: Mapped[str] = mapped_column(TEXT, default=generate_nanoid)
+    workspace_name: Mapped[str] = mapped_column(TEXT, nullable=False)
+    source: Mapped[str] = mapped_column(TEXT, nullable=False)
+    source_instance: Mapped[str] = mapped_column(TEXT, nullable=False)
+    position: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    revision: Mapped[str] = mapped_column(TEXT, nullable=False)
+    last_synced_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    # The source time of the newest record the connector has sent.
+    last_record_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    error: Mapped[str | None] = mapped_column(TEXT, nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__: tuple[Any, ...] = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        UniqueConstraint(
+            "tenant_id",
+            "workspace_name",
+            "source",
+            "source_instance",
+            name="uq_ingest_sync_states_source",
+        ),
+        {"postgresql_partition_by": "HASH (tenant_id)"},
     )

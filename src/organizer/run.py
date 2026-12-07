@@ -1,0 +1,313 @@
+"""The `organize` task: refresh a workspace's suggestions about its imports.
+
+Queued by `POST /ingest/suggestions/refresh` and run by the deriver, so a large
+import never ties up a request. It reads the import in a read-only window and
+runs the identity rules with no session held. Unless the model is off
+(`ORGANIZER_MODEL_ENABLED`, or the workspace's `organizer.model_enabled`), one
+roster call (`roster.py`) then reads every account and groups the ones that are
+one person.
+
+It then runs the bot rules over a sample of each account's latest messages and
+writes the suggestions in one short transaction (`crud.ingest_suggestions`).
+Last, during the dry run, it applies every open `high` `same_person`
+suggestion, each in a transaction of its own, unless the workspace sets
+`organizer.apply` to false (`apply_confident`). A workspace that is gone or
+isn't an auto workspace has nothing to organize. Experimental.
+"""
+
+import asyncio
+import datetime
+import logging
+import time
+from dataclasses import dataclass
+from typing import Any, cast
+
+from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
+
+from src import models
+from src.cache.client import safe_cache_delete
+from src.config import ConfiguredModelSettings, resolve_model_config, settings
+from src.crud.ingest_status import session_summaries, sessions_query
+from src.crud.ingest_suggestions import (
+    accept_suggestion,
+    decided_bots,
+    dismissed_pairs,
+    excluded_peers,
+    finding_rows,
+    load_inputs,
+    open_high_pairs,
+    open_model_pairs,
+    sample_posts,
+    save_suggestions,
+)
+from src.crud.peer import peer_cache_key
+from src.crud.session import session_cache_key
+from src.dependencies import tracked_db
+from src.exceptions import HonchoException
+from src.llm.credentials import default_transport_api_key, resolve_credentials
+from src.organizer import bots, roster
+from src.organizer.identity import Account, Judgment, Post, compare, suggest_from
+
+logger = logging.getLogger(__name__)
+
+
+def model_reachable(model_config: ConfiguredModelSettings) -> bool:
+    """Whether a model, or its fallback, can be called: its transport has an
+    API key, or its config names a base URL (a proxy or a local server)."""
+    config = resolve_model_config(model_config)
+    credentials = resolve_credentials(config)
+    if credentials["api_key"] or credentials["api_base"]:
+        return True
+    fallback = config.fallback
+    return fallback is not None and bool(
+        fallback.api_key
+        or fallback.base_url
+        or default_transport_api_key(fallback.transport)
+    )
+
+
+def organizer_model_enabled(configuration: dict[str, Any] | None) -> bool:
+    """The workspace's `organizer.model_enabled` if set, else the server's
+    `ORGANIZER_MODEL_ENABLED`."""
+    organizer = (configuration or {}).get("organizer")
+    value: object = (
+        cast(dict[str, object], organizer).get("model_enabled")
+        if isinstance(organizer, dict)
+        else None
+    )
+    return value if isinstance(value, bool) else settings.ORGANIZER.MODEL_ENABLED
+
+
+def organizer_applies(configuration: dict[str, Any] | None) -> bool:
+    """Whether the organizer applies its confident links: the workspace's
+    `organizer.apply`, true unless set to false."""
+    organizer = (configuration or {}).get("organizer")
+    if not isinstance(organizer, dict):
+        return True
+    return cast(dict[str, object], organizer).get("apply") is not False
+
+
+async def apply_confident(workspace_name: str) -> int:
+    """Apply the workspace's open `high` `same_person` suggestions; how many applied.
+
+    Strongest first, each in a transaction of its own, so one the link refuses
+    (or that an earlier one made moot) stays open for a person and the rest
+    still apply. Does nothing outside the dry run: `accept_suggestion` refuses
+    the organizer there.
+    """
+    table = models.IngestSuggestion
+    async with tracked_db("organize_apply_read", read_only=True) as db:
+        ids = list(
+            await db.scalars(
+                select(table.id)
+                .where(
+                    table.tenant_id == models.scoped_tenant_id(),
+                    table.workspace_name == workspace_name,
+                    table.kind == "same_person",
+                    table.status == "open",
+                    table.confidence == "high",
+                )
+                .order_by(table.score.desc(), table.id)
+            )
+        )
+    applied = 0
+    for suggestion_id in ids:
+        try:
+            async with tracked_db("organize_apply") as db:
+                _, result = await accept_suggestion(
+                    db, workspace_name, suggestion_id, None, actor="organizer"
+                )
+                await db.commit()
+        except (HonchoException, DBAPIError) as e:
+            logger.info(
+                "Left suggestion %s of %s for a person: %s",
+                suggestion_id,
+                workspace_name,
+                e,
+            )
+            continue
+        applied += 1
+        if result is not None:
+            for name in (result.peer_id, *result.merged):
+                await safe_cache_delete(peer_cache_key(workspace_name, name))
+            for name in result.sessions:
+                await safe_cache_delete(session_cache_key(workspace_name, name))
+    return applied
+
+
+@dataclass(frozen=True)
+class ModelWork:
+    """What a refresh's roster call made of the workspace's accounts."""
+
+    judgments: dict[tuple[str, str], Judgment]
+    tokens: int
+    """The call's tokens, even when it grouped nothing."""
+    proposal: roster.Proposal
+
+    def reconsidered(self, pair: tuple[str, str]) -> bool:
+        """Whether the call read both accounts together."""
+        return self.proposal.read_together(pair)
+
+
+async def model_judgments(
+    workspace_name: str,
+    enabled: bool,
+    accounts: list[Account],
+    posts: list[Post],
+) -> ModelWork | None:
+    """The pairs the roster call groups; None when it didn't run (the model is
+    off, there is nothing to read, no key, a failed or cut-off call), so the
+    suggestions a model made earlier stay as they were."""
+    if not enabled or not posts:
+        # Right after a reset there is nothing to read.
+        return None
+    model_config = settings.ORGANIZER.MODEL_CONFIG
+    if not model_reachable(model_config):
+        logger.info(
+            "Organizer model work skipped for %s: no API key for its transport",
+            workspace_name,
+        )
+        return None
+    limit = asyncio.Semaphore(settings.ORGANIZER.CONCURRENCY)
+    proposal = await roster.propose(
+        workspace_name, accounts, posts, model_config, limit
+    )
+    if proposal is None:
+        return None
+    return ModelWork(roster.judgments(proposal), proposal.tokens, proposal)
+
+
+async def refresh_suggestions(workspace_name: str) -> None:
+    """Run the identity rules over the workspace's imports and store what they suggest."""
+    started = datetime.datetime.now(datetime.UTC)
+    async with tracked_db("organize_read", read_only=True) as db:
+        workspace = (
+            await db.execute(
+                select(models.Workspace.id, models.Workspace.configuration).where(
+                    models.Workspace.tenant_id == models.scoped_tenant_id(),
+                    models.Workspace.name == workspace_name,
+                    models.Workspace.auto_enabled_at.is_not(None),
+                )
+            )
+        ).one_or_none()
+        if workspace is None:
+            logger.info("Not organizing %s: no such auto workspace", workspace_name)
+            return
+        workspace_id, configuration = workspace.tuple()
+        inputs = await load_inputs(db, workspace_name)
+        retained = await open_high_pairs(db, workspace_name)
+        made_by_model = await open_model_pairs(db, workspace_name)
+        dismissed = await dismissed_pairs(db, workspace_name)
+        excluded = await excluded_peers(db, workspace_name)
+        accepted, not_bots = await decided_bots(db, workspace_name)
+        sessions = session_summaries(
+            (await db.execute(sessions_query(workspace_name))).all(),
+            models.Workspace(configuration=configuration or {}),
+        )
+        # Every author's, not only those with enough messages to judge: an
+        # opening many authors share is the source's framing.
+        written_by = {p.author for p in inputs.posts}
+        bot_samples = await sample_posts(
+            db,
+            workspace_name,
+            {
+                a.key
+                for a in inputs.accounts
+                if not a.bot
+                and a.kind in ("external", "provisional")
+                and a.key in written_by
+            },
+            bots.SAMPLE_MESSAGES,
+        )
+
+    clock = time.monotonic()
+    comparison = compare(inputs.accounts, inputs.posts, dismissed)
+    enabled = organizer_model_enabled(configuration)
+    ran = await model_judgments(workspace_name, enabled, inputs.accounts, inputs.posts)
+    judgments = ran.judgments if ran is not None else {}
+    # A suggestion a model made earlier that this refresh's model work didn't
+    # make again, and the rules don't make, has nothing behind it now: when
+    # both its accounts are still in records, as writer or participant.
+    # Otherwise (after a reset, or a session deleted) it stays as it was.
+    stale: set[tuple[str, str]] = set()
+    present = {p.author for p in inputs.posts} | {
+        k for p in inputs.posts for k in p.participants
+    }
+    if ran is not None:
+        rules_made = {c.accounts for c in comparison.candidates if c.rules is not None}
+        stale = {
+            pair
+            for pair in set(made_by_model) - judgments.keys() - rules_made
+            if all(k in present for k in pair) and ran.reconsidered(pair)
+        }
+        retained = [pair for pair in retained if pair not in stale]
+    # Checked with the `high` suggestions still open from earlier refreshes:
+    # accepting them all must not join two people either.
+    found, demoted = suggest_from(comparison, retained, judgments)
+    withdrawn = sorted(stale)
+
+    found_bots = bots.find_bots(inputs.accounts, inputs.posts, bot_samples, excluded)
+    bot_authors = (
+        {a.key for a in inputs.accounts if a.bot}
+        | accepted
+        | {f.subject for f in found_bots if f.confidence == "high"}
+    ) - not_bots
+    noisy = bots.noisy_sessions(
+        {s.session_id: s.modeled for s in sessions}, inputs.posts, bot_authors
+    )
+    session_snapshots = {
+        s.session_id: {
+            "subject": s.session_id,
+            "kind": "session",
+            "source": s.source,
+            "source_instance": s.source_instance,
+            "id": None,
+            "display_name": s.display_name,
+            "handle": None,
+            "records": s.messages,
+        }
+        for s in sessions
+    }
+    others = [
+        *finding_rows(workspace_name, "bot", found_bots, inputs.snapshots, started),
+        *finding_rows(
+            workspace_name, "noisy_session", noisy, session_snapshots, started
+        ),
+    ]
+    elapsed = time.monotonic() - clock
+
+    async with tracked_db("organize_write") as db:
+        written = await save_suggestions(
+            db,
+            workspace_name,
+            workspace_id,
+            found,
+            inputs.snapshots,
+            started,
+            demoted,
+            withdrawn,
+            others,
+            present,
+        )
+        await db.commit()
+    applied = (
+        await apply_confident(workspace_name) if organizer_applies(configuration) else 0
+    )
+    logger.info(
+        "Organized %s: %d accounts, %d records, %d suggestions (%d written,"
+        + " %d applied), %d bots, %d noisy sessions,"
+        + " %d grouped by the model (%s) for %d tokens, in %.1fs",
+        workspace_name,
+        len(inputs.accounts),
+        len(inputs.posts),
+        len(found),
+        written,
+        applied,
+        len(found_bots),
+        len(noisy),
+        len(judgments),
+        "on" if enabled else "off",
+        ran.tokens if ran is not None else 0,
+        elapsed,
+    )

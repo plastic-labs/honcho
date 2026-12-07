@@ -1,12 +1,16 @@
 import logging
 import os
+from typing import get_args
 
 import pytest
 
 from src.config import (
+    EXPERIMENTAL_FEATURES,
     AppSettings,
     ConfiguredModelSettings,
     DeriverSettings,
+    ExperimentalFeature,
+    ExperimentalSettings,
     LLMSettings,
 )
 
@@ -141,14 +145,17 @@ def test_provider_timeout_on_fallback_overrides_is_validated_at_config_load() ->
 def test_unused_provider_keys_warn_without_exposing_values(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Run against the built-in workload defaults (all openai): drop workload
-    # overrides from env (.env is already loaded into it) and config.toml.
+    # Run against the built-in workload defaults (all openai, but for the
+    # organizer's two models, set to openai here): drop workload overrides from env (.env is
+    # already loaded into it) and config.toml.
     monkeypatch.setattr("src.config.TOML_CONFIG", {})
     for name in list(os.environ):
         if name.startswith(
-            ("DERIVER_", "SUMMARY_", "DREAM_", "DIALECTIC_", "EMBEDDING_")
+            ("DERIVER_", "SUMMARY_", "DREAM_", "DIALECTIC_", "EMBEDDING_", "ORGANIZER_")
         ):
             monkeypatch.delenv(name)
+    monkeypatch.setenv("ORGANIZER_MODEL_CONFIG__TRANSPORT", "openai")
+    monkeypatch.setenv("ORGANIZER_MODEL_CONFIG__MODEL", "gpt-5.4-mini")
 
     with caplog.at_level(logging.WARNING, logger="src.config"):
         AppSettings(
@@ -181,6 +188,7 @@ def test_unused_provider_keys_warn_without_exposing_values(
             for level in ("minimal", "low", "medium", "high", "max")
         ],
         {"EMBEDDING": {"MODEL_CONFIG": {"transport": "gemini"}}},
+        {"ORGANIZER": {"MODEL_CONFIG": {"transport": "gemini"}}},
         {
             "DERIVER": {
                 "MODEL_CONFIG": {
@@ -282,3 +290,46 @@ def test_dialectic_query_limit_is_read_from_env() -> None:
     )
 
     assert result.stdout.strip() == "rejected"
+
+
+def test_the_organizer_default_counts_as_an_anthropic_workload(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("src.config.TOML_CONFIG", {})
+    for name in list(os.environ):
+        if name.startswith("ORGANIZER_"):
+            monkeypatch.delenv(name)
+
+    with caplog.at_level(logging.WARNING, logger="src.config"):
+        settings = AppSettings(LLM=LLMSettings(ANTHROPIC_API_KEY="fake-anthropic-key"))
+
+    assert settings.ORGANIZER.MODEL_CONFIG.transport == "anthropic"
+    assert "LLM_ANTHROPIC_API_KEY" not in caplog.text
+
+
+def test_every_experimental_feature_has_one_off_by_default_switch() -> None:
+    # The registry, the Literal of names and the switches must list the same
+    # features, so is_on() and features() cover every switch a server can set.
+    names = set(get_args(ExperimentalFeature))
+    assert set(EXPERIMENTAL_FEATURES) == names
+    switches = {f"{name.upper()}_ENABLED" for name in names}
+    assert set(ExperimentalSettings.model_fields) == switches
+    for name, field in ExperimentalSettings.model_fields.items():
+        assert field.annotation is bool, name
+        assert field.default is False, name
+
+
+def test_experimental_lists_every_feature_and_whether_it_is_on() -> None:
+    off = ExperimentalSettings.model_construct(AUTO_WORKSPACES_ENABLED=False)
+    on = ExperimentalSettings.model_construct(AUTO_WORKSPACES_ENABLED=True)
+    assert not off.is_on("auto_workspaces")
+    assert on.is_on("auto_workspaces")
+    assert [(f.name, f.enabled) for f in on.features()] == [("auto_workspaces", True)]
+    assert [f.enabled for f in off.features()] == [False]
+
+
+def test_experimental_switches_read_their_prefixed_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("EXPERIMENTAL_AUTO_WORKSPACES_ENABLED", "true")
+    assert ExperimentalSettings().AUTO_WORKSPACES_ENABLED is True

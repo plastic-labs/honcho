@@ -535,6 +535,15 @@ export interface SessionQueueStatusResponse {
   pending_work_units: number
 }
 
+/** An experimental feature the server knows about, and whether it is on. */
+export interface ExperimentalFeature {
+  /** The feature's name, such as `auto_workspaces`. */
+  name: string
+  description: string
+  /** Whether the server has it on. Its switch is `EXPERIMENTAL_<NAME>_ENABLED`. */
+  enabled: boolean
+}
+
 export interface QueueStatusResponse {
   total_work_units: number
   completed_work_units: number
@@ -618,13 +627,57 @@ export interface IngestResult {
 }
 
 export interface IngestStatusResponse {
-  records: { deferred: number; pending: number; queued: number }
+  records: {
+    deferred: number
+    pending: number
+    queued: number
+    deleted?: number
+  }
   deferred_tokens: number
   people: number
   people_not_modeled: number
   sessions: number
   sessions_not_modeled: number
   sessions_being_deleted?: number
+  suggestions?: IngestSuggestionCountsResponse
+  sources?: IngestSyncSourceResponse[]
+}
+
+export interface IngestSyncSourceResponse {
+  source: string
+  source_instance: string
+  last_synced_at: string
+  last_record_at?: string | null
+  error?: string | null
+}
+
+export interface IngestSyncStateResponse extends IngestSyncSourceResponse {
+  position: Record<string, unknown>
+  revision: string
+}
+
+/** How a connector following one source is doing. */
+export interface IngestSyncSource {
+  source: string
+  sourceInstance: string
+  /** When the connector last saved its position. */
+  lastSyncedAt: string
+  /** The source time of the newest record the connector has sent. */
+  lastRecordAt?: string
+  /** The connector's last error; undefined once it's fine. */
+  error?: string
+}
+
+/**
+ * Where a connector following one source has got to.
+ *
+ * @experimental Ingest may change or stop working without notice.
+ */
+export interface IngestSyncState extends IngestSyncSource {
+  /** The connector's own cursor, as it saved it. */
+  position: Record<string, unknown>
+  /** Changes on every save: pass it back to save only if nothing else has. */
+  revision: string
 }
 
 export interface IngestAccountResponse {
@@ -653,8 +706,16 @@ export interface IngestSessionResponse {
 
 /** What the workspace's imports produced, for review before deriving. */
 export interface IngestStatus {
-  /** Records by derivation state: `deferred` waits for `ingestDerive()`. */
-  records: { deferred: number; pending: number; queued: number }
+  /**
+   * Records by derivation state: `deferred` waits for `ingestDerive()`;
+   * `deleted` counts tombstones, records the source deleted.
+   */
+  records: {
+    deferred: number
+    pending: number
+    queued: number
+    deleted: number
+  }
   /** Tokens in the messages of deferred records. */
   deferredTokens: number
   /** Peers created for imported accounts. */
@@ -667,6 +728,37 @@ export interface IngestStatus {
   sessionsNotModeled: number
   /** Sessions a reset is still deleting; 0 once it has finished. */
   sessionsBeingDeleted: number
+  /** Open suggestions by kind and stage, and whether a refresh is under way. */
+  suggestions: IngestSuggestionCounts
+  /** The sources connectors follow, with each one's last sync. */
+  sources: IngestSyncSource[]
+}
+
+/** Open suggestions by kind and stage, and whether a refresh is under way. */
+export interface IngestSuggestionCounts {
+  /** Accounts that look like one person, by the identity rules, by confidence. */
+  rules: { high: number; low: number }
+  /**
+   * Accounts that look like one person, by a model: the roster stage, or at the
+   * `high` level the per-pair judge.
+   */
+  model: { high: number; low: number }
+  /** Accounts that look like bots their source didn't flag. */
+  bots: { high: number; low: number }
+  /** Sessions whose records come mostly from bots. */
+  noisySessions: { high: number; low: number }
+  refreshing: boolean
+}
+
+/** The kind of a suggestion. */
+export type IngestSuggestionKind = 'same_person' | 'bot' | 'noisy_session'
+
+export interface IngestSuggestionCountsResponse {
+  rules?: { high: number; low: number }
+  model?: { high: number; low: number }
+  bots?: { high: number; low: number }
+  noisy_sessions?: { high: number; low: number }
+  refreshing?: boolean
 }
 
 /** One source account mapped to a peer. */
@@ -707,11 +799,15 @@ export interface IngestLinkResponse {
   peer_id: string
   merged: string[]
   accounts: IngestAccountResponse[]
+  moved_records?: number
+  sessions?: string[]
 }
 
 export interface IngestUnlinkResponse {
   peer_id: string
   account: IngestAccountResponse
+  moved_records?: number
+  sessions?: string[]
 }
 
 /** The kept person and every account that now maps to it. */
@@ -720,12 +816,210 @@ export interface IngestLinkResult {
   /** The people linked into it. */
   merged: string[]
   accounts: IngestAccount[]
+  /**
+   * Stored records that now have the kept person as author: during the dry
+   * run, a link moves them instead of waiting for the next import.
+   */
+  movedRecords: number
+  /** Sessions whose members changed. */
+  sessions: string[]
 }
 
-/** The person a linked account maps to again, from the next import on. */
+/** The person a linked account maps to again. */
 export interface IngestUnlinkResult {
   peerId: string
   account: IngestAccount
+  /** Stored records that went back to the account's person during the dry run. */
+  movedRecords: number
+  /** Sessions whose members changed. */
+  sessions: string[]
+}
+
+export interface IngestSuggestionAccountResponse {
+  source: string
+  source_instance: string
+  id?: string | null
+  display_name?: string | null
+  handle?: string | null
+  peer_id?: string | null
+  records: number
+}
+
+export interface IngestSuggestionSessionResponse {
+  session_id: string
+  display_name?: string | null
+  source?: string | null
+  source_instance?: string | null
+  records: number
+}
+
+export interface IngestSuggestionResponse {
+  id: string
+  kind: IngestSuggestionKind
+  stage: 'rules' | 'model'
+  confidence: 'high' | 'low'
+  score: number
+  status: IngestSuggestionStatus
+  linked: boolean
+  excluded?: boolean
+  keeps?: string | null
+  accounts: IngestSuggestionAccountResponse[]
+  session?: IngestSuggestionSessionResponse | null
+  evidence: { signal: string; level: string; detail: string }[]
+  refreshed_at: string
+}
+
+/** One account of a suggestion, as it was when the suggestion was made. */
+export interface IngestSuggestionAccount {
+  source: string
+  sourceInstance: string
+  id?: string
+  displayName?: string
+  handle?: string
+  /** The person it maps to now; undefined if it's gone. */
+  peerId?: string
+  /** Records it had written when the suggestion was made. */
+  records: number
+}
+
+/** The session of a `noisy_session` suggestion, as it was when it was made. */
+export interface IngestSuggestionSession {
+  sessionId: string
+  displayName?: string
+  source?: string
+  sourceInstance?: string
+  /** Records it held when the suggestion was made. */
+  records: number
+}
+
+/**
+ * `open`: waiting. `applied`: the organizer linked the accounts and no person
+ * has confirmed it; accepting confirms it, undoing takes it back. `accepted`:
+ * a person did. `dismissed`: a person said no, and the organizer won't apply it.
+ */
+export type IngestSuggestionStatus =
+  | 'open'
+  | 'applied'
+  | 'accepted'
+  | 'dismissed'
+
+/**
+ * Something the organizer noticed about an import, and why. During the dry run
+ * the organizer applies a `high` `same_person` suggestion on its own
+ * (`applied`) unless the workspace's `organizer.apply` is false; anything else
+ * waits for a person.
+ *
+ * @experimental Ingest may change or stop working without notice.
+ */
+export interface IngestSuggestion {
+  id: string
+  /**
+   * `same_person`: two accounts that look like one person. `bot`: an account
+   * that looks like a bot its source didn't flag. `noisy_session`: a session
+   * whose records come mostly from bots.
+   */
+  kind: IngestSuggestionKind
+  /**
+   * What made it: `rules`, the identity rules, or `model`, a model judging a
+   * pair the rules left at `low`. With `confidence`, it names a group of
+   * suggestions, such as `rules:high` or `model:high`.
+   */
+  stage: 'rules' | 'model'
+  /** `high`: evidence to accept at a glance. `low`: needs a closer look. */
+  confidence: 'high' | 'low'
+  score: number
+  status: IngestSuggestionStatus
+  /** For `same_person`: the two accounts map to one person now, however it happened. */
+  linked: boolean
+  /**
+   * For `bot`: the account's person isn't modeled now. For `noisy_session`:
+   * the session isn't reasoned about now.
+   */
+  excluded: boolean
+  /**
+   * For `same_person`: the person accepting it keeps, whose name and
+   * configuration stay (unless `keep` names the other). Undefined when
+   * accepting links nothing.
+   */
+  keeps?: string
+  /** The two accounts of `same_person`, or the one account of `bot`. */
+  accounts: IngestSuggestionAccount[]
+  /** The session of `noisy_session`. */
+  session?: IngestSuggestionSession
+  evidence: { signal: string; level: string; detail: string }[]
+  refreshedAt: string
+}
+
+/**
+ * The accepted suggestion, and the link it made: undefined for a pair already
+ * on one person, and for bot and noisy-session suggestions, which link no one.
+ */
+export interface IngestSuggestionAccepted {
+  suggestion: IngestSuggestion
+  link?: IngestLinkResult
+}
+
+/** The undone suggestion, now dismissed, and the accounts given back. */
+export interface IngestSuggestionUndone {
+  suggestion: IngestSuggestion
+  unlinked: IngestUnlinkResult[]
+}
+
+export interface IngestDecisionResponse {
+  id: string
+  suggestion_id?: string | null
+  kind: IngestSuggestionKind
+  action: IngestDecisionAction
+  actor: 'organizer' | 'person'
+  peer_id?: string | null
+  merged?: string[]
+  accounts: IngestSuggestionAccountResponse[]
+  confidence?: 'high' | 'low' | null
+  score?: number | null
+  stage?: 'rules' | 'model' | null
+  evidence?: { signal: string; level: string; detail: string }[]
+  organizer_tokens?: number
+  moved_records?: number
+  created_at: string
+}
+
+export type IngestDecisionAction =
+  | 'applied'
+  | 'accepted'
+  | 'dismissed'
+  | 'undone'
+  | 'linked'
+  | 'unlinked'
+
+/**
+ * One decision about who is who, from the workspace's decision log.
+ *
+ * @experimental Ingest may change or stop working without notice.
+ */
+export interface IngestDecision {
+  id: string
+  /** The suggestion decided, or undefined for a direct link or unlink. */
+  suggestionId?: string
+  kind: IngestSuggestionKind
+  action: IngestDecisionAction
+  /** Who decided: the organizer, or a person through the API. */
+  actor: 'organizer' | 'person'
+  /** For a link, the person kept; for an unlink or an undo, the person kept before. */
+  peerId?: string
+  /**
+   * For a link, the people merged into `peerId`; for an unlink or an undo,
+   * the people given their accounts back.
+   */
+  merged: string[]
+  /** The accounts it was about, each with the person it mapped to when decided. */
+  accounts: IngestSuggestionAccount[]
+  confidence?: 'high' | 'low'
+  score?: number
+  stage?: 'rules' | 'model'
+  evidence: { signal: string; level: string; detail: string }[]
+  organizerTokens: number
+  movedRecords: number
+  createdAt: string
 }
 
 /** How many deferred records were released for derivation. */

@@ -34,7 +34,11 @@ from src.crud.lifecycle import (
     live_session_row,
     live_workspace_row,
 )
-from src.exceptions import ConflictException, ResourceNotFoundException
+from src.exceptions import (
+    ConflictException,
+    DisabledException,
+    ResourceNotFoundException,
+)
 from src.telemetry.events import WorkspaceCreatedEvent, emit
 from src.utils.filter import apply_filter
 from src.utils.path_params import schema_from_path
@@ -206,18 +210,27 @@ async def get_or_create_workspace(
     Raises:
         ConflictException: If we fail to get or create the workspace, or
             `auto` is asked for on an existing workspace that isn't auto
+        DisabledException: a new workspace is asked for as `auto` and auto
+            workspaces are off
     """
 
     if not workspace.name:
         raise ValueError("Workspace name must be provided")
-
     # Check if workspace already exists
     data = await _fetch_workspace(db, workspace.name)
     if data is not None:
         logger.debug("Found existing workspace: %s", workspace.name)
         return await _existing_workspace_result(db, data, auto=workspace.auto)
 
-    # Workspace doesn't exist, create a new one
+    # Workspace doesn't exist, create a new one. Only creating one auto is
+    # refused when the setting is off: SDK clients made with `auto=True` send it
+    # on every ensure-workspace call, and an existing auto workspace must keep
+    # answering them.
+    if workspace.auto and not settings.EXPERIMENTAL.is_on("auto_workspaces"):
+        raise DisabledException(
+            "Auto workspaces are off on this server. They're experimental: a"
+            + " self-hosted server turns them on with EXPERIMENTAL_AUTO_WORKSPACES_ENABLED=true."
+        )
     honcho_workspace = models.Workspace(
         name=workspace.name,
         h_metadata=workspace.metadata,
@@ -556,6 +569,9 @@ async def delete_workspace(
             models.IngestRecord,
             models.IngestSessionBinding,
             models.IngestPeerBinding,
+            models.IngestSuggestion,
+            models.IngestDecision,
+            models.IngestSyncState,
         ):
             await db.execute(
                 delete(ingest_model).where(
