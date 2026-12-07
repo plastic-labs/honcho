@@ -10,9 +10,12 @@ records:
 
 * **Watermark:** a poll notes when it starts; once everything it sent for a
   team is settled (accepted by ingest, or a bot record nobody answered), its
-  issues and the projects it read, the team's watermark becomes that start
-  time less a minute, for clock skew. Until then it stays where it was, so a
-  restart reads it all again. A team that wasn't read keeps its watermark.
+  issues and the projects it read, the team's watermarks become that start
+  time less a minute, for clock skew: one for its issues, one for its
+  projects. Until then they stay where they were, so a restart reads it all
+  again. A team that wasn't read keeps its watermarks; a poll that didn't read
+  projects (`--no-projects`) keeps the projects one; a team saved without one
+  reads its projects from the start.
 * **A project waiting on records:** several teams can share a project, and
   it's read with the first selected team that has it. While records of a
   project are unsettled, the project keeps the time it was read from, so a
@@ -244,6 +247,9 @@ class LinearFollower:
             state = _State(saved=dict(obj(self._loaded.get(team.id))))
             self.teams[team.id] = state
         since = state.saved.get("updated_since") or self.since
+        # Projects have their own time per team: only a poll that read them
+        # moves it, and a position without one reads them from the start.
+        projects_since = state.saved.get("projects_since") or self.since
         # A project waiting on records is read from its own time; any other,
         # from this team's watermark.
         project_since = dict(self._waiting)
@@ -256,7 +262,7 @@ class LinearFollower:
                 projects_seen=projects_seen,
                 organization_id=self.instance,
                 project_since=project_since,
-                project_default=since,
+                project_default=projects_since,
             )
             sessions, skipped = records_for(
                 team,
@@ -311,7 +317,12 @@ class LinearFollower:
                 # Read from its own time, with nothing left to wait for.
                 self._waiting.pop(project_id, None)
         self._settled_now.clear()
-        state.next = {"updated_since": _stamp(started - OVERLAP)}
+        mark = _stamp(started - OVERLAP)
+        state.next = {"updated_since": mark}
+        if self.projects:
+            state.next["projects_since"] = mark
+        elif state.saved.get("projects_since"):
+            state.next["projects_since"] = state.saved["projects_since"]
         self.stats.records += sent
         if sent:
             logger.info("%s: %d new or changed records", team.key, sent)

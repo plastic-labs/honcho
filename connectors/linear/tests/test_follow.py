@@ -127,7 +127,8 @@ def test_the_first_poll_reads_everything_and_saves_a_watermark() -> None:
     assert any(i.startswith("p-1:") for i in ids)
     assert len(ids) == len(set(ids))
     mark = {"updated_since": "2026-11-20T11:59:00.000Z"}
-    mark = {"updated_since": "2026-11-20T11:59:00.000Z"}
+    stamp = "2026-11-20T11:59:00.000Z"
+    mark = {"updated_since": stamp, "projects_since": stamp}
     # Every project settled: the teams' watermarks cover them.
     assert sink.state == {"teams": {"t-eng": mark, "t-ops": mark}}
     # The project both teams have is sent once, with the first.
@@ -160,8 +161,8 @@ def test_a_later_poll_sends_only_what_changed() -> None:
 def test_a_restart_carries_on_from_the_saved_watermark() -> None:
     fake = FakeLinear()
     sink = FakeSink()
-    mark = {"updated_since": "2026-11-15T00:00:00.000Z"}
-    sink.state = {"teams": {"t-eng": mark}, "project_since": mark["updated_since"]}
+    stamp = "2026-11-15T00:00:00.000Z"
+    sink.state = {"teams": {"t-eng": {"updated_since": stamp, "projects_since": stamp}}}
 
     follow(fake, sink, keys=["ENG"], times=[T0])
 
@@ -249,10 +250,8 @@ def test_a_project_whose_team_wasnt_read_doesnt_skip_ahead() -> None:
 
     saved = "2026-11-20T11:59:00.000Z"
     sink = FakeSink([recover])
-    sink.state = {
-        "teams": {"t-eng": {"updated_since": saved}, "t-ops": {"updated_since": saved}},
-        "project_since": saved,
-    }
+    mark = {"updated_since": saved, "projects_since": saved}
+    sink.state = {"teams": {"t-eng": mark, "t-ops": mark}}
     follow(
         fake,
         sink,
@@ -271,7 +270,11 @@ def test_a_project_waiting_on_records_keeps_its_time_for_another_team() -> None:
     assert sink.state is not None
     assert sink.state["projects"] == {"p-1": {"updated_since": None}}
     assert "t-eng" not in sink.state["teams"]  # its read isn't settled
-    assert sink.state["teams"]["t-ops"] == {"updated_since": "2026-11-20T11:59:00.000Z"}
+    stamp = "2026-11-20T11:59:00.000Z"
+    assert sink.state["teams"]["t-ops"] == {
+        "updated_since": stamp,
+        "projects_since": stamp,
+    }
 
     # A restart that follows only OPS reads Launch from its own time, not
     # from OPS's watermark, so the held update comes again.
@@ -292,7 +295,7 @@ def test_a_saved_project_entry_is_read_from_then_dropped() -> None:
     fake = FakeLinear()
     sink = FakeSink()
     sink.state = {
-        "teams": {"t-eng": {"updated_since": newer}},
+        "teams": {"t-eng": {"updated_since": newer, "projects_since": newer}},
         "projects": {"p-1": {"updated_since": older}},
     }
 
@@ -327,3 +330,34 @@ def test_the_position_doesnt_grow_with_the_number_of_projects() -> None:
     assert sink.state is not None
     assert "projects" not in sink.state
     assert sink.containers.count("X499") == 1
+
+
+def test_an_issues_only_run_doesnt_move_the_projects_time() -> None:
+    sink = FakeSink()
+    with client_for(FakeLinear()) as client:
+        clock = iter([T0, *(T0 + datetime.timedelta(hours=h) for h in range(1, 9))])
+        LinearFollower(
+            client, ["ENG"], False, sink, projects=False, now=lambda: next(clock)
+        ).run()
+    assert sink.state is not None
+    assert sink.state["teams"]["t-eng"] == {"updated_since": "2026-11-20T11:59:00.000Z"}
+
+    # Following projects again reads them from the start, not from the issues'
+    # time.
+    restarted = FakeSink()
+    restarted.state = sink.state
+    follow(
+        FakeLinear(), restarted, keys=["ENG"], times=[T0 + datetime.timedelta(hours=1)]
+    )
+    assert "u-1" in restarted.ids()
+
+
+def test_a_team_saved_without_a_projects_time_reads_its_projects_from_the_start() -> (
+    None
+):
+    sink = FakeSink()
+    sink.state = {"teams": {"t-eng": {"updated_since": "2026-11-30T00:00:00.000Z"}}}
+
+    follow(FakeLinear(), sink, keys=["ENG"], times=[T0])
+
+    assert "u-1" in sink.ids()

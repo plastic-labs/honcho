@@ -141,8 +141,9 @@ Records are sent with `--derive auto`. The first poll reads everything, or what
 changed since `--since`. Stop it with Ctrl-C; run it again, on any machine, and
 it carries on from the position it saved in Honcho: per team, the time its last
 complete poll began (less a minute, for clock skew), once everything it sent for
-the team's issues and the projects it read is accepted. A team that couldn't be
-read keeps its time. A project several teams share is read with the first of
+the team's issues and the projects it read is accepted: one time for its issues
+and one for its projects. A team that couldn't be read keeps its times, and a
+run with `--no-projects` keeps the projects one. A project several teams share is read with the first of
 them; while its records aren't all accepted yet, it keeps the time it was read
 from, so a restart that follows another team reads it from there. The position
 stays small however many projects there are. A team new to the follower is read
