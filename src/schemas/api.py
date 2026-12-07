@@ -760,7 +760,9 @@ class IngestBatch(BaseModel):
 
 
 IngestOutcome = Literal["created", "updated", "deleted", "duplicate", "rejected"]
-IngestDerivation = Literal["pending", "queued", "deferred", "deleted"]
+IngestDerivation = Literal[
+    "pending", "queued", "deferred", "deleted", "held", "discarded"
+]
 IngestRejectionReason = Literal[
     "stale_revision",
     # Never sent; in the type so clients that match on it still validate.
