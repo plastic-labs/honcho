@@ -20,8 +20,9 @@ A feature reaches users through up to eight surfaces; work through all of them
 ## 1. The four rules
 
 1. **Off by default.** Nobody gets it by accident. Server behavior sits behind
-   an opt-in: a server setting, a per-workspace setting, or both. CLI commands
-   and flags sit behind `HONCHO_EXPERIMENTAL=1`.
+   a server switch, `EXPERIMENTAL_<NAME>_ENABLED`, that defaults to false (and
+   may also need a per-workspace opt-in). CLI commands and flags sit behind
+   `HONCHO_EXPERIMENTAL=1`.
 2. **Harmless when off or failing.** With the feature off, or when it errors,
    the rest of Honcho behaves as if it weren't there. No existing hot path
    changes shape when the opt-in is off; an exception in the experimental path
@@ -37,20 +38,30 @@ A feature reaches users through up to eight surfaces; work through all of them
 
 ### Server opt-in (`src/`)
 
-- Pick the opt-in. Per-workspace is right when the feature changes what a
-  workspace *is* (ingest: `auto: true` on `POST /workspaces`, stored as
-  `workspaces.auto_enabled_at`, checked by `require_auto_workspace` in
-  `src/crud/ingest_status.py`). A server setting is right when it changes what
-  the deployment does.
-- **A per-workspace opt-in alone does not keep a feature off for hosted
-  tenants** — any tenant can create a workspace with the flag. Until per-tenant
-  enablement exists (section 3), pair it with a server setting that defaults
-  off, so a managed deployment can leave it off.
-- A server setting goes in its own `HonchoSettings` subclass in
-  `src/config.py` (env prefix, e.g. `GRAPH_`), with a default of off.
-- With the opt-in off, a route answers with a clear 4xx naming the opt-in
-  (ingest returns 409 "Not an auto workspace"), never a 5xx. Declare that
-  response in the route's `responses=` so it reaches the OpenAPI spec.
+- **Every experimental feature gets a server switch, off by default.** Register
+  it in `src/config.py`: add the name to `ExperimentalFeature` and
+  `EXPERIMENTAL_FEATURES` (name and one-line description), and an
+  `<NAME>_ENABLED: bool = False` field on `ExperimentalSettings`. The switch is
+  `EXPERIMENTAL_<NAME>_ENABLED`, or `<NAME>_ENABLED` under `[experimental]` in
+  `config.toml`. Tuning settings stay in the feature's own `HonchoSettings`
+  subclass. `tests/test_config.py` fails until the registry and the switches
+  match. Check the switch with `settings.EXPERIMENTAL.is_on("<name>")`; the
+  API logs the ones that are on at startup.
+- A per-workspace opt-in is additional, not a substitute: use one when the
+  feature changes what a workspace *is* (ingest: `auto: true` on
+  `POST /workspaces`, stored as `workspaces.auto_enabled_at`, checked by
+  `require_auto_workspace` in `src/crud/ingest_status.py`). A workspace
+  setting alone would let any hosted tenant turn the feature on.
+- With the switch off, a route answers **405** naming the switch (see
+  `src/crud/ingest_status.py`), never a 5xx, and nothing else changes. Stuff
+  made while the feature was on keeps working once it is turned back on. A
+  non-opted-in workspace keeps its own 4xx (ingest: 409 "Not an auto
+  workspace"). Declare each such response in the route's `responses=` so it
+  reaches the OpenAPI spec.
+- `GET /v3/experimental` (`src/routers/experimental.py`) lists the registered
+  features and whether each is on, and the SDKs (`experimental_features()`,
+  `experimentalFeatures()`) and `honcho doctor` read it, so registering the
+  feature is what makes it visible to clients. Nothing else to add there.
 - Put any new task type through the usual rules: a new deriver task type is
   paused under `derivation_paused` until it's added to
   `crud.deriver.PAUSE_EXEMPT_TASK_TYPES` — decide on purpose.
@@ -106,6 +117,9 @@ A feature reaches users through up to eight surfaces; work through all of them
   `commands/workspace.py`).
 - A new command group's `help=` says
   `Experimental: ... Off by default: set HONCHO_EXPERIMENTAL=1.`
+- A 405 from a disabled feature is reported as `FEATURE_DISABLED` with the
+  server's message (`commands/workspace.py`); route new experimental calls
+  through the same handling.
 - Test both sides of the gate in `honcho-cli/tests/` (refused without the
   variable, runs with it; `test_ingest.py`).
 - Regenerate `docs/snippets/cli-commands.mdx` with
@@ -128,8 +142,10 @@ A feature reaches users through up to eight surfaces; work through all of them
   notice (`ingest.mdx`).
 - A row in `overview.mdx`'s table with the server version it needs, and the
   page in the `Experimental Features` group in `docs/docs.json`.
-- New settings in `config.toml.example` and
-  `docs/v3/contributing/configuration.mdx`.
+- The switch in `config.toml.example` (under `[experimental]`) and in the
+  Experimental section of `docs/v3/contributing/configuration.mdx`, plus any
+  tuning settings. The page and the overview row name the switch
+  (`EXPERIMENTAL_<NAME>_ENABLED=true`).
 
 ### Changelogs
 
@@ -150,6 +166,7 @@ Run before opening the PR (and from `pre-pr`). Replace `<feature>`, `<tag>`,
 touches should match.
 
 ```bash
+grep -n -A2 "EXPERIMENTAL_FEATURES" src/config.py             # feature registered
 grep -n "Experimental" src/routers/<tag>.py                  # every route
 grep -n '"group": "<tag>' docs/docs.json                      # ends in (experimental)
 grep -Ln "<Warning>" docs/v3/api-reference/endpoint/<tag>/*.mdx  # prints none
@@ -162,8 +179,10 @@ grep -n -i "experimental" CHANGELOG.md */CHANGELOG.md sdks/*/CHANGELOG.md
 
 Checklist:
 
-- [ ] Off unless opted in (server opt-in; CLI behind `HONCHO_EXPERIMENTAL=1`)
+- [ ] Off unless opted in (registered `EXPERIMENTAL_<NAME>_ENABLED` switch,
+      default false; CLI behind `HONCHO_EXPERIMENTAL=1`)
 - [ ] Off on a managed deployment without anyone remembering to turn it off
+      (the server switch, not just a per-workspace flag)
 - [ ] Harmless when off or failing; 4xx, not 5xx, when off
 - [ ] Schema changes additive, in their own tested migration, downgrade clean
 - [ ] "Experimental" on every route, SDK method (Python sync + async, TS),
