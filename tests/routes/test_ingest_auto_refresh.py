@@ -218,3 +218,32 @@ async def test_a_batch_that_lands_as_a_refresh_is_queued_keeps_its_mark(
 
     pending, changed = await _marks(db_session, workspace)
     assert pending is not None and changed is not None
+
+
+@pytest.mark.asyncio
+async def test_a_hold_deadline_makes_a_refresh_due(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client)
+    past = datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=1)
+    await db_session.execute(
+        update(models.Workspace)
+        .where(models.Workspace.name == workspace)
+        .values(organize_hold_due_at=past)
+    )
+    await db_session.commit()
+    assert await has_due_refresh(db_session)
+
+    done = await queue_due_refreshes()
+
+    assert done.failed == 0
+    assert await _refreshes(db_session, workspace) == 1
+    db_session.expire_all()
+    assert (
+        await db_session.scalar(
+            select(models.Workspace.organize_hold_due_at).where(
+                models.Workspace.name == workspace
+            )
+        )
+        is None
+    )

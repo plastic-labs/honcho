@@ -34,6 +34,7 @@ from typing import Any, Literal, cast
 
 from sqlalchemy import (
     ColumnElement,
+    DateTime,
     Select,
     and_,
     case,
@@ -105,28 +106,43 @@ def _active(record: Any) -> Any:
     )
 
 
-def _records_with_messages(workspace_name: str) -> Select[Any]:
-    """Imported records in active sessions, joined to their live messages."""
+def _record_rows(workspace_name: str) -> Select[Any]:
+    """Imported records in active sessions, with what they say: a written record
+    joined to its live message, and a held record, whose message waits on the
+    record itself (`crud.ingest_hold`). Read their fields through `_RECORD_AT`,
+    `_RECORD_CONTENT` and `_RECORD_URL`, which take either."""
     tenant_id = models.scoped_tenant_id()
     record, message = models.IngestRecord, models.Message
     return (
         select()
         .select_from(record)
-        .join(
+        .outerjoin(
             message,
             (message.tenant_id == record.tenant_id)
             & (message.workspace_name == record.workspace_name)
-            & (message.public_id == record.message_public_id),
+            & (message.public_id == record.message_public_id)
+            & (message.tenant_id == tenant_id)
+            & (message.workspace_name == workspace_name)
+            & message.deleted_at.is_(None),
         )
         .where(
             record.tenant_id == tenant_id,
             record.workspace_name == workspace_name,
-            message.tenant_id == tenant_id,
-            message.workspace_name == workspace_name,
-            message.deleted_at.is_(None),
+            or_(message.id.is_not(None), record.derivation == "held"),
             _active(record),
         )
     )
+
+
+_HELD = models.IngestRecord.held_message
+_RECORD_AT = func.coalesce(
+    models.Message.created_at,
+    _HELD["created_at"].astext.cast(DateTime(timezone=True)),
+)
+_RECORD_CONTENT = func.coalesce(models.Message.content, _HELD["content"].astext)
+_RECORD_URL = func.coalesce(
+    models.Message.h_metadata["url"].astext, _HELD["metadata"]["url"].astext
+)
 
 
 def _participant_key(
@@ -194,11 +210,11 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
 
     # What the newest record said about each author, and how many each wrote.
     newest_author = (
-        _records_with_messages(workspace_name)
+        _record_rows(workspace_name)
         .add_columns(record.author_binding_id, record.source_context["author"])
         .where(record.author_binding_id.is_not(None))
         .distinct(record.author_binding_id)
-        .order_by(record.author_binding_id, message.created_at.desc())
+        .order_by(record.author_binding_id, _RECORD_AT.desc())
     )
     profiles: dict[str, dict[str, Any]] = {
         binding_id: context
@@ -210,7 +226,7 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
         binding_id: n
         for binding_id, n in (
             await db.execute(
-                _records_with_messages(workspace_name)
+                _record_rows(workspace_name)
                 .add_columns(record.author_binding_id, func.count(record.id))
                 .where(record.author_binding_id.is_not(None))
                 .group_by(record.author_binding_id)
@@ -219,13 +235,13 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
     }
     # Participants: a newer record's word wins, as for authors.
     participant_rows = await db.execute(
-        _records_with_messages(workspace_name)
+        _record_rows(workspace_name)
         .add_columns(
             record.source,
             record.source_instance,
             record.source_context["container"],
             record.source_context["participants"],
-            message.created_at,
+            _RECORD_AT,
         )
         .where(func.jsonb_array_length(record.source_context["participants"]) > 0)
     )
@@ -248,7 +264,7 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
     # Explicit `peer_id` authors: no binding, so their peer is the account.
     explicit = (
         await db.execute(
-            _records_with_messages(workspace_name)
+            _record_rows(workspace_name)
             .add_columns(message.peer_name, func.count(record.id))
             .where(record.author_binding_id.is_(None))
             .group_by(message.peer_name)
@@ -315,16 +331,16 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
     # link, or a source's name (a self-reference names the other source).
     sources = sorted({b.source for b in bindings})
     pattern = r"https?://" + "".join(f"|\\m{s}\\M" for s in sources)
-    text = case((message.content.op("~*")(pattern), message.content), else_="")
+    text = case((_RECORD_CONTENT.op("~*")(pattern), _RECORD_CONTENT), else_="")
     post_rows = await db.execute(
-        _records_with_messages(workspace_name).add_columns(
+        _record_rows(workspace_name).add_columns(
             record.author_binding_id,
             message.peer_name,
-            message.created_at,
-            message.h_metadata["url"].astext,
+            _RECORD_AT,
+            _RECORD_URL,
             record.participant_binding_ids,
             text,
-            message.session_name,
+            record.session_name,
         )
     )
     posts = [
@@ -368,15 +384,15 @@ async def sample_posts(
         else_=literal(EXPLICIT) + message.peer_name,
     )
     ranked = (
-        _records_with_messages(workspace_name)
+        _record_rows(workspace_name)
         .add_columns(
             author.label("author"),
-            message.created_at.label("at"),
-            message.content.label("content"),
+            _RECORD_AT.label("at"),
+            _RECORD_CONTENT.label("content"),
             func.row_number()
             .over(
                 partition_by=author,
-                order_by=(message.created_at.desc(), message.id.desc()),
+                order_by=(_RECORD_AT.desc(), record.id.desc()),
             )
             .label("n"),
         )

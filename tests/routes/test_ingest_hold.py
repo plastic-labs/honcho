@@ -1,6 +1,8 @@
 """Holding records from new accounts for review after an auto workspace's dry run."""
 
+import datetime
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src import crud, models
 from src.crud.ingest_suggestions import accept_suggestion, subject_key
 from src.exceptions import ConflictException
+from src.organizer.run import refresh_suggestions
 
 DANA = {"id": "u1", "name": "Dana", "email": "dana@team.example"}
 SAM = {"id": "u2", "name": "Sam"}
@@ -624,3 +627,144 @@ async def test_two_held_accounts_linked_stay_held(
     assert response.status_code == 200, response.text
     for record in (sam, sam_gh):
         assert (await _record_row(db_session, record["record_id"])).derivation == "held"
+
+
+def _suggestions(client: TestClient, workspace: str, **params: str) -> list[Any]:
+    response = client.get(
+        f"/v3/workspaces/{workspace}/ingest/suggestions", params=params
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["items"]
+
+
+@pytest.mark.asyncio
+async def test_the_organizer_reads_held_records(client: TestClient) -> None:
+    workspace = _derived_workspace(client, apply=False)
+    _send(client, workspace, _record(2, DANA_LEE, "PR: fix the parser", "github"))
+
+    await refresh_suggestions(workspace)
+
+    [found] = _suggestions(client, workspace, kind="same_person")
+    assert {a["id"] for a in found["accounts"]} == {"u1", "g1"}
+    assert (found["confidence"], found["status"]) == ("high", "open")
+
+
+@pytest.mark.asyncio
+async def test_the_organizer_links_a_held_account_after_the_dry_run(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _derived_workspace(client)
+    [held] = _send(
+        client, workspace, _record(2, DANA_LEE, "PR: fix the parser", "github")
+    )
+    dana = (await _binding(db_session, workspace, "u1")).peer_name
+
+    await refresh_suggestions(workspace)
+
+    row = await _record_row(db_session, held["record_id"])
+    assert row.derivation in ("pending", "queued")
+    message = await db_session.scalar(
+        select(models.Message).where(models.Message.public_id == row.message_public_id)
+    )
+    assert message is not None and message.peer_name == dana
+    [applied] = _suggestions(client, workspace, status="applied")
+    assert {a["id"] for a in applied["accounts"]} == {"u1", "g1"}
+
+
+@pytest.mark.asyncio
+async def test_a_held_account_with_no_match_is_released_after_the_window(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _derived_workspace(client, hold_minutes=0)
+    [held] = _send(client, workspace, _record(2, SAM, "First post."))
+
+    await refresh_suggestions(workspace)
+
+    assert (await _record_row(db_session, held["record_id"])).derivation in (
+        "pending",
+        "queued",
+    )
+    [released] = [d for d in _decisions(client, workspace) if d["action"] == "released"]
+    assert (released["actor"], released["peer_id"]) == ("organizer", held["peer_id"])
+
+
+async def _hold_due(db: AsyncSession, workspace: str) -> datetime.datetime | None:
+    db.expire_all()
+    return await db.scalar(
+        select(models.Workspace.organize_hold_due_at).where(
+            models.Workspace.name == workspace
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_held_account_waits_out_the_window(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _derived_workspace(client)
+    [held] = _send(client, workspace, _record(2, SAM, "First post."))
+
+    await refresh_suggestions(workspace)
+
+    assert (await _record_row(db_session, held["record_id"])).derivation == "held"
+    held_at = (await _binding(db_session, workspace, "u2")).held_at
+    due = await _hold_due(db_session, workspace)
+    assert held_at is not None and due is not None
+    assert abs((due - held_at) - datetime.timedelta(minutes=60)) < datetime.timedelta(
+        seconds=5
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_failed_model_call_releases_no_one(
+    client: TestClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.config import settings
+
+    monkeypatch.setattr(settings.ORGANIZER, "MODEL_ENABLED", True)
+    workspace = _derived_workspace(client, hold_minutes=0)
+    [held] = _send(client, workspace, _record(2, SAM, "First post."))
+
+    with (
+        patch("src.organizer.run.model_reachable", return_value=True),
+        patch("src.organizer.roster.propose", AsyncMock(return_value=None)),
+    ):
+        await refresh_suggestions(workspace)
+
+    assert (await _record_row(db_session, held["record_id"])).derivation == "held"
+
+
+@pytest.mark.asyncio
+async def test_an_uncertain_match_stays_held(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _derived_workspace(client, hold_minutes=0)
+    # One specific name in common, and nothing else, needs a closer look: `low`.
+    _send(client, workspace, _record(2, {**DANA, "name": "Dana Kowalski"}, "Back."))
+    [held] = _send(
+        client,
+        workspace,
+        _record(3, {"id": "g3", "name": "Dana Kowalski"}, "PR: docs", "github"),
+    )
+
+    await refresh_suggestions(workspace)
+
+    [low] = _suggestions(client, workspace, kind="same_person")
+    assert low["confidence"] == "low"
+    assert (await _record_row(db_session, held["record_id"])).derivation == "held"
+
+
+@pytest.mark.asyncio
+async def test_apply_off_leaves_a_held_link_for_a_person(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _derived_workspace(client, apply=False, hold_minutes=0)
+    [held] = _send(
+        client, workspace, _record(2, DANA_LEE, "PR: fix the parser", "github")
+    )
+
+    await refresh_suggestions(workspace)
+
+    [found] = _suggestions(client, workspace, kind="same_person")
+    assert (found["confidence"], found["status"]) == ("high", "open")
+    assert (await _record_row(db_session, held["record_id"])).derivation == "held"

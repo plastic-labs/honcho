@@ -121,6 +121,23 @@ async def held_bindings(
     return held
 
 
+async def held_accounts(
+    db: AsyncSession, workspace_name: str
+) -> list[tuple[str, str, datetime.datetime]]:
+    """Every held account of the workspace: (binding id, person, held since)."""
+    binding = models.IngestPeerBinding
+    rows = await db.execute(
+        _trusted(workspace_name)
+        .where(binding.held_at.is_not(None))
+        .order_by(binding.id)
+    )
+    return [
+        (binding_id, peer_name, held_at)
+        for binding_id, peer_name, held_at in rows.tuples()
+        if held_at is not None
+    ]
+
+
 async def held_peers(
     db: AsyncSession, workspace_name: str, names: Iterable[str]
 ) -> set[str]:
@@ -598,6 +615,7 @@ __all__ = [
     "announce_messages",
     "discard_bindings",
     "discard_people",
+    "held_accounts",
     "held_bindings",
     "held_peers",
     "held_sessions",
