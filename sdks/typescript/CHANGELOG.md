@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Added
 
 - Ingest (experimental): `ingestDecisions({ recordId })` lists the decisions about the account that wrote one record, by the `recordId` an ingest result gave it, and `IngestDecisionAction` gains `'promoted'` and `'dropped'`
-- Ingest (experimental): `ingestRelease(peers)` and `ingestDiscard(peers)` write or drop the records of people held for review after the dry run, returning `IngestHoldResult`. `IngestStatus.records.held` and `.discarded`, `heldTokens`, `peopleHeld` and `IngestPerson.held` count them, and `IngestDecisionAction` gains `'released'` and `'discarded'`.
+- Ingest (experimental): `ingestRelease(peers)` and `ingestDiscard(peers)` write or drop the records of people held for review after the dry run, returning `IngestHoldResult`. `IngestStatus.records.held` and `.discarded`, `heldTokens`, `peopleHeld` and `IngestPerson.held` count them, and `IngestDecisionAction` gains `'released'` and `'discarded'`. The organizer configuration takes `holdNewAccounts` and `holdMinutes`.
 
 ## [2.11.0] - 2026-12-04
 

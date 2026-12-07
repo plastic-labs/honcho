@@ -13,7 +13,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import DateTime, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models, schemas
@@ -21,7 +21,7 @@ from src.cache.client import safe_cache_delete
 from src.config import settings
 from src.crud.ingest_decisions import Actor, log_decision
 from src.crud.ingest_fence import take_workspace_fence
-from src.crud.message import insert_messages_locked
+from src.crud.message import add_pending_embeddings, insert_messages_locked
 from src.crud.peer import peer_cache_key
 from src.crud.session import (
     lock_session_memberships,
@@ -228,7 +228,8 @@ async def release_bindings(
     `held_sessions(binding_ids)`. Only accounts still held are released, so a
     second release of the same account writes nothing. Each record is written
     as a message by the person its account maps to now, appended to its session
-    with its source timestamp, and made `pending` for the enqueuer. The author
+    with its source timestamp, in time order, and made `pending` for the
+    enqueuer, or `deferred` when its batch was sent to derive later. The author
     joins the session, with the record's participants that aren't held or
     discarded; the released accounts join the sessions of written records they
     took part in. Doesn't commit.
@@ -278,7 +279,7 @@ async def release_bindings(
             )
             .order_by(
                 record.session_name,
-                record.held_message["created_at"].astext,
+                record.held_message["created_at"].astext.cast(DateTime(timezone=True)),
                 record.id,
             )
         )
@@ -339,16 +340,30 @@ async def release_bindings(
             ],
             workspace_name,
             session_name,
-            embed=True,
+            embed=False,
         )
         await db.flush()
+        # A record its batch sent to derive later is released `deferred`, as it
+        # would have been stored: no embedding and no queue work until
+        # `POST /ingest/derive` releases it.
+        add_pending_embeddings(
+            db,
+            workspace_name,
+            [
+                (message.public_id, message.content, session_name, message.peer_name)
+                for row, message in zip(group, created, strict=True)
+                if not row.held_message.get("deferred")
+            ],
+        )
         for row, message in zip(group, created, strict=True):
             await db.execute(
                 update(record)
                 .where(record.tenant_id == tenant_id, record.id == row.id)
                 .values(
                     message_public_id=message.public_id,
-                    derivation="pending",
+                    derivation="deferred"
+                    if row.held_message.get("deferred")
+                    else "pending",
                     held_message=None,
                     derivation_changed_at=func.statement_timestamp(),
                 )

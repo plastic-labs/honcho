@@ -36,6 +36,7 @@ from src.crud.ingest import (
     IngestRaced,
     after_commit,
     count_deferred,
+    in_dry_run_now,
     ingest_batch,
     release_deferred,
 )
@@ -233,8 +234,15 @@ async def ingest(
     Experimental: ingest may change or stop working without notice.
     """
     require_auto_workspaces_enabled()
+    # Read once, so a retry after the first attempt ended the dry run still
+    # treats this batch's accounts as the initial import.
+    began_in_dry_run = await in_dry_run_now(db, workspace_id)
     outcome = await _with_retries(
-        db, workspace_id, lambda: ingest_batch(db, workspace_id, batch)
+        db,
+        workspace_id,
+        lambda: ingest_batch(
+            db, workspace_id, batch, began_in_dry_run=began_in_dry_run
+        ),
     )
 
     await after_commit(workspace_id, outcome)

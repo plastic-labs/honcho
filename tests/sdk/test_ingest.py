@@ -497,3 +497,22 @@ async def test_async_release(client: TestClient) -> None:
 
     assert released.records == 1
     assert status.people_held == 0
+
+
+def test_the_hold_settings_round_trip_through_the_sdk(client: TestClient) -> None:
+    from sdks.python.src.honcho.api_types import (
+        OrganizerConfiguration,
+        WorkspaceConfiguration,
+    )
+
+    sdk = _sdk(client, _name(), auto=True)
+    sdk.ingest(_two_accounts(), derive="later")
+    sdk.set_configuration(
+        WorkspaceConfiguration(
+            organizer=OrganizerConfiguration(hold_new_accounts=False, hold_minutes=15)
+        )
+    )
+
+    organizer = sdk.get_configuration().organizer
+    assert organizer is not None
+    assert (organizer.hold_new_accounts, organizer.hold_minutes) == (False, 15)

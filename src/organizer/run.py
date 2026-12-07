@@ -161,7 +161,11 @@ async def apply_confident(workspace_name: str) -> int:
 
 
 async def settle_held(
-    workspace_name: str, configuration: dict[str, Any] | None, *, assessed: bool
+    workspace_name: str,
+    configuration: dict[str, Any] | None,
+    *,
+    assessed: bool,
+    accounts: set[str],
 ) -> int:
     """Release the held people no suggestion names, once their window has passed.
 
@@ -171,8 +175,10 @@ async def settle_held(
     and logged as the organizer's. Only when this refresh's `assessed` the
     workspace in full (the model is off or unreachable, or its call ran): after
     a failed call nobody is released, and a refresh is due again after the
-    quiet period. Records when the next window ends, so a refresh comes due
-    then. Returns how many people were released.
+    quiet period. Only accounts in `accounts` (the ones this refresh read) can
+    be released: one held since was never assessed, and waits for the next
+    refresh. Records when the next window ends, so a refresh comes due then.
+    Returns how many people were released.
     """
     now = datetime.datetime.now(datetime.UTC)
     window = hold_window(configuration)
@@ -192,15 +198,20 @@ async def settle_held(
             for account in accounts
         }
     people: dict[str, list[tuple[bool, datetime.datetime]]] = {}
+    unread: set[str] = set()
     for binding_id, peer_name, held_at in held:
         people.setdefault(peer_name, []).append((binding_id in named, held_at + window))
+        if binding_id not in accounts:
+            unread.add(peer_name)
     waiting = {
         name: max(due for _, due in accounts)
         for name, accounts in people.items()
         if not any(is_named for is_named, _ in accounts)
     }
     released = 0
-    for name in sorted(n for n, due in waiting.items() if due <= now and assessed):
+    for name in sorted(
+        n for n, due in waiting.items() if due <= now and assessed and n not in unread
+    ):
         try:
             async with tracked_db("organize_release") as db:
                 outcome = await release_people(
@@ -463,6 +474,7 @@ async def refresh_suggestions(workspace_name: str) -> None:
             assessed=not enabled
             or not model_reachable(settings.ORGANIZER.MODEL_CONFIG)
             or ran is not None,
+            accounts={a.key for a in inputs.accounts},
         )
     logger.info(
         "Organized %s: %d accounts, %d records, %d suggestions (%d written,"

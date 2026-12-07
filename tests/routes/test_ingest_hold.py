@@ -786,3 +786,107 @@ async def test_status_counts_held_records_and_people(client: TestClient) -> None
     held_by = {p["peer_id"]: p["held"] for p in people.json()["items"]}
     assert held_by[held["peer_id"]] == 1
     assert sum(held_by.values()) == 1
+
+
+# --- Final review fixes ----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_held_record_sent_later_is_released_deferred(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _derived_workspace(client)
+    [held] = _send(client, workspace, _record(2, SAM, "First post."), derive="later")
+    assert held["derivation"] == "held"
+
+    assert _release(client, workspace, held["peer_id"]).status_code == 200
+
+    row = await _record_row(db_session, held["record_id"])
+    assert (row.derivation, row.held_message) == ("deferred", None)
+    assert row.message_public_id is not None
+
+
+@pytest.mark.asyncio
+async def test_settle_releases_only_accounts_the_refresh_assessed(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    from src.organizer.run import settle_held
+
+    workspace = _derived_workspace(client, hold_minutes=0)
+    [held] = _send(client, workspace, _record(2, SAM, "First post."))
+    sam = await _binding(db_session, workspace, "u2")
+    configuration = {"organizer": {"hold_minutes": 0}}
+
+    unseen = await settle_held(workspace, configuration, assessed=True, accounts=set())
+    assert unseen == 0
+    assert (await _record_row(db_session, held["record_id"])).derivation == "held"
+
+    seen = await settle_held(workspace, configuration, assessed=True, accounts={sam.id})
+    assert seen == 1
+    assert (await _record_row(db_session, held["record_id"])).derivation in (
+        "pending",
+        "queued",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_retried_first_batch_still_holds_no_one(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    from src import schemas
+    from src.crud import ingest as ingest_crud
+    from src.crud.ingest_dry_run import end_dry_run
+
+    workspace = _workspace(client)
+    # The first attempt ended the dry run in its own transaction, then failed;
+    # the request began during the dry run, and its retry says so.
+    await end_dry_run(db_session, workspace)
+    batch = schemas.IngestBatch.model_validate(
+        {"derive": "now", "records": [_record(1, SAM, "Hello")]}
+    )
+
+    retried = await ingest_crud.ingest_batch(
+        db_session, workspace, batch, began_in_dry_run=True
+    )
+
+    [result] = retried.results
+    assert result.derivation == "pending"
+
+
+@pytest.mark.asyncio
+async def test_release_writes_records_in_time_order_across_offsets(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _derived_workspace(client)
+    later = {**_record(2, SAM, "Second"), "created_at": "2026-12-04T09:00:00+00:00"}
+    earlier = {**_record(3, SAM, "First"), "created_at": "2026-12-04T10:00:00+02:00"}
+    [held, _] = _send(client, workspace, later, earlier)
+
+    assert _release(client, workspace, held["peer_id"]).status_code == 200
+
+    rows = await db_session.execute(
+        select(models.Message.content)
+        .where(
+            models.Message.workspace_name == workspace,
+            models.Message.peer_name == held["peer_id"],
+        )
+        .order_by(models.Message.seq_in_session)
+    )
+    assert [content for (content,) in rows.tuples()] == ["First", "Second"]
+
+
+@pytest.mark.asyncio
+async def test_a_held_record_edit_and_resend_name_its_person(
+    client: TestClient,
+) -> None:
+    workspace = _derived_workspace(client)
+    [held] = _send(client, workspace, _record(2, SAM, "Frist post."))
+
+    [resent] = _send(client, workspace, _record(2, SAM, "Frist post."))
+    edit = {**_record(2, SAM, "First post."), "revised_at": "2026-12-04T11:00:00Z"}
+    [edited] = _send(client, workspace, edit)
+
+    assert resent["outcome"] == "duplicate"
+    assert resent["peer_id"] == held["peer_id"]
+    assert edited["outcome"] == "updated"
+    assert edited["peer_id"] == held["peer_id"]

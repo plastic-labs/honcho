@@ -188,6 +188,18 @@ describe('ingest', () => {
     expect([after.records.held, after.records.discarded]).toEqual([0, 1])
   })
 
+  test('the hold settings round-trip through the workspace configuration', async () => {
+    const client = sdk(generateWorkspaceId('ingest-hold-config'), true)
+    await client.ingest(records(1), { derive: 'later' })
+    await client.setConfiguration({
+      organizer: { holdNewAccounts: false, holdMinutes: 15 },
+    })
+
+    const organizer = (await client.getConfiguration()).organizer
+    expect(organizer?.holdNewAccounts).toBe(false)
+    expect(organizer?.holdMinutes).toBe(15)
+  })
+
   test('in the dry run, link and unlink move stored records and are logged', async () => {
     const client = sdk(generateWorkspaceId('ingest-link'), true)
     const stored = await client.ingest(records(8), { derive: 'later' })

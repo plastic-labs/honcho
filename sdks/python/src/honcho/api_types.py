@@ -82,6 +82,14 @@ class OrganizerConfiguration(BaseModel):
     """Whether the organizer links the ``high`` same-person suggestions on its
     own during the dry run (each one can be undone). Unset means ``true``;
     ``false`` leaves every suggestion for a person."""
+    hold_new_accounts: bool | None = None
+    """Whether records from an account first seen after the dry run wait for
+    review until it's linked, released or discarded. ``False`` writes them
+    right away. Unset follows the server's setting, on by default."""
+    hold_minutes: int | None = Field(default=None, ge=0)
+    """How long a held account that matches no one waits before the organizer
+    releases it as a new person. Unset follows the server's setting, 60 by
+    default."""
 
 
 class _SharedConfiguration(BaseModel):

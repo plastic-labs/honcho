@@ -441,10 +441,33 @@ def _unique_items(
     return unique, repeats, superseded
 
 
+async def in_dry_run_now(db: AsyncSession, workspace_name: str) -> bool:
+    """Whether the workspace is in its dry run, read without a lock."""
+    return (
+        await db.scalar(
+            select(models.Workspace.ingest_derived_at.is_(None)).where(
+                models.Workspace.tenant_id == models.scoped_tenant_id(),
+                models.Workspace.name == workspace_name,
+            )
+        )
+        is True
+    )
+
+
 async def ingest_batch(
-    db: AsyncSession, workspace_name: str, batch: schemas.IngestBatch
+    db: AsyncSession,
+    workspace_name: str,
+    batch: schemas.IngestBatch,
+    *,
+    began_in_dry_run: bool | None = None,
 ) -> IngestResult:
     """Run the ingest write transaction for one batch and commit it.
+
+    `began_in_dry_run` is whether the workspace was in its dry run when the
+    request began, read once before its first attempt: a batch that derives
+    now from the dry run is the initial import, whose accounts aren't held, and
+    a retry after the first attempt ended the dry run must still know it.
+    Unset, it's read here.
 
     Raises:
         ValidationException: An explicit `peer_id` is a scope, is a reserved scope
@@ -475,18 +498,12 @@ async def ingest_batch(
     unique, repeats, superseded = _unique_items(prepared)
     pre_fence = await _classify_stored(db, tenant_id, workspace_name, unique, {}, {})
     derives_now = wants_now and bool(pre_fence.remaining or pre_fence.changes)
-    # Whether this batch is the one that ends the dry run: its accounts are the
-    # initial import, so none is held. Read without a lock: two batches ending it
-    # at once both count as the initial import.
-    ends_dry_run = derives_now and (
-        await db.scalar(
-            select(models.Workspace.ingest_derived_at.is_(None)).where(
-                models.Workspace.tenant_id == tenant_id,
-                models.Workspace.name == workspace_name,
-            )
-        )
-        is True
-    )
+    # Whether this batch ends the dry run: its accounts are the initial import,
+    # so none is held. Two batches ending it at once both count as the initial
+    # import.
+    if began_in_dry_run is None:
+        began_in_dry_run = await in_dry_run_now(db, workspace_name)
+    ends_dry_run = derives_now and began_in_dry_run
     if derives_now:
         await end_dry_run(db, workspace_name)
     results: dict[int, schemas.IngestRecordResult] = {}
@@ -708,6 +725,7 @@ async def ingest_batch(
                 admissions,
                 results,
                 basis,
+                derivation_later=outcome.derive == "later",
             )
         except _Refused as refused:
             await savepoint.rollback()
@@ -1329,12 +1347,18 @@ async def _stored_records(
             table.derivation,
             table.message_public_id,
             table.session_name,
-            models.Message.peer_name,
+            # A held or discarded record has no message: its account's person.
+            func.coalesce(models.Message.peer_name, models.IngestPeerBinding.peer_name),
         )
         .outerjoin(
             models.Message,
             (models.Message.tenant_id == table.tenant_id)
             & (models.Message.public_id == table.message_public_id),
+        )
+        .outerjoin(
+            models.IngestPeerBinding,
+            (models.IngestPeerBinding.tenant_id == table.tenant_id)
+            & (models.IngestPeerBinding.id == table.author_binding_id),
         )
         .where(
             table.tenant_id == tenant_id,
@@ -1918,14 +1942,20 @@ def _claimed_derivation(admission: Admission) -> str:
     return "pending" if admission == "admitted" else admission
 
 
-def _held_message(r: _Record) -> dict[str, Any]:
-    """What release writes as the record's message (`crud.ingest_hold`)."""
+def _held_message(r: _Record, *, deferred: bool) -> dict[str, Any]:
+    """What release writes as the record's message (`crud.ingest_hold`), in UTC.
+
+    `deferred`: the batch derives later, so a release leaves it `deferred`.
+    """
     created_at = r.record.created_at or datetime.datetime.now(datetime.UTC)
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=datetime.UTC)
     return {
         "content": r.record.content,
         "metadata": r.record.metadata or {},
-        "created_at": created_at.isoformat(),
+        "created_at": created_at.astimezone(datetime.UTC).isoformat(),
         "token_count": len(r.record.encoded_content),
+        "deferred": deferred,
     }
 
 
@@ -1940,6 +1970,8 @@ async def _write_group(
     admissions: dict[BindingKey | str, Admission],
     results: dict[int, schemas.IngestRecordResult],
     basis: dict[_Identity, _StoredRecord],
+    *,
+    derivation_later: bool,
 ) -> list[_Record]:
     """Claim a session group's records and add its memberships.
 
@@ -1973,7 +2005,7 @@ async def _write_group(
                     and configuration.reasoning.enabled is False
                 ),
                 derivation=_claimed_derivation(admissions[r.author_key]),
-                held_message=_held_message(r)
+                held_message=_held_message(r, deferred=derivation_later)
                 if admissions[r.author_key] == "held"
                 else None,
                 author_binding_id=peer_bindings.get(r.author_key)
