@@ -99,6 +99,15 @@ repos:
         stages: [pre-push]
         pass_filenames: false
 
+      # Ensure every docs changelog entry shows its release date
+      - id: check-changelog-dates
+        name: check docs changelog entries carry their release dates
+        entry: uv run python scripts/check_changelog_dates.py
+        language: system
+        files: ^(docs/changelog/introduction\.mdx|CHANGELOG\.md|sdks/(python|typescript)/CHANGELOG\.md|honcho-cli/CHANGELOG\.md)$
+        stages: [pre-push]
+        pass_filenames: false
+
       # Run Python SDK tests (if they exist)
       - id: pytest-python-sdk
         name: pytest (Python SDK)
