@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models
 from src.config import settings
+from src.crud.document import DocumentLevelSummary
 from src.crud.dream_history import DreamHistoryTarget
 from src.dreamer import orchestrator
 from src.dreamer.specialists import SPECIALISTS, DeductionSpecialist, SpecialistResult
@@ -119,6 +120,14 @@ async def test_specialist_hands_its_name_and_the_run_to_the_executor():
         patch("src.dreamer.specialists.tracked_db") as tracked_db,
         patch("src.dreamer.specialists.crud.get_peer", new=AsyncMock()),
         patch("src.dreamer.specialists.crud.get_peer_card", new=AsyncMock()),
+        patch(
+            "src.dreamer.specialists.crud.summarize_documents_by_level",
+            new=AsyncMock(
+                return_value=DocumentLevelSummary(
+                    counts_by_level={}, earliest=None, latest=None
+                )
+            ),
+        ),
         patch("src.dreamer.specialists.create_tool_executor", new=make_executor),
         patch("src.dreamer.specialists.honcho_llm_call", new=llm_call),
     ):

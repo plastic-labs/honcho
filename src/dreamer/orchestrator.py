@@ -36,10 +36,8 @@ from src.dreamer.specialists import (
 )
 from src.dreamer.surprisal import SurprisalScore  # type: ignore
 from src.dreamer.working_memory import (
-    NOTES_KEY,
     DreamState,
     advance_cursor,
-    clear_position,
     load_dream_state,
     plan_cursor_move,
 )
@@ -80,13 +78,8 @@ class DreamResult:
     input_tokens: int
     output_tokens: int
 
-    # Working state shown to the specialists, when the brief or notes are on
+    # Working state shown to the specialists; None when it failed to load
     state: DreamState | None = None
-
-
-def working_memory_enabled() -> bool:
-    """Whether dreams keep the cursor: needed by the work list and by notes."""
-    return settings.DREAM.BRIEF_ENABLED or settings.DREAM.NOTES_MODE != "off"
 
 
 def _start_dream_trace(
@@ -246,18 +239,17 @@ async def run_dream(
     # Loaded once for both specialists, so deduction's writes don't change the
     # work list induction is shown and the cursor advances once per dream.
     state: DreamState | None = None
-    if working_memory_enabled():
-        try:
-            state = await load_dream_state(
-                workspace_name,
-                observer=observer,
-                observed=observed,
-                include_work_list=settings.DREAM.BRIEF_ENABLED,
-            )
-        except Exception as e:
-            logger.error(
-                f"[{run_id}] Loading dream working state failed: {e}", exc_info=True
-            )
+    try:
+        state = await load_dream_state(
+            workspace_name,
+            observer=observer,
+            observed=observed,
+            include_work_list=True,
+        )
+    except Exception as e:
+        logger.error(
+            f"[{run_id}] Loading dream working state failed: {e}", exc_info=True
+        )
 
     # Specialist phase wrapped in try/finally so DreamRunEvent ALWAYS emits —
     # both for graceful failures (specialist raises Exception) AND unexpected
@@ -679,7 +671,7 @@ DREAM: {payload.dream_type} documents for {workspace_name}/{payload.observer}/{p
                     # still sees them as new, and a follow-up dream is
                     # scheduled for them below.
                     backlog = 0
-                    if working_memory_enabled() and result.state is not None:
+                    if result.state is not None:
                         _, backlog = plan_cursor_move(
                             result.state,
                             any_specialist_succeeded=any_succeeded,
@@ -706,27 +698,16 @@ DREAM: {payload.dream_type} documents for {workspace_name}/{payload.observer}/{p
                             0, current_explicit_count - backlog
                         )
                         dream_meta[WORK_LIST_BACKLOG_KEY] = follow_up
-                        update_data: dict[str, Any] = {"dream": dream_meta}
-                        if not working_memory_enabled():
-                            # This dream won't move the cursor, so a stored
-                            # position would be stale when it is turned back on.
-                            cleared = clear_position(
-                                collection.internal_metadata.get(NOTES_KEY)
-                            )
-                            if cleared is not None:
-                                update_data[NOTES_KEY] = cleared
                         await crud.update_collection_internal_metadata(
                             db,
                             workspace_name,
                             payload.observer,
                             payload.observed,
-                            update_data=update_data,
+                            update_data={"dream": dream_meta},
                         )
 
                     # Skipped only when nothing ran and nothing was shown.
-                    if working_memory_enabled() and (
-                        any_succeeded or result.state is not None
-                    ):
+                    if any_succeeded or result.state is not None:
                         await advance_cursor(
                             workspace_name,
                             observer=payload.observer,
