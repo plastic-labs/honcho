@@ -43,7 +43,7 @@ from .request_builder import (
     execute_stream,
 )
 from .runtime import AttemptPlan, effective_config_for_call
-from .structured_output import StructuredOutputError
+from .structured_output import StructuredOutputError, take_attempt_usage
 from .types import (
     HonchoLLMCallResponse,
     HonchoLLMCallStreamChunk,
@@ -199,6 +199,39 @@ def infer_provider_label(
     return None
 
 
+def _count_organizer_tokens(
+    telemetry: LLMTelemetryContext | None, result: BackendCompletionResult | None
+) -> None:
+    """Count an organizer attempt's tokens toward its tenant: every provider hit,
+    retries and unparseable answers included, unlike the sampled call event."""
+    if telemetry is None or result is None:
+        return
+    try:
+        from src.config import settings
+        from src.telemetry import prometheus_metrics
+        from src.telemetry.events.llm import CallPurpose
+        from src.telemetry.prometheus.metrics import TokenTypes
+
+        # The organizer's call purposes, by the decision each makes.
+        decision = {CallPurpose.ORGANIZER_IDENTITY.value: "identity"}.get(
+            telemetry.call_purpose or ""
+        )
+        if decision is None:
+            return
+
+        if not settings.METRICS.ENABLED:
+            return
+        for token_type, count in (
+            (TokenTypes.INPUT, result.input_tokens),
+            (TokenTypes.OUTPUT, result.output_tokens),
+        ):
+            prometheus_metrics.record_organizer_tokens(
+                count=count, decision=decision, token_type=token_type.value
+            )
+    except Exception:  # pragma: no cover - telemetry must not raise
+        logger.debug("Failed to count organizer tokens", exc_info=True)
+
+
 def _emit_call_telemetry(
     *,
     plan: AttemptPlan | None,
@@ -222,6 +255,7 @@ def _emit_call_telemetry(
     """
     duration_ms = (time.perf_counter() - started_at) * 1000
     outcome = _outcome_from_error(error)
+    _count_organizer_tokens(telemetry, result)
     _emit_llm_call_completed(
         plan=plan,
         telemetry=telemetry,
@@ -536,6 +570,7 @@ async def honcho_llm_call_inner(
     start = time.perf_counter()
     backend_result: BackendCompletionResult | None = None
     error: BaseException | None = None
+    take_attempt_usage()  # nothing noted by an earlier attempt counts for this one
     try:
         backend_result = await execute_completion(
             backend,
@@ -559,10 +594,22 @@ async def honcho_llm_call_inner(
         return response
     except BaseException as exc:
         error = exc
+        billed = take_attempt_usage()
         if isinstance(exc, StructuredOutputError) and exc.raw_content is not None:
             # The backend raised before building a result, so this is the only
             # copy of what the model said; record it as the attempt's output.
             backend_result = BackendCompletionResult(content=exc.raw_content)
+        if billed is not None:
+            # The provider billed a response the backend couldn't use: count it.
+            if backend_result is None:
+                backend_result = BackendCompletionResult(finish_reason=None)
+            if not (backend_result.input_tokens or backend_result.output_tokens):
+                (
+                    backend_result.input_tokens,
+                    backend_result.output_tokens,
+                    backend_result.cache_read_input_tokens,
+                    backend_result.cache_creation_input_tokens,
+                ) = billed
         raise
     finally:
         _emit_call_telemetry(

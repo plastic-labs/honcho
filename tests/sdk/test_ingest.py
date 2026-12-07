@@ -16,6 +16,8 @@ from sdks.python.src.honcho.client import Honcho
 from sdks.python.src.honcho.http import AsyncHonchoHTTPClient
 from sdks.python.src.honcho.http.exceptions import ConflictError, NotFoundError
 from src import crud
+from src.crud.ingest_dry_run import end_dry_run
+from src.organizer.run import refresh_suggestions
 
 
 def _name() -> str:
@@ -290,13 +292,41 @@ def _two_accounts() -> list[dict[str, Any]]:
     ]
 
 
+def test_link_and_unlink_move_stored_records_in_the_dry_run(
+    client: TestClient,
+) -> None:
+    sdk = _sdk(client, _name(), auto=True)
+    sdk.ingest(_two_accounts(), derive="later")
+    people = {p.display_name: p.peer_id for p in sdk.ingest_people()}
+
+    linked = sdk.ingest_link([people["Alex"], people["alexdev"]])
+
+    assert linked.merged == [people["alexdev"]]
+    assert linked.moved_records == 1
+    assert len(linked.sessions) == 1
+    assert {p.display_name for p in sdk.ingest_people()} == {"Alex"}
+
+    unlinked = sdk.ingest_unlink(
+        people["Alex"], source="github", source_instance="acme", account_id="g1"
+    )
+
+    assert unlinked.peer_id == people["alexdev"]
+    assert unlinked.moved_records == 1
+    assert [(d.action, d.actor) for d in sdk.ingest_decisions()] == [
+        ("unlinked", "person"),
+        ("linked", "person"),
+    ]
+    assert len(list(sdk.ingest_decisions(peer=people["alexdev"]))) == 2
+
+
 @pytest.mark.asyncio
-async def test_link_after_a_reset_puts_both_accounts_on_one_person(
+async def test_link_after_the_dry_run_waits_for_a_reset(
     client: TestClient, db_session: AsyncSession
 ) -> None:
     sdk = _sdk(client, _name(), auto=True)
     sdk.ingest(_two_accounts(), derive="later")
     people = {p.display_name: p.peer_id for p in sdk.ingest_people()}
+    await end_dry_run(db_session, sdk.workspace_id)
 
     with pytest.raises(ConflictError):
         sdk.ingest_link([people["Alex"], people["alexdev"]])
@@ -309,13 +339,104 @@ async def test_link_after_a_reset_puts_both_accounts_on_one_person(
     again = sdk.ingest(_two_accounts(), derive="later")
 
     assert linked.merged == [people["alexdev"]]
+    assert linked.moved_records == 0
     assert {r.peer_id for r in again.records} == {people["Alex"]}
 
-    reset = sdk.ingest_reset()
-    for name in reset.sessions:
-        await crud.delete_session(db_session, sdk.workspace_id, name)
-    await db_session.commit()
-    unlinked = sdk.ingest_unlink(
-        people["Alex"], source="github", source_instance="acme", account_id="g1"
+
+@pytest.mark.asyncio
+async def test_async_undo_of_a_suggestion_the_organizer_applied(
+    client: TestClient,
+) -> None:
+    sdk = _sdk(client, _name(), auto=True)
+    records = _two_accounts()
+    # Alex names the GitHub account as their own: the rules make that `high`.
+    records[0]["content"] = "I'm alexdev on GitHub if you need reviews."
+    records[0]["author"]["handle"] = "alex_d"
+    records[1]["author"]["handle"] = "alexdev"
+    sdk.ingest(records, derive="later")
+    await refresh_suggestions(sdk.workspace_id)
+    [applied] = list(sdk.ingest_suggestions(status="applied"))
+    async_client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=client.app),
+        base_url=str(client.base_url),
+        headers=client.headers,
     )
-    assert unlinked.peer_id == people["alexdev"]
+    sdk._async_http = AsyncHonchoHTTPClient(  # pyright: ignore[reportPrivateUsage]
+        base_url=str(client.base_url), api_key=None, http_client=async_client
+    )
+    try:
+        undone = await sdk.aio.ingest_undo_suggestion(applied.id)
+        decisions = [d async for d in await sdk.aio.ingest_decisions()]
+    finally:
+        await async_client.aclose()
+
+    assert undone.suggestion.status == "dismissed"
+    assert [u.moved_records for u in undone.unlinked] == [1]
+    assert {p.display_name for p in sdk.ingest_people()} == {"Alex", "alexdev"}
+    assert [(d.action, d.actor) for d in decisions] == [
+        ("undone", "person"),
+        ("applied", "organizer"),
+    ]
+    assert decisions[1].evidence[0].signal == "self_reference"
+
+
+def _alerts() -> list[dict[str, Any]]:
+    """12 templated alerts in one channel from an account the source doesn't flag."""
+    return [
+        {
+            "source": "discord",
+            "source_instance": "acme",
+            "source_id": f"alert-{n}",
+            "created_at": f"2026-11-04T10:{n:02d}:00Z",
+            "container": {"id": "alerts", "name": "alerts"},
+            "author": {"id": "b1", "name": "Deploy Bot", "handle": "deploy_bot"},
+            "content": f"Deploy finished | **web-{n}** in {n} minutes",
+        }
+        for n in range(1, 13)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_bot_and_noisy_session_suggestions(client: TestClient) -> None:
+    from src.organizer.run import refresh_suggestions
+
+    sdk = _sdk(client, _name(), auto=True)
+    sdk.ingest(_alerts(), derive="later")
+    assert sdk.ingest_refresh_suggestions()
+    await refresh_suggestions(sdk.workspace_id)
+
+    [bot] = list(sdk.ingest_suggestions(kind="bot"))
+    [noisy] = list(sdk.ingest_suggestions(kind="noisy_session"))
+    counts = sdk.ingest_status().suggestions
+
+    assert (bot.kind, bot.confidence, bot.excluded) == ("bot", "high", False)
+    assert [a.handle for a in bot.accounts] == ["deploy_bot"]
+    assert noisy.accounts == [] and noisy.session is not None
+    assert (noisy.session.display_name, noisy.session.records) == ("alerts", 12)
+    assert (counts.bots.high, counts.noisy_sessions.low) == (1, 1)
+    assert (counts.rules.high, counts.rules.low) == (0, 0)
+
+    accepted = sdk.ingest_accept_suggestion(bot.id)
+    assert accepted.link is None and accepted.suggestion.excluded
+    assert not any(p.modeled for p in sdk.ingest_people())
+
+
+def test_the_organizer_can_be_told_to_only_suggest_and_skip_the_model(
+    client: TestClient,
+) -> None:
+    from sdks.python.src.honcho.api_types import (
+        OrganizerConfiguration,
+        WorkspaceConfiguration,
+    )
+
+    sdk = _sdk(client, _name(), auto=True)
+    sdk.ingest(_two_accounts(), derive="later")  # creates it as an auto workspace
+    sdk.set_configuration(
+        WorkspaceConfiguration(
+            organizer=OrganizerConfiguration(apply=False, model_enabled=False)
+        )
+    )
+
+    organizer = sdk.get_configuration().organizer
+    assert organizer is not None
+    assert (organizer.apply, organizer.model_enabled) == (False, False)

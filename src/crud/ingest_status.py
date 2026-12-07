@@ -28,14 +28,37 @@ from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models, schemas
-from src.exceptions import ConflictException, ResourceNotFoundException
+from src.config import settings
+from src.crud.ingest_suggestions import refreshing_clause, suggestion_counts
+from src.crud.ingest_sync import list_sync_states
+from src.exceptions import (
+    ConflictException,
+    DisabledException,
+    ResourceNotFoundException,
+)
 from src.utils.config_helpers import get_configuration
+from src.utils.queue_payload import create_organize_payload
+from src.utils.work_unit import construct_work_unit_key
+
+
+def require_auto_workspaces_enabled() -> None:
+    """Refuse (405) while auto workspaces, and with them ingest, are off."""
+    if not settings.EXPERIMENTAL.is_on("auto_workspaces"):
+        raise DisabledException(
+            "Ingest needs auto workspaces, which are off on this server. They're"
+            + " experimental: a self-hosted server turns them on with"
+            + " EXPERIMENTAL_AUTO_WORKSPACES_ENABLED=true."
+        )
 
 
 async def require_auto_workspace(
     db: AsyncSession, workspace_name: str
 ) -> models.Workspace:
-    """The workspace; refuse one that doesn't exist (404) or isn't auto (409)."""
+    """The workspace; refuse one that doesn't exist (404) or isn't auto (409).
+
+    With auto workspaces off on this server, every workspace is refused (405).
+    """
+    require_auto_workspaces_enabled()
     workspace = await db.scalar(
         select(models.Workspace).where(
             models.Workspace.tenant_id == models.scoped_tenant_id(),
@@ -202,7 +225,11 @@ def _sessions(workspace_name: str) -> Any:
                 record.id,
             ).label("first_record"),
         )
-        .where(record.tenant_id == tenant_id, record.workspace_name == workspace_name)
+        .where(
+            record.tenant_id == tenant_id,
+            record.workspace_name == workspace_name,
+            record.derivation != "deleted",
+        )
         .group_by(record.session_name)
         .subquery("held")
     )
@@ -350,6 +377,17 @@ async def get_ingest_status(
             deferred=by_state.get("deferred", 0),
             pending=by_state.get("pending", 0),
             queued=by_state.get("queued", 0),
+            # Every tombstone, with or without a session: a reset keeps them.
+            deleted=int(
+                await db.scalar(
+                    select(func.count()).where(
+                        record.tenant_id == tenant_id,
+                        record.workspace_name == workspace_name,
+                        record.derivation == "deleted",
+                    )
+                )
+                or 0
+            ),
         ),
         deferred_tokens=int(deferred_tokens or 0),
         people=people_total,
@@ -357,6 +395,40 @@ async def get_ingest_status(
         sessions=len(sessions),
         sessions_not_modeled=sum(1 for s in sessions if not s.modeled),
         sessions_being_deleted=int(being_deleted or 0),
+        suggestions=await _suggestions(db, workspace_name),
+        sources=[
+            schemas.IngestSyncSource(
+                source=state.source,
+                source_instance=state.source_instance,
+                last_synced_at=state.last_synced_at,
+                last_record_at=state.last_record_at,
+                error=state.error,
+            )
+            for state in await list_sync_states(db, workspace_name)
+        ],
+    )
+
+
+async def _suggestions(
+    db: AsyncSession, workspace_name: str
+) -> schemas.IngestSuggestionCounts:
+    """Open suggestions by kind, stage and confidence, and whether a refresh is under way."""
+    counts = await suggestion_counts(db, workspace_name)
+    key = construct_work_unit_key(workspace_name, create_organize_payload())
+    refreshing = bool(await db.scalar(select(refreshing_clause(key))))
+
+    def made(kind: str, stage: str) -> schemas.IngestSuggestionStageCounts:
+        return schemas.IngestSuggestionStageCounts(
+            high=counts.get((kind, stage, "high"), 0),
+            low=counts.get((kind, stage, "low"), 0),
+        )
+
+    return schemas.IngestSuggestionCounts(
+        rules=made("same_person", "rules"),
+        model=made("same_person", "model"),
+        bots=made("bot", "rules"),
+        noisy_sessions=made("noisy_session", "rules"),
+        refreshing=refreshing,
     )
 
 
@@ -364,6 +436,7 @@ __all__ = [
     "get_ingest_status",
     "people_query",
     "require_auto_workspace",
+    "require_auto_workspaces_enabled",
     "session_summaries",
     "sessions_query",
 ]

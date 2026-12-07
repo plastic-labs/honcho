@@ -4,12 +4,14 @@ from collections.abc import Awaitable, Callable
 from typing import Any, Literal, TypeVar
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import exists, insert, select
+from sqlalchemy import exists, func, insert, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models, schemas
 from src.config import settings
+from src.crud.ingest_dry_run import end_dry_run, still_the_workspace
+from src.crud.write_receipt import stage_write_receipt
 from src.dependencies import service_db, tracked_db
 from src.dreamer.dream_scheduler import get_dream_scheduler
 from src.exceptions import ValidationException
@@ -19,6 +21,7 @@ from src.utils.config_helpers import get_configuration
 from src.utils.queue_payload import (
     create_deletion_payload,
     create_dream_payload,
+    create_organize_payload,
     create_payload,
     create_scope_task_payload,
 )
@@ -40,6 +43,10 @@ _ENQUEUE_DB_SLOTS = asyncio.Semaphore(
 
 
 T = TypeVar("T")
+
+
+class _WorkspaceReplaced(Exception):
+    """The workspace was deleted and created again since its dry run was ended."""
 
 
 async def enqueue(payload: list[dict[str, Any]], *, tenant_id: str | None) -> None:
@@ -72,9 +79,36 @@ async def enqueue(payload: list[dict[str, Any]], *, tenant_id: str | None) -> No
         tracked_db("message_enqueue", tenant_id=tenant_id) as db_session,
     ):
         try:
-            await commit_with_retry(
-                db_session, lambda: stage_enqueue(db_session, payload)
-            )
+            workspace_name = payload[0].get("workspace_name") if payload else None
+            # A message written through the regular routes ends an auto
+            # workspace's dry run, before its memory work is queued.
+            workspace_id: str | None = None
+            if workspace_name:
+                workspace_id = await end_dry_run(db_session, workspace_name)
+                if workspace_id is None:
+                    # Deleted since the messages were written: they went with it.
+                    return
+
+            async def stage() -> None:
+                if (
+                    workspace_name
+                    and workspace_id is not None
+                    and not await still_the_workspace(
+                        db_session, workspace_name, workspace_id
+                    )
+                ):
+                    # Deleted and created again since: these messages went with it.
+                    raise _WorkspaceReplaced
+                await stage_enqueue(db_session, payload)
+
+            try:
+                await commit_with_retry(db_session, stage)
+            except _WorkspaceReplaced:
+                await db_session.rollback()
+                logger.info(
+                    "Not queuing messages for %s: the workspace was replaced",
+                    workspace_name,
+                )
         except Exception as e:
             # Reached only after commit_with_retry has exhausted its
             # transient-error retries; enqueue stays fire-and-forget by
@@ -91,28 +125,41 @@ async def stage_enqueue(
     payload: list[dict[str, Any]],
     *,
     session: models.Session | None = None,
-) -> None:
+) -> str | None:
     """Insert the queue rows for one session's messages in the caller's transaction.
 
-    Does not commit. A caller whose transaction created the session passes it
-    as ``session``: looking it up would cache the uncommitted row, and the
-    cached copy would outlive a rollback.
+    Also inserts the write receipt that tracks their work (crud.write_receipt),
+    before the queue rows. Does not commit. A caller whose transaction created
+    the session passes it as ``session``: looking it up would cache the
+    uncommitted row, and the cached copy would outlive a rollback.
+
+    Returns:
+        The receipt id, or None for an empty payload.
 
     Raises:
         ValidationException: If the payload names no session or workspace
         ResourceNotFoundException: If the session doesn't exist or is inactive
     """
     if not payload:
-        return
+        return None
     workspace_name = payload[0]["workspace_name"]
     session_name = payload[0]["session_name"]
     if session_name is None or workspace_name is None:
         raise ValidationException("Session and workspace are required")
+    if session is None:
+        session = await crud.get_session(db_session, session_name, workspace_name)
 
     queue_records = await handle_session(
         db_session, payload, workspace_name, session_name, session=session
     )
+    receipt_id = await stage_write_receipt(
+        db_session,
+        workspace_name=workspace_name,
+        session_id=session.id,
+        queue_records=queue_records,
+    )
     await insert_queue_records_in_transaction(db_session, queue_records)
+    return receipt_id
 
 
 async def cancel_dreams_for_activity(
@@ -628,6 +675,7 @@ async def enqueue_dream(
     documents_since_last_dream_at_schedule: int | None = None,
     document_threshold: int | None = None,
     rebuild: bool = False,
+    expected_workspace_id: str | None = None,
 ) -> None:
     """
     Enqueue a dream task for immediate processing by the deriver.
@@ -647,6 +695,9 @@ async def enqueue_dream(
         dream_type: Type of dream to execute
         session_name: Name of the session to scope the dream to if specified
         rebuild: card_refresh only — rebuild the card without the prior card
+        expected_workspace_id: The workspace the caller saw (`end_dry_run`);
+            the dream isn't queued if the workspace has been deleted and
+            created again since
     """
     # region ai
     # Per-tenant work, like message_enqueue: reject_scope_observed matches peers by
@@ -657,6 +708,13 @@ async def enqueue_dream(
     # has no RLS, so the insert is fine here too.
     # endregion
     async with tracked_db("dream_enqueue") as db_session:
+        if expected_workspace_id is not None and not await still_the_workspace(
+            db_session, workspace_name, expected_workspace_id
+        ):
+            logger.info(
+                "Not queuing a dream for %s: the workspace was replaced", workspace_name
+            )
+            return
         # Authoritative scope check, in the same transaction as the queue insert.
         # A route-level precheck cannot be relied on: it runs in its own session,
         # and a *missing* reserved name passes it (nothing has flagged that peer
@@ -1037,3 +1095,51 @@ async def enqueue_deletion(
 
             sentry_sdk.capture_exception(e)
         raise
+
+
+async def insert_organize_task(db_session: AsyncSession, workspace_name: str) -> bool:
+    """Queue a refresh of the workspace's suggestions, in the caller's transaction.
+
+    One refresh waiting is enough: the organizer reads the workspace as it is
+    when it runs, so a second request while one is waiting adds nothing. A
+    refresh already running doesn't count: it may have read the workspace
+    before the change this request is about, so one more is queued behind it.
+    A running refresh's item stays unprocessed until it finishes, so "waiting"
+    is one unprocessed item with no refresh running, or two with one running.
+
+    Does not commit.
+
+    Returns:
+        Whether a task was inserted
+    """
+    payload = create_organize_payload()
+    work_unit_key = construct_work_unit_key(workspace_name, payload)
+    # Running first, then the count: a refresh that finishes in between leaves
+    # a lower count, so this errs toward queueing one more, never toward none.
+    running = await db_session.scalar(
+        select(
+            exists(
+                select(models.ActiveQueueSession.id).where(
+                    models.ActiveQueueSession.work_unit_key == work_unit_key
+                )
+            )
+        )
+    )
+    unprocessed = await db_session.scalar(
+        select(func.count(QueueItem.id)).where(
+            QueueItem.work_unit_key == work_unit_key,
+            QueueItem.processed == False,  # noqa: E712
+        )
+    )
+    if (unprocessed or 0) >= (2 if running else 1):
+        return False
+    record = {
+        "work_unit_key": work_unit_key,
+        "payload": payload,
+        "session_id": None,
+        "task_type": "organize",
+        "workspace_name": workspace_name,
+        "message_id": None,
+    }
+    await db_session.execute(insert(QueueItem), _stamp_tenant_id([record]))
+    return True

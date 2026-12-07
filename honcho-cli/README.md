@@ -158,7 +158,10 @@ export HONCHO_EXPERIMENTAL=1
 honcho workspace create acme --auto
 honcho ingest import records.jsonl -w acme      # stored, not derived
 honcho ingest status -w acme                     # numbered people and sessions
-honcho ingest link 1 2 --reset -w acme          # two accounts are one person: reset and link,
+honcho ingest suggestions -w acme                # accounts that look like one person, with why
+honcho ingest suggestions accept 1 --reset -w acme   # accept one: reset and link,
+honcho ingest import records.jsonl -w acme       #   then import again
+honcho ingest link 1 2 --reset -w acme          # or link two people yourself: reset and link,
 honcho ingest import records.jsonl -w acme       #   then import again
 honcho ingest status -w acme                     # numbers change after a reset
 honcho peer exclude "Usage Stats" -w acme        # a bot the source didn't flag
@@ -169,15 +172,18 @@ honcho ingest derive -w acme --watch
 | Command | Description |
 |---------|-------------|
 | `honcho workspace create <id> --auto` | Create an auto workspace, which ingest writes to (only a new workspace can be made auto) |
-| `honcho ingest import <file>` | Import ingest records, one per line (`-` for stdin); not derived unless `--derive now`. Safe to run again: stored records come back as duplicates. Bot records no person replied to or mentioned the bot about are held back (`--bots interacted`, the default; `--bots all` imports them). `--check` validates every line and sends nothing, with no workspace or credentials needed |
-| `honcho ingest from [<source> ...]` | Run an installed connector and import what it reads, as `import` does (deriving later, holding back unanswered bot records per container). With no source, lists the installed ones; `honcho ingest from <source> --help` shows a source's own options. Connectors register under the `honcho.ingest_sources` entry point: see [Writing an Exporter](https://docs.honcho.dev/v3/contributing/experimental/ingest-exporters) |
-| `honcho ingest status` | Records by derivation state, tokens waiting, and the people and sessions the import created, numbered, most records first |
+| `honcho ingest import <file>` | Import ingest records, one per line (`-` for stdin); not derived unless `--derive now` (`--derive auto`: not during the dry run, then as they arrive). Safe to run again: stored records come back as duplicates. During the dry run, a record sent again with a later `revised_at` replaces it, and a line `{"op": "delete", ...}` deletes one. Bot records no person replied to or mentioned the bot about are held back (`--bots interacted`, the default; `--bots all` imports them). `--check` validates every line and sends nothing, with no workspace or credentials needed |
+| `honcho ingest from [<source> ...]` | Run an installed connector and import what it reads, as `import` does (deriving later, holding back unanswered bot records per container). With no source, lists the installed ones; `honcho ingest from <source> --help` shows a source's own options. `--follow` (discord, github) catches up from the position saved in Honcho, then follows the source live until stopped, deriving `auto`; `--bot-window` sets how many minutes a bot record waits for a person (60). Connectors register under the `honcho.ingest_sources` entry point: see [Writing an Exporter](https://docs.honcho.dev/v3/contributing/experimental/ingest-exporters) |
+| `honcho ingest status` | Records by derivation state, tokens waiting, and the people and sessions the import created, numbered, most records first; and the sources connectors follow, with each one's last sync |
 | `honcho ingest derive` | Release every deferred record for derivation; `--watch` follows the queue until it finishes |
 | `honcho peer exclude/include <ref>` | Stop (or resume) deriving about an imported person: `observe_me` off. `<ref>` is a number from `ingest status`, an ID, or a display name |
 | `honcho session exclude/include <ref>` | Stop (or resume) deriving from an imported session; it is still summarized |
 | `honcho ingest reset` | Delete the imported sessions and their messages, to import again; people, exclusions and links stay. Asks first (`--yes` to skip) and waits for the deletion |
 | `honcho ingest link <ref> <ref>...` | Treat several imported people as one, from the next import on: every account of the others maps to the first (`--keep <peer-id>` keeps any peer). Nothing imported moves, so `--reset` resets the import first, finding the people before the reset so their numbers stay right |
 | `honcho ingest unlink <person> <account>` | Take a linked account back out (`<account>` = its ID, display name, or `SOURCE:ID`); `--reset` as for link |
+| `honcho ingest suggestions` | Refresh and list, numbered, the accounts that look like one person, with the evidence (the same email, "I'm X on GitHub", names only they share, linking their own work). Each has a label, the stage that made it and its confidence: `rules:high` ones can be accepted at a glance; `rules:low` ones need a look. `--no-refresh` lists without refreshing; `--only <label>`, `--status` filter. Run it after importing, before a reset |
+| `honcho ingest suggestions accept <n or label>...` | Accept suggestions: link each one's accounts, as `ingest link` does. A label, such as `rules:high`, takes every open one with it; `--keep` the peer to keep. `--reset` resets the import first, then import again |
+| `honcho ingest suggestions dismiss <n>...` | Dismiss suggestions; a refresh never brings them back |
 
 ### Config
 

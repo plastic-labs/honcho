@@ -8,6 +8,7 @@ import pytest
 from arro3.core import Table
 from arro3.io import read_ipc_stream
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models
@@ -272,8 +273,44 @@ async def test_text_returns_live_conclusions_only(
     )
     assert response.status_code == 200
     assert response.json()["items"] == [
-        {"id": ids["root"], "content": "conclusion at minute 0", "session_id": "s1"}
+        {
+            "id": ids["root"],
+            "content": "conclusion at minute 0",
+            "session_id": "s1",
+            "source_message_ids": None,
+        }
     ]
+
+
+async def test_text_returns_cited_messages_in_citation_order(
+    client: TestClient, db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, alice = sample_data
+    ids = await _seed(db_session, workspace, alice)
+    messages = [
+        models.Message(
+            workspace_name=workspace.name,
+            session_name="s1",
+            peer_name=alice.name,
+            content=content,
+            seq_in_session=seq,
+        )
+        for seq, content in enumerate(["first", "second"], 1)
+    ]
+    db_session.add_all(messages)
+    await db_session.flush()
+    cited = [messages[1].public_id, messages[0].public_id]
+    root = await db_session.scalar(
+        select(models.Document).where(models.Document.id == ids["root"])
+    )
+    assert root is not None
+    root.source_message_ids = cited
+    await db_session.commit()
+
+    response = client.post(
+        f"/v3/workspaces/{workspace.name}/graph/text", json={"ids": [ids["root"]]}
+    )
+    assert response.json()["items"][0]["source_message_ids"] == cited
 
 
 def _call(client: TestClient, route: str, workspace: str, **params: str):

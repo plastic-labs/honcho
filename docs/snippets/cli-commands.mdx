@@ -201,6 +201,24 @@ honcho help
 Experimental: import source records into an auto workspace, review them, and derive. Off by default: set HONCHO_EXPERIMENTAL=1.
 
 <AccordionGroup>
+<Accordion title="decisions">
+Experimental: Who decided who is who, and why: the decision log, newest first.
+
+Every link the organizer applied, every suggestion you accepted, dismissed
+or undid, and every `honcho ingest link` and `unlink`, with the evidence
+as it was when decided.
+
+```bash
+honcho ingest decisions
+```
+
+<ParamField path="--person" type="string">
+  Only decisions about this person: number from `ingest status`, peer ID, or display name. Short alias: `-p`.
+</ParamField>
+<ParamField path="--limit" type="number" default="20">
+  Decisions to list, newest first.
+</ParamField>
+</Accordion>
 <Accordion title="derive">
 Experimental: Derive the records imported with `--derive later`.
 
@@ -221,19 +239,29 @@ Experimental: import straight from an installed connector, such as `github`.
 The source's own options follow its name: `honcho ingest from github --help`
 shows them. Records are sent the way `ingest import` sends a file: deriving
 later, and holding back bot records no person interacted with, judged one
-container at a time. `--derive`, `--bots`, `-w` and `--json` are this
-command's own; everything else goes to the source.
+container at a time. With `--follow`, a source that can follows its source
+live: it catches up from the position it saved, then sends new records,
+edits and deletes as they happen, deriving `auto` (later during the dry run,
+as they arrive after it), until stopped. `--derive`, `--bots`, `--follow`,
+`--bot-window`, `-w` and `--json` are this command's own; everything else
+goes to the source.
 
 ```bash
 honcho ingest from [<source>]
 ```
 
 <ParamField path="source" type="string" />
-<ParamField path="--derive" type="string" default="later">
-  later (default): store without deriving until `honcho ingest derive`; now: derive as records arrive.
+<ParamField path="--derive" type="string">
+  later (default): store without deriving until `honcho ingest derive`; now: derive as records arrive, which ends the dry run; auto: later during the dry run, now after it (default: later; auto with --follow).
 </ParamField>
 <ParamField path="--bots" type="string" default="interacted">
   Bot records to import. interacted (default): only those a person replied to or mentioned the bot about; all; none.
+</ParamField>
+<ParamField path="--follow" type="boolean">
+  Catch up from the saved position, then follow the source live until stopped (Ctrl-C); for sources that can.
+</ParamField>
+<ParamField path="--bot-window" type="number" default="60">
+  With --follow: minutes a bot record waits for a person to interact.
 </ParamField>
 </Accordion>
 <Accordion title="import">
@@ -257,7 +285,7 @@ honcho ingest import <file>
 
 <ParamField path="file" type="string" required />
 <ParamField path="--derive" type="string" default="later">
-  later (default): store without deriving until `honcho ingest derive`; now: derive as records arrive.
+  later (default): store without deriving until `honcho ingest derive`; now: derive as records arrive, which ends the dry run; auto: later during the dry run, now after it.
 </ParamField>
 <ParamField path="--bots" type="string" default="interacted">
   Bot records to import. interacted (default): only those a person replied to or mentioned the bot about; all; none.
@@ -267,11 +295,13 @@ honcho ingest import <file>
 </ParamField>
 </Accordion>
 <Accordion title="link">
-Experimental: Treat several imported accounts as one person, from the next import on.
+Experimental: Treat several imported accounts as one person.
 
-Every account of the other people maps to the first. Nothing already
-imported moves, so an import that already holds their records is reset
-first: `honcho ingest link 1 24 --reset`, then `honcho ingest import` again.
+Every account of the other people maps to the first. During the dry run
+(before anything is derived) their stored records move to the first person
+at once. After it, nothing already imported moves, so an import that holds
+their records is reset first: `honcho ingest link 1 24 --reset`, then
+`honcho ingest import` again.
 
 ```bash
 honcho ingest link <refs>
@@ -320,10 +350,34 @@ honcho ingest status
   People and sessions to list, most records first.
 </ParamField>
 </Accordion>
-<Accordion title="unlink">
-Experimental: Take a linked account back out of a person, from the next import on.
+<Accordion title="suggestions">
+Experimental: accounts that look like one person, bots and noisy sessions, to accept or dismiss.
 
-As for a link, an import that already holds its records is reset first:
+```bash
+honcho ingest suggestions
+```
+
+<ParamField path="--refresh" type="boolean" default="true">
+  Refresh the suggestions first and wait for it (on by default). Negate with `--no-refresh`.
+</ParamField>
+<ParamField path="--only" type="string">
+  Only suggestions with this label: rules:high, rules:low, model:high, model:low.
+</ParamField>
+<ParamField path="--kind" type="string">
+  Only suggestions of this kind: same_person, bot, noisy_session.
+</ParamField>
+<ParamField path="--status" type="string" default="open">
+  open (default), applied, accepted, dismissed or all.
+</ParamField>
+<ParamField path="--limit" type="number" default="50">
+  Suggestions to list, strongest first.
+</ParamField>
+</Accordion>
+<Accordion title="unlink">
+Experimental: Take a linked account back out of a person.
+
+During the dry run its stored records go back at once. After it, as for a
+link, an import that holds its records is reset first:
 `honcho ingest unlink 1 alexdev --reset`, then import again.
 
 ```bash

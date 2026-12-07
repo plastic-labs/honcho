@@ -1,4 +1,4 @@
-"""Ingest commands: import, from, status, derive, reset, link, unlink.
+"""Ingest commands: import, from, status, suggestions, decisions, derive, reset, link, unlink.
 
 Experimental, and off unless `HONCHO_EXPERIMENTAL=1` is set (see
 `honcho_cli.experimental`).
@@ -23,7 +23,9 @@ read when records are released. Needs a workspace or admin key.
 
 from __future__ import annotations
 
+import datetime
 import json
+import signal
 import sys
 import time
 from collections import Counter
@@ -34,10 +36,12 @@ import typer
 from honcho import ConflictError, Honcho, NotFoundError, Peer, filter_bot_records
 from honcho.api_types import (
     IngestRecord,
+    IngestRecordDelete,
     IngestStatusResponse,
     PeerConfig,
     ReasoningConfiguration,
     SessionConfiguration,
+    parse_ingest_record,
 )
 from pydantic import ValidationError
 from rich.table import Table
@@ -49,7 +53,13 @@ from honcho_cli.commands.workspace import _handle_error
 from honcho_cli.common import add_common_options, get_client, handle_cmd_flags
 from honcho_cli.experimental import experimental
 from honcho_cli.experimental import require as require_experimental
-from honcho_cli.ingest_refs import resolve, save_listing
+from honcho_cli.follow import FollowConflict, FollowRecordError, FollowSink
+from honcho_cli.ingest_refs import (
+    resolve,
+    save_listing,
+    save_suggestions,
+    saved_suggestion,
+)
 from honcho_cli.output import print_error, print_json, status, stdout_console, use_json
 from honcho_cli.replay import read_only
 
@@ -60,8 +70,8 @@ app = typer.Typer(
 )
 add_common_options(app)
 
+# Records read from the file per `ingest` call; the SDK sends 100 per request.
 CHUNK = 1000
-"""Records read from the file per `ingest` call; the SDK sends 100 per request."""
 
 T = TypeVar("T")
 
@@ -104,13 +114,13 @@ def _lines(path: str) -> Iterator[tuple[int, str]]:
         raise typer.Exit(1) from None
 
 
-def _records(path: str) -> Iterator[IngestRecord]:
+def _records(path: str) -> Iterator[IngestRecord | IngestRecordDelete]:
     """Each non-blank line as a validated record; a bad line stops the import."""
     for number, line in _lines(path):
         if not line.strip():
             continue
         try:
-            yield IngestRecord.model_validate(json.loads(line))
+            yield parse_ingest_record(json.loads(line))
         except (ValueError, ValidationError) as e:
             detail = (
                 e.errors(include_url=False, include_input=False)[0]["msg"]
@@ -138,7 +148,8 @@ def _chunks(items: Iterable[T], size: int) -> Iterator[list[T]]:
 
 _DERIVE_HELP = (
     "later (default): store without deriving until `honcho ingest derive`;"
-    + " now: derive as records arrive"
+    + " now: derive as records arrive, which ends the dry run; auto: later during"
+    + " the dry run, now after it"
 )
 _BOTS_HELP = (
     "Bot records to import. interacted (default): only those a person replied to"
@@ -147,8 +158,8 @@ _BOTS_HELP = (
 
 
 def _check_choices(derive: str, bots: str) -> None:
-    if derive not in ("now", "later"):
-        print_error("INVALID_ARGUMENT", "--derive must be 'now' or 'later'")
+    if derive not in ("now", "later", "auto"):
+        print_error("INVALID_ARGUMENT", "--derive must be 'now', 'later' or 'auto'")
         raise typer.Exit(1)
     if bots not in ("interacted", "all", "none"):
         print_error("INVALID_ARGUMENT", "--bots must be 'interacted', 'all' or 'none'")
@@ -156,8 +167,8 @@ def _check_choices(derive: str, bots: str) -> None:
 
 
 def _hold_back(
-    records: Iterable[IngestRecord], bots: str
-) -> tuple[Iterable[IngestRecord], int]:
+    records: Iterable[IngestRecord | IngestRecordDelete], bots: str
+) -> tuple[Iterable[IngestRecord | IngestRecordDelete], int]:
     """The records to send, and how many bot records `bots` holds back.
 
     With `all` the records stream through; otherwise they're read whole, since
@@ -181,11 +192,9 @@ class _Sender:
         self.sent = 0
         self.held_back = 0
 
-    def send(self, records: Iterable[IngestRecord]) -> None:
+    def send(self, records: Iterable[IngestRecord | IngestRecordDelete]) -> None:
         for chunk in _chunks(records, CHUNK):
-            result = self.client.ingest(
-                chunk, derive="now" if self.derive == "now" else "later"
-            )
+            result = self.client.ingest(chunk, derive=self.derive)  # pyright: ignore[reportArgumentType]
             for record in result.records:
                 self.outcomes[record.outcome] += 1
                 if record.reason:
@@ -208,6 +217,8 @@ class _Sender:
             "workspace": workspace,
             "records": self.sent,
             "created": self.outcomes["created"],
+            "updated": self.outcomes["updated"],
+            "deleted": self.outcomes["deleted"],
             "duplicate": self.outcomes["duplicate"],
             "rejected": self.outcomes["rejected"],
             "rejected_reasons": dict(self.reasons),
@@ -223,8 +234,11 @@ def _print_import_summary(summary: dict[str, Any], bots: str) -> None:
         print_json(summary)
         return
     sent = summary["records"]
+    changed = "".join(
+        f"{summary[key]:,} {key} · " for key in ("updated", "deleted") if summary[key]
+    )
     stdout_console.print(
-        f"{sent:,} records: {summary['created']:,} created · "
+        f"{sent:,} records: {summary['created']:,} created · {changed}"
         + f"{summary['duplicate']:,} duplicate · {summary['rejected']:,} rejected"
     )
     for reason, count in Counter(summary["rejected_reasons"]).most_common():
@@ -244,24 +258,28 @@ def _print_import_summary(summary: dict[str, Any], bots: str) -> None:
         )
 
 
+# Invalid lines `import --check` lists before it stops listing them.
 CHECK_ERRORS_SHOWN = 20
-"""Invalid lines `import --check` lists before it stops listing them."""
 
+# The server's default MAX_MESSAGE_SIZE: the most characters a record's content
+# can have. A server can set another; `--check` checks against the default.
 DEFAULT_MAX_CONTENT = 25_000
-"""The server's default MAX_MESSAGE_SIZE: the most characters a record's content
-can have. A server can set another; `--check` checks against the default."""
 
 
 def _check_file(path: str, bots: str) -> None:
     """Validate every line of an import without sending anything."""
     valid: list[IngestRecord] = []
+    deletes = 0
     errors: list[dict[str, Any]] = []
     invalid = 0
     for number, line in _lines(path):
         if not line.strip():
             continue
         try:
-            record = IngestRecord.model_validate(json.loads(line))
+            record = parse_ingest_record(json.loads(line))
+            if isinstance(record, IngestRecordDelete):
+                deletes += 1
+                continue
             if len(record.content) > DEFAULT_MAX_CONTENT:
                 raise ValueError(
                     f"content: {len(record.content):,} characters, over the server's"
@@ -276,7 +294,8 @@ def _check_file(path: str, bots: str) -> None:
     sources = Counter(f"{r.source}:{r.source_instance}" for r in valid)
     summary: dict[str, Any] = {
         "valid": invalid == 0,
-        "records": len(valid) + invalid,
+        "records": len(valid) + deletes + invalid,
+        "deletes": deletes,
         "invalid": invalid,
         "errors": errors,
         "sources": dict(sources),
@@ -284,7 +303,7 @@ def _check_file(path: str, bots: str) -> None:
         "authors": len({(r.source, r.source_instance, r.author.id or r.author.name) for r in valid if r.author}),
         "bot_records": sum(1 for r in valid if r.author is not None and r.author.bot),
         "bot_records_held_back": held_back,
-        "would_send": len(valid) - held_back,
+        "would_send": len(valid) + deletes - held_back,
     }
     if use_json():
         print_json(summary)
@@ -294,7 +313,9 @@ def _check_file(path: str, bots: str) -> None:
         if invalid > len(errors):
             stdout_console.print(f"… and {invalid - len(errors):,} more invalid lines")
         stdout_console.print(
-            f"{summary['records']:,} records: {len(valid):,} valid · {invalid:,} invalid"
+            f"{summary['records']:,} records: {len(valid) + deletes:,} valid"
+            + (f" ({deletes:,} deletes)" if deletes else "")
+            + f" · {invalid:,} invalid"
         )
         for source, count in sources.most_common():
             stdout_console.print(f"  {source}: {count:,}")
@@ -380,7 +401,7 @@ class _SourceSink:
         self.bots = bots
         self.containers = 0
         self._name = "(before any container)"
-        self._buffer: list[IngestRecord] = []
+        self._buffer: list[IngestRecord | IngestRecordDelete] = []
 
     def container(self, name: str) -> None:
         self.flush()
@@ -389,7 +410,7 @@ class _SourceSink:
 
     def record(self, record: Mapping[str, Any]) -> None:
         try:
-            self._buffer.append(IngestRecord.model_validate(record))
+            self._buffer.append(parse_ingest_record(record))
         except ValidationError as e:
             raise _SourceRecordError(self._name, _validation_message(e)) from None
 
@@ -448,8 +469,21 @@ def import_from(
     source: Optional[str] = typer.Argument(
         None, help="An installed source; leave it out to list them"
     ),
-    derive: str = typer.Option("later", "--derive", help=_DERIVE_HELP),
+    derive: Optional[str] = typer.Option(
+        None, "--derive", help=_DERIVE_HELP + " (default: later; auto with --follow)"
+    ),
     bots: str = typer.Option("interacted", "--bots", help=_BOTS_HELP),
+    follow: bool = typer.Option(
+        False,
+        "--follow",
+        help="Catch up from the saved position, then follow the source live until"
+        + " stopped (Ctrl-C); for sources that can",
+    ),
+    bot_window: int = typer.Option(
+        60,
+        "--bot-window",
+        help="With --follow: minutes a bot record waits for a person to interact",
+    ),
     workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
@@ -458,8 +492,12 @@ def import_from(
     The source's own options follow its name: `honcho ingest from github --help`
     shows them. Records are sent the way `ingest import` sends a file: deriving
     later, and holding back bot records no person interacted with, judged one
-    container at a time. `--derive`, `--bots`, `-w` and `--json` are this
-    command's own; everything else goes to the source.
+    container at a time. With `--follow`, a source that can follows its source
+    live: it catches up from the position it saved, then sends new records,
+    edits and deletes as they happen, deriving `auto` (later during the dry run,
+    as they arrive after it), until stopped. `--derive`, `--bots`, `--follow`,
+    `--bot-window`, `-w` and `--json` are this command's own; everything else
+    goes to the source.
     """
     handle_cmd_flags(json_output=json_output, workspace=workspace)
     argv = list(ctx.args)
@@ -489,8 +527,20 @@ def import_from(
             + " `honcho ingest from` lists the installed sources.",
         )
         raise typer.Exit(1)
+    derive = derive or ("auto" if follow else "later")
     _check_choices(derive, bots)
     loaded = _load_source(source)
+    if follow:
+        if not getattr(loaded, "follows", False):
+            print_error(
+                "CANT_FOLLOW",
+                f"'{source}' can only import its history, not follow it: drop --follow.",
+                {"source": source},
+            )
+            raise typer.Exit(1)
+        if bot_window < 1:
+            print_error("INVALID_ARGUMENT", "--bot-window must be at least 1 minute")
+            raise typer.Exit(1)
 
     client, config = get_client()
     wid = config.workspace_id
@@ -499,6 +549,11 @@ def import_from(
         client.ingest_status()
     except Exception as e:
         _ingest_error(e, wid)
+
+    if follow:
+        raise typer.Exit(
+            _follow(loaded, source, argv, client, wid, derive, bots, bot_window)
+        )
 
     sender = _Sender(client, derive)
     sink = _SourceSink(sender, bots)
@@ -526,6 +581,80 @@ def import_from(
     _print_import_summary(summary, bots)
     if code:
         raise typer.Exit(code)
+
+
+def _follow(
+    loaded: ingest_sources.IngestSource,
+    source: str,
+    argv: list[str],
+    client: Honcho,
+    wid: str,
+    derive: str,
+    bots: str,
+    bot_window: int,
+) -> int:
+    """Run a source in follow mode until it stops; return its exit code.
+
+    The first Ctrl-C (or SIGTERM) asks the source to stop: it flushes and saves
+    its position. A second one stops at once.
+    """
+    sink = FollowSink(
+        client,
+        source,
+        derive=derive,
+        bots=bots,
+        window=datetime.timedelta(minutes=bot_window),
+    )
+
+    def ask_to_stop(signum: int, _frame: Any) -> None:
+        if sink.stop.is_set():
+            raise KeyboardInterrupt
+        sink.stop.set()
+        status("Stopping: sending what's pending and saving the position…")
+
+    previous = {
+        sig: signal.signal(sig, ask_to_stop) for sig in (signal.SIGINT, signal.SIGTERM)
+    }
+    try:
+        code = _run_source(loaded, [*argv, "--follow"], sink)  # pyright: ignore[reportArgumentType]
+    except FollowConflict as e:
+        print_error("SYNC_CONFLICT", str(e), {"source": source})
+        return 1
+    except FollowRecordError as e:
+        print_error(
+            "INVALID_RECORD",
+            f"'{source}' produced a record that isn't a valid ingest record, in {e}",
+            {"source": source, "container": e.container},
+        )
+        return 1
+    except KeyboardInterrupt:
+        status("Stopped without saving the latest position; it carries on from the last one.")
+        return 130
+    except Exception as e:
+        _ingest_error(e, wid)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    summary = {
+        "workspace": wid,
+        "source": source,
+        "records": sink.sent,
+        **{key: sink.outcomes[key] for key in ("created", "updated", "deleted", "duplicate", "rejected")},
+        "rejected_reasons": dict(sink.reasons),
+        "bot_records_held_back": sink.held_back,
+        "derive": derive,
+    }
+    if use_json():
+        print_json(summary)
+    else:
+        stdout_console.print(
+            f"{sink.sent:,} records sent: "
+            + " · ".join(
+                f"{summary[key]:,} {key}"
+                for key in ("created", "updated", "deleted", "duplicate", "rejected")
+            )
+        )
+    return code
 
 
 def _load_source(source: str) -> ingest_sources.IngestSource:
@@ -583,8 +712,35 @@ def _first(items: Iterable[T], limit: int) -> list[T]:
     return taken
 
 
+def _ago(moment: datetime.datetime) -> str:
+    """How long ago, roughly: `3 min ago`."""
+    when = moment if moment.tzinfo else moment.replace(tzinfo=datetime.UTC)
+    seconds = max(0, int((datetime.datetime.now(datetime.UTC) - when).total_seconds()))
+    for unit, size in (("d", 86400), ("h", 3600), ("min", 60)):
+        if seconds >= size:
+            return f"{seconds // size} {unit} ago"
+    return f"{seconds} s ago"
+
+
 def _modeled(modeled: bool) -> Text:
     return Text("yes", style="green") if modeled else Text("no", style="yellow")
+
+
+def _open_suggestions(st: IngestStatusResponse) -> str:
+    """The open suggestions by kind, such as "2 same person · 1 bot"; "" for none."""
+    counts = st.suggestions
+    kinds = (
+        ("same person", (counts.rules, counts.model)),
+        ("bot", (counts.bots,)),
+        ("noisy session", (counts.noisy_sessions,)),
+    )
+    parts: list[str] = []
+    for name, groups in kinds:
+        total = sum(g.high + g.low for g in groups)
+        high = sum(g.high for g in groups)
+        if total:
+            parts.append(f"{total:,} {name} ({high:,} high)")
+    return " · ".join(parts)
 
 
 def _print_status(
@@ -593,12 +749,18 @@ def _print_status(
     r = st.records
     stdout_console.print(
         f"Records: {r.deferred:,} deferred · {r.pending:,} pending · {r.queued:,} queued"
+        + (f" · {r.deleted:,} deleted" if r.deleted else "")
     )
     if r.deferred:
         stdout_console.print(f"{st.deferred_tokens:,} tokens waiting to be derived")
     if st.sessions_being_deleted:
         stdout_console.print(
             f"{st.sessions_being_deleted:,} sessions still being deleted by a reset"
+        )
+    if found := _open_suggestions(st):
+        stdout_console.print(
+            f"Open suggestions: {found}; review them with"
+            + " `honcho ingest suggestions --no-refresh`"
         )
 
     people_table = Table(
@@ -643,6 +805,24 @@ def _print_status(
     stdout_console.print(sessions_table)
     if len(sessions) < st.sessions:
         status(f"showing {len(sessions)} of {st.sessions:,} sessions; --limit for more")
+    if st.sources:
+        sources_table = Table(
+            title=f"Synced sources ({len(st.sources):,})",
+            show_header=True,
+            header_style="bold",
+        )
+        sources_table.add_column("source", no_wrap=True)
+        sources_table.add_column("last sync")
+        sources_table.add_column("newest record")
+        sources_table.add_column("error", overflow="fold")
+        for source in st.sources:
+            sources_table.add_row(
+                f"{source.source}/{source.source_instance}",
+                _ago(source.last_synced_at),
+                _ago(source.last_record_at) if source.last_record_at else "",
+                Text(source.error, style="red") if source.error else "",
+            )
+        stdout_console.print(sources_table)
     if r.deferred:
         status(
             "Exclude with `honcho peer exclude N` or `honcho session exclude N`,"
@@ -694,8 +874,8 @@ def ingest_status(
     _print_status(st, people, sessions)
 
 
+# How long `derive --watch` waits without progress before explaining why.
 STALL_SECONDS = 90
-"""How long `derive --watch` waits without progress before explaining why."""
 
 
 @app.command("derive")
@@ -867,8 +1047,8 @@ def set_session_modeled(ref: str, modeled: bool) -> None:
 # ---------------------------------------------------------------------------
 
 RESET_POLL_SECONDS = 2
+# How long `ingest reset` waits for the background deletion before giving up.
 RESET_WAIT_SECONDS = 600
-"""How long `ingest reset` waits for the background deletion before giving up."""
 
 
 def _refused(e: Exception, code: str, *, hint: str | None) -> NoReturn:
@@ -967,11 +1147,13 @@ def link_people(
     workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
-    """Treat several imported accounts as one person, from the next import on.
+    """Treat several imported accounts as one person.
 
-    Every account of the other people maps to the first. Nothing already
-    imported moves, so an import that already holds their records is reset
-    first: `honcho ingest link 1 24 --reset`, then `honcho ingest import` again.
+    Every account of the other people maps to the first. During the dry run
+    (before anything is derived) their stored records move to the first person
+    at once. After it, nothing already imported moves, so an import that holds
+    their records is reset first: `honcho ingest link 1 24 --reset`, then
+    `honcho ingest import` again.
     """
     handle_cmd_flags(json_output=json_output, workspace=workspace)
     if len(refs) + (1 if keep else 0) < 2:
@@ -1026,7 +1208,10 @@ def link_people(
         f"{a.source} {a.display_name or a.id}" for a in linked.accounts
     )
     stdout_console.print(f"{name} ({linked.peer_id}) now has: {accounts}")
-    status("Run `honcho ingest import` again: their records go to one person.")
+    if linked.moved_records:
+        status(f"Moved {linked.moved_records} stored records to {name}.")
+    elif reset:
+        status("Run `honcho ingest import` again: their records go to one person.")
 
 
 @app.command("unlink")
@@ -1043,9 +1228,10 @@ def unlink_account(
     workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
-    """Take a linked account back out of a person, from the next import on.
+    """Take a linked account back out of a person.
 
-    As for a link, an import that already holds its records is reset first:
+    During the dry run its stored records go back at once. After it, as for a
+    link, an import that holds its records is reset first:
     `honcho ingest unlink 1 alexdev --reset`, then import again.
     """
     handle_cmd_flags(json_output=json_output, workspace=workspace)
@@ -1100,7 +1286,546 @@ def unlink_account(
     if use_json():
         print_json(unlinked.model_dump(mode="json"))
         return
-    stdout_console.print(
-        f"{chosen.source} {chosen.display_name or chosen.id} goes back to"
-        + f" {unlinked.peer_id} from the next import on."
-    )
+    label = f"{chosen.source} {chosen.display_name or chosen.id}"
+    if unlinked.moved_records:
+        stdout_console.print(
+            f"{label} is back on {unlinked.peer_id}, with its"
+            + f" {unlinked.moved_records} stored records."
+        )
+    else:
+        stdout_console.print(
+            f"{label} goes back to {unlinked.peer_id} from the next import on."
+        )
+
+
+# ---------------------------------------------------------------------------
+# Suggested links
+# ---------------------------------------------------------------------------
+
+suggestions_app = typer.Typer(
+    cls=HonchoTyperGroup,
+    help="Experimental: accounts that look like one person, bots and noisy"
+    + " sessions, to accept or dismiss.",
+)
+app.add_typer(suggestions_app, name="suggestions")
+
+REFRESH_POLL_SECONDS = 1
+REFRESH_WAIT_SECONDS = 300
+
+# A suggestion's label is the stage that made it and its confidence, such as
+# `rules:high`, or `model:high` for a model's verdict on a pair the rules left at
+# `low`. Labels name groups to list or accept.
+SUGGESTION_STAGES = ("rules", "model")
+SUGGESTION_CONFIDENCES = ("high", "low")
+SUGGESTION_LABELS = tuple(
+    f"{stage}:{confidence}"
+    for stage in SUGGESTION_STAGES
+    for confidence in SUGGESTION_CONFIDENCES
+)
+# What a suggestion is about: two accounts that look like one person, an
+# account that looks like a bot its source didn't flag, or a session whose
+# records come mostly from bots.
+SUGGESTION_KINDS = ("same_person", "bot", "noisy_session")
+
+
+def _parse_kind(value: str | None) -> str | None:
+    """A kind, or None; exits on one that isn't a kind."""
+    if value is not None and value not in SUGGESTION_KINDS:
+        print_error(
+            "INVALID_ARGUMENT",
+            f"Unknown suggestion kind {value!r}: use one of "
+            + ", ".join(SUGGESTION_KINDS),
+        )
+        raise typer.Exit(1)
+    return value
+
+
+def _suggestion_label(suggestion: Any) -> str:
+    return f"{suggestion.stage}:{suggestion.confidence}"
+
+
+def _parse_label(value: str) -> tuple[str, str]:
+    """A label's stage and confidence; exits on one that isn't a label."""
+    if value not in SUGGESTION_LABELS:
+        print_error(
+            "INVALID_ARGUMENT",
+            f"Unknown suggestion label {value!r}: use one of "
+            + ", ".join(SUGGESTION_LABELS),
+        )
+        raise typer.Exit(1)
+    stage, confidence = value.split(":")
+    return stage, confidence
+
+
+def _wait_for_refresh(client: Honcho) -> bool:
+    """Wait until no refresh is waiting or running; False if it outlasted the wait."""
+    deadline = time.monotonic() + REFRESH_WAIT_SECONDS
+    try:
+        while client.ingest_status().suggestions.refreshing:
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(REFRESH_POLL_SECONDS)
+    except KeyboardInterrupt:
+        status("Stopped waiting; the refresh continues on the server.")
+        raise typer.Exit(130) from None
+    return True
+
+
+def _account_label(account: Any) -> str:
+    name = account.display_name or account.id or "?"
+    handle = f" ({account.handle})" if account.handle and account.handle != name else ""
+    return f"{account.source} {name}{handle}"
+
+
+def _subject(suggestion: Any) -> str:
+    """What a suggestion is about: its accounts, or its session."""
+    if suggestion.kind == "noisy_session" and suggestion.session is not None:
+        session = suggestion.session
+        name = session.display_name or session.session_id
+        return f"session {name} ({session.records:,} records)"
+    return " + ".join(_account_label(a) for a in suggestion.accounts)
+
+
+def _print_suggestions(
+    found: list[Any], total: int, *, show_status: bool = False
+) -> None:
+    table = Table(title=f"Suggestions ({total})", show_header=True, header_style="bold")
+    table.add_column("#", justify="right", style="dim")
+    table.add_column("label")
+    if show_status:
+        table.add_column("status")
+    table.add_column("kind")
+    table.add_column("about", overflow="fold")
+    # Only same-person suggestions that accepting would link keep someone.
+    show_keeps = any(s.keeps for s in found)
+    if show_keeps:
+        table.add_column("keeps", overflow="fold")
+    table.add_column("why", overflow="fold")
+    for number, s in enumerate(found, start=1):
+        label = Text(
+            _suggestion_label(s), style="green" if s.confidence == "high" else "yellow"
+        )
+        about = _subject(s)
+        if s.linked:
+            about += " (already one person)"
+        if s.excluded:
+            about += " (already excluded)"
+        why = "; ".join(e.detail for e in s.evidence)
+        row = [str(number), label]
+        if show_status:
+            row.append(s.status)
+        row += [s.kind.replace("_", " "), about]
+        if show_keeps:
+            row.append(s.keeps or "")
+        table.add_row(*row, why)
+    stdout_console.print(table)
+    if any(s.status == "applied" for s in found):
+        status(
+            "The organizer linked the `applied` ones on its own: confirm with"
+            + " `honcho ingest suggestions accept N`, or take one back with"
+            + " `honcho ingest suggestions undo N`."
+        )
+    if show_status and any(
+        s.kind == "same_person" and s.status == "dismissed" for s in found
+    ):
+        status(
+            "A dismissed suggestion can't be accepted; to link that pair anyway, use"
+            + " `honcho ingest link`."
+        )
+    if any(s.kind == "same_person" and s.status == "open" for s in found):
+        status(
+            "Accept links with `honcho ingest suggestions accept N` (or a label,"
+            + " such as `accept rules:high`; it keeps the person under `keeps`, or"
+            + " pass `--keep`). Before anything is derived the records move at"
+            + " once; after, add `--reset` and run `honcho ingest import` again."
+        )
+    if any(s.kind != "same_person" for s in found):
+        status(
+            "Accepting a bot or a noisy session stops modeling it:"
+            + " `honcho ingest suggestions accept N`."
+        )
+    if found:
+        status("Dismiss with `honcho ingest suggestions dismiss N`.")
+
+
+@suggestions_app.callback(invoke_without_command=True)
+@experimental
+def list_suggestions(
+    ctx: typer.Context,
+    refresh: bool = typer.Option(
+        True,
+        "--refresh/--no-refresh",
+        help="Refresh the suggestions first and wait for it (on by default)",
+    ),
+    only: str | None = typer.Option(
+        None,
+        "--only",
+        help="Only suggestions with this label: " + ", ".join(SUGGESTION_LABELS),
+    ),
+    kind: str | None = typer.Option(
+        None,
+        "--kind",
+        help="Only suggestions of this kind: " + ", ".join(SUGGESTION_KINDS),
+    ),
+    state: str = typer.Option(
+        "open", "--status", help="open (default), applied, accepted, dismissed or all"
+    ),
+    limit: int = typer.Option(50, "--limit", help="Suggestions to list, strongest first"),
+    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
+) -> None:
+    """What the organizer noticed about the imports, with the evidence.
+
+    Refreshes the suggestions from the imported records first (run it after
+    importing, before a reset), then lists them numbered, strongest first. Each
+    has a kind: `same_person` (accounts from different sources that look like
+    one person), `bot` (an account that looks like a bot its source didn't
+    flag) or `noisy_session` (a session whose records come mostly from bots).
+    Each has a label too: the stage that made it and its confidence. `rules:high`
+    ones have evidence to accept at a glance; `rules:low` ones need a closer
+    look. Unless it's turned off, a model judges the `rules:low` same-person ones
+    first: `model:high` when it finds them one person, `model:low` when it isn't
+    sure. Before anything is derived, the organizer links the `high`
+    same-person ones on its own (status `applied`) unless the workspace's
+    `organizer.apply` is false; `--status applied` lists them. Nothing else
+    changes until you accept one.
+    """
+    # Before any subcommand runs: `-w` here applies to `accept` and `dismiss` too.
+    handle_cmd_flags(json_output=json_output, workspace=workspace)
+    if ctx.invoked_subcommand is not None:
+        return
+    stage, confidence = _parse_label(only) if only else (None, None)
+    kind = _parse_kind(kind)
+    if state not in ("open", "applied", "accepted", "dismissed", "all"):
+        print_error(
+            "INVALID_ARGUMENT",
+            "--status must be open, applied, accepted, dismissed or all",
+        )
+        raise typer.Exit(1)
+    client, config = get_client()
+    wid = config.workspace_id
+    try:
+        if refresh:
+            client.ingest_refresh_suggestions()
+            if not _wait_for_refresh(client):
+                status(
+                    "Still refreshing (is the deriver running?); showing the"
+                    + " suggestions as they are now."
+                )
+        # Links the organizer made are not open: point to them from the table.
+        applied = (
+            client.ingest_suggestions(status="applied", size=1).total or 0
+            if state == "open" and not use_json()
+            else 0
+        )
+        page = client.ingest_suggestions(
+            status=None if state == "all" else state,  # pyright: ignore[reportArgumentType]
+            confidence=confidence,  # pyright: ignore[reportArgumentType]
+            stage=stage,  # pyright: ignore[reportArgumentType]
+            kind=kind,  # pyright: ignore[reportArgumentType]
+            size=min(limit, 100),
+        )
+        found = _first(page, limit)
+        total = page.total or len(found)
+    except Exception as e:
+        _ingest_error(e, wid)
+    save_suggestions(str(client.base_url), _credential(client), wid, [s.id for s in found])
+    if use_json():
+        print_json(
+            [{**s.model_dump(mode="json"), "label": _suggestion_label(s)} for s in found]
+        )
+        return
+    _print_suggestions(found, total, show_status=state == "all")
+    if applied:
+        status(
+            f"The organizer linked {applied} on its own; see them with"
+            + " `honcho ingest suggestions --no-refresh --status applied`."
+        )
+
+
+def _suggestion_ids(client: Honcho, wid: str, refs: list[str]) -> list[str]:
+    return [
+        saved_suggestion(str(client.base_url), _credential(client), wid, ref)
+        for ref in refs
+    ]
+
+
+@suggestions_app.command("accept")
+@experimental
+def accept_suggestions(
+    refs: list[str] | None = typer.Argument(
+        None,
+        help="Suggestions: numbers from `ingest suggestions`, IDs, or labels such as"
+        + " `rules:high` for every open one with that label",
+    ),
+    keep: str | None = typer.Option(
+        None,
+        "--keep",
+        help="The peer to keep (one suggestion only). By default the one the"
+        + " suggestions list shows under `keeps`",
+    ),
+    kind: str = typer.Option(
+        "same_person",
+        "--kind",
+        help="The kind a label accepts: " + ", ".join(SUGGESTION_KINDS)
+        + " (same_person by default: a bot or noisy session is accepted by name)",
+    ),
+    reset: bool = typer.Option(
+        False,
+        "--reset",
+        help="Reset the import first (deletes the imported sessions and waits):"
+        + " once something is derived, accepting a link needs the people without"
+        + " imported records",
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before --reset"),
+    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
+) -> None:
+    """Accept suggestions.
+
+    Name them by number, by ID, or by label: `rules:high` accepts every open
+    same-person suggestion with that label (`--kind bot` for bots). Accepting a
+    same-person suggestion is `honcho ingest link` for its two people: before
+    anything is derived their stored records move at once; after, reset first
+    (`--reset`), accept, then run `honcho ingest import` again. The suggestions
+    are found before the reset, so their numbers stay right. Accepting one the
+    organizer `applied` confirms it. Accepting a bot stops modeling the account's
+    person, as `honcho peer exclude` does; accepting a noisy session stops
+    reasoning about it, as `honcho session exclude` does.
+    """
+    handle_cmd_flags(json_output=json_output, workspace=workspace)
+    if not refs:
+        print_error(
+            "INVALID_ARGUMENT",
+            "Name suggestions to accept: numbers, IDs, or a label such as rules:high.",
+        )
+        raise typer.Exit(1)
+    # Suggestion IDs never contain a colon, so one marks a label.
+    labels = [_parse_label(ref) for ref in refs if ":" in ref]
+    named = [ref for ref in refs if ":" not in ref]
+    if keep and (labels or len(named) != 1):
+        print_error("INVALID_ARGUMENT", "--keep goes with exactly one suggestion.")
+        raise typer.Exit(1)
+    _parse_kind(kind)
+    client, config = get_client()
+    wid = config.workspace_id
+    ids = _suggestion_ids(client, wid, named)
+    for stage, confidence in labels:
+        try:
+            ids += [
+                s.id
+                for s in client.ingest_suggestions(
+                    status="open",
+                    stage=stage,  # pyright: ignore[reportArgumentType]
+                    confidence=confidence,  # pyright: ignore[reportArgumentType]
+                    kind=kind,  # pyright: ignore[reportArgumentType]
+                    size=100,
+                )
+                if not s.linked and not s.excluded
+            ]
+        except Exception as e:
+            _ingest_error(e, wid)
+    ids = list(dict.fromkeys(ids))
+    if not ids:
+        print_error(
+            "NOTHING_TO_ACCEPT",
+            "No open "
+            + ("" if kind == "same_person" else f"{kind} ")
+            + "suggestions with "
+            + " or ".join(f"{stage}:{confidence}" for stage, confidence in labels)
+            + ".",
+        )
+        raise typer.Exit(1)
+    if reset:
+        _reset(client, wid, yes=yes)
+    accepted: list[dict[str, Any]] = []
+    failed: list[dict[str, str]] = []
+    # Each accept is its own link: one refused leaves the others done, so keep
+    # going and report both.
+    for suggestion_id in ids:
+        try:
+            result = client.ingest_accept_suggestion(suggestion_id, keep=keep)
+        except Exception as e:
+            failed.append({"suggestion": suggestion_id, "reason": str(e)})
+            continue
+        accepted.append(result.model_dump(mode="json"))
+        if not use_json():
+            if result.suggestion.kind == "bot":
+                stdout_console.print(f"Not modeled: {_subject(result.suggestion)}")
+            elif result.suggestion.kind == "noisy_session":
+                stdout_console.print(f"Not reasoned about: {_subject(result.suggestion)}")
+            elif result.link is None:
+                stdout_console.print(f"Already one person: {_subject(result.suggestion)}")
+            else:
+                accounts = ", ".join(
+                    f"{a.source} {a.display_name or a.id}" for a in result.link.accounts
+                )
+                moved = (
+                    f" ({result.link.moved_records} stored records moved)"
+                    if result.link.moved_records
+                    else ""
+                )
+                stdout_console.print(
+                    f"{result.link.peer_id} now has: {accounts}{moved}"
+                )
+    if use_json():
+        print_json({"accepted": accepted, "failed": failed})
+    else:
+        for failure in failed:
+            print_error("ACCEPT_REFUSED", f"{failure['suggestion']}: {failure['reason']}")
+        if reset and any(a["suggestion"]["kind"] == "same_person" for a in accepted):
+            status("Run `honcho ingest import` again: linked records go to one person.")
+    if failed:
+        raise typer.Exit(1)
+
+
+@suggestions_app.command("dismiss")
+@experimental
+def dismiss_suggestions(
+    refs: list[str] = typer.Argument(
+        help="Suggestions: numbers from `ingest suggestions`, or IDs"
+    ),
+    workspace: str | None = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
+) -> None:
+    """Dismiss suggestions: nothing changes, and a refresh won't bring them back."""
+    handle_cmd_flags(json_output=json_output, workspace=workspace)
+    client, config = get_client()
+    wid = config.workspace_id
+    dismissed: list[dict[str, Any]] = []
+    failed: list[dict[str, str]] = []
+    for suggestion_id in _suggestion_ids(client, wid, refs):
+        try:
+            result = client.ingest_dismiss_suggestion(suggestion_id)
+        except Exception as e:
+            failed.append({"suggestion": suggestion_id, "reason": str(e)})
+            continue
+        dismissed.append(result.model_dump(mode="json"))
+        if not use_json():
+            stdout_console.print(f"Dismissed: {_subject(result)}")
+    if use_json():
+        print_json({"dismissed": dismissed, "failed": failed})
+    else:
+        for failure in failed:
+            print_error("DISMISS_REFUSED", f"{failure['suggestion']}: {failure['reason']}")
+    if failed:
+        raise typer.Exit(1)
+
+
+@suggestions_app.command("undo")
+@experimental
+def undo_suggestions(
+    refs: list[str] = typer.Argument(
+        help="Suggestions: numbers from `ingest suggestions`, or IDs"
+    ),
+    workspace: str | None = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
+) -> None:
+    """Take back links that applied or accepted suggestions made.
+
+    Only before anything is derived. Every account the link moved goes back to
+    the person it was on, with its stored records, and the suggestion is
+    dismissed, so the organizer never links that pair again.
+    """
+    handle_cmd_flags(json_output=json_output, workspace=workspace)
+    client, config = get_client()
+    wid = config.workspace_id
+    undone: list[dict[str, Any]] = []
+    failed: list[dict[str, str]] = []
+    for suggestion_id in _suggestion_ids(client, wid, refs):
+        try:
+            result = client.ingest_undo_suggestion(suggestion_id)
+        except Exception as e:
+            failed.append({"suggestion": suggestion_id, "reason": str(e)})
+            continue
+        undone.append(result.model_dump(mode="json"))
+        if not use_json():
+            moved = sum(u.moved_records for u in result.unlinked)
+            stdout_console.print(
+                f"Undone: {_subject(result.suggestion)} ({moved} stored records"
+                + " moved back)"
+            )
+    if use_json():
+        print_json({"undone": undone, "failed": failed})
+    else:
+        for failure in failed:
+            print_error("UNDO_REFUSED", f"{failure['suggestion']}: {failure['reason']}")
+    if failed:
+        raise typer.Exit(1)
+
+
+@app.command("decisions")
+@experimental
+def list_decisions(
+    person: str | None = typer.Option(
+        None,
+        "--person",
+        "-p",
+        help="Only decisions about this person: number from `ingest status`, peer"
+        + " ID, or display name",
+    ),
+    limit: int = typer.Option(20, "--limit", help="Decisions to list, newest first"),
+    workspace: str | None = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
+) -> None:
+    """Who decided who is who, and why: the decision log, newest first.
+
+    Every link the organizer applied, every suggestion you accepted, dismissed
+    or undid, and every `honcho ingest link` and `unlink`, with the evidence
+    as it was when decided.
+    """
+    handle_cmd_flags(json_output=json_output, workspace=workspace)
+    client, config = get_client()
+    wid = config.workspace_id
+    peer_id = None
+    if person is not None:
+        try:
+            people = _people(client)
+        except Exception as e:
+            _ingest_error(e, wid)
+        candidates = [(p.peer_id, p.display_name) for p in people]
+        known = {i for i, _ in candidates} | {
+            (name or "").casefold() for _, name in candidates
+        }
+        # A person merged away is no longer listed, but decisions still name
+        # them: an ID that isn't listed is taken as it is.
+        peer_id = (
+            resolve(
+                person, kind="people", base_url=str(client.base_url),
+                credential=_credential(client), workspace_id=wid,
+                candidates=candidates,
+            )
+            if person.isdigit() or person in known or person.casefold() in known
+            else person
+        )
+    try:
+        page = client.ingest_decisions(peer=peer_id, size=min(limit, 100))
+        found = _first(page, limit)
+    except Exception as e:
+        _ingest_error(e, wid)
+    if use_json():
+        print_json([d.model_dump(mode="json") for d in found])
+        return
+    table = Table(title=f"Decisions ({len(found)})", show_header=True, header_style="bold")
+    table.add_column("when", style="dim")
+    table.add_column("who")
+    table.add_column("did")
+    table.add_column("about", overflow="fold")
+    table.add_column("why", overflow="fold")
+    for d in found:
+        about = " + ".join(_account_label(a) for a in d.accounts)
+        if d.action in ("applied", "accepted", "linked") and d.merged:
+            about += f" -> {d.peer_id}"
+        elif d.action in ("undone", "unlinked") and d.merged:
+            about += f" -> back to {', '.join(d.merged)}"
+        if d.moved_records:
+            about += f" ({d.moved_records} records moved)"
+        label = d.action if d.stage is None else f"{d.action} ({d.stage}:{d.confidence})"
+        table.add_row(
+            _ago(d.created_at),
+            d.actor,
+            label,
+            about,
+            "; ".join(e.detail for e in d.evidence),
+        )
+    stdout_console.print(table)

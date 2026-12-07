@@ -3,7 +3,7 @@ import math
 import os
 import tomllib
 from pathlib import Path
-from typing import Annotated, Any, ClassVar, Literal, cast, get_args
+from typing import Annotated, Any, ClassVar, Literal, NamedTuple, cast, get_args
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
@@ -665,6 +665,7 @@ class TomlConfigSettingsSource(PydanticBaseSettingsSource):
         "SUMMARY": "summary",
         "WEBHOOK": "webhook",
         "DREAM": "dream",
+        "ORGANIZER": "organizer",
         "VECTOR_STORE": "vector_store",
         "METRICS": "metrics",
         "TELEMETRY": "telemetry",
@@ -994,6 +995,12 @@ class DeriverSettings(HonchoSettings):
     QUEUE_ERROR_RETENTION_SECONDS: Annotated[
         int, Field(default=30 * 24 * 3600, gt=0)
     ] = 30 * 24 * 3600  # 30 days default
+    # How long a message write's receipt and its outcomes are kept, from the write.
+    # With the reconciler's 12-hour cleanup pass, the 6-day default deletes a
+    # receipt within 7 days of its write.
+    RECEIPT_RETENTION_SECONDS: Annotated[int, Field(default=6 * 24 * 3600, gt=0)] = (
+        6 * 24 * 3600
+    )  # 6 days default
 
     @staticmethod
     def _MODEL_CONFIG_DEFAULT() -> ConfiguredModelSettings:
@@ -1050,11 +1057,6 @@ class DeriverSettings(HonchoSettings):
     FLUSH_ENABLED: bool = False
 
     BACKLOG_METRICS_POLL_INTERVAL_SECONDS: Annotated[int, Field(default=30, ge=1)] = 30
-
-    # Per-tenant claim metrics (claims, claim wait, in-flight units), for
-    # measuring how fairly a shared deriver serves its tenants. Off by default:
-    # each adds a series set per tenant. Needs METRICS_ENABLED too.
-    TENANT_FAIRNESS_METRICS: bool = False
 
     SCHEDULER: Literal["api", "deriver"] = "deriver"
 
@@ -1199,14 +1201,6 @@ class DialecticSettings(HonchoSettings):
     WORKSPACE_PREFETCH_STATEMENT_TIMEOUT_MS: Annotated[
         int, Field(default=3_000, ge=0, le=600_000)
     ] = 3_000
-
-    # Show a tool-call budget line after each round, at levels allowing three
-    # or more tool iterations.
-    BUDGET_ENABLED: bool = False
-    # Add the memory-layout section to the system prompt and, for unrestricted
-    # pair queries, conclusion counts and the dreamer's `map` notes (when
-    # DREAM_NOTES_MODE=on) to the first message.
-    BRIEF_ENABLED: bool = False
 
     # Session history injection: max tokens of recent messages to include when session_id is specified.
     # Set to 0 to disable automatic session history injection.
@@ -1381,6 +1375,47 @@ class GraphSettings(HonchoSettings):
     MAX_CONCLUSIONS: Annotated[int, Field(gt=0)] = 150_000
 
 
+ExperimentalFeature = Literal["auto_workspaces"]
+
+# The registry of experimental features. A new one gets a name here and an
+# off-by-default `<NAME>_ENABLED` switch in ExperimentalSettings;
+# tests/test_config.py fails until the two match.
+EXPERIMENTAL_FEATURES: dict[ExperimentalFeature, str] = {
+    "auto_workspaces": "Auto workspaces and the ingest API",
+}
+
+
+class ExperimentalFeatureState(NamedTuple):
+    name: ExperimentalFeature
+    description: str
+    enabled: bool
+
+
+class ExperimentalSettings(HonchoSettings):
+    """Switches for the experimental features, each off unless the server turns it on.
+
+    A feature's switch is `EXPERIMENTAL_<NAME>_ENABLED`, or `<NAME>_ENABLED` under
+    `[experimental]` in config.toml. Its tuning settings stay in its own section.
+    """
+
+    model_config = SettingsConfigDict(env_prefix="EXPERIMENTAL_", extra="ignore")  # pyright: ignore
+
+    # Off, no new workspace can be created auto and every ingest route refuses
+    # (405), so a deployment doesn't offer an experimental feature to everyone
+    # who can create a workspace.
+    AUTO_WORKSPACES_ENABLED: bool = False
+
+    def is_on(self, feature: ExperimentalFeature) -> bool:
+        return bool(getattr(self, f"{feature.upper()}_ENABLED"))
+
+    def features(self) -> list[ExperimentalFeatureState]:
+        """Every registered experimental feature and whether it is on."""
+        return [
+            ExperimentalFeatureState(name, description, self.is_on(name))
+            for name, description in EXPERIMENTAL_FEATURES.items()
+        ]
+
+
 class MetricsSettings(HonchoSettings):
     model_config = SettingsConfigDict(env_prefix="METRICS_", extra="ignore")  # pyright: ignore
     ENABLED: bool = False
@@ -1518,6 +1553,54 @@ class SurprisalSettings(BaseModel):
     INCLUDE_LEVELS: list[str] = ["explicit", "deductive"]
 
 
+class OrganizerSettings(HonchoSettings):
+    """The auto-workspace organizer (experimental)."""
+
+    model_config = SettingsConfigDict(  # pyright: ignore
+        env_prefix="ORGANIZER_", env_nested_delimiter="__", extra="ignore"
+    )
+
+    # Whether the organizer works out who is who past the identity rules: one
+    # model call (MODEL_CONFIG) reads the workspace's roster and groups the
+    # accounts that are one person. Off, the rules alone suggest. A workspace
+    # can set its own with `organizer.model_enabled` in its configuration. With
+    # no API key and no base URL for the model's transport it runs as off.
+    MODEL_ENABLED: bool = True
+    # Output budget of one roster call: it lists every group it finds, and a
+    # smaller model's reasons run long (Claude Haiku 5.5 needed more than 8,000
+    # on a 700-account roster).
+    ROSTER_MAX_OUTPUT_TOKENS: Annotated[int, Field(default=16_000, gt=0, le=64_000)] = (
+        16_000
+    )
+    # A roster longer than this is read in overlapping batches, by name.
+    ROSTER_MAX_TOKENS: Annotated[int, Field(default=100_000, ge=1_000)] = 100_000
+    # Model calls one refresh makes at a time.
+    CONCURRENCY: Annotated[int, Field(default=4, gt=0, le=32)] = 4
+
+    @staticmethod
+    def _MODEL_CONFIG_DEFAULT() -> ConfiguredModelSettings:
+        # Claude Sonnet 5.5: on real data its roster linked 88 to 91 of 98 true
+        # pairs with no wrong link, where Claude Haiku 5.5 varied from run to
+        # run (see the benchmark README).
+        return ConfiguredModelSettings(
+            transport="anthropic",
+            model="claude-sonnet-5-5",
+        )
+
+    MODEL_CONFIG: ConfiguredModelSettings = Field(default_factory=_MODEL_CONFIG_DEFAULT)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _merge_model_config_defaults(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            _fill_defaults_for_nested_field(
+                cast(dict[str, Any], data),
+                "MODEL_CONFIG",
+                cls._MODEL_CONFIG_DEFAULT,
+            )
+        return data  # pyright: ignore[reportUnknownVariableType]
+
+
 class DreamSettings(HonchoSettings):
     model_config = SettingsConfigDict(  # pyright: ignore
         env_prefix="DREAM_", env_nested_delimiter="__", extra="ignore"
@@ -1536,9 +1619,6 @@ class DreamSettings(HonchoSettings):
     MAX_TOOL_ITERATIONS: Annotated[int, Field(default=20, gt=0, le=50)] = 20
     DEDUCTION_MAX_TOOL_ITERATIONS: Annotated[int, Field(default=12, ge=1, le=50)] = 12
     INDUCTION_MAX_TOOL_ITERATIONS: Annotated[int, Field(default=10, ge=1, le=50)] = 10
-    # Deduction and induction start with a description of how memory is
-    # organized and conclusion counts by level.
-    BRIEF_ENABLED: bool = False
     # Cap on the since-last-dream work list in the brief. A larger backlog is
     # worked through over consecutive dreams.
     BRIEF_MAX_NEW_CONCLUSIONS: Annotated[int, Field(default=50, ge=1, le=500)] = 50
@@ -1547,13 +1627,8 @@ class DreamSettings(HonchoSettings):
     BRIEF_MAX_NEW_CONCLUSION_TOKENS: Annotated[
         int, Field(default=8000, ge=500, le=100_000)
     ] = 8000
-    # Deduction and induction see a tool-call budget line, the last iterations
-    # are reserved for writes, and the final call at the limit can still write.
-    BUDGET_ENABLED: bool = False
-    # Working notes carried between dreams: "off", "shadow" (written but never
-    # loaded, so a sample can be judged) or "on".
-    NOTES_MODE: Literal["off", "shadow", "on"] = "off"
-    # Split evenly between deduction's and induction's own entries.
+    # Cap on the working notes carried between dreams. Split evenly between
+    # deduction's and induction's own entries.
     NOTES_MAX_TOKENS: Annotated[int, Field(default=3000, ge=100, le=20_000)] = 3000
     # Iterations reserved for writes at the end of a pass. Unset means 15% of
     # the specialist's limit, rounded, with a minimum of one, and at most one
@@ -1807,10 +1882,12 @@ class AppSettings(HonchoSettings):
     SUMMARY: SummarySettings = Field(default_factory=SummarySettings)
     WEBHOOK: WebhookSettings = Field(default_factory=WebhookSettings)
     GRAPH: GraphSettings = Field(default_factory=GraphSettings)
+    EXPERIMENTAL: ExperimentalSettings = Field(default_factory=ExperimentalSettings)
     METRICS: MetricsSettings = Field(default_factory=MetricsSettings)
     TELEMETRY: TelemetrySettings = Field(default_factory=TelemetrySettings)
     CACHE: CacheSettings = Field(default_factory=CacheSettings)
     DREAM: DreamSettings = Field(default_factory=DreamSettings)
+    ORGANIZER: OrganizerSettings = Field(default_factory=OrganizerSettings)
     VECTOR_STORE: VectorStoreSettings = Field(default_factory=VectorStoreSettings)
     TRACE_VIEWER: TraceViewerSettings = Field(default_factory=TraceViewerSettings)
 
@@ -1867,6 +1944,7 @@ class AppSettings(HonchoSettings):
             self.DREAM.DEDUCTION_MODEL_CONFIG,
             self.DREAM.INDUCTION_MODEL_CONFIG,
             *(level.MODEL_CONFIG for level in self.DIALECTIC.LEVELS.values()),
+            self.ORGANIZER.MODEL_CONFIG,
         ]
         transports = {config.transport for config in model_configs}
         transports.update(

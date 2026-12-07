@@ -16,6 +16,8 @@ from sdks.python.src.honcho.api_types import (
     IngestContainer,
     IngestParticipant,
     IngestRecord,
+    IngestRecordDelete,
+    parse_ingest_record,
 )
 
 RECORD: dict[str, Any] = {
@@ -61,7 +63,8 @@ def test_a_connector_record_validates_and_a_bad_one_does_not() -> None:
 @pytest.mark.parametrize(
     ("model", "schema_path"),
     [
-        (IngestRecord, ()),
+        (IngestRecord, ("$defs", "IngestRecordCreate")),
+        (IngestRecordDelete, ("$defs", "IngestRecordDelete")),
         (IngestContainer, ("$defs", "IngestContainer")),
         (IngestParticipant, ("$defs", "IngestParticipant")),
     ],
@@ -120,6 +123,26 @@ _PARITY_CASES: list[tuple[str, dict[str, Any]]] = [
     ("metadata 5 deep", _with(metadata=_nested(5))),
     ("metadata 6 deep", _with(metadata=_nested(6))),
     ("metadata with NUL", _with(metadata={"thread": "pr:\x0012"})),
+    (
+        "identity hints",
+        _with(
+            author={
+                "id": "1",
+                "name": "alex",
+                "handle": "alexdev",
+                "aliases": ["Alex Doe"],
+                "email": "alex@example.com",
+            }
+        ),
+    ),
+    ("10 aliases", _with(author={**_PERSON, "aliases": ["a"] * 10})),
+    ("11 aliases", _with(author={**_PERSON, "aliases": ["a"] * 11})),
+    ("empty alias", _with(author={**_PERSON, "aliases": [""]})),
+    ("email too long", _with(author={**_PERSON, "email": "e" * 321})),
+    ("email placeholder", _with(author={**_PERSON, "email": "N/A"})),
+    ("email blank", _with(author={**_PERSON, "email": "   "})),
+    ("email with a lone surrogate", _with(author={**_PERSON, "email": "a@b\ud800"})),
+    ("handle with NUL", _with(author={**_PERSON, "handle": "al\x00ex"})),
 ]
 
 
@@ -166,3 +189,73 @@ def test_the_deliberate_differences() -> None:
     )
     assert not _accepts(IngestRecordCreate, instructed)
     assert _accepts(IngestRecord, instructed)
+
+
+def test_an_email_that_isnt_one_is_ignored_on_both_sides() -> None:
+    from src.schemas.api import IngestRecordCreate
+
+    for value in ("N/A", "   ", "a@b\ud800", "e" * 321 + "@x"):
+        record = _with(author={**_PERSON, "email": value})
+        assert IngestRecord.model_validate(record).author.email is None  # pyright: ignore[reportOptionalMemberAccess]
+        server = IngestRecordCreate.model_validate(record)
+        assert server.author is not None and server.author.email is None
+
+
+DELETE: dict[str, Any] = {
+    "op": "delete",
+    "source": "github",
+    "source_instance": "github-com",
+    "source_id": "IC_kwDO123",
+}
+
+_DELETE_CASES: list[tuple[str, dict[str, Any]]] = [
+    ("valid", DELETE),
+    ("with a time", {**DELETE, "revised_at": "2026-11-03T00:00:00Z"}),
+    ("no source_id", {k: v for k, v in DELETE.items() if k != "source_id"}),
+    ("an unknown op", {**DELETE, "op": "edit"}),
+    ("an upsert without op", RECORD),
+]
+
+
+@pytest.mark.parametrize(
+    ("case", "record"), _DELETE_CASES, ids=[c for c, _ in _DELETE_CASES]
+)
+def test_both_forms_are_told_apart_the_same_way(
+    case: str, record: dict[str, Any]
+) -> None:
+    from pydantic import TypeAdapter
+
+    from src.schemas.api import IngestRecordCreate, IngestRecordItem
+    from src.schemas.api import IngestRecordDelete as ServerDelete
+
+    adapter: TypeAdapter[IngestRecordCreate | ServerDelete] = TypeAdapter(
+        IngestRecordItem
+    )
+
+    def server(r: dict[str, Any]) -> str | None:
+        try:
+            return type(adapter.validate_python(r)).__name__
+        except ValueError:
+            return None
+
+    def sdk(r: dict[str, Any]) -> str | None:
+        try:
+            return type(parse_ingest_record(r)).__name__
+        except ValueError:
+            return None
+
+    def form(name: str | None) -> str | None:
+        if name is None:
+            return None
+        return "upsert" if name in ("IngestRecordCreate", "IngestRecord") else "delete"
+
+    assert form(server(record)) == form(sdk(record)), case
+
+
+def test_the_published_schema_takes_a_delete() -> None:
+    jsonschema = pytest.importorskip("jsonschema")
+    validator = jsonschema.Draft202012Validator(_schema())
+    assert list(validator.iter_errors(DELETE)) == []
+    assert list(validator.iter_errors({**DELETE, "content": "gone"}))
+    without_id = {k: v for k, v in DELETE.items() if k != "source_id"}
+    assert list(validator.iter_errors(without_id))

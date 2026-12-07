@@ -1,6 +1,7 @@
 import { API_VERSION } from './api-version'
 import { WorkspaceConclusions } from './conclusions'
 import { HonchoHTTPClient } from './http/client'
+import { NotFoundError } from './http/errors'
 import {
   createDialecticStream,
   type DialecticStreamResponse,
@@ -15,8 +16,11 @@ import type {
   CursorPageResponse,
   DreamRun,
   DreamRunDetail,
+  ExperimentalFeature,
   IngestAccount,
   IngestAccountResponse,
+  IngestDecision,
+  IngestDecisionResponse,
   IngestDeriveResponse,
   IngestDeriveResult,
   IngestLinkResponse,
@@ -30,6 +34,16 @@ import type {
   IngestSessionResponse,
   IngestStatus,
   IngestStatusResponse,
+  IngestSuggestion,
+  IngestSuggestionAccepted,
+  IngestSuggestionKind,
+  IngestSuggestionResponse,
+  IngestSuggestionStatus,
+  IngestSuggestionUndone,
+  IngestSyncSource,
+  IngestSyncSourceResponse,
+  IngestSyncState,
+  IngestSyncStateResponse,
   IngestUnlinkResponse,
   IngestUnlinkResult,
   MessageResponse,
@@ -52,6 +66,7 @@ import {
   type HonchoConfig,
   HonchoConfigSchema,
   type IngestRecord,
+  type IngestRecordDelete,
   ingestRecordToApi,
   LimitSchema,
   normalizeListOptions,
@@ -93,6 +108,103 @@ function ingestAccountFromApi(a: IngestAccountResponse): IngestAccount {
     sourceInstance: a.source_instance,
     id: a.id ?? undefined,
     displayName: a.display_name ?? undefined,
+  }
+}
+function ingestSyncSourceFromApi(
+  s: IngestSyncSourceResponse
+): IngestSyncSource {
+  return {
+    source: s.source,
+    sourceInstance: s.source_instance,
+    lastSyncedAt: s.last_synced_at,
+    lastRecordAt: s.last_record_at ?? undefined,
+    error: s.error ?? undefined,
+  }
+}
+function ingestSyncStateFromApi(s: IngestSyncStateResponse): IngestSyncState {
+  return {
+    ...ingestSyncSourceFromApi(s),
+    position: s.position,
+    revision: s.revision,
+  }
+}
+function ingestLinkFromApi(r: IngestLinkResponse): IngestLinkResult {
+  return {
+    peerId: r.peer_id,
+    merged: r.merged,
+    accounts: r.accounts.map(ingestAccountFromApi),
+    movedRecords: r.moved_records ?? 0,
+    sessions: r.sessions ?? [],
+  }
+}
+function ingestUnlinkFromApi(r: IngestUnlinkResponse): IngestUnlinkResult {
+  return {
+    peerId: r.peer_id,
+    account: ingestAccountFromApi(r.account),
+    movedRecords: r.moved_records ?? 0,
+    sessions: r.sessions ?? [],
+  }
+}
+function ingestDecisionFromApi(d: IngestDecisionResponse): IngestDecision {
+  return {
+    id: d.id,
+    suggestionId: d.suggestion_id ?? undefined,
+    kind: d.kind,
+    action: d.action,
+    actor: d.actor,
+    peerId: d.peer_id ?? undefined,
+    merged: d.merged ?? [],
+    accounts: d.accounts.map((a) => ({
+      source: a.source,
+      sourceInstance: a.source_instance,
+      id: a.id ?? undefined,
+      displayName: a.display_name ?? undefined,
+      handle: a.handle ?? undefined,
+      peerId: a.peer_id ?? undefined,
+      records: a.records,
+    })),
+    confidence: d.confidence ?? undefined,
+    score: d.score ?? undefined,
+    stage: d.stage ?? undefined,
+    evidence: d.evidence ?? [],
+    organizerTokens: d.organizer_tokens ?? 0,
+    movedRecords: d.moved_records ?? 0,
+    createdAt: d.created_at,
+  }
+}
+function ingestSuggestionFromApi(
+  s: IngestSuggestionResponse
+): IngestSuggestion {
+  return {
+    id: s.id,
+    kind: s.kind,
+    confidence: s.confidence,
+    score: s.score,
+    status: s.status,
+    linked: s.linked,
+    excluded: s.excluded ?? false,
+    keeps: s.keeps ?? undefined,
+    session: s.session
+      ? {
+          sessionId: s.session.session_id,
+          displayName: s.session.display_name ?? undefined,
+          source: s.session.source ?? undefined,
+          sourceInstance: s.session.source_instance ?? undefined,
+          records: s.session.records,
+        }
+      : undefined,
+    accounts: s.accounts.map((a) => ({
+      source: a.source,
+      sourceInstance: a.source_instance,
+      id: a.id ?? undefined,
+      displayName: a.display_name ?? undefined,
+      handle: a.handle ?? undefined,
+      peerId: a.peer_id ?? undefined,
+      records: a.records,
+    })),
+    evidence: s.evidence,
+    stage: s.stage,
+    refreshedAt: s.refreshed_at,
   }
 }
 type ReasoningLevel = 'minimal' | 'low' | 'medium' | 'high' | 'max'
@@ -1360,6 +1472,18 @@ export class Honcho {
   }
 
   /**
+   * List the server's experimental features and which are on.
+   *
+   * A feature that is off answers its routes with 405. Needs no workspace.
+   *
+   * @returns Promise resolving to every experimental feature the server knows
+   * about, each with whether it is on
+   */
+  async experimentalFeatures(): Promise<ExperimentalFeature[]> {
+    return this._http.get<ExperimentalFeature[]>(`/${API_VERSION}/experimental`)
+  }
+
+  /**
    * Get the queue processing status, optionally scoped to an observer, sender, and/or session.
    *
    * Makes an API call to retrieve the current status of the queue processing queue.
@@ -1409,10 +1533,12 @@ export class Honcho {
    * creates it on first use; otherwise it must already exist (`NotFoundError`)
    * and be auto (`ConflictError`).
    *
-   * @param records - The records to ingest
+   * @param records - The records to ingest, and deletes (`op: 'delete'`)
    * @param options.derive - `'now'` (default) queues derivation as records
-   *                         arrive; `'later'` stores them without deriving
-   *                         until `ingestDerive()`
+   *                         arrive, which ends the workspace's dry run;
+   *                         `'later'` stores them without deriving until
+   *                         `ingestDerive()`; `'auto'` is `'later'` during the
+   *                         dry run and `'now'` after it
    * @returns One result per record, with `index` counted across all batches.
    *          If a request fails, the batches before it are already stored;
    *          sending all the records again is safe.
@@ -1420,8 +1546,10 @@ export class Honcho {
    * @experimental Ingest may change or stop working without notice.
    */
   async ingest(
-    records: Iterable<IngestRecord> | AsyncIterable<IngestRecord>,
-    options?: { derive?: 'now' | 'later' }
+    records:
+      | Iterable<IngestRecord | IngestRecordDelete>
+      | AsyncIterable<IngestRecord | IngestRecordDelete>,
+    options?: { derive?: 'now' | 'later' | 'auto' }
   ): Promise<IngestResult> {
     if (this._auto) {
       await this._ensureWorkspace()
@@ -1490,10 +1618,12 @@ export class Honcho {
   /**
    * Link imported people into one, from the next import on.
    *
-   * Every account of `peers.slice(1)` maps to `peers[0]` from now on, so the
-   * next import puts their records on one person. Nothing already imported
-   * moves: the people being merged must have no imported messages yet, so
-   * call `ingestReset()`, link, then import again (`ConflictError` otherwise).
+   * Every account of `peers.slice(1)` maps to `peers[0]` from now on, so every
+   * later import puts their records on one person. During the dry run the
+   * records already stored move too (`movedRecords`). Once the dry run has
+   * ended nothing already imported moves: the people being merged must have no
+   * imported messages, so call `ingestReset()`, link, then import again
+   * (`ConflictError` otherwise).
    *
    * @experimental Ingest may change or stop working without notice.
    */
@@ -1502,18 +1632,15 @@ export class Honcho {
       `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/link`,
       { body: { peers: peers.map((p) => resolveId(p)) } }
     )
-    return {
-      peerId: r.peer_id,
-      merged: r.merged,
-      accounts: r.accounts.map(ingestAccountFromApi),
-    }
+    return ingestLinkFromApi(r)
   }
 
   /**
-   * Take a linked account back out of `peer`, from the next import on.
+   * Take a linked account back out of `peer`.
    *
-   * The account maps to the person it was linked from again. Its records must
-   * not be imported yet: call `ingestReset()` first.
+   * The account maps to the person it was linked from again. During the dry
+   * run its stored records go back too; once the dry run has ended, its
+   * records must not be imported yet: call `ingestReset()` first.
    *
    * @experimental Ingest may change or stop working without notice.
    */
@@ -1534,7 +1661,7 @@ export class Honcho {
         },
       }
     )
-    return { peerId: r.peer_id, account: ingestAccountFromApi(r.account) }
+    return ingestUnlinkFromApi(r)
   }
 
   /**
@@ -1567,14 +1694,284 @@ export class Honcho {
       `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/status`
     )
     return {
-      records: s.records,
+      records: { ...s.records, deleted: s.records.deleted ?? 0 },
       deferredTokens: s.deferred_tokens,
       people: s.people,
       peopleNotModeled: s.people_not_modeled,
       sessions: s.sessions,
       sessionsNotModeled: s.sessions_not_modeled,
       sessionsBeingDeleted: s.sessions_being_deleted ?? 0,
+      suggestions: {
+        rules: s.suggestions?.rules ?? { high: 0, low: 0 },
+        model: s.suggestions?.model ?? { high: 0, low: 0 },
+        bots: s.suggestions?.bots ?? { high: 0, low: 0 },
+        noisySessions: s.suggestions?.noisy_sessions ?? { high: 0, low: 0 },
+        refreshing: s.suggestions?.refreshing ?? false,
+      },
+      sources: (s.sources ?? []).map(ingestSyncSourceFromApi),
     }
+  }
+
+  /**
+   * The sources connectors follow in this workspace, with each one's last sync.
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  async ingestSyncStates(): Promise<IngestSyncSource[]> {
+    const states = await this._http.get<IngestSyncSourceResponse[]>(
+      `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/sync`
+    )
+    return states.map(ingestSyncSourceFromApi)
+  }
+
+  /**
+   * Where the connector following a source has got to; null to start afresh.
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  async ingestSyncState(
+    source: string,
+    sourceInstance: string
+  ): Promise<IngestSyncState | null> {
+    try {
+      return ingestSyncStateFromApi(
+        await this._http.get<IngestSyncStateResponse>(
+          `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/sync/${source}/${sourceInstance}`
+        )
+      )
+    } catch (error) {
+      if (error instanceof NotFoundError) {
+        return null
+      }
+      throw error
+    }
+  }
+
+  /**
+   * Save where the connector following a source has got to.
+   *
+   * With `revision` (the one read), the save is refused with `ConflictError`
+   * if another runner saved since or a reset forgot the state. Resolves to
+   * the state with its new revision.
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  async ingestSaveSyncState(
+    source: string,
+    sourceInstance: string,
+    position: Record<string, unknown>,
+    options?: {
+      revision?: string
+      lastRecordAt?: string | Date
+      error?: string
+    }
+  ): Promise<IngestSyncState> {
+    const lastRecordAt = options?.lastRecordAt
+    return ingestSyncStateFromApi(
+      await this._http.put<IngestSyncStateResponse>(
+        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/sync/${source}/${sourceInstance}`,
+        {
+          body: {
+            position,
+            error: options?.error ?? null,
+            ...(options?.revision ? { revision: options.revision } : {}),
+            ...(lastRecordAt
+              ? {
+                  last_record_at:
+                    lastRecordAt instanceof Date
+                      ? lastRecordAt.toISOString()
+                      : lastRecordAt,
+                }
+              : {}),
+          },
+        }
+      )
+    )
+  }
+
+  /**
+   * Forget a source's sync state, so its connector reads it from the start.
+   * Resolves to whether there was one.
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  async ingestForgetSyncState(
+    source: string,
+    sourceInstance: string
+  ): Promise<boolean> {
+    const r = await this._http.delete<{ forgotten: boolean }>(
+      `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/sync/${source}/${sourceInstance}`
+    )
+    return r.forgotten
+  }
+
+  /**
+   * Queue a refresh of the suggested links between imported accounts.
+   *
+   * The refresh runs in the background, reading the imports as they are when
+   * it runs; `ingestStatus().suggestions.refreshing` is true until it's done.
+   * Refresh after importing and before `ingestReset()`: the evidence comes from
+   * the imported records. Resolves to whether a refresh was queued (one
+   * already waiting covers this call).
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  async ingestRefreshSuggestions(): Promise<boolean> {
+    const r = await this._http.post<{ queued: boolean }>(
+      `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/suggestions/refresh`
+    )
+    return r.queued
+  }
+
+  /**
+   * What the organizer noticed about the imports, strongest first, with the
+   * evidence.
+   *
+   * Each suggestion's `kind` says what it is: `same_person` (two accounts that
+   * look like one person), `bot` (an account that looks like a bot its source
+   * didn't flag) or `noisy_session` (a session whose records come mostly from
+   * bots). During the dry run the organizer applies `high` `same_person`
+   * suggestions on its own (`applied`) unless the workspace's
+   * `organizer.apply` is false; the rest wait for `ingestAcceptSuggestion`.
+   * `status: null` lists every state; `kind`, `stage`
+   * and `confidence` narrow it, such as `{ stage: 'model', confidence: 'high' }`.
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  async ingestSuggestions(options?: {
+    status?: IngestSuggestionStatus | null
+    confidence?: 'high' | 'low'
+    stage?: 'rules' | 'model'
+    kind?: IngestSuggestionKind
+    page?: number
+    size?: number
+  }): Promise<Page<IngestSuggestion, IngestSuggestionResponse>> {
+    const status = options?.status === undefined ? 'open' : options.status
+    const fetchPage = (
+      page?: number,
+      size?: number
+    ): Promise<PageResponse<IngestSuggestionResponse>> =>
+      this._http.get<PageResponse<IngestSuggestionResponse>>(
+        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/suggestions`,
+        {
+          query: {
+            page,
+            size,
+            status: status ?? 'all',
+            ...(options?.confidence ? { confidence: options.confidence } : {}),
+            ...(options?.stage ? { stage: options.stage } : {}),
+            ...(options?.kind ? { kind: options.kind } : {}),
+          },
+        }
+      )
+    return new Page(
+      await fetchPage(options?.page, options?.size),
+      ingestSuggestionFromApi,
+      fetchPage
+    )
+  }
+
+  /**
+   * Accept a suggestion.
+   *
+   * For `same_person` it is `ingestLink` for the suggestion's two people,
+   * keeping the one in its `keeps` (or `keep`): during the dry run their stored
+   * records move, and after it it is refused as a link is. Accepting an
+   * `applied` suggestion confirms it. For `bot` it
+   * turns `observeMe` off for the account's person (refused when that person
+   * holds other accounts too); for `noisy_session` it turns reasoning off for
+   * the session. `keep` applies to `same_person` only.
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  async ingestAcceptSuggestion(
+    suggestionId: string,
+    options?: { keep?: string | Peer }
+  ): Promise<IngestSuggestionAccepted> {
+    const r = await this._http.post<{
+      suggestion: IngestSuggestionResponse
+      link: IngestLinkResponse | null
+    }>(
+      `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/suggestions/${suggestionId}/accept`,
+      { body: options?.keep ? { keep: resolveId(options.keep) } : {} }
+    )
+    return {
+      suggestion: ingestSuggestionFromApi(r.suggestion),
+      link: r.link ? ingestLinkFromApi(r.link) : undefined,
+    }
+  }
+
+  /**
+   * Dismiss a suggestion: nothing changes, and a refresh won't bring it back.
+   *
+   * The organizer never applies a dismissed suggestion. One it already applied
+   * is taken back with `ingestUndoSuggestion` instead.
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  async ingestDismissSuggestion(
+    suggestionId: string
+  ): Promise<IngestSuggestion> {
+    return ingestSuggestionFromApi(
+      await this._http.post<IngestSuggestionResponse>(
+        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/suggestions/${suggestionId}/dismiss`
+      )
+    )
+  }
+
+  /**
+   * Take back the link an applied or accepted `same_person` suggestion made.
+   *
+   * Only during the dry run (`ConflictError` after it). Every account the link
+   * moved goes back to the person it was on before, with its stored records,
+   * and the suggestion becomes `dismissed`, so the organizer never applies it
+   * again.
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  async ingestUndoSuggestion(
+    suggestionId: string
+  ): Promise<IngestSuggestionUndone> {
+    const r = await this._http.post<{
+      suggestion: IngestSuggestionResponse
+      unlinked: IngestUnlinkResponse[]
+    }>(
+      `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/suggestions/${suggestionId}/undo`
+    )
+    return {
+      suggestion: ingestSuggestionFromApi(r.suggestion),
+      unlinked: r.unlinked.map(ingestUnlinkFromApi),
+    }
+  }
+
+  /**
+   * Who decided who is who, and why: the workspace's decision log, newest first.
+   *
+   * Every suggestion the organizer applied, and every one a person accepted,
+   * dismissed or undid, with its evidence as it was then; and every direct
+   * link and unlink. `peer` keeps only decisions about that person.
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  async ingestDecisions(options?: {
+    peer?: string | Peer
+    page?: number
+    size?: number
+  }): Promise<Page<IngestDecision, IngestDecisionResponse>> {
+    const peer = options?.peer ? resolveId(options.peer) : undefined
+    const fetchPage = (
+      page?: number,
+      size?: number
+    ): Promise<PageResponse<IngestDecisionResponse>> =>
+      this._http.get<PageResponse<IngestDecisionResponse>>(
+        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/decisions`,
+        { query: { page, size, ...(peer ? { peer_id: peer } : {}) } }
+      )
+    return new Page(
+      await fetchPage(options?.page, options?.size),
+      ingestDecisionFromApi,
+      fetchPage
+    )
   }
 
   /**

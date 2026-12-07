@@ -6,6 +6,8 @@ injects one fault, drains the queue the way the polling loop does, then checks:
 - nothing vanishes: every message has a representation queue item
 - nothing gets stuck: no item is left unprocessed and no work unit stays claimed
 - errors stay visible: queue status doesn't count an errored item as completed
+- receipts end: every entry of the write's receipt has an outcome, ``failed``
+  when its work errored
 
 A scenario that a known bug breaks is a strict xfail naming its issue, so the
 fix has to remove the marker.
@@ -41,6 +43,8 @@ class Scenario:
     enqueue_insert_fails: bool = False
     # A queue row whose key parse_work_unit_key rejects
     unparsable_work_unit_key: bool = False
+    # How the write's receipt entries end; None when the write fails
+    receipt_outcome: str | None = "applied"
 
 
 _OUTAGE = httpx.ConnectError("upstream unreachable")
@@ -55,16 +59,22 @@ SCENARIOS = [
         id="provider-outage-recovers",
     ),
     pytest.param(
-        Scenario(deriver_error_forever=_OUTAGE),
+        Scenario(deriver_error_forever=_OUTAGE, receipt_outcome="failed"),
         id="provider-outage-outlasts-retries",
         marks=_STATUS_HIDES_ERRORS,
     ),
     pytest.param(
-        Scenario(deriver_error_forever=ValueError("malformed output")),
+        Scenario(
+            deriver_error_forever=ValueError("malformed output"),
+            receipt_outcome="failed",
+        ),
         id="deriver-fails-terminally",
         marks=_STATUS_HIDES_ERRORS,
     ),
-    pytest.param(Scenario(enqueue_insert_fails=True), id="enqueue-insert-fails"),
+    pytest.param(
+        Scenario(enqueue_insert_fails=True, receipt_outcome=None),
+        id="enqueue-insert-fails",
+    ),
     pytest.param(
         Scenario(unparsable_work_unit_key=True),
         id="unparsable-work-unit-key",
@@ -200,6 +210,24 @@ async def test_queue_invariants_hold_after_drain(
     assert unprocessed == 0, "queue items left unprocessed after drain"
     assert claims == 0, "work units left claimed after drain"
     assert queue_manager.get_total_owned_work_units() == 0
+
+    # Receipts end
+    outcomes = (
+        await db_session.execute(
+            select(models.WriteReceipt.id, models.WriteReceiptEntry.status)
+            .outerjoin(
+                models.WriteReceiptEntry,
+                (models.WriteReceiptEntry.tenant_id == models.WriteReceipt.tenant_id)
+                & (models.WriteReceiptEntry.receipt_id == models.WriteReceipt.id),
+            )
+            .where(models.WriteReceipt.workspace_name == workspace)
+        )
+    ).all()
+    if scenario.receipt_outcome is None:
+        assert outcomes == [], "a failed write left a receipt"
+    else:
+        assert len({receipt_id for receipt_id, _ in outcomes}) == 1
+        assert [status for _, status in outcomes] == [scenario.receipt_outcome]
 
     # Errors stay visible
     cleanly_processed = (
