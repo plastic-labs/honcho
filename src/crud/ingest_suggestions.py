@@ -29,7 +29,7 @@ import datetime
 import unicodedata
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
 from sqlalchemy import (
@@ -51,6 +51,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src import models, schemas
 from src.crud.ingest_decisions import EXPLICIT, Action, Actor, log_decision
 from src.crud.ingest_fence import take_workspace_fence
+from src.crud.ingest_hold import HoldOutcome, held_peers
 from src.crud.ingest_link import (
     in_dry_run,
     link_peers_logged,
@@ -978,6 +979,9 @@ class _PeerFacts:
     unmergeable: set[str]
     # Words of a person's name in the name each imported peer was made from.
     name_words: dict[str, int]
+    # People held for review after the dry run: they rank below everyone else,
+    # so a link keeps the person already in the workspace.
+    held: set[str] = field(default_factory=set)
 
 
 async def _peer_facts(
@@ -1031,6 +1035,7 @@ async def _peer_facts(
         )
     )
     return _PeerFacts(
+        held=await held_peers(db, workspace_name, wanted),
         unmergeable=(set(wanted) - owners.keys()) | holds_unmergeable,
         name_words={
             name: _name_words(display_names.get(owner))
@@ -1059,8 +1064,9 @@ def _kept_order(
 ) -> list[str]:
     """The suggestion's people, the one accepting keeps first.
 
-    A peer a link can't merge away comes first. Otherwise the person whose
-    name is most complete ("Alex Kim" over "Alex" or "alex_d"), so a team's
+    A peer a link can't merge away comes first, and a person held for review
+    comes after everyone who isn't. Otherwise the person whose name is most
+    complete ("Alex Kim" over "Alex" or "alex_d"), so a team's
     people keep their full names whichever source has more of their records;
     then the account with more records when the suggestion was made; on a
     tie, the suggestion's first account. A person is ranked by its own name,
@@ -1068,7 +1074,7 @@ def _kept_order(
     "Alex Kim".
     """
 
-    def rank(account: Mapping[str, Any]) -> tuple[bool, int, int]:
+    def rank(account: Mapping[str, Any]) -> tuple[bool, bool, int, int]:
         peer = peers[account["subject"]]
         must_keep = peer in facts.unmergeable or account["kind"] in (
             "explicit",
@@ -1076,7 +1082,12 @@ def _kept_order(
             "source",
         )
         words = facts.name_words.get(peer, _name_words(account.get("display_name")))
-        return (must_keep, words, int(account.get("records", 0)))
+        return (
+            must_keep,
+            peer not in facts.held,
+            words,
+            int(account.get("records", 0)),
+        )
 
     # A stable sort: on a tie the first account stays first.
     ordered = sorted(row.accounts, key=rank, reverse=True)
@@ -1195,6 +1206,7 @@ async def accept_suggestion(
     keep: str | None,
     *,
     actor: Actor = "person",
+    released: list[HoldOutcome] | None = None,
 ) -> tuple[models.IngestSuggestion, schemas.IngestLinkResult | None]:
     """Act on a suggestion, and mark it decided; log the decision.
 
@@ -1206,8 +1218,11 @@ async def accept_suggestion(
 
     A person's accept marks it `accepted`, which also confirms one the
     organizer applied. The organizer (`actor="organizer"`) acts only on an
-    open, `high`, `same_person` suggestion during the dry run, and marks it
-    `applied`; anything else is refused, and the suggestion is left as it was.
+    open, `high`, `same_person` suggestion, and marks it `applied`: during the
+    dry run, or after it when everyone it would merge away is held for review
+    (the held records are released onto the kept person, and what that wrote
+    is appended to `released`). Anything else is refused, and the suggestion
+    is left as it was.
 
     Raises:
         ResourceNotFoundException: no such suggestion, or its account or session
@@ -1229,16 +1244,15 @@ async def accept_suggestion(
         raise ConflictException(
             f"Suggestion {suggestion_id} was dismissed; {instead[row.kind]}"
         )
+    refused = ConflictException(
+        "The organizer applies only open, high, same_person suggestions, during"
+        + " the dry run or for people held for review; "
+        + f"{suggestion_id} is left for a person"
+    )
     if actor == "organizer" and (
-        row.status != "open"
-        or row.kind != "same_person"
-        or row.confidence != "high"
-        or not await in_dry_run(db, workspace_name)
+        row.status != "open" or row.kind != "same_person" or row.confidence != "high"
     ):
-        raise ConflictException(
-            "The organizer applies only open, high, same_person suggestions during"
-            + f" the dry run; {suggestion_id} is left for a person"
-        )
+        raise refused
     if keep is not None and row.kind != "same_person":
         raise ValidationException("keep applies only to a same_person suggestion")
     subjects = [a["subject"] for a in row.accounts]
@@ -1254,9 +1268,14 @@ async def accept_suggestion(
             raise ResourceNotFoundException(
                 f"An account of suggestion {suggestion_id} no longer exists: {missing}"
             )
-        order = _kept_order(
-            row, peers, await _peer_facts(db, workspace_name, peers.values())
-        )
+        facts = await _peer_facts(db, workspace_name, peers.values())
+        order = _kept_order(row, peers, facts)
+        if (
+            actor == "organizer"
+            and not await in_dry_run(db, workspace_name)
+            and not (len(order) > 1 and set(order[1:]) <= facts.held)
+        ):
+            raise refused
         if len(order) > 1:
             if keep is not None:
                 if keep not in order:
@@ -1264,7 +1283,9 @@ async def accept_suggestion(
                         f"Keep one of the suggestion's people: {', '.join(order)}"
                     )
                 order = [keep, *(p for p in order if p != keep)]
-            result, moved = await link_peers_logged(db, workspace_name, order)
+            result, moved = await link_peers_logged(
+                db, workspace_name, order, released=released
+            )
     status = "applied" if actor == "organizer" else "accepted"
     # Logged when the status changes, and whenever the accept moved bindings:
     # accepting again after an unlink links again, and undo reads that link.

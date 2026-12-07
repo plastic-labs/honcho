@@ -9,6 +9,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models
+from src.crud.ingest_suggestions import accept_suggestion, subject_key
+from src.exceptions import ConflictException
 
 DANA = {"id": "u1", "name": "Dana", "email": "dana@team.example"}
 SAM = {"id": "u2", "name": "Sam"}
@@ -456,3 +458,169 @@ async def test_an_edit_after_release_is_refused(client: TestClient) -> None:
 
     assert edited["outcome"] == "rejected"
     assert edited["reason"] == "edited_after_derivation"
+
+
+DANA_LEE = {"id": "g1", "name": "Dana Lee", "email": "dana@team.example"}
+
+
+async def _suggest(
+    db: AsyncSession, workspace: str, *bindings: models.IngestPeerBinding
+) -> str:
+    """An open, high same-person suggestion naming the accounts, as a refresh writes."""
+    accounts = [
+        {
+            "subject": b.id,
+            "kind": "external",
+            "source": b.source,
+            "source_instance": b.source_instance,
+            "id": b.key_value,
+            "display_name": b.display_name,
+            "handle": None,
+            "records": 1,
+        }
+        for b in bindings
+    ]
+    row = models.IngestSuggestion(
+        workspace_name=workspace,
+        kind="same_person",
+        subject_key=subject_key([b.id for b in bindings]),
+        accounts=accounts,
+        confidence="high",
+        score=0.95,
+        evidence=[{"signal": "email", "level": "strong", "detail": "same email"}],
+        stage="rules",
+        rules_version=1,
+        status="open",
+        refreshed_at=func.now(),
+    )
+    db.add(row)
+    await db.commit()
+    return row.id
+
+
+@pytest.mark.asyncio
+async def test_linking_a_held_account_releases_it_onto_the_person(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _derived_workspace(client)
+    dana = (await _binding(db_session, workspace, "u1")).peer_name
+    [held] = _send(
+        client, workspace, _record(2, DANA_LEE, "PR: fix the parser", "github")
+    )
+
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest/link",
+        json={"peers": [dana, held["peer_id"]]},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["moved_records"] == 1
+    row = await _record_row(db_session, held["record_id"])
+    assert row.derivation in ("pending", "queued")
+    message = await db_session.scalar(
+        select(models.Message).where(models.Message.public_id == row.message_public_id)
+    )
+    assert message is not None and message.peer_name == dana
+    binding = await _binding(db_session, workspace, "g1")
+    assert (binding.peer_name, binding.held_at) == (dana, None)
+    assert dana in await _members(db_session, workspace, held["session_id"])
+
+
+@pytest.mark.asyncio
+async def test_accepting_keeps_the_established_person(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _derived_workspace(client)
+    [held] = _send(
+        client, workspace, _record(2, DANA_LEE, "PR: fix the parser", "github")
+    )
+    dana = await _binding(db_session, workspace, "u1")
+    suggestion = await _suggest(
+        db_session, workspace, await _binding(db_session, workspace, "g1"), dana
+    )
+
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest/suggestions/{suggestion}/accept"
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["link"]["peer_id"] == dana.peer_name
+    row = await _record_row(db_session, held["record_id"])
+    assert row.derivation in ("pending", "queued")
+
+
+@pytest.mark.asyncio
+async def test_the_organizer_may_accept_for_a_held_person_after_the_dry_run(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _derived_workspace(client)
+    [held] = _send(
+        client, workspace, _record(2, DANA_LEE, "PR: fix the parser", "github")
+    )
+    dana = await _binding(db_session, workspace, "u1")
+    suggestion = await _suggest(
+        db_session, workspace, await _binding(db_session, workspace, "g1"), dana
+    )
+
+    row, result = await accept_suggestion(
+        db_session, workspace, suggestion, None, actor="organizer"
+    )
+    await db_session.commit()
+
+    assert row.status == "applied"
+    assert result is not None and result.peer_id == dana.peer_name
+    assert (await _record_row(db_session, held["record_id"])).derivation == "pending"
+
+
+@pytest.mark.asyncio
+async def test_the_organizer_may_not_accept_for_established_people_after_the_dry_run(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client)
+    _send(
+        client,
+        workspace,
+        _record(1, DANA, "Morning!"),
+        _record(2, DANA_LEE, "PR: fix the parser", "github"),
+        derive="now",
+    )
+    suggestion = await _suggest(
+        db_session,
+        workspace,
+        await _binding(db_session, workspace, "u1"),
+        await _binding(db_session, workspace, "g1"),
+    )
+
+    with pytest.raises(ConflictException):
+        await accept_suggestion(
+            db_session, workspace, suggestion, None, actor="organizer"
+        )
+    await db_session.rollback()
+    status = await db_session.scalar(
+        select(models.IngestSuggestion.status).where(
+            models.IngestSuggestion.id == suggestion
+        )
+    )
+    assert status == "open"
+
+
+@pytest.mark.asyncio
+async def test_two_held_accounts_linked_stay_held(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _derived_workspace(client)
+    sam, sam_gh = _send(
+        client,
+        workspace,
+        _record(2, SAM, "Hi"),
+        _record(3, {"id": "g2", "name": "sam"}, "PR: docs", "github"),
+    )
+
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest/link",
+        json={"peers": [sam["peer_id"], sam_gh["peer_id"]]},
+    )
+
+    assert response.status_code == 200, response.text
+    for record in (sam, sam_gh):
+        assert (await _record_row(db_session, record["record_id"])).derivation == "held"

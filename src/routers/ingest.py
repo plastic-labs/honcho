@@ -42,6 +42,7 @@ from src.crud.ingest import (
 from src.crud.ingest_decisions import decisions_query, record_account
 from src.crud.ingest_decisions import to_schema as decision_schema
 from src.crud.ingest_hold import (
+    HoldOutcome,
     after_release,
     announce_messages,
     discard_people,
@@ -433,14 +434,19 @@ async def link(
     Experimental: ingest may change or stop working without notice.
     """
     await require_auto_workspace(db, workspace_id)
-    result = await _with_retries(
-        db, workspace_id, lambda: link_directly(db, workspace_id, body.peers)
-    )
+    released: list[HoldOutcome] = []
+
+    async def attempt() -> schemas.IngestLinkResult:
+        released.clear()
+        return await link_directly(db, workspace_id, body.peers, released=released)
+
+    result = await _with_retries(db, workspace_id, attempt)
     await db.commit()
     for name in body.peers:
         await safe_cache_delete(peer_cache_key(workspace_id, name))
     for name in result.sessions:
         await safe_cache_delete(session_cache_key(workspace_id, name))
+    await after_release(db, workspace_id, released)
     return result
 
 
@@ -903,11 +909,17 @@ async def accept(
     Experimental: ingest may change or stop working without notice.
     """
     await require_auto_workspace(db, workspace_id)
-    row, link_result = await _with_retries(
-        db,
-        workspace_id,
-        lambda: accept_suggestion(db, workspace_id, suggestion_id, body.keep),
-    )
+    released: list[HoldOutcome] = []
+
+    async def attempt() -> tuple[
+        models.IngestSuggestion, schemas.IngestLinkResult | None
+    ]:
+        released.clear()
+        return await accept_suggestion(
+            db, workspace_id, suggestion_id, body.keep, released=released
+        )
+
+    row, link_result = await _with_retries(db, workspace_id, attempt)
     # Read again: a retry's rollback expired what was read before it.
     workspace = await require_auto_workspace(db, workspace_id)
     peers = await current_peers(db, workspace_id, [a["subject"] for a in row.accounts])
@@ -925,6 +937,7 @@ async def accept(
                 await safe_cache_delete(session_cache_key(workspace_id, name))
         for name in touched:
             await safe_cache_delete(peer_cache_key(workspace_id, name))
+    await after_release(db, workspace_id, released)
     return schemas.IngestSuggestionAccepted(suggestion=accepted, link=link_result)
 
 

@@ -30,6 +30,7 @@ from sqlalchemy.exc import DBAPIError
 from src import models
 from src.cache.client import safe_cache_delete
 from src.config import ConfiguredModelSettings, resolve_model_config, settings
+from src.crud.ingest_hold import HoldOutcome, after_release
 from src.crud.ingest_status import session_summaries, sessions_query
 from src.crud.ingest_suggestions import (
     accept_suggestion,
@@ -98,8 +99,9 @@ async def apply_confident(workspace_name: str) -> int:
 
     Strongest first, each in a transaction of its own, so one the link refuses
     (or that an earlier one made moot) stays open for a person and the rest
-    still apply. Does nothing outside the dry run: `accept_suggestion` refuses
-    the organizer there.
+    still apply. After the dry run `accept_suggestion` lets the organizer link
+    only people held for review into someone, which releases their records;
+    it refuses the rest.
     """
     table = models.IngestSuggestion
     async with tracked_db("organize_apply_read", read_only=True) as db:
@@ -118,12 +120,19 @@ async def apply_confident(workspace_name: str) -> int:
         )
     applied = 0
     for suggestion_id in ids:
+        released: list[HoldOutcome] = []
         try:
             async with tracked_db("organize_apply") as db:
                 _, result = await accept_suggestion(
-                    db, workspace_name, suggestion_id, None, actor="organizer"
+                    db,
+                    workspace_name,
+                    suggestion_id,
+                    None,
+                    actor="organizer",
+                    released=released,
                 )
                 await db.commit()
+                await after_release(db, workspace_name, released)
         except (HonchoException, DBAPIError) as e:
             logger.info(
                 "Left suggestion %s of %s for a person: %s",
