@@ -242,6 +242,9 @@ MODEL_ENABLED = true  # false: the identity rules only
 ROSTER_MAX_TOKENS = 100000  # longer rosters are read in batches
 ROSTER_MAX_OUTPUT_TOKENS = 16000
 CONCURRENCY = 4  # a long roster's batches read at a time
+AUTO_REFRESH = true  # refresh suggestions on their own after ingest changes records
+REFRESH_QUIET_SECONDS = 300  # once no change has come for this long
+REFRESH_MAX_WAIT_SECONDS = 3600  # or after this long of changes that don't stop
 
 [organizer.model_config]  # skipped while this transport has no API key
 transport = "anthropic"

@@ -24,6 +24,7 @@ from src import models
 from src.config import settings
 from src.dependencies import service_db
 from src.deriver.ingest_enqueue import has_pending_ingest
+from src.deriver.organize_due import has_due_refresh
 from src.models import QueueItem
 from src.reconciler.backfill import BACKFILLS, Backfill, record_backfill_pending
 from src.reconciler.sync_vectors import has_pending_work
@@ -60,6 +61,8 @@ DREAM_HISTORY_PRUNE_INTERVAL_SECONDS = 12 * 3600  # 12 hours
 # Ingest records left `pending` (a request that died before enqueueing them, or
 # found the session fenced) are picked up this often.
 INGEST_ENQUEUE_INTERVAL_SECONDS = 60
+# Auto workspaces whose suggestions came due for a refresh are queued this often.
+ORGANIZE_ENQUEUE_INTERVAL_SECONDS = 60
 
 # Task registry - add new tasks here
 RECONCILER_TASKS: dict[str, ReconcilerTask] = {
@@ -82,6 +85,13 @@ RECONCILER_TASKS: dict[str, ReconcilerTask] = {
         interval_seconds=INGEST_ENQUEUE_INTERVAL_SECONDS,
         payload={"reconciler_type": ReconcilerType.ENQUEUE_INGEST.value},
         has_pending=has_pending_ingest,
+    ),
+    "enqueue_organize": ReconcilerTask(
+        name="enqueue_organize",
+        work_unit_key="reconciler:enqueue_organize",
+        interval_seconds=ORGANIZE_ENQUEUE_INTERVAL_SECONDS,
+        payload={"reconciler_type": ReconcilerType.ENQUEUE_ORGANIZE.value},
+        has_pending=has_due_refresh,
     ),
     "prune_dream_history": ReconcilerTask(
         name="prune_dream_history",

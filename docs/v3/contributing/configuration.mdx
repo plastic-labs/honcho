@@ -514,7 +514,9 @@ SUMMARY_MESSAGES_PER_LONG_SUMMARY=60
 
 When an auto workspace's suggestions are refreshed, the organizer works out who is who past the identity rules (see [Ingesting Source Records](/v3/contributing/experimental/ingest)): one model call reads the workspace's roster (every account's tool, names and handle, an email marker, how much it wrote and a few messages that link elsewhere) and groups the accounts that are one person, with `ORGANIZER_MODEL_CONFIG` (Claude Sonnet 5.5 by default). `ORGANIZER_MODEL_ENABLED=false` leaves it to the rules, with no model calls; a workspace sets its own with `{"organizer": {"model_enabled": false}}` in its configuration.
 
-During a workspace's dry run, the organizer applies the `high` same-person suggestions after each refresh: it links them, and a person can undo each one. A workspace with `{"organizer": {"apply": false}}` in its configuration only gets suggestions. After the dry run the organizer only suggests.
+During a workspace's dry run, the organizer applies the `high` same-person suggestions after each refresh: it links them, and a person can undo each one. A link it applied whose two accounts later talk to each other is taken back at the next refresh and goes back to the person as a `low` suggestion. A workspace with `{"organizer": {"apply": false}}` in its configuration only gets suggestions. After the dry run the organizer only suggests.
+
+A refresh runs on its own once ingest has changed a workspace's records (created, edited or deleted one) and then gone quiet for `ORGANIZER_REFRESH_QUIET_SECONDS`, so an import of many batches is refreshed once, at its end. A source followed live may never go quiet: it gets a refresh after `ORGANIZER_REFRESH_MAX_WAIT_SECONDS` of changes. Each refresh with the model on makes a model call, so these two set how often a busy workspace pays for one. `ORGANIZER_AUTO_REFRESH=false` leaves refreshes to `POST /ingest/suggestions/refresh`.
 
 The model's pairs go through the same check as the rules': accepting every `high` suggestion never joins two accounts of one source instance (those stay `low` for a person to decide), two accounts that talk to each other, or two that a person said are two people. With no API key for the model's transport (`LLM_ANTHROPIC_API_KEY` for the default) and no base URL, the organizer runs on the rules alone. On one team's real data (four sources, about 7M ingested tokens), the model costs about 8,600 tokens per million ingested, a few cents per refresh. A roster longer than `ORGANIZER_ROSTER_MAX_TOKENS` is read in overlapping batches, sorted by name.
 
@@ -525,6 +527,9 @@ ORGANIZER_MODEL_CONFIG__MODEL=claude-sonnet-5-5
 ORGANIZER_ROSTER_MAX_TOKENS=100000  # longer rosters are read in batches
 ORGANIZER_ROSTER_MAX_OUTPUT_TOKENS=16000
 ORGANIZER_CONCURRENCY=4  # a long roster's batches read at a time
+ORGANIZER_AUTO_REFRESH=true  # refresh on its own after ingest changes records
+ORGANIZER_REFRESH_QUIET_SECONDS=300  # once no change has come for this long
+ORGANIZER_REFRESH_MAX_WAIT_SECONDS=3600  # or after this long of changes that don't stop
 ```
 
 **Dream Processing:**

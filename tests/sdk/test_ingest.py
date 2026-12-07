@@ -296,7 +296,7 @@ def test_link_and_unlink_move_stored_records_in_the_dry_run(
     client: TestClient,
 ) -> None:
     sdk = _sdk(client, _name(), auto=True)
-    sdk.ingest(_two_accounts(), derive="later")
+    stored = sdk.ingest(_two_accounts(), derive="later")
     people = {p.display_name: p.peer_id for p in sdk.ingest_people()}
 
     linked = sdk.ingest_link([people["Alex"], people["alexdev"]])
@@ -317,6 +317,13 @@ def test_link_and_unlink_move_stored_records_in_the_dry_run(
         ("linked", "person"),
     ]
     assert len(list(sdk.ingest_decisions(peer=people["alexdev"]))) == 2
+    # Why the GitHub record is where it is: the link, then the unlink.
+    github = stored.records[1].record_id
+    assert github is not None
+    assert [d.action for d in sdk.ingest_decisions(record_id=github)] == [
+        "unlinked",
+        "linked",
+    ]
 
 
 @pytest.mark.asyncio

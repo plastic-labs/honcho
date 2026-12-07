@@ -1642,3 +1642,55 @@ def test_the_decisions_table_says_who_did_what(cfg, runner, monkeypatch):
     assert "organizer" in text and "person" in text
     assert "back to alexdev-1" in text
     assert "gives alexdev on github as its own" in text
+
+
+def test_decisions_for_a_record_pass_its_id(cfg, runner):
+    decisions = MagicMock(return_value=_Page([_decision()]))
+    client = _review_client(ingest_decisions=decisions)
+    with patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())):
+        result = runner.invoke(
+            app, ["ingest", "decisions", "--record", "rec-1", "--json", "-w", "ws1"]
+        )
+
+    assert result.exit_code == 0, result.stderr
+    assert decisions.call_args.kwargs["record_id"] == "rec-1"
+    assert decisions.call_args.kwargs["peer"] is None
+
+
+def test_a_dropped_link_reads_as_given_back(cfg, runner, monkeypatch):
+    from honcho_cli.output import stdout_console
+
+    monkeypatch.setattr(stdout_console, "_width", 250)
+    talk = {
+        "signal": "conflict",
+        "level": "strong",
+        "detail": "the two accounts talk to each other",
+    }
+    dropped = _decision(action="dropped", confidence="low", evidence=[talk])
+    client = _review_client(ingest_decisions=MagicMock(return_value=_Page([dropped])))
+    with (
+        patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())),
+        patch("honcho_cli.commands.ingest.use_json", return_value=False),
+        stdout_console.capture() as shown,
+    ):
+        result = runner.invoke(app, ["ingest", "decisions", "-w", "ws1"])
+
+    assert result.exit_code == 0, result.stderr
+    text = " ".join(shown.get().split())
+    assert "dropped (rules:low)" in text
+    assert "back to alexdev-1" in text
+    assert "the two accounts talk to each other" in text
+
+
+def test_decisions_for_an_unknown_record_say_the_record_is_missing(cfg, runner):
+    decisions = MagicMock(side_effect=NotFoundError("Record rec-9 not found"))
+    client = _review_client(ingest_decisions=decisions)
+    with patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())):
+        result = runner.invoke(
+            app, ["ingest", "decisions", "--record", "rec-9", "--json", "-w", "ws1"]
+        )
+
+    assert result.exit_code == 1
+    error = json.loads(result.stdout or result.stderr)["error"]
+    assert error["code"] == "RECORD_NOT_FOUND"
+    assert error["details"]["record"] == "rec-9"

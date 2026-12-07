@@ -1,18 +1,20 @@
 """The `organize` task: refresh a workspace's suggestions about its imports.
 
-Queued by `POST /ingest/suggestions/refresh` and run by the deriver, so a large
-import never ties up a request. It reads the import in a read-only window and
-runs the identity rules with no session held. Unless the model is off
-(`ORGANIZER_MODEL_ENABLED`, or the workspace's `organizer.model_enabled`), one
-roster call (`roster.py`) then reads every account and groups the ones that are
-one person.
+Queued by `POST /ingest/suggestions/refresh`, or on its own once ingest has
+changed the workspace's records (`crud.ingest_refresh`), and run by the deriver,
+so a large import never ties up a request. It reads the import in a read-only
+window and runs the identity rules with no session held. Unless the model is
+off (`ORGANIZER_MODEL_ENABLED`, or the workspace's `organizer.model_enabled`),
+one roster call (`roster.py`) then reads every account and groups the ones that
+are one person.
 
 It then runs the bot rules over a sample of each account's latest messages and
 writes the suggestions in one short transaction (`crud.ingest_suggestions`).
-Last, during the dry run, it applies every open `high` `same_person`
-suggestion, each in a transaction of its own, unless the workspace sets
-`organizer.apply` to false (`apply_confident`). A workspace that is gone or
-isn't an auto workspace has nothing to organize. Experimental.
+Last, during the dry run, it takes back each link it applied whose two
+accounts now talk to each other (`drop_contradicted`), then applies every open
+`high` `same_person` suggestion, each in a transaction of its own, unless the
+workspace sets `organizer.apply` to false (`apply_confident`). A workspace that
+is gone or isn't an auto workspace has nothing to organize. Experimental.
 """
 
 import asyncio
@@ -31,8 +33,11 @@ from src.config import ConfiguredModelSettings, resolve_model_config, settings
 from src.crud.ingest_status import session_summaries, sessions_query
 from src.crud.ingest_suggestions import (
     accept_suggestion,
+    applied_pairs,
+    current_peers,
     decided_bots,
     dismissed_pairs,
+    drop_suggestion,
     excluded_peers,
     finding_rows,
     load_inputs,
@@ -136,6 +141,68 @@ async def apply_confident(workspace_name: str) -> int:
     return applied
 
 
+TALK = "the two accounts talk to each other"
+
+
+def contradicted(
+    applied: dict[tuple[str, str], str], talks: set[tuple[str, str]]
+) -> dict[str, str]:
+    """The applied links evidence now says are two people, each suggestion's ID
+    with why: the two accounts it joined address or reply to each other, which
+    one person's accounts don't. Only the link's own pair counts, so a link is
+    never dropped for what another link brought."""
+    return {
+        suggestion_id: TALK
+        for pair, suggestion_id in sorted(applied.items())
+        if pair in talks
+    }
+
+
+async def drop_contradicted(workspace_name: str, dropping: dict[str, str]) -> int:
+    """Take back the links `contradicted` names; how many were taken back.
+
+    Each in a transaction of its own, so one that can't go back (a person
+    confirmed it meanwhile, the dry run ended, or a later link stands on it)
+    is left as it is and the rest still drop. One a later link stood on may
+    go back once that link has, so the refused ones are tried again while a
+    round drops any.
+    """
+    dropped = 0
+    waiting = dict(dropping)
+    refused: dict[str, Exception] = {}
+    while waiting:
+        refused = {}
+        for suggestion_id, reason in waiting.items():
+            try:
+                async with tracked_db("organize_drop") as db:
+                    row, unlinked = await drop_suggestion(
+                        db, workspace_name, suggestion_id, reason
+                    )
+                    peers = await current_peers(
+                        db, workspace_name, [a["subject"] for a in row.accounts]
+                    )
+                    await db.commit()
+            except (HonchoException, DBAPIError) as e:
+                refused[suggestion_id] = e
+                continue
+            dropped += 1
+            for name in {*peers.values(), *(u.peer_id for u in unlinked)}:
+                await safe_cache_delete(peer_cache_key(workspace_name, name))
+            for name in {n for u in unlinked for n in u.sessions}:
+                await safe_cache_delete(session_cache_key(workspace_name, name))
+        if len(refused) == len(waiting):
+            break
+        waiting = {s: waiting[s] for s in refused}
+    for suggestion_id, e in refused.items():
+        logger.info(
+            "Left applied suggestion %s of %s in place: %s",
+            suggestion_id,
+            workspace_name,
+            e,
+        )
+    return dropped
+
+
 @dataclass(frozen=True)
 class ModelWork:
     """What a refresh's roster call made of the workspace's accounts."""
@@ -184,7 +251,11 @@ async def refresh_suggestions(workspace_name: str) -> None:
     async with tracked_db("organize_read", read_only=True) as db:
         workspace = (
             await db.execute(
-                select(models.Workspace.id, models.Workspace.configuration).where(
+                select(
+                    models.Workspace.id,
+                    models.Workspace.configuration,
+                    models.Workspace.ingest_derived_at,
+                ).where(
                     models.Workspace.tenant_id == models.scoped_tenant_id(),
                     models.Workspace.name == workspace_name,
                     models.Workspace.auto_enabled_at.is_not(None),
@@ -194,9 +265,11 @@ async def refresh_suggestions(workspace_name: str) -> None:
         if workspace is None:
             logger.info("Not organizing %s: no such auto workspace", workspace_name)
             return
-        workspace_id, configuration = workspace.tuple()
+        workspace_id, configuration, derived_at = workspace.tuple()
         inputs = await load_inputs(db, workspace_name)
         retained = await open_high_pairs(db, workspace_name)
+        # Taken back only in the dry run; after it they wait for steering.
+        applied = await applied_pairs(db, workspace_name) if derived_at is None else {}
         made_by_model = await open_model_pairs(db, workspace_name)
         dismissed = await dismissed_pairs(db, workspace_name)
         excluded = await excluded_peers(db, workspace_name)
@@ -291,19 +364,24 @@ async def refresh_suggestions(workspace_name: str) -> None:
             present,
         )
         await db.commit()
-    applied = (
+    # Drops first: a link taken back is `low` now, so it isn't applied again.
+    dropped = await drop_contradicted(
+        workspace_name, contradicted(applied, comparison.talks)
+    )
+    applied_now = (
         await apply_confident(workspace_name) if organizer_applies(configuration) else 0
     )
     logger.info(
         "Organized %s: %d accounts, %d records, %d suggestions (%d written,"
-        + " %d applied), %d bots, %d noisy sessions,"
+        + " %d applied, %d dropped), %d bots, %d noisy sessions,"
         + " %d grouped by the model (%s) for %d tokens, in %.1fs",
         workspace_name,
         len(inputs.accounts),
         len(inputs.posts),
         len(found),
         written,
-        applied,
+        applied_now,
+        dropped,
         len(found_bots),
         len(noisy),
         len(judgments),

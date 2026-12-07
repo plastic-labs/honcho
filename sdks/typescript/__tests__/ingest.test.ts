@@ -170,7 +170,7 @@ describe('ingest', () => {
 
   test('in the dry run, link and unlink move stored records and are logged', async () => {
     const client = sdk(generateWorkspaceId('ingest-link'), true)
-    await client.ingest(records(8), { derive: 'later' })
+    const stored = await client.ingest(records(8), { derive: 'later' })
     const people = await (await client.ingestPeople()).toArray()
     const [keep, merge] = people.map((p) => p.peerId)
     const account = people[1].accounts[0]
@@ -202,6 +202,13 @@ describe('ingest', () => {
       await client.ingestDecisions({ peer: merge })
     ).toArray()
     expect(aboutMerge.length).toBe(2)
+    // Why the moved account's record is where it is: the link, then the unlink.
+    const moved = stored.records.find((r) => r.peerId === merge)
+    expect(moved?.recordId).toBeDefined()
+    const aboutRecord = await (
+      await client.ingestDecisions({ recordId: moved?.recordId })
+    ).toArray()
+    expect(aboutRecord.map((d) => d.action)).toEqual(['unlinked', 'linked'])
     await expect(client.ingestUndoSuggestion('missing')).rejects.toBeInstanceOf(
       NotFoundError
     )

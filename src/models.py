@@ -313,6 +313,15 @@ class Workspace(Base, TenantPartitioned):
     ingest_derived_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # An auto workspace whose records ingest changed since its suggestions were
+    # last queued for a refresh: when the first such change came, and the
+    # latest. Both are cleared when a refresh is queued (`crud.ingest_refresh`).
+    organize_pending_since: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    organize_changed_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     sessions = relationship(
         "Session", back_populates="workspace", cascade="all, delete, delete-orphan"
@@ -333,6 +342,12 @@ class Workspace(Base, TenantPartitioned):
         CheckConstraint("length(id) = 21", name="id_length"),
         CheckConstraint("length(name) <= 512", name=conv("ck_apps_name_length")),
         CheckConstraint("id ~ '^[A-Za-z0-9_-]+$'", name="id_format"),
+        # The workspaces waiting for a refresh, for the cross-tenant sweep.
+        Index(
+            "ix_workspaces_organize_pending",
+            "organize_pending_since",
+            postgresql_where=text("organize_pending_since IS NOT NULL"),
+        ),
         {"postgresql_partition_by": "HASH (tenant_id)"},
     )
 
@@ -1930,8 +1945,10 @@ class IngestDecision(Base, TenantPartitioned):
     """One decision about who is who in an auto workspace, kept as a log.
 
     A row is written whenever a suggestion is applied by the organizer, accepted,
-    dismissed or undone, and whenever a person links or unlinks accounts
-    directly (`suggestion_id` is then null). `actor` says who decided:
+    dismissed or undone, whenever a refresh promotes an open suggestion to
+    `high` or drops it (to `low`, withdrawn, or an applied link the organizer
+    took back), and whenever a person links or unlinks accounts directly
+    (`suggestion_id` is then null). `actor` says who decided:
     `organizer` or `person`. For a link, `peer_name` is the person kept and
     `merged` the people merged into it; for an unlink, `peer_name` is the person
     the account went back to. `accounts`, `confidence`, `score`, `stage`,
@@ -1996,7 +2013,7 @@ class IngestDecision(Base, TenantPartitioned):
         ),
         CheckConstraint(
             "action IN ('applied', 'accepted', 'dismissed', 'undone', 'linked',"
-            + " 'unlinked')",
+            + " 'unlinked', 'promoted', 'dropped')",
             name="action_valid",
         ),
         CheckConstraint("actor IN ('organizer', 'person')", name="actor_valid"),

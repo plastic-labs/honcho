@@ -990,6 +990,8 @@ export type IngestDecisionAction =
   | 'undone'
   | 'linked'
   | 'unlinked'
+  | 'promoted'
+  | 'dropped'
 
 /**
  * One decision about who is who, from the workspace's decision log.

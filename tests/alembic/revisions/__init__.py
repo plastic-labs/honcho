@@ -48,6 +48,7 @@ from . import (
     test_d4b8e2f7a913_tenant_scope_message_text_indexes,
     test_d8c4f6a2b901_add_primitive_tombstones,
     test_d429de0e5338_adopt_peer_paradigm,
+    test_d39099b26c52_refresh_suggestions_on_their_own,
     test_e4eba9cfaa6f_make_document_session_name_nullable,
     test_e5fe7f8bcf62_add_tenant_id_primitive,
     test_e9b705f9adf9_add_server_defaults_to_timestamp_,
@@ -110,4 +111,5 @@ __all__ = [
     "test_34f66b471abf_suggest_bots_and_noisy_sessions",
     "test_c4d9e1a7b2f6_ingest_live_sync",
     "test_f56e3a1e49e8_log_ingest_decisions",
+    "test_d39099b26c52_refresh_suggestions_on_their_own",
 ]

@@ -205,7 +205,9 @@ Experimental: import source records into an auto workspace, review them, and der
 Experimental: Who decided who is who, and why: the decision log, newest first.
 
 Every link the organizer applied, every suggestion you accepted, dismissed
-or undid, and every `honcho ingest link` and `unlink`, with the evidence
+or undid, every suggestion a refresh promoted to high or dropped (an applied
+link is dropped, and taken back, when its two accounts start talking to
+each other), and every `honcho ingest link` and `unlink`, with the evidence
 as it was when decided.
 
 ```bash
@@ -214,6 +216,9 @@ honcho ingest decisions
 
 <ParamField path="--person" type="string">
   Only decisions about this person: number from `ingest status`, peer ID, or display name. Short alias: `-p`.
+</ParamField>
+<ParamField path="--record" type="string">
+  Only decisions about the account that wrote this record (its record_id from the import): why the record is on the person it is.
 </ParamField>
 <ParamField path="--limit" type="number" default="20">
   Decisions to list, newest first.

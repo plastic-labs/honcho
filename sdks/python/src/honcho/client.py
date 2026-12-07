@@ -1494,6 +1494,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         self,
         *,
         peer: str | PeerBase | None = None,
+        record_id: str | None = None,
         page: int = 1,
         size: int = 50,
     ) -> SyncPage[IngestDecision, IngestDecision]:
@@ -1503,13 +1504,17 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         Experimental: ingest may change or stop working without notice.
 
         Every suggestion the organizer applied, and every one a person
-        accepted, dismissed or undid, with its evidence as it was then; and
-        every direct link and unlink. ``peer`` keeps only decisions about that
-        person.
+        accepted, dismissed or undid, with its evidence as it was then; every
+        suggestion a refresh promoted or dropped; and every direct link and
+        unlink. ``peer`` keeps only decisions about that person; ``record_id``
+        (an ingested record's ``record_id``) only those about the account that
+        wrote it, which say why the record is on the person it is.
         """
         query: dict[str, Any] = {"page": page, "size": size}
         if peer is not None:
             query["peer_id"] = resolve_id(peer)
+        if record_id is not None:
+            query["record_id"] = record_id
 
         def fetch(next_page: int) -> dict[str, Any]:
             return self._http.get(

@@ -1509,3 +1509,374 @@ async def test_undo_refuses_to_restore_to_a_person_merged_elsewhere_since(
 
     assert undone.status_code == 409, undone.text
     assert alexdev in undone.json()["detail"]
+
+
+# Two Discord accounts with one email address: the rules link them `high`.
+JO = {"id": "u7", "name": "Jo", "email": "jo@team.example"}
+JO_ALT = {"id": "u8", "name": "jo_alt", "email": "jo@team.example"}
+
+
+def _ingest(client: TestClient, workspace: str, *records: dict[str, Any]) -> list[Any]:
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={"derive": "later", "records": list(records)},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["records"]
+
+
+@pytest.mark.asyncio
+async def test_an_applied_link_whose_accounts_start_talking_is_dropped(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client, apply=True)
+    _ingest(
+        client,
+        workspace,
+        _record(1, JO, "Morning!"),
+        _record(2, JO_ALT, "Shipping the parser fix today."),
+    )
+    before = _people(client, workspace)
+    await _refresh(client, workspace)
+    [applied] = _suggestions(client, workspace, status="applied")
+
+    # Jo replies to jo_alt: one person's two accounts don't talk to each other.
+    reply = {**_record(3, JO, "Thanks, that fixed it."), "participants": [JO_ALT]}
+    _ingest(client, workspace, reply)
+    await _refresh(client, workspace)
+
+    [dropped] = _suggestions(client, workspace, kind="same_person")
+    assert dropped["id"] == applied["id"]
+    assert (dropped["status"], dropped["confidence"]) == ("open", "low")
+    assert dropped["evidence"][-1]["detail"] == "the two accounts talk to each other"
+    people = _people(client, workspace)
+    for name in ("Jo", "jo_alt"):
+        assert people[name]["peer_id"] == before[name]["peer_id"]
+    assert (people["Jo"]["messages"], people["jo_alt"]["messages"]) == (2, 1)
+    log = _decisions(client, workspace)
+    assert [(d["action"], d["actor"]) for d in log] == [
+        ("dropped", "organizer"),
+        ("applied", "organizer"),
+    ]
+    assert log[0]["moved_records"] >= 1
+    assert log[0]["evidence"][-1]["detail"] == "the two accounts talk to each other"
+
+    # It stays a suggestion for a person: later refreshes neither apply it
+    # again nor log it again.
+    await _refresh(client, workspace)
+    [again] = _suggestions(client, workspace, kind="same_person")
+    assert (again["status"], again["confidence"]) == ("open", "low")
+    assert len(_decisions(client, workspace)) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_link_a_person_accepted_is_never_dropped(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client, apply=True)
+    _ingest(
+        client,
+        workspace,
+        _record(1, JO, "Morning!"),
+        _record(2, JO_ALT, "Shipping the parser fix today."),
+    )
+    await _refresh(client, workspace)
+    [applied] = _suggestions(client, workspace, status="applied")
+    base = f"/v3/workspaces/{workspace}/ingest/suggestions/{applied['id']}"
+    assert client.post(f"{base}/accept").status_code == 200
+
+    reply = {**_record(3, JO, "Thanks, that fixed it."), "participants": [JO_ALT]}
+    _ingest(client, workspace, reply)
+    await _refresh(client, workspace)
+
+    [kept] = _suggestions(client, workspace, status="accepted")
+    assert kept["id"] == applied["id"]
+    assert "dropped" not in {d["action"] for d in _decisions(client, workspace)}
+
+
+@pytest.mark.asyncio
+async def test_after_the_dry_run_an_applied_link_is_not_dropped(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client, apply=True)
+    _ingest(
+        client,
+        workspace,
+        _record(1, JO, "Morning!"),
+        _record(2, JO_ALT, "Shipping the parser fix today."),
+    )
+    await _refresh(client, workspace)
+    [applied] = _suggestions(client, workspace, status="applied")
+    derived = client.post(f"/v3/workspaces/{workspace}/ingest/derive")
+    assert derived.status_code == 200, derived.text
+
+    reply = {**_record(3, JO, "Thanks, that fixed it."), "participants": [JO_ALT]}
+    _ingest(client, workspace, reply)
+    await _refresh(client, workspace)
+
+    [kept] = _suggestions(client, workspace, status="applied")
+    assert kept["id"] == applied["id"]
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_logs_what_it_promotes_and_drops(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from src.config import settings
+
+    workspace = _workspace(client)
+    _import(client, workspace)
+    await _refresh(client, workspace)  # model work off: Sam's pair is rules:low
+    [sam] = _suggestions(client, workspace, stage="rules", confidence="low")
+    assert _decisions(client, workspace) == []  # a new suggestion isn't logged
+
+    monkeypatch.setattr(settings.ORGANIZER, "MODEL_ENABLED", True)
+    with patch(
+        "src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=_roster(SAMS))
+    ):
+        await _refresh(client, workspace)
+    [promoted] = _decisions(client, workspace)
+    assert (promoted["action"], promoted["actor"]) == ("promoted", "organizer")
+    assert (promoted["suggestion_id"], promoted["confidence"]) == (sam["id"], "high")
+    assert promoted["stage"] == "model"
+
+    with patch(
+        "src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=_roster())
+    ):
+        await _refresh(client, workspace)
+    dropped, _ = _decisions(client, workspace)
+    assert (dropped["action"], dropped["actor"]) == ("dropped", "organizer")
+    assert (dropped["suggestion_id"], dropped["confidence"]) == (sam["id"], "low")
+
+
+@pytest.mark.asyncio
+async def test_a_withdrawn_suggestion_is_logged_as_dropped(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from src.config import settings
+
+    monkeypatch.setattr(settings.ORGANIZER, "MODEL_ENABLED", True)
+    workspace = _workspace(client)
+    notes = {
+        **_record(1, {"id": "notes", "name": "Notes"}, "Sync notes", "granola"),
+        "participants": [{"name": "Riley O"}],
+    }
+    riley = {"id": "u5", "name": "Riley", "handle": "riley_x"}
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={"derive": "later", "records": [notes, _record(2, riley, "Shipping")]},
+    )
+    assert response.status_code == 200, response.text
+    pair = [("granola", "Riley O"), ("discord", "riley_x")]
+    with patch(
+        "src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=_roster(pair))
+    ):
+        await _refresh(client, workspace)
+    [found] = _suggestions(client, workspace, stage="model")
+
+    # A later roster call no longer groups them, and no rule does: withdrawn.
+    with patch(
+        "src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=_roster())
+    ):
+        await _refresh(client, workspace)
+
+    dropped = [d for d in _decisions(client, workspace) if d["action"] == "dropped"]
+    assert [(d["suggestion_id"], d["actor"]) for d in dropped] == [
+        (found["id"], "organizer")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_log_answers_why_a_record_is_on_its_person(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client, apply=True)
+    stored = _ingest(client, workspace, *RECORDS)
+    await _refresh(client, workspace)
+    # Alex's GitHub record went to Alex's person when the organizer linked them.
+    github = next(r for r in stored if r["peer_id"].startswith("alexdev"))
+    sams = next(r for r in stored if r["peer_id"].startswith("sam-"))
+
+    [why] = _decisions(client, workspace, record_id=github["record_id"])
+    assert (why["action"], why["actor"]) == ("applied", "organizer")
+    assert {a["id"] for a in why["accounts"]} == {"u1", "g1"}
+    assert _decisions(client, workspace, record_id=sams["record_id"]) == []
+
+    missing = client.get(
+        f"/v3/workspaces/{workspace}/ingest/decisions", params={"record_id": "nope"}
+    )
+    assert missing.status_code == 404, missing.text
+
+
+@pytest.mark.asyncio
+async def test_the_log_answers_for_a_record_sent_with_an_explicit_peer_id(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client, apply=True)
+    explicit = {
+        **_record(1, ALEX, "From the app", "app"),
+        "author": None,
+        "peer_id": "alex-nguyen-4f2a",
+    }
+    username = {"id": "u9", "name": "Alex", "handle": "alex-nguyen-4f2a"}
+    sent, _ = _ingest(client, workspace, explicit, _record(2, username, "hi"))
+    await _refresh(client, workspace)
+
+    # The record has no account of its own: the log names it by its peer.
+    [why] = _decisions(client, workspace, record_id=sent["record_id"])
+    assert (why["action"], why["actor"]) == ("applied", "organizer")
+    assert {a["source"] for a in why["accounts"]} == {"explicit", "discord"}
+
+
+CASEY = {"id": "u9", "name": "Casey"}
+JO_REPLIES = {**_record(3, JO, "Thanks, that fixed it."), "participants": [JO_ALT]}
+
+
+@pytest.mark.asyncio
+async def test_an_applied_link_a_later_link_built_on_is_left_for_a_person(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client, apply=True)
+    _ingest(
+        client,
+        workspace,
+        _record(1, JO, "Morning!"),
+        _record(2, JO_ALT, "Shipping the parser fix today."),
+        _record(4, CASEY, "Lunch?"),
+    )
+    await _refresh(client, workspace)
+    [applied] = _suggestions(client, workspace, status="applied")
+    kept = _decisions(client, workspace)[0]["peer_id"]
+    casey = _people(client, workspace)["Casey"]["peer_id"]
+    link = f"/v3/workspaces/{workspace}/ingest/link"
+    assert client.post(link, json={"peers": [kept, casey]}).status_code == 200
+
+    # Taking the Jo link back now could split Casey from the account Casey was
+    # linked for, so it stays until a person decides.
+    _ingest(client, workspace, JO_REPLIES)
+    await _refresh(client, workspace)
+    [held] = _suggestions(client, workspace, status="applied")
+    assert held["id"] == applied["id"]
+    assert "dropped" not in {d["action"] for d in _decisions(client, workspace)}
+
+    # Once Casey is unlinked, nothing stands on it: the next refresh drops it.
+    assert _unlink(client, workspace, kept, "discord", "u9").status_code == 200
+    await _refresh(client, workspace)
+    [dropped] = _suggestions(client, workspace, kind="same_person")
+    assert (dropped["id"], dropped["status"]) == (applied["id"], "open")
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_link_shows_in_the_log_of_an_account_it_carried(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client, apply=True)
+    stored = _ingest(
+        client,
+        workspace,
+        _record(1, JO, "Morning!"),
+        _record(2, JO_ALT, "Shipping the parser fix today."),
+        _record(4, CASEY, "PR: tidy the docs", "github"),
+        _record(5, JO, "Standup in five."),
+        _record(6, JO, "Notes are in the doc."),
+    )
+    people = _people(client, workspace)
+    jo, jo_alt = people["Jo"]["peer_id"], people["jo_alt"]["peer_id"]
+    link = f"/v3/workspaces/{workspace}/ingest/link"
+    peers = [jo_alt, people["Casey"]["peer_id"]]
+    assert client.post(link, json={"peers": peers}).status_code == 200
+    await _refresh(client, workspace)
+    # The organizer keeps Jo, who wrote more, so Casey's account went along
+    # with jo_alt's.
+    assert _decisions(client, workspace)[0]["peer_id"] == jo
+
+    _ingest(client, workspace, JO_REPLIES)
+    await _refresh(client, workspace)
+
+    caseys = stored[2]
+    log = _decisions(client, workspace, record_id=caseys["record_id"])
+    assert [d["action"] for d in log] == ["dropped", "applied", "linked"]
+    assert _people(client, workspace)["jo_alt"]["peer_id"] == jo_alt
+
+
+@pytest.mark.asyncio
+async def test_a_confirmation_that_moved_nothing_still_holds_a_link_in_place(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    from src.crud.ingest_decisions import log_decision
+
+    workspace = _workspace(client, apply=True)
+    _ingest(
+        client,
+        workspace,
+        _record(1, JO, "Morning!"),
+        _record(2, JO_ALT, "Shipping the parser fix today."),
+        _record(4, CASEY, "PR: tidy the docs", "github"),
+        _record(5, JO, "Standup in five."),
+        _record(6, JO, "Notes are in the doc."),
+    )
+    people = _people(client, workspace)
+    jo_alt, casey = people["jo_alt"]["peer_id"], people["Casey"]["peer_id"]
+    link = f"/v3/workspaces/{workspace}/ingest/link"
+    assert client.post(link, json={"peers": [jo_alt, casey]}).status_code == 200
+    await _refresh(client, workspace)
+    [applied] = _suggestions(client, workspace, status="applied")
+
+    # A person then confirms Jo and Casey are one, already on one person: the
+    # confirmation moves nothing, so it names no person and no moved binding.
+    binding = models.IngestPeerBinding
+    rows = await db_session.execute(
+        select(binding.key_value, binding.id).where(
+            binding.workspace_name == workspace,
+            binding.key_value.in_(("u7", "u9")),
+        )
+    )
+    subjects = {key: subject for key, subject in rows.all()}
+    await log_decision(
+        db_session,
+        workspace,
+        action="accepted",
+        actor="person",
+        accounts=[{"subject": subjects["u7"]}, {"subject": subjects["u9"]}],
+    )
+    await db_session.commit()
+
+    _ingest(client, workspace, JO_REPLIES)
+    await _refresh(client, workspace)
+
+    [held] = _suggestions(client, workspace, status="applied")
+    assert held["id"] == applied["id"]
+
+
+@pytest.mark.asyncio
+async def test_a_drop_refused_for_a_link_dropped_later_in_the_round_is_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from src.exceptions import ConflictException
+    from src.organizer import run
+
+    row = models.IngestSuggestion(accounts=[])
+    calls: list[str] = []
+
+    async def drop(
+        _db: Any, _ws: str, suggestion_id: str, _reason: str
+    ) -> tuple[models.IngestSuggestion, list[Any]]:
+        calls.append(suggestion_id)
+        # The older link stands under the newer one until the newer one goes.
+        if suggestion_id == "older" and "newer" not in calls:
+            raise ConflictException("A later link still stands on this one")
+        return row, []
+
+    monkeypatch.setattr(run, "drop_suggestion", drop)
+    monkeypatch.setattr(run, "current_peers", AsyncMock(return_value={}))
+
+    dropped = await run.drop_contradicted("ws", {"older": run.TALK, "newer": run.TALK})
+
+    assert dropped == 2
+    assert calls == ["older", "newer", "older"]

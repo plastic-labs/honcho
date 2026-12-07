@@ -1160,7 +1160,21 @@ class IngestDecision(BaseModel):
         description="The suggestion decided, or null for a direct link or unlink",
     )
     kind: Literal["same_person", "bot", "noisy_session"]
-    action: Literal["applied", "accepted", "dismissed", "undone", "linked", "unlinked"]
+    action: Literal[
+        "applied",
+        "accepted",
+        "dismissed",
+        "undone",
+        "linked",
+        "unlinked",
+        "promoted",
+        "dropped",
+    ] = Field(
+        ...,
+        description="What was decided. `promoted` and `dropped` are a refresh's:"
+        + " a suggestion that rose to `high`, or one that fell back to `low`, was"
+        + " withdrawn, or (an applied link) was taken back",
+    )
     actor: Literal["organizer", "person"] = Field(
         ..., description="Who decided: the organizer, or a person through the API"
     )
