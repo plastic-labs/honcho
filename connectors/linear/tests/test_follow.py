@@ -361,3 +361,16 @@ def test_a_team_saved_without_a_projects_time_reads_its_projects_from_the_start(
     follow(FakeLinear(), sink, keys=["ENG"], times=[T0])
 
     assert "u-1" in sink.ids()
+
+
+def test_a_waiting_project_saves_the_time_its_projects_were_read_from() -> None:
+    # The team's issues are followed but its projects never were: they're read
+    # from the start, and a held record keeps the project at the start too.
+    sink = FakeSink()
+    sink.held = {"u-1"}
+    sink.state = {"teams": {"t-eng": {"updated_since": "2026-11-30T00:00:00.000Z"}}}
+
+    follow(FakeLinear(), sink, keys=["ENG"], times=[T0])
+
+    assert sink.state is not None
+    assert sink.state["projects"] == {"p-1": {"updated_since": None}}

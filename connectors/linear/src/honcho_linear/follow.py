@@ -310,7 +310,7 @@ class LinearFollower:
             keys = sent_for.get(project_id, set()) - self._settled_now
             if keys:
                 self._waiting.setdefault(
-                    project_id, project_since.get(project_id, since)
+                    project_id, project_since.get(project_id, projects_since)
                 )
                 self._waiting_keys.setdefault(project_id, set()).update(keys)
             elif project_id not in self._waiting_keys:
