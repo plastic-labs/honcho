@@ -11,7 +11,12 @@ from honcho_cli.agents import AGENTS
 from honcho_cli.main import app
 from typer.testing import CliRunner
 
-CATALOG = Path(__file__).resolve().parents[2] / "docs" / "snippets" / "integrations-catalog.jsx"
+CATALOG = (
+    Path(__file__).resolve().parents[2]
+    / "docs"
+    / "snippets"
+    / "integrations-catalog.jsx"
+)
 KEY = "hch-test-0123456789abcdef"
 
 # Fake agent CLIs. Claude Code already lists the Honcho plugin; Codex reports
@@ -43,9 +48,19 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(bin_dir))
     monkeypatch.setattr("honcho_cli.config.CONFIG_FILE", config)
     monkeypatch.setattr("honcho_cli.commands.install.CONFIG_FILE", config)
-    for var in ("HONCHO_API_KEY", "HONCHO_BASE_URL", "XDG_CONFIG_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
-                "OPENCODE_CONFIG_DIR", "HERMES_HOME", "OPENCLAW_STATE_DIR", "APPDATA", "AI_AGENT",
-                *(v for a in AGENTS for v in a.caller_env)):
+    for var in (
+        "HONCHO_API_KEY",
+        "HONCHO_BASE_URL",
+        "XDG_CONFIG_HOME",
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "OPENCODE_CONFIG_DIR",
+        "HERMES_HOME",
+        "OPENCLAW_STATE_DIR",
+        "APPDATA",
+        "AI_AGENT",
+        *(v for a in AGENTS for v in a.caller_env),
+    ):
         monkeypatch.delenv(var, raising=False)
     return home
 
@@ -53,10 +68,14 @@ def machine(tmp_path, monkeypatch):
 def test_detects_agents_and_installs_only_what_is_missing(machine, monkeypatch):
     runner = CliRunner()
 
-    rows = {r["id"]: r for r in json.loads(runner.invoke(app, ["install", "--json"]).output)}
+    rows = {
+        r["id"]: r for r in json.loads(runner.invoke(app, ["install", "--json"]).output)
+    }
     assert rows["claude-code"]["found"] and rows["claude-code"]["installed"] is True
     assert rows["codex"]["found"] and rows["codex"]["installed"] is False
-    assert rows["codex"]["command"].startswith("codex mcp add honcho -- npx -y mcp-remote https://mcp.honcho.dev")
+    assert rows["codex"]["command"].startswith(
+        "codex mcp add honcho -- npx -y mcp-remote https://mcp.honcho.dev"
+    )
     assert KEY not in rows["codex"]["command"]  # shown masked
     assert rows["cursor"]["found"] and rows["cursor"]["kind"] == "suggest"
     assert not rows["hermes"]["found"] and not rows["openclaw"]["found"]
@@ -98,12 +117,16 @@ def test_every_catalog_agent_is_detected():
     assert names <= {a.name for a in AGENTS}
 
 
-def test_peer_name_is_merged_into_the_file_as_it_is_after_the_prompt(machine, monkeypatch):
+def test_peer_name_is_merged_into_the_file_as_it_is_after_the_prompt(
+    machine, monkeypatch
+):
     """A plugin that writes its block while the prompt waits keeps its change."""
     config = machine / ".honcho" / "config.json"
 
     def prompt(*_a, **_k):
-        config.write_text(json.dumps({"apiKey": KEY, "hosts": {"codex": {"apiKey": "late"}}}))
+        config.write_text(
+            json.dumps({"apiKey": KEY, "hosts": {"codex": {"apiKey": "late"}}})
+        )
         return "Ada"
 
     monkeypatch.setattr("honcho_cli.commands.install.typer.prompt", prompt)

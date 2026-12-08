@@ -1,14 +1,18 @@
 /** @jsxImportSource @opentui/solid */
-import type { TuiPluginApi } from "@kilocode/plugin/tui"
-import { createSignal, For, onCleanup, Show } from "solid-js"
-import { readActivity, type HonchoActivity } from "../activity.js"
-import { sidebarRows } from "./activity-view.js"
-import { resolveConfigPath } from "./commands.js"
-import { openUrl } from "./open-url.js"
+import type { TuiPluginApi } from '@kilocode/plugin/tui'
+import { createSignal, For, onCleanup, Show } from 'solid-js'
+import { type HonchoActivity, readActivity } from '../activity.js'
+import { sidebarRows } from './activity-view.js'
+import { resolveConfigPath } from './commands.js'
+import { openUrl } from './open-url.js'
 
 const REFRESH_MS = 2_000
 
-function HonchoSidebar(props: { api: TuiPluginApi; sessionID: string; onRecall: () => void }) {
+function HonchoSidebar(props: {
+  api: TuiPluginApi
+  sessionID: string
+  onRecall: () => void
+}) {
   const [activity, setActivity] = createSignal<HonchoActivity | null>(null)
   const refresh = () => {
     const sessionID = props.sessionID
@@ -37,7 +41,13 @@ function HonchoSidebar(props: { api: TuiPluginApi; sessionID: string; onRecall: 
             </text>
             <box flexDirection="row" gap={1}>
               <text
-                fg={row().tone === "success" ? theme().success : row().tone === "error" ? theme().error : theme().textMuted}
+                fg={
+                  row().tone === 'success'
+                    ? theme().success
+                    : row().tone === 'error'
+                      ? theme().error
+                      : theme().textMuted
+                }
               >
                 •
               </text>
@@ -46,7 +56,11 @@ function HonchoSidebar(props: { api: TuiPluginApi; sessionID: string; onRecall: 
             <For each={row().details}>
               {(line) => (
                 <text
-                  fg={line.url || line.opensRecall ? theme().primary : theme().textMuted}
+                  fg={
+                    line.url || line.opensRecall
+                      ? theme().primary
+                      : theme().textMuted
+                  }
                   wrapMode="word"
                   onMouseUp={() => {
                     if (line.url) openUrl(line.url)
@@ -70,7 +84,13 @@ export const registerSidebar = (api: TuiPluginApi, onRecall: () => void) =>
     order: 1001,
     slots: {
       sidebar_content(_ctx, props) {
-        return <HonchoSidebar api={api} sessionID={props.session_id} onRecall={onRecall} />
+        return (
+          <HonchoSidebar
+            api={api}
+            sessionID={props.session_id}
+            onRecall={onRecall}
+          />
+        )
       },
     },
   })

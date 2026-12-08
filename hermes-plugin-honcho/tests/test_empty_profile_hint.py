@@ -37,7 +37,6 @@ class TestEmptyProfileHint:
         assert "turn" in payload["hint"].lower()
         assert "accumulate" in payload["hint"].lower()
 
-
     def test_populated_card_returns_card_without_hint(self):
         """Regression: a populated card should NOT trigger the hint path."""
         provider = _make_provider()

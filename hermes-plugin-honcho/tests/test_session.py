@@ -2,18 +2,15 @@
 
 import threading
 import time
-
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-
+from hermes_plugin_honcho import HonchoMemoryProvider
 from hermes_plugin_honcho.session import (
     HonchoSession,
     HonchoSessionManager,
 )
-from hermes_plugin_honcho import HonchoMemoryProvider
-
 
 # ---------------------------------------------------------------------------
 # HonchoSession dataclass
@@ -55,7 +52,6 @@ class TestSanitizeId:
         mgr = HonchoSessionManager()
         assert mgr._sanitize_id("telegram-12345") == "telegram-12345"
 
-
     def test_special_chars_replaced(self):
         mgr = HonchoSessionManager()
         result = mgr._sanitize_id("user@chat#room!")
@@ -76,7 +72,6 @@ class TestPeerLookupHelpers:
         mgr._cache[session.key] = session
         return mgr, session
 
-
     def test_set_peer_card_writes_the_users_own_card(self):
         # Every peer observes only itself, so writes go to the user's own card, where reads look.
         mgr, session = self._make_cached_manager()
@@ -95,10 +90,24 @@ class TestPeerLookupHelpers:
         mgr, session = self._make_cached_manager()
         honcho_client = MagicMock()
         honcho_client.search.return_value = [
-            SimpleNamespace(content="Robert runs neuralancer", peer_id="hermes", session_id="s-old", id="m1"),
-            SimpleNamespace(content="I founded neuralancer in 2019", peer_id="robert", session_id="s-old", id="m2"),
+            SimpleNamespace(
+                content="Robert runs neuralancer",
+                peer_id="hermes",
+                session_id="s-old",
+                id="m1",
+            ),
+            SimpleNamespace(
+                content="I founded neuralancer in 2019",
+                peer_id="robert",
+                session_id="s-old",
+                id="m2",
+            ),
         ]
-        with patch.object(HonchoSessionManager, "honcho", new_callable=lambda: property(lambda s: honcho_client)):
+        with patch.object(
+            HonchoSessionManager,
+            "honcho",
+            new_callable=lambda: property(lambda s: honcho_client),
+        ):
             result = mgr.search_context(session.key, "neuralancer")
 
         # Returns the actual message content, ranked.
@@ -122,11 +131,22 @@ class TestPeerLookupHelpers:
             honcho_client.search.return_value = perspective_result
         fallback_peer = MagicMock()
         fallback_peer.search.return_value = [
-            SimpleNamespace(content="I founded neuralancer in 2019", peer_id="robert", session_id="s-old", id="m2"),
+            SimpleNamespace(
+                content="I founded neuralancer in 2019",
+                peer_id="robert",
+                session_id="s-old",
+                id="m2",
+            ),
         ]
         mgr._peer_ref = MagicMock(return_value=fallback_peer)
-        mgr._get_or_create_peer = MagicMock(side_effect=AssertionError("search must not create a peer"))
-        with patch.object(HonchoSessionManager, "honcho", new_callable=lambda: property(lambda s: honcho_client)):
+        mgr._get_or_create_peer = MagicMock(
+            side_effect=AssertionError("search must not create a peer")
+        )
+        with patch.object(
+            HonchoSessionManager,
+            "honcho",
+            new_callable=lambda: property(lambda s: honcho_client),
+        ):
             result = mgr.search_context(session.key, "neuralancer")
         return result, session, mgr, fallback_peer
 
@@ -140,14 +160,23 @@ class TestPeerLookupHelpers:
 
     def test_search_context_falls_back_to_peer_search_when_perspective_raises(self):
         """Servers without the perspective filter raise; peer-authored search still answers."""
-        result, session, mgr, fallback_peer = self._search_with_fallback(RuntimeError("unknown filter"))
+        result, session, mgr, fallback_peer = self._search_with_fallback(
+            RuntimeError("unknown filter")
+        )
 
         assert "neuralancer in 2019" in result
         mgr._peer_ref.assert_called_once_with(session.user_peer_id)
 
     def test_search_context_skips_fallback_when_perspective_has_results(self):
         result, _session, mgr, fallback_peer = self._search_with_fallback(
-            [SimpleNamespace(content="Robert runs neuralancer", peer_id="hermes", session_id="s-old", id="m1")]
+            [
+                SimpleNamespace(
+                    content="Robert runs neuralancer",
+                    peer_id="hermes",
+                    session_id="s-old",
+                    id="m1",
+                )
+            ]
         )
 
         assert "Robert runs neuralancer" in result
@@ -160,13 +189,16 @@ class TestPeerLookupHelpers:
 
         mgr, _session = self._make_cached_manager()
         honcho_client = MagicMock(workspace_id="ws")
-        with patch.object(HonchoSessionManager, "honcho", new_callable=lambda: property(lambda s: honcho_client)):
+        with patch.object(
+            HonchoSessionManager,
+            "honcho",
+            new_callable=lambda: property(lambda s: honcho_client),
+        ):
             peer = mgr._peer_ref("robert")
 
         assert isinstance(peer, Peer)
         assert peer.id == "robert"
         assert honcho_client.method_calls == []
-
 
     def test_create_conclusion_defaults_to_user_target(self):
         mgr, session = self._make_cached_manager()
@@ -179,16 +211,21 @@ class TestPeerLookupHelpers:
 
         assert ok is True
         assistant_peer.conclusions_of.assert_called_once_with(session.user_peer_id)
-        scope.create.assert_called_once_with([{
-            "content": "User prefers dark mode",
-            "session_id": session.honcho_session_id,
-        }])
+        scope.create.assert_called_once_with(
+            [
+                {
+                    "content": "User prefers dark mode",
+                    "session_id": session.honcho_session_id,
+                }
+            ]
+        )
 
 
 class TestConcludeToolDispatch:
     def test_conclude_schema_has_no_anyof(self):
         """anyOf/oneOf/allOf breaks Anthropic and Fireworks APIs — schema must be plain object."""
         from hermes_plugin_honcho.tool_schemas import CONCLUDE_SCHEMA
+
         params = CONCLUDE_SCHEMA["parameters"]
         assert params["type"] == "object"
         assert "conclusion" in params["properties"]
@@ -217,7 +254,6 @@ class TestConcludeToolDispatch:
             "User prefers dark mode",
             peer="user",
         )
-
 
     def test_sync_turn_strips_leaked_memory_context_before_honcho_ingest(self):
         provider = HonchoMemoryProvider()
@@ -250,7 +286,10 @@ class TestConcludeToolDispatch:
         provider._sync_thread.join(timeout=1.0)
 
         assert session.add_message.call_args_list[0].args == ("user", "hello")
-        assert session.add_message.call_args_list[1].args == ("assistant", "Visible answer")
+        assert session.add_message.call_args_list[1].args == (
+            "assistant",
+            "Visible answer",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -266,7 +305,9 @@ class TestConcludeToolDispatch:
 class TestInitPassesIdentity:
     """Session init hands the gateway's user ids to the session manager."""
 
-    def _make_provider_with_config(self, peer_name=None, user_id=None, user_id_alt=None):
+    def _make_provider_with_config(
+        self, peer_name=None, user_id=None, user_id_alt=None
+    ):
         """Create a HonchoMemoryProvider with mocked config and dependencies."""
         from hermes_plugin_honcho.client import HonchoClientConfig
 
@@ -275,7 +316,7 @@ class TestInitPassesIdentity:
         provider = HonchoMemoryProvider()
 
         # Patch the config loading and session init to avoid real Honcho calls
-        from unittest.mock import patch, MagicMock
+        from unittest.mock import MagicMock, patch
 
         mock_manager = MagicMock()
         mock_session = MagicMock()
@@ -288,10 +329,21 @@ class TestInitPassesIdentity:
         if user_id_alt:
             init_kwargs["user_id_alt"] = user_id_alt
 
-        with patch("hermes_plugin_honcho.client.HonchoClientConfig.from_global_config", return_value=cfg), \
-             patch("hermes_plugin_honcho.client.get_honcho_client", return_value=MagicMock()), \
-             patch("hermes_plugin_honcho.session.HonchoSessionManager", return_value=mock_manager) as mock_manager_cls, \
-             patch("hermes_constants.get_hermes_home", return_value=MagicMock()):
+        with (
+            patch(
+                "hermes_plugin_honcho.client.HonchoClientConfig.from_global_config",
+                return_value=cfg,
+            ),
+            patch(
+                "hermes_plugin_honcho.client.get_honcho_client",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "hermes_plugin_honcho.session.HonchoSessionManager",
+                return_value=mock_manager,
+            ) as mock_manager_cls,
+            patch("hermes_constants.get_hermes_home", return_value=MagicMock()),
+        ):
             provider.initialize(session_id="test-session-001", **init_kwargs)
             provider._init_thread.join(timeout=5)
             _settle_prewarm(provider)
@@ -300,22 +352,27 @@ class TestInitPassesIdentity:
 
     def test_explicit_peer_name_not_overridden_by_user_id(self):
         """Explicit peerName in config must not be replaced by gateway user_id."""
-        _, cfg, _ = self._make_provider_with_config(peer_name="Kathie", user_id="8439114563")
+        _, cfg, _ = self._make_provider_with_config(
+            peer_name="Kathie", user_id="8439114563"
+        )
         assert cfg.peer_name == "Kathie"
-
 
     def test_user_id_alt_is_passed_to_session_manager(self):
         """Gateway alternate user IDs are available for Honcho alias matching."""
-        _, _, mock_manager_cls = self._make_provider_with_config(user_id="open-id", user_id_alt="union-id")
+        _, _, mock_manager_cls = self._make_provider_with_config(
+            user_id="open-id", user_id_alt="union-id"
+        )
         assert mock_manager_cls.call_args.kwargs["runtime_user_peer_name"] == "open-id"
-        assert mock_manager_cls.call_args.kwargs["runtime_user_peer_name_alt"] == "union-id"
+        assert (
+            mock_manager_cls.call_args.kwargs["runtime_user_peer_name_alt"]
+            == "union-id"
+        )
 
 
 class TestChunkMessage:
     def test_short_message_single_chunk(self):
         result = HonchoMemoryProvider._chunk_message("hello world", 100)
         assert result == ["hello world"]
-
 
     def test_splits_at_paragraph_boundary(self):
         msg = "first paragraph.\n\nsecond paragraph."
@@ -324,7 +381,6 @@ class TestChunkMessage:
         assert len(result) == 2
         assert result[0] == "first paragraph."
         assert result[1] == "[continued] second paragraph."
-
 
     def test_continuation_prefix(self):
         msg = "a" * 200
@@ -347,7 +403,9 @@ class TestDialecticInputGuard:
 
         # Create a cached session so dialectic_query doesn't bail early
         session = HonchoSession(
-            key="test", user_peer_id="u", assistant_peer_id="a",
+            key="test",
+            user_peer_id="u",
+            assistant_peer_id="a",
             honcho_session_id="s",
         )
         mgr._cache["test"] = session
@@ -372,7 +430,9 @@ class TestDialecticInjectionCap:
         mgr = HonchoSessionManager()
 
         session = HonchoSession(
-            key="test", user_peer_id="u", assistant_peer_id="a",
+            key="test",
+            user_peer_id="u",
+            assistant_peer_id="a",
             honcho_session_id="s",
         )
         mgr._cache["test"] = session
@@ -432,7 +492,8 @@ class TestTrivialPromptHeuristic:
 
     @staticmethod
     def _make_provider():
-        from unittest.mock import patch, MagicMock
+        from unittest.mock import MagicMock, patch
+
         from hermes_plugin_honcho.client import HonchoClientConfig
 
         cfg = HonchoClientConfig(api_key="test-key", enabled=True)
@@ -442,22 +503,49 @@ class TestTrivialPromptHeuristic:
         mock_session.messages = []
         mock_manager.get_or_create.return_value = mock_session
 
-        with patch("hermes_plugin_honcho.client.HonchoClientConfig.from_global_config", return_value=cfg), \
-             patch("hermes_plugin_honcho.client.get_honcho_client", return_value=MagicMock()), \
-             patch("hermes_plugin_honcho.session.HonchoSessionManager", return_value=mock_manager), \
-             patch("hermes_constants.get_hermes_home", return_value=MagicMock()):
+        with (
+            patch(
+                "hermes_plugin_honcho.client.HonchoClientConfig.from_global_config",
+                return_value=cfg,
+            ),
+            patch(
+                "hermes_plugin_honcho.client.get_honcho_client",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "hermes_plugin_honcho.session.HonchoSessionManager",
+                return_value=mock_manager,
+            ),
+            patch("hermes_constants.get_hermes_home", return_value=MagicMock()),
+        ):
             provider.initialize(session_id="test-session-trivial")
         _settle_prewarm(provider)
         return provider
 
     def test_classifier_catches_common_trivial_forms(self):
-        for t in ("ok", "OK", " ok ", "y", "yes", "sure", "thanks", "lgtm", "/help", "", "   "):
-            assert HonchoMemoryProvider._is_trivial_prompt(t), f"expected trivial: {t!r}"
+        for t in (
+            "ok",
+            "OK",
+            " ok ",
+            "y",
+            "yes",
+            "sure",
+            "thanks",
+            "lgtm",
+            "/help",
+            "",
+            "   ",
+        ):
+            assert HonchoMemoryProvider._is_trivial_prompt(t), (
+                f"expected trivial: {t!r}"
+            )
 
     def test_classifier_catches_greetings(self):
         """Greeting words must register as trivial so context injection is skipped."""
         for t in ("hi", "HI", "hey", "hello", "yo", "sup", " hi ", "hey!", "hello."):
-            assert HonchoMemoryProvider._is_trivial_prompt(t), f"expected trivial: {t!r}"
+            assert HonchoMemoryProvider._is_trivial_prompt(t), (
+                f"expected trivial: {t!r}"
+            )
 
     def test_prefetch_skips_on_trivial_prompt(self):
         provider = self._make_provider()
@@ -469,7 +557,6 @@ class TestTrivialPromptHeuristic:
         assert provider.prefetch("/help") == ""
         # Dialectic should not have fired
         assert provider._manager.dialectic_query.call_count == 0
-
 
     def test_trivial_prompt_injects_ready_pending_dialectic(self):
         """A trivial turn consumes a ready result without starting new work."""
@@ -495,7 +582,9 @@ class TestTrivialPromptHeuristic:
         provider = self._make_provider()
         provider._session_key = "test"
         provider._last_dialectic_turn = 1
-        provider._turn_count = 1 + 4 * provider._STALE_RESULT_MULTIPLIER + 1  # 10 → stale
+        provider._turn_count = (
+            1 + 4 * provider._STALE_RESULT_MULTIPLIER + 1
+        )  # 10 → stale
         with provider._prefetch_lock:
             provider._prefetch_result = "STALE_DIALECTIC"
             provider._prefetch_result_fired_at = 1
@@ -514,7 +603,8 @@ class TestDialecticCadenceAdvancesOnSuccess:
 
     @staticmethod
     def _make_provider():
-        from unittest.mock import patch, MagicMock
+        from unittest.mock import MagicMock, patch
+
         from hermes_plugin_honcho.client import HonchoClientConfig
 
         cfg = HonchoClientConfig(api_key="test-key", enabled=True)
@@ -524,14 +614,24 @@ class TestDialecticCadenceAdvancesOnSuccess:
         mock_session.messages = []
         mock_manager.get_or_create.return_value = mock_session
 
-        with patch("hermes_plugin_honcho.client.HonchoClientConfig.from_global_config", return_value=cfg), \
-             patch("hermes_plugin_honcho.client.get_honcho_client", return_value=MagicMock()), \
-             patch("hermes_plugin_honcho.session.HonchoSessionManager", return_value=mock_manager), \
-             patch("hermes_constants.get_hermes_home", return_value=MagicMock()):
+        with (
+            patch(
+                "hermes_plugin_honcho.client.HonchoClientConfig.from_global_config",
+                return_value=cfg,
+            ),
+            patch(
+                "hermes_plugin_honcho.client.get_honcho_client",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "hermes_plugin_honcho.session.HonchoSessionManager",
+                return_value=mock_manager,
+            ),
+            patch("hermes_constants.get_hermes_home", return_value=MagicMock()),
+        ):
             provider.initialize(session_id="test-session-retry")
         _settle_prewarm(provider)
         return provider
-
 
     def test_non_empty_dialectic_result_advances_cadence(self):
         provider = self._make_provider()
@@ -549,6 +649,7 @@ class TestDialecticCadenceAdvancesOnSuccess:
     def test_in_flight_thread_is_not_stacked(self):
         import threading as _threading
         import time as _time
+
         provider = self._make_provider()
         provider._session_key = "test"
         provider._turn_count = 10
@@ -578,7 +679,8 @@ class TestSessionStartDialecticPrewarm:
 
     @staticmethod
     def _make_provider(cfg_extra=None, dialectic_result="prewarm synthesis"):
-        from unittest.mock import patch, MagicMock
+        from unittest.mock import MagicMock, patch
+
         from hermes_plugin_honcho.client import HonchoClientConfig
 
         defaults = dict(api_key="test-key", enabled=True)
@@ -592,10 +694,21 @@ class TestSessionStartDialecticPrewarm:
         mock_manager.pop_context_result.return_value = None
         mock_manager.dialectic_query.return_value = dialectic_result
 
-        with patch("hermes_plugin_honcho.client.HonchoClientConfig.from_global_config", return_value=cfg), \
-             patch("hermes_plugin_honcho.client.get_honcho_client", return_value=MagicMock()), \
-             patch("hermes_plugin_honcho.session.HonchoSessionManager", return_value=mock_manager), \
-             patch("hermes_constants.get_hermes_home", return_value=MagicMock()):
+        with (
+            patch(
+                "hermes_plugin_honcho.client.HonchoClientConfig.from_global_config",
+                return_value=cfg,
+            ),
+            patch(
+                "hermes_plugin_honcho.client.get_honcho_client",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "hermes_plugin_honcho.session.HonchoSessionManager",
+                return_value=mock_manager,
+            ),
+            patch("hermes_constants.get_hermes_home", return_value=MagicMock()),
+        ):
             provider.initialize(session_id="test-prewarm")
         return provider
 
@@ -607,7 +720,6 @@ class TestSessionStartDialecticPrewarm:
         with p._prefetch_lock:
             assert p._prefetch_result == "prewarm synthesis"
         assert p._last_dialectic_turn == 0
-
 
     def test_turn1_consumes_prewarm_without_duplicate_dialectic(self):
         """With prewarm result already in _prefetch_result, turn 1 prefetch
@@ -631,7 +743,8 @@ class TestDialecticLiveness:
 
     @staticmethod
     def _make_provider(cfg_extra=None):
-        from unittest.mock import patch, MagicMock
+        from unittest.mock import MagicMock, patch
+
         from hermes_plugin_honcho.client import HonchoClientConfig
 
         defaults = dict(api_key="test-key", enabled=True, timeout=2.0)
@@ -645,10 +758,21 @@ class TestDialecticLiveness:
         mock_manager.pop_context_result.return_value = None
         mock_manager.dialectic_query.return_value = ""  # default: silent
 
-        with patch("hermes_plugin_honcho.client.HonchoClientConfig.from_global_config", return_value=cfg), \
-             patch("hermes_plugin_honcho.client.get_honcho_client", return_value=MagicMock()), \
-             patch("hermes_plugin_honcho.session.HonchoSessionManager", return_value=mock_manager), \
-             patch("hermes_constants.get_hermes_home", return_value=MagicMock()):
+        with (
+            patch(
+                "hermes_plugin_honcho.client.HonchoClientConfig.from_global_config",
+                return_value=cfg,
+            ),
+            patch(
+                "hermes_plugin_honcho.client.get_honcho_client",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "hermes_plugin_honcho.session.HonchoSessionManager",
+                return_value=mock_manager,
+            ),
+            patch("hermes_constants.get_hermes_home", return_value=MagicMock()),
+        ):
             provider.initialize(session_id="test-liveness")
         _settle_prewarm(provider)
         return provider
@@ -656,6 +780,7 @@ class TestDialecticLiveness:
     def test_stale_thread_is_treated_as_dead(self):
         """A thread older than timeout × multiplier no longer blocks new fires."""
         import threading as _threading
+
         p = self._make_provider()
         p._session_key = "test"
         p._turn_count = 10
@@ -679,7 +804,6 @@ class TestDialecticLiveness:
         hold.set()
         stuck.join(timeout=2.0)
 
-
     def test_empty_streak_widens_effective_cadence(self):
         """After N empty returns, the gate waits cadence + N turns."""
         p = self._make_provider()
@@ -695,7 +819,8 @@ class TestDialecticLifecycleSmoke:
 
     @staticmethod
     def _make_provider(cfg_extra=None):
-        from unittest.mock import patch, MagicMock
+        from unittest.mock import MagicMock, patch
+
         from hermes_plugin_honcho.client import HonchoClientConfig
 
         defaults = dict(api_key="test-key", enabled=True)
@@ -710,10 +835,21 @@ class TestDialecticLifecycleSmoke:
         mock_manager.get_prefetch_context.return_value = None
         mock_manager.pop_context_result.return_value = None
 
-        with patch("hermes_plugin_honcho.client.HonchoClientConfig.from_global_config", return_value=cfg), \
-             patch("hermes_plugin_honcho.client.get_honcho_client", return_value=MagicMock()), \
-             patch("hermes_plugin_honcho.session.HonchoSessionManager", return_value=mock_manager), \
-             patch("hermes_constants.get_hermes_home", return_value=MagicMock()):
+        with (
+            patch(
+                "hermes_plugin_honcho.client.HonchoClientConfig.from_global_config",
+                return_value=cfg,
+            ),
+            patch(
+                "hermes_plugin_honcho.client.get_honcho_client",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "hermes_plugin_honcho.session.HonchoSessionManager",
+                return_value=mock_manager,
+            ),
+            patch("hermes_constants.get_hermes_home", return_value=MagicMock()),
+        ):
             return provider, mock_manager, cfg
 
     def _await_thread(self, provider):
@@ -733,31 +869,47 @@ class TestDialecticLifecycleSmoke:
         """Walks init → turns 1..6 → session end. Asserts at every step that
         the plugin did exactly what it should and nothing more: a dialectic
         on every non-trivial turn, the empty-result backoff, and the retry."""
-        from unittest.mock import patch, MagicMock
-        provider, mgr, cfg = self._make_provider({"dialectic_cadence": 1})  # every turn, so each turn's gate is seen
+        from unittest.mock import MagicMock, patch
+
+        provider, mgr, cfg = self._make_provider(
+            {"dialectic_cadence": 1}
+        )  # every turn, so each turn's gate is seen
 
         # Program the dialectic responses in the exact order they'll be requested.
         # An extra or missing call fails the test — strong smoke signal.
-        responses = iter([
-            "prewarm: user is eri, works on hermes",      # session-start prewarm
-            "turn 4: long query synthesis",               # turn 4 queue_prefetch
-            "",                                           # turn 5 fire: silent failure
-            "retry success: fresh synthesis",             # turn 6 queue_prefetch retry
-        ])
+        responses = iter(
+            [
+                "prewarm: user is eri, works on hermes",  # session-start prewarm
+                "turn 4: long query synthesis",  # turn 4 queue_prefetch
+                "",  # turn 5 fire: silent failure
+                "retry success: fresh synthesis",  # turn 6 queue_prefetch retry
+            ]
+        )
         mgr.dialectic_query.side_effect = lambda *a, **kw: next(responses)
 
         # ---- init: prewarm fires ----
-        with patch("hermes_plugin_honcho.client.HonchoClientConfig.from_global_config", return_value=cfg), \
-             patch("hermes_plugin_honcho.client.get_honcho_client", return_value=MagicMock()), \
-             patch("hermes_plugin_honcho.session.HonchoSessionManager", return_value=mgr), \
-             patch("hermes_constants.get_hermes_home", return_value=MagicMock()):
+        with (
+            patch(
+                "hermes_plugin_honcho.client.HonchoClientConfig.from_global_config",
+                return_value=cfg,
+            ),
+            patch(
+                "hermes_plugin_honcho.client.get_honcho_client",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "hermes_plugin_honcho.session.HonchoSessionManager", return_value=mgr
+            ),
+            patch("hermes_constants.get_hermes_home", return_value=MagicMock()),
+        ):
             provider.initialize(session_id="smoke-test")
             provider._init_thread.join(timeout=5)
 
         self._await_thread(provider)
         with provider._prefetch_lock:
-            assert provider._prefetch_result.startswith("prewarm"), \
+            assert provider._prefetch_result.startswith("prewarm"), (
                 "session-start prewarm must land in _prefetch_result"
+            )
         assert provider._last_dialectic_turn == 0, "prewarm marks turn 0"
         assert mgr.dialectic_query.call_count == 1
 
@@ -768,11 +920,15 @@ class TestDialecticLifecycleSmoke:
         provider.sync_turn("hey", "hi there")
         provider.queue_prefetch("hey")  # trivial: no fire
         self._await_thread(provider)
-        assert mgr.dialectic_query.call_count == 1, "turn 1 must not fire — prewarm covered it"
+        assert mgr.dialectic_query.call_count == 1, (
+            "turn 1 must not fire — prewarm covered it"
+        )
 
         # ---- turn 2: trivial 'ok' → skip everything ----
         provider.on_turn_start(2, "ok")
-        assert provider.prefetch("ok") == "", "trivial prompt must short-circuit injection"
+        assert provider.prefetch("ok") == "", (
+            "trivial prompt must short-circuit injection"
+        )
         provider.sync_turn("ok", "cool")
         provider.queue_prefetch("ok")
         self._await_thread(provider)
@@ -793,8 +949,9 @@ class TestDialecticLifecycleSmoke:
         self._await_thread(provider)
         assert mgr.dialectic_query.call_count == 2, "turn 4 fires"
         _, kwargs = mgr.dialectic_query.call_args
-        assert kwargs.get("reasoning_level") in {"medium", "high"}, \
+        assert kwargs.get("reasoning_level") in {"medium", "high"}, (
             f"long query must bump reasoning level above 'low'; got {kwargs.get('reasoning_level')}"
+        )
         assert provider._last_dialectic_turn == 4, "cadence tracker advances on success"
 
         # ---- turn 5: fires but silent failure (empty dialectic) ----
@@ -802,8 +959,12 @@ class TestDialecticLifecycleSmoke:
         provider.queue_prefetch("and then what")
         self._await_thread(provider)
         assert mgr.dialectic_query.call_count == 3, "turn 5 fires"
-        assert provider._last_dialectic_turn == 4, "silent failure must NOT burn the cadence window"
-        assert provider._effective_cadence() == 2, "an empty answer widens the cadence by one turn"
+        assert provider._last_dialectic_turn == 4, (
+            "silent failure must NOT burn the cadence window"
+        )
+        assert provider._effective_cadence() == 2, (
+            "an empty answer widens the cadence by one turn"
+        )
 
         # ---- turn 6: retries once the widened cadence allows ----
         provider.on_turn_start(6, "try again")
@@ -823,7 +984,8 @@ class TestReasoningHeuristic:
 
     @staticmethod
     def _make_provider(cfg_extra=None):
-        from unittest.mock import patch, MagicMock
+        from unittest.mock import MagicMock, patch
+
         from hermes_plugin_honcho.client import HonchoClientConfig
 
         defaults = dict(api_key="test-key", enabled=True)
@@ -833,14 +995,24 @@ class TestReasoningHeuristic:
         provider = HonchoMemoryProvider()
         mock_manager = MagicMock()
         mock_manager.get_or_create.return_value = MagicMock(messages=[])
-        with patch("hermes_plugin_honcho.client.HonchoClientConfig.from_global_config", return_value=cfg), \
-             patch("hermes_plugin_honcho.client.get_honcho_client", return_value=MagicMock()), \
-             patch("hermes_plugin_honcho.session.HonchoSessionManager", return_value=mock_manager), \
-             patch("hermes_constants.get_hermes_home", return_value=MagicMock()):
+        with (
+            patch(
+                "hermes_plugin_honcho.client.HonchoClientConfig.from_global_config",
+                return_value=cfg,
+            ),
+            patch(
+                "hermes_plugin_honcho.client.get_honcho_client",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "hermes_plugin_honcho.session.HonchoSessionManager",
+                return_value=mock_manager,
+            ),
+            patch("hermes_constants.get_hermes_home", return_value=MagicMock()),
+        ):
             provider.initialize(session_id="test-heuristic")
         _settle_prewarm(provider)
         return provider
-
 
 
 # ---------------------------------------------------------------------------
@@ -867,6 +1039,7 @@ class TestSetPeerCardNoneGuard:
     def test_returns_none_when_peer_resolves_to_none(self):
         """set_peer_card returns None when _resolve_peer_id returns None."""
         from unittest.mock import patch
+
         mgr = self._make_manager()
 
         session = HonchoSession(

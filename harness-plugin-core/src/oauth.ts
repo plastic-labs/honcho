@@ -1,13 +1,31 @@
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { dirname, join } from 'node:path'
-import { DEFAULT_BASE_URL, effectiveBlock, hostBlock, normalizeBaseUrl, type Env, type LegacyReader } from './config.js'
+import {
+  DEFAULT_BASE_URL,
+  type Env,
+  effectiveBlock,
+  hostBlock,
+  type LegacyReader,
+  normalizeBaseUrl,
+} from './config.js'
 
 /**
  * OAuth device sign-in for Honcho cloud (RFC 8628).
  * Cloud only: self-hosted Honcho has no OAuth server and keeps using an API key.
  */
 
-export const OAUTH_DEVICE_URL = 'https://api.honcho.dev/oauth/device_authorization'
+export const OAUTH_DEVICE_URL =
+  'https://api.honcho.dev/oauth/device_authorization'
 export const OAUTH_TOKEN_URL = 'https://api.honcho.dev/oauth/token'
 export const OAUTH_SCOPE = 'write'
 
@@ -21,7 +39,11 @@ const REFRESH_SKEW_S = 60
 const LOCK_STALE_MS = REQUEST_TIMEOUT_MS + 5_000
 const LOCK_WAIT_MS = LOCK_STALE_MS + 5_000
 // a retry can never fix these; the grant is dead and the user must sign in again
-const PERMANENT_ERRORS = new Set(['invalid_grant', 'invalid_client', 'unauthorized_client'])
+const PERMANENT_ERRORS = new Set([
+  'invalid_grant',
+  'invalid_client',
+  'unauthorized_client',
+])
 
 /** Stored grant, in `hosts.<host>.oauth`: one per plugin. */
 export interface OAuthTokens {
@@ -43,7 +65,10 @@ export interface DeviceCode {
 }
 
 export class OAuthError extends Error {
-  constructor(public readonly code: string, description?: string) {
+  constructor(
+    public readonly code: string,
+    description?: string
+  ) {
     super(description || code)
     this.name = 'OAuthError'
   }
@@ -60,22 +85,36 @@ export function isCloud(baseUrl: string | undefined): boolean {
   return normalizeBaseUrl(baseUrl || DEFAULT_BASE_URL) === DEFAULT_BASE_URL
 }
 
-export function accessValid(t: OAuthTokens | undefined, skewS = REFRESH_SKEW_S, nowS = Date.now() / 1000): boolean {
+export function accessValid(
+  t: OAuthTokens | undefined,
+  skewS = REFRESH_SKEW_S,
+  nowS = Date.now() / 1000
+): boolean {
   return !!t?.accessToken && nowS < t.accessExpiresAt - skewS
 }
 
-async function post(url: string, form: Record<string, string>, t?: OAuthTransport): Promise<{ status: number; body: any }> {
+async function post(
+  url: string,
+  form: Record<string, string>,
+  t?: OAuthTransport
+): Promise<{ status: number; body: any }> {
   const f = t?.fetch ?? fetch
   let res: Response
   try {
     res = await f(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
       body: new URLSearchParams(form).toString(),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
   } catch (e) {
-    throw new OAuthError('connection_error', `could not reach ${url}: ${(e as Error).message}`)
+    throw new OAuthError(
+      'connection_error',
+      `could not reach ${url}: ${(e as Error).message}`
+    )
   }
   let body: any = null
   try {
@@ -88,12 +127,21 @@ async function post(url: string, form: Record<string, string>, t?: OAuthTranspor
 
 function errorOf(r: { body: any }): OAuthError {
   const b = r.body
-  if (b && typeof b === 'object' && typeof b.error === 'string') return new OAuthError(b.error, b.error_description)
+  if (b && typeof b === 'object' && typeof b.error === 'string')
+    return new OAuthError(b.error, b.error_description)
   return new OAuthError('invalid_response')
 }
 
-function tokensFrom(body: any, clientId: string, prev?: OAuthTokens): OAuthTokens {
-  if (!body || typeof body.access_token !== 'string' || !Number.isFinite(Number(body.expires_in))) {
+function tokensFrom(
+  body: any,
+  clientId: string,
+  prev?: OAuthTokens
+): OAuthTokens {
+  if (
+    !body ||
+    typeof body.access_token !== 'string' ||
+    !Number.isFinite(Number(body.expires_in))
+  ) {
     throw new OAuthError('invalid_response', 'malformed token response')
   }
   return {
@@ -117,7 +165,10 @@ export async function requestDeviceCode(
   if (r.status !== 200) throw errorOf(r)
   const b = r.body
   if (!b?.device_code || !b?.user_code || !b?.verification_uri) {
-    throw new OAuthError('invalid_response', 'malformed device authorization response')
+    throw new OAuthError(
+      'invalid_response',
+      'malformed device authorization response'
+    )
   }
   return {
     deviceCode: b.device_code,
@@ -125,7 +176,10 @@ export async function requestDeviceCode(
     verificationUri: b.verification_uri,
     verificationUriComplete: b.verification_uri_complete || b.verification_uri,
     // RFC 8628 requires expires_in; without it the poll would never time out
-    expiresIn: Number(b.expires_in) > 0 ? Number(b.expires_in) : DEFAULT_DEVICE_EXPIRES_S,
+    expiresIn:
+      Number(b.expires_in) > 0
+        ? Number(b.expires_in)
+        : DEFAULT_DEVICE_EXPIRES_S,
     interval: Number(b.interval) || 5,
   }
 }
@@ -133,20 +187,29 @@ export async function requestDeviceCode(
 /** Polls until the user approves. Throws OAuthError `access_denied` / `expired_token` on the terminal outcomes. */
 export async function pollForToken(
   device: DeviceCode,
-  opts: { clientId: string; sleep?: (ms: number) => Promise<void> } & OAuthTransport
+  opts: {
+    clientId: string
+    sleep?: (ms: number) => Promise<void>
+  } & OAuthTransport
 ): Promise<OAuthTokens> {
   const clientId = opts.clientId
-  const sleep = opts.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)))
+  const sleep =
+    opts.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)))
   const deadline = Date.now() + device.expiresIn * 1000
   let interval = device.interval
   while (true) {
-    if (Date.now() >= deadline) throw new OAuthError('expired_token', 'timed out waiting for approval')
+    if (Date.now() >= deadline)
+      throw new OAuthError('expired_token', 'timed out waiting for approval')
     await sleep(interval * 1000)
     let r: { status: number; body: any }
     try {
       r = await post(
         opts.tokenUrl ?? OAUTH_TOKEN_URL,
-        { grant_type: DEVICE_GRANT_TYPE, device_code: device.deviceCode, client_id: clientId },
+        {
+          grant_type: DEVICE_GRANT_TYPE,
+          device_code: device.deviceCode,
+          client_id: clientId,
+        },
         opts
       )
     } catch (e) {
@@ -167,10 +230,17 @@ export async function pollForToken(
 }
 
 /** The server rotates the refresh token on every call; persist the result before reusing it. */
-export async function refreshAccessToken(prev: OAuthTokens, opts: OAuthTransport = {}): Promise<OAuthTokens> {
+export async function refreshAccessToken(
+  prev: OAuthTokens,
+  opts: OAuthTransport = {}
+): Promise<OAuthTokens> {
   const r = await post(
     opts.tokenUrl ?? OAUTH_TOKEN_URL,
-    { grant_type: 'refresh_token', refresh_token: prev.refreshToken, client_id: prev.clientId },
+    {
+      grant_type: 'refresh_token',
+      refresh_token: prev.refreshToken,
+      client_id: prev.clientId,
+    },
     opts
   )
   if (r.status !== 200) throw errorOf(r)
@@ -184,7 +254,8 @@ function isObj(v: unknown): v is Record<string, any> {
 }
 
 function asTokens(v: unknown): OAuthTokens | undefined {
-  if (!isObj(v) || typeof v.accessToken !== 'string' || !v.accessToken) return undefined
+  if (!isObj(v) || typeof v.accessToken !== 'string' || !v.accessToken)
+    return undefined
   return {
     accessToken: v.accessToken,
     refreshToken: typeof v.refreshToken === 'string' ? v.refreshToken : '',
@@ -200,7 +271,11 @@ function readFile(path: string): Record<string, any> {
   return isObj(parsed) ? parsed : {}
 }
 
-export function readGrant(file: unknown, host: string, legacy?: LegacyReader): OAuthTokens | undefined {
+export function readGrant(
+  file: unknown,
+  host: string,
+  legacy?: LegacyReader
+): OAuthTokens | undefined {
   return asTokens(effectiveBlock(file, host, legacy).oauth)
 }
 
@@ -225,7 +300,10 @@ function holderAlive(token: string, ageMs: number): boolean {
  * Cross-process lock: `<config>.lock` created with O_EXCL. Broken when its holder's
  * process is gone (killed mid-refresh, say) or it is older than 15s; a waiter waits up to 20s.
  */
-export async function withConfigLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
+export async function withConfigLock<T>(
+  path: string,
+  fn: () => Promise<T>
+): Promise<T> {
   const lock = `${path}.lock`
   mkdirSync(dirname(path), { recursive: true })
   const start = Date.now()
@@ -237,9 +315,14 @@ export async function withConfigLock<T>(path: string, fn: () => Promise<T>): Pro
       if ((e as { code?: string }).code !== 'EEXIST') throw e
       try {
         const age = Date.now() - statSync(lock).mtimeMs
-        if (age > LOCK_STALE_MS || !holderAlive(readFileSync(lock, 'utf-8'), age)) unlinkSync(lock)
+        if (
+          age > LOCK_STALE_MS ||
+          !holderAlive(readFileSync(lock, 'utf-8'), age)
+        )
+          unlinkSync(lock)
       } catch {}
-      if (Date.now() - start > LOCK_WAIT_MS) throw new Error(`timed out waiting for ${lock}`)
+      if (Date.now() - start > LOCK_WAIT_MS)
+        throw new Error(`timed out waiting for ${lock}`)
       await new Promise((r) => setTimeout(r, 50 + Math.random() * 50))
     }
   }
@@ -258,13 +341,19 @@ export async function withConfigLock<T>(path: string, fn: () => Promise<T>): Pro
 
 /** Atomic write (temp file + rename), mode 0600. */
 function writeFileAtomic(path: string, data: Record<string, any>): void {
-  const tmp = join(dirname(path), `.${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2)}.tmp`)
+  const tmp = join(
+    dirname(path),
+    `.${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2)}.tmp`
+  )
   writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 })
   renameSync(tmp, path)
 }
 
 /** Locked read-modify-write of the config file. Refuses to overwrite a file it cannot parse. */
-export async function updateConfigFile(path: string, mutate: (file: Record<string, any>) => void): Promise<void> {
+export async function updateConfigFile(
+  path: string,
+  mutate: (file: Record<string, any>) => void
+): Promise<void> {
   await withConfigLock(path, async () => {
     const file = readFile(path)
     mutate(file)
@@ -272,7 +361,11 @@ export async function updateConfigFile(path: string, mutate: (file: Record<strin
   })
 }
 
-function setGrant(file: Record<string, any>, host: string, tokens: OAuthTokens | null): void {
+function setGrant(
+  file: Record<string, any>,
+  host: string,
+  tokens: OAuthTokens | null
+): void {
   const block = hostBlock(file, host)
   if (tokens) block.oauth = tokens
   else delete block.oauth
@@ -283,7 +376,11 @@ function setGrant(file: Record<string, any>, host: string, tokens: OAuthTokens |
  * makes the grant the block's credential and Honcho cloud its server, so any key
  * and URL the block held go with it.
  */
-export async function saveGrant(path: string, host: string, tokens: OAuthTokens | null): Promise<void> {
+export async function saveGrant(
+  path: string,
+  host: string,
+  tokens: OAuthTokens | null
+): Promise<void> {
   await updateConfigFile(path, (file) => {
     setGrant(file, host, tokens)
     if (tokens) {
@@ -312,8 +409,18 @@ export interface Credential {
 }
 
 /** The server a credential is for: `baseUrl` if given, else as `resolveConfig` resolves it. */
-function serverOf(block: Record<string, any>, baseUrl: string | undefined, env: Env): string | undefined {
-  return baseUrl ?? (env.HONCHO_BASE_URL || undefined) ?? (typeof block.baseUrl === 'string' && block.baseUrl ? block.baseUrl : undefined)
+function serverOf(
+  block: Record<string, any>,
+  baseUrl: string | undefined,
+  env: Env
+): string | undefined {
+  return (
+    baseUrl ??
+    (env.HONCHO_BASE_URL || undefined) ??
+    (typeof block.baseUrl === 'string' && block.baseUrl
+      ? block.baseUrl
+      : undefined)
+  )
 }
 
 /**
@@ -323,13 +430,26 @@ function serverOf(block: Record<string, any>, baseUrl: string | undefined, env: 
  * user to sign in again rather than falling back to a key. Without `baseUrl`, the
  * server is the block's own. No network.
  */
-export function pickCredential(file: unknown, opts: { host: string; baseUrl?: string; env?: Env; legacy?: LegacyReader }): Credential | null {
+export function pickCredential(
+  file: unknown,
+  opts: { host: string; baseUrl?: string; env?: Env; legacy?: LegacyReader }
+): Credential | null {
   const env = opts.env ?? process.env
   if (env.HONCHO_API_KEY) return { token: env.HONCHO_API_KEY, source: 'env' }
   const block = effectiveBlock(file, opts.host, opts.legacy)
-  const g = isCloud(serverOf(block, opts.baseUrl, env)) ? asTokens(block.oauth) : undefined
-  if (g) return { token: g.accessToken, source: 'oauth', expiresAt: g.accessExpiresAt, ...(accessValid(g, 0) ? {} : { expired: true }) }
-  return typeof block.apiKey === 'string' && block.apiKey ? { token: block.apiKey, source: 'apiKey' } : null
+  const g = isCloud(serverOf(block, opts.baseUrl, env))
+    ? asTokens(block.oauth)
+    : undefined
+  if (g)
+    return {
+      token: g.accessToken,
+      source: 'oauth',
+      expiresAt: g.accessExpiresAt,
+      ...(accessValid(g, 0) ? {} : { expired: true }),
+    }
+  return typeof block.apiKey === 'string' && block.apiKey
+    ? { token: block.apiKey, source: 'apiKey' }
+    : null
 }
 
 /**
@@ -343,7 +463,13 @@ export function pickCredential(file: unknown, opts: { host: string; baseUrl?: st
  * call this before each batch of requests rather than cache a token.
  */
 export async function ensureFreshCredential(
-  opts: { host: string; baseUrl?: string; env?: Env; path: string; legacy?: LegacyReader } & OAuthTransport
+  opts: {
+    host: string
+    baseUrl?: string
+    env?: Env
+    path: string
+    legacy?: LegacyReader
+  } & OAuthTransport
 ): Promise<Credential | null> {
   const env = opts.env ?? process.env
   if (env.HONCHO_API_KEY) return { token: env.HONCHO_API_KEY, source: 'env' }
@@ -354,7 +480,9 @@ export async function ensureFreshCredential(
     file = {}
   }
   const block = effectiveBlock(file, opts.host, opts.legacy)
-  const g = isCloud(serverOf(block, opts.baseUrl, env)) ? asTokens(block.oauth) : undefined
+  const g = isCloud(serverOf(block, opts.baseUrl, env))
+    ? asTokens(block.oauth)
+    : undefined
   if (!g || accessValid(g) || !g.refreshToken) return pickCredential(file, opts)
 
   let error: string | undefined

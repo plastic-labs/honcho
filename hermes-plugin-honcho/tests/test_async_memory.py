@@ -10,12 +10,9 @@ Covers:
 import logging
 import threading
 import time
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-
-
 from hermes_plugin_honcho.client import HonchoClientConfig
 from hermes_plugin_honcho.session import (
     HonchoSession,
@@ -23,10 +20,10 @@ from hermes_plugin_honcho.session import (
 )
 from hermes_plugin_honcho.session_peers import HonchoPeerUnresolvedError
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _make_session(**kwargs) -> HonchoSession:
     return HonchoSession(
@@ -83,6 +80,7 @@ def make_manager(monkeypatch):
 # save() queues for the background writer
 # ---------------------------------------------------------------------------
 
+
 class TestSaveRouting:
     def _make_session_with_message(self, mgr=None):
         sess = _make_session()
@@ -101,9 +99,11 @@ class TestSaveRouting:
             mock_flush.assert_not_called()
         assert not mgr._async_queue.empty()
 
+
 # ---------------------------------------------------------------------------
 # flush_all()
 # ---------------------------------------------------------------------------
+
 
 class TestFlushAll:
     def test_flushes_all_cached_sessions(self, make_manager):
@@ -144,6 +144,7 @@ class TestFlushAll:
 # ---------------------------------------------------------------------------
 # async writer thread lifecycle
 # ---------------------------------------------------------------------------
+
 
 class TestAsyncWriterThread:
     def test_thread_starts_lazily_on_first_enqueue(self, make_manager):
@@ -198,9 +199,11 @@ class TestAsyncWriterThread:
         mgr.shutdown()
         assert mgr._async_thread is None
 
+
 # ---------------------------------------------------------------------------
 # async retry on failure
 # ---------------------------------------------------------------------------
+
 
 class TestShutdownDrain:
     def test_items_queued_before_the_join_are_flushed(self, make_manager):
@@ -225,11 +228,18 @@ class TestShutdownDrain:
         assert flushed == ["after"]
         assert mgr._async_queue.empty()
 
-    def test_shutdown_gives_the_writer_join_what_the_flush_left_of_the_timeout(self, make_manager, monkeypatch):
+    def test_shutdown_gives_the_writer_join_what_the_flush_left_of_the_timeout(
+        self, make_manager, monkeypatch
+    ):
         mgr = make_manager()
         seen = {}
-        monkeypatch.setattr(mgr, "_stop_async_writer_before",
-                            lambda deadline: seen.setdefault("remaining", deadline - time.monotonic()) and [])
+        monkeypatch.setattr(
+            mgr,
+            "_stop_async_writer_before",
+            lambda deadline: (
+                seen.setdefault("remaining", deadline - time.monotonic()) and []
+            ),
+        )
 
         mgr.shutdown(timeout=2.5)
 
@@ -244,7 +254,9 @@ class TestShutdownDrain:
         mgr._flush_session_locked = lambda s: uploads.append(s.key) or True
         return session
 
-    def test_shutdown_with_the_budget_spent_starts_no_upload_and_warns_once(self, make_manager, caplog):
+    def test_shutdown_with_the_budget_spent_starts_no_upload_and_warns_once(
+        self, make_manager, caplog
+    ):
         """The SDK has no per-call timeout, so the budget can only stop uploads from starting. With no time left,
         shutdown must not open one and must say what stayed behind."""
         mgr = make_manager()
@@ -261,6 +273,7 @@ class TestShutdownDrain:
         assert session.messages[0].get("_synced") is None
         assert caplog.text.count("still unsynced") == 1
         assert "1 message(s) in 1 session(s) still unsynced" in caplog.text
+
 
 class TestAsyncWriterRetry:
     def test_retries_once_on_failure(self, make_manager):
@@ -435,7 +448,8 @@ class TestMemoryFileMigrationOwnerGate:
         assert honcho_session.upload_file.call_count == 0
 
     def test_no_declared_owner_with_gateway_identity_is_skipped(
-            self, tmp_path, make_manager):
+        self, tmp_path, make_manager
+    ):
         """Without peerName nobody messaging through a gateway can be proven
         to be the owner — migration must not run."""
         mgr = make_manager(
@@ -452,7 +466,9 @@ class TestMemoryFileMigrationOwnerGate:
         assert uploaded is False
         assert honcho_session.upload_file.call_count == 0
 
-    def test_no_declared_owner_without_identity_has_no_session_to_migrate(self, tmp_path, make_manager):
+    def test_no_declared_owner_without_identity_has_no_session_to_migrate(
+        self, tmp_path, make_manager
+    ):
         """No peerName and no runtime identity: the resolver refuses to name a peer
         (#93326), so no session exists for the owner gate and nothing is uploaded."""
         mgr = make_manager()
@@ -513,6 +529,7 @@ class TestMemoryFileMigrationOwnerGate:
 # HonchoClientConfig dataclass defaults for new fields
 # ---------------------------------------------------------------------------
 
+
 class TestConcurrentFlushSession:
     def _wire_remote(self, mgr, session, add_messages):
         mgr._peers_cache[session.user_peer_id] = MagicMock()
@@ -530,7 +547,11 @@ class TestConcurrentFlushSession:
             upload_started.set()
             release_upload.wait(timeout=2)
 
-        return self._wire_remote(mgr, session, blocking_add_messages), upload_started, release_upload
+        return (
+            self._wire_remote(mgr, session, blocking_add_messages),
+            upload_started,
+            release_upload,
+        )
 
     def test_racing_flushes_send_the_batch_once(self, make_manager):
         mgr = make_manager()
@@ -538,8 +559,12 @@ class TestConcurrentFlushSession:
         session.add_message("user", "only once")
         remote, upload_started, release_upload = self._blocking_remote(mgr, session)
         results = []
-        first = threading.Thread(target=lambda: results.append(mgr._flush_session(session)), daemon=True)
-        second = threading.Thread(target=lambda: results.append(mgr._flush_session(session)), daemon=True)
+        first = threading.Thread(
+            target=lambda: results.append(mgr._flush_session(session)), daemon=True
+        )
+        second = threading.Thread(
+            target=lambda: results.append(mgr._flush_session(session)), daemon=True
+        )
         first.start()
         assert upload_started.wait(timeout=1)
         second.start()
@@ -577,13 +602,21 @@ class TestConcurrentFlushSession:
 
     def test_independent_sessions_flush_in_parallel(self, make_manager):
         mgr = make_manager()
-        sessions = [_make_session(key="a", honcho_session_id="a"), _make_session(key="b", honcho_session_id="b")]
+        sessions = [
+            _make_session(key="a", honcho_session_id="a"),
+            _make_session(key="b", honcho_session_id="b"),
+        ]
         barrier = threading.Barrier(2)
         results = []
         for session in sessions:
             session.add_message("user", session.key)
             self._wire_remote(mgr, session, lambda _messages: barrier.wait(timeout=1))
-        threads = [threading.Thread(target=lambda s=s: results.append(mgr._flush_session(s)), daemon=True) for s in sessions]
+        threads = [
+            threading.Thread(
+                target=lambda s=s: results.append(mgr._flush_session(s)), daemon=True
+            )
+            for s in sessions
+        ]
         for t in threads:
             t.start()
         for t in threads:

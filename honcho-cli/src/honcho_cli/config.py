@@ -40,6 +40,7 @@ from honcho_cli import __version__
 if TYPE_CHECKING:
     from honcho_cli.oauth import TokenResponse
 
+
 def _config_dir() -> Path:
     """Config directory: ``$HONCHO_CONFIG_DIR`` if set, else ``~/.honcho``."""
     override = os.environ.get("HONCHO_CONFIG_DIR")
@@ -161,6 +162,7 @@ def _coerce_epoch(value: object) -> float:
         except ValueError:
             return 0.0
     return 0.0
+
 
 # Env var mapping for runtime overrides.
 #

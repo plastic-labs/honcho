@@ -1,27 +1,27 @@
-import { z } from "zod";
 import type {
   Conclusion,
   Honcho,
   Message,
-  Summary,
   SessionSummaries,
-} from "@honcho-ai/sdk";
-import { HonchoError } from "@honcho-ai/sdk";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import type { HonchoConfig } from "./config.js";
+  Summary,
+} from '@honcho-ai/sdk'
+import { HonchoError } from '@honcho-ai/sdk'
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import { z } from 'zod'
+import type { HonchoConfig } from './config.js'
 
 export interface ToolContext {
-  config: HonchoConfig;
+  config: HonchoConfig
   /** Return a Honcho client scoped to the given workspace (or the header default). */
-  clientFor: (workspaceId?: string) => Honcho;
+  clientFor: (workspaceId?: string) => Honcho
   /** Client used only for credential-scoped ops (list workspaces). */
-  unscoped: Honcho;
+  unscoped: Honcho
   /**
    * Called when the Honcho API rejects this connection's OAuth access token.
    * The HTTP entry points answer the request with 401 instead of a tool
    * error, which is what makes an MCP client refresh its token.
    */
-  onUnauthorized?: () => void;
+  onUnauthorized?: () => void
 }
 
 /**
@@ -29,37 +29,35 @@ export interface ToolContext {
  * which returns a clear error (header or workspace_id on the next call).
  */
 export function workspaceIdSchema(ctx: ToolContext) {
-  const fromHeader = ctx.config.workspaceId;
+  const fromHeader = ctx.config.workspaceId
   const description = fromHeader
     ? `Workspace to operate in. The connection already set X-Honcho-Workspace-ID=${fromHeader}; omit this argument unless you need a different workspace.`
-    : "Workspace to operate in. Prefer the client setting X-Honcho-Workspace-ID on the connection — then you can omit this on every call. Only pass it (or use list_workspaces / create_workspace) when the header is unset.";
-  const field = z.string().optional().describe(description);
-  return fromHeader ? field.default(fromHeader) : field;
+    : 'Workspace to operate in. Prefer the client setting X-Honcho-Workspace-ID on the connection — then you can omit this on every call. Only pass it (or use list_workspaces / create_workspace) when the header is unset.'
+  const field = z.string().optional().describe(description)
+  return fromHeader ? field.default(fromHeader) : field
 }
 
-export function textResult(
-  data: string | object | unknown[],
-): CallToolResult {
-  const text = typeof data === "string" ? data : JSON.stringify(data);
-  return { content: [{ type: "text", text }] };
+export function textResult(data: string | object | unknown[]): CallToolResult {
+  const text = typeof data === 'string' ? data : JSON.stringify(data)
+  return { content: [{ type: 'text', text }] }
 }
 
 export function errorResult(msg: string): CallToolResult {
-  return { content: [{ type: "text", text: msg }], isError: true };
+  return { content: [{ type: 'text', text: msg }], isError: true }
 }
 
 /** Hosted Honcho OAuth access tokens carry this prefix; API keys do not. */
-export const OAUTH_ACCESS_TOKEN_PREFIX = "hch-at-";
+export const OAUTH_ACCESS_TOKEN_PREFIX = 'hch-at-'
 
 /**
  * The hosted gateway's 401 detail for an expired or revoked access token.
  * Honcho itself also answers 401 when a live token may not use a route, and
  * refreshing would not fix that, so the detail is what tells them apart.
  */
-const GATEWAY_TOKEN_REJECTED_DETAIL = "Invalid or expired access token";
+const GATEWAY_TOKEN_REJECTED_DETAIL = 'Invalid or expired access token'
 
 export const TOKEN_REJECTED_MESSAGE =
-  "Honcho rejected the access token (expired or revoked). Re-authenticate this MCP server.";
+  'Honcho rejected the access token (expired or revoked). Re-authenticate this MCP server.'
 
 /**
  * True when the Honcho API refused the call because the OAuth access token
@@ -73,7 +71,7 @@ export function isTokenRejected(e: unknown, apiKey: string): boolean {
     e.status === 401 &&
     e.message === GATEWAY_TOKEN_REJECTED_DETAIL &&
     apiKey.startsWith(OAUTH_ACCESS_TOKEN_PREFIX)
-  );
+  )
 }
 
 /**
@@ -84,15 +82,13 @@ export function isTokenRejected(e: unknown, apiKey: string): boolean {
 export function failedResult(
   ctx: ToolContext,
   prefix: string,
-  e: unknown,
+  e: unknown
 ): CallToolResult {
   if (isTokenRejected(e, ctx.config.apiKey)) {
-    ctx.onUnauthorized?.();
-    return errorResult(`${prefix}: ${TOKEN_REJECTED_MESSAGE}`);
+    ctx.onUnauthorized?.()
+    return errorResult(`${prefix}: ${TOKEN_REJECTED_MESSAGE}`)
   }
-  return errorResult(
-    `${prefix}: ${e instanceof Error ? e.message : String(e)}`,
-  );
+  return errorResult(`${prefix}: ${e instanceof Error ? e.message : String(e)}`)
 }
 
 /**
@@ -102,22 +98,22 @@ export function failedResult(
  */
 export function invalidTokenResponse(
   resourceMetadataUrl: string,
-  headers: Record<string, string>,
+  headers: Record<string, string>
 ): Response {
   return new Response(
     JSON.stringify({
-      error: "invalid_token",
+      error: 'invalid_token',
       error_description: TOKEN_REJECTED_MESSAGE,
     }),
     {
       status: 401,
       headers: {
-        "Content-Type": "application/json",
-        "WWW-Authenticate": `Bearer error="invalid_token", error_description="The access token is expired or revoked", resource_metadata="${resourceMetadataUrl}"`,
+        'Content-Type': 'application/json',
+        'WWW-Authenticate': `Bearer error="invalid_token", error_description="The access token is expired or revoked", resource_metadata="${resourceMetadataUrl}"`,
         ...headers,
       },
-    },
-  );
+    }
+  )
 }
 
 /** Serialize a Message to a plain JSON-safe object. */
@@ -129,7 +125,7 @@ export function formatMessage(message: Message) {
     session_id: message.sessionId,
     metadata: message.metadata,
     created_at: message.createdAt,
-  };
+  }
 }
 
 /**
@@ -144,8 +140,8 @@ export function formatMessage(message: Message) {
  */
 export function formatConclusion(conclusion: Conclusion) {
   const { sourceMessageIds = null } = conclusion as Conclusion & {
-    sourceMessageIds?: string[] | null;
-  };
+    sourceMessageIds?: string[] | null
+  }
   return {
     id: conclusion.id,
     content: conclusion.content,
@@ -157,12 +153,12 @@ export function formatConclusion(conclusion: Conclusion) {
     observed_id: conclusion.observedId,
     session_id: conclusion.sessionId,
     created_at: conclusion.createdAt,
-  };
+  }
 }
 
 /** Serialize a Conclusion[] to a plain JSON-safe array. */
 export function formatConclusions(conclusions: Conclusion[]) {
-  return conclusions.map(formatConclusion);
+  return conclusions.map(formatConclusion)
 }
 
 /** Serialize a Summary to a plain JSON-safe object. */
@@ -173,7 +169,7 @@ export function formatSummary(summary: Summary) {
     summary_type: summary.summaryType,
     created_at: summary.createdAt,
     token_count: summary.tokenCount,
-  };
+  }
 }
 
 /** Serialize SessionSummaries to a plain JSON-safe object. */
@@ -186,10 +182,10 @@ export function formatSessionSummaries(summaries: SessionSummaries) {
     long_summary: summaries.longSummary
       ? formatSummary(summaries.longSummary)
       : null,
-  };
+  }
 }
 
 /** Serialize a Message[] to a plain JSON-safe array. */
 export function formatMessages(messages: Message[]) {
-  return messages.map(formatMessage);
+  return messages.map(formatMessage)
 }

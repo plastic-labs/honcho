@@ -30,6 +30,7 @@ _DEFAULT_HTTP_TIMEOUT = 30.0
 _client_slots: dict[tuple, SingletonSlot] = {}
 _client_slots_lock = threading.Lock()
 
+
 def _fingerprint_basis(block: dict, key_fn) -> str:
     """OAuth grants hash the REFRESH token (stable across access-token rotation,
     changes on re-auth/account switch); static keys hash the key itself."""
@@ -48,14 +49,25 @@ def _credential_fingerprint(config: HonchoClientConfig | None) -> str:
 
     try:
         if config is not None:
-            basis = _fingerprint_basis(_host_block(config.raw or {}, config.host), lambda: config.api_key)
+            basis = _fingerprint_basis(
+                _host_block(config.raw or {}, config.host), lambda: config.api_key
+            )
         else:
             # Ambient: correct on main threads; bound configs are the supported path for background threads.
             raw, block = _ambient_host_block()
             if raw is None:
                 return ""
             from agent.secret_scope import get_secret
-            basis = _fingerprint_basis(block, lambda: block.get("apiKey") or raw.get("apiKey") or get_secret("HONCHO_API_KEY") or "")
+
+            basis = _fingerprint_basis(
+                block,
+                lambda: (
+                    block.get("apiKey")
+                    or raw.get("apiKey")
+                    or get_secret("HONCHO_API_KEY")
+                    or ""
+                ),
+            )
         return hashlib.sha256(basis.encode("utf-8")).hexdigest()[:16] if basis else ""
     except Exception:
         return ""
@@ -83,12 +95,24 @@ def _client_cache_key(config: HonchoClientConfig | None) -> tuple:
     from .client import resolve_active_host, resolve_config_path
 
     if config is not None:
-        return ("explicit", config.host, config.workspace_id, config.base_url or "", config.environment,
-                str(config.config_path) if config.config_path is not None else "",
-                str(config.hermes_home) if config.hermes_home is not None else "",
-                _resolve_timeout_from_sources(config), _credential_fingerprint(config))
-    return ("ambient", str(resolve_config_path()), resolve_active_host(),
-            _resolve_timeout_from_sources(None), _credential_fingerprint(None))
+        return (
+            "explicit",
+            config.host,
+            config.workspace_id,
+            config.base_url or "",
+            config.environment,
+            str(config.config_path) if config.config_path is not None else "",
+            str(config.hermes_home) if config.hermes_home is not None else "",
+            _resolve_timeout_from_sources(config),
+            _credential_fingerprint(config),
+        )
+    return (
+        "ambient",
+        str(resolve_config_path()),
+        resolve_active_host(),
+        _resolve_timeout_from_sources(None),
+        _credential_fingerprint(None),
+    )
 
 
 def _slot_identity(key: tuple) -> tuple:
@@ -108,7 +132,9 @@ def _slot_for(key: tuple) -> SingletonSlot:
     with _client_slots_lock:
         slot = _client_slots.get(key)
         if slot is None:
-            for k in [k for k in _client_slots if k != key and _slot_identity(k) == identity]:
+            for k in [
+                k for k in _client_slots if k != key and _slot_identity(k) == identity
+            ]:
                 _client_slots.pop(k, None)
             slot = SingletonSlot()
             _client_slots[key] = slot
@@ -121,9 +147,12 @@ def _config_yaml_timeout() -> float | None:
 
     try:
         from hermes_cli.config import load_config_readonly
+
         honcho_cfg = load_config_readonly().get("honcho", {})
         if isinstance(honcho_cfg, dict):
-            return _resolve_optional_float(honcho_cfg.get("timeout"), honcho_cfg.get("request_timeout"))
+            return _resolve_optional_float(
+                honcho_cfg.get("timeout"), honcho_cfg.get("request_timeout")
+            )
     except Exception:
         pass
     return None
@@ -134,13 +163,21 @@ def _resolve_timeout_from_sources(config: HonchoClientConfig | None) -> float:
     disagree with the built client forever and rebuild it on every call."""
     from .client import _resolve_optional_float
 
-    timeout = config.timeout if config is not None else _resolve_optional_float(os.environ.get("HONCHO_TIMEOUT"))
+    timeout = (
+        config.timeout
+        if config is not None
+        else _resolve_optional_float(os.environ.get("HONCHO_TIMEOUT"))
+    )
     if timeout is None:
         timeout = _config_yaml_timeout()
     return timeout if timeout is not None else _DEFAULT_HTTP_TIMEOUT
 
 
-def _refresh_oauth(config: HonchoClientConfig | None, client: Honcho | None = None, slot: SingletonSlot | None = None) -> None:
+def _refresh_oauth(
+    config: HonchoClientConfig | None,
+    client: Honcho | None = None,
+    slot: SingletonSlot | None = None,
+) -> None:
     """Refresh a near-expiry OAuth grant. Pre-build (``client=None``): point ``config.api_key`` at the
     fresh token so a new client doesn't 401 an hour in. Cached (``client`` given): rotate its Bearer in
     place; if the in-place rotation can't apply (SDK shape change) reset ``slot`` so the next acquisition
@@ -151,6 +188,7 @@ def _refresh_oauth(config: HonchoClientConfig | None, client: Honcho | None = No
 
     try:
         from . import oauth
+
         if config is not None:
             host, path = config.host, config.bound_config_path()
         else:
@@ -159,7 +197,16 @@ def _refresh_oauth(config: HonchoClientConfig | None, client: Honcho | None = No
         if client is None:
             if token:
                 config.api_key = token
-        elif refreshed and token and not oauth.apply_token_to_client(client, token) and slot is not None:
+        elif (
+            refreshed
+            and token
+            and not oauth.apply_token_to_client(client, token)
+            and slot is not None
+        ):
             slot.reset()
     except Exception:
-        logger.warning("Honcho OAuth %s refresh failed", "pre-build" if client is None else "cached", exc_info=True)
+        logger.warning(
+            "Honcho OAuth %s refresh failed",
+            "pre-build" if client is None else "cached",
+            exc_info=True,
+        )

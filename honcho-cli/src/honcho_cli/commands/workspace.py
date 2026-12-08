@@ -5,10 +5,8 @@ from __future__ import annotations
 import json
 import os
 import time
-from typing import Optional
 
 import typer
-
 from honcho import (
     APIError,
     AuthenticationError,
@@ -21,16 +19,31 @@ from honcho import (
 
 from honcho_cli import replay as replay_lib
 from honcho_cli import replay_view
+from honcho_cli._help import HonchoTyperGroup
+from honcho_cli.common import (
+    add_common_options,
+    format_evidence,
+    get_client,
+    get_endpoint_client,
+    get_flag_overrides,
+    get_resolved_config,
+    handle_cmd_flags,
+    same_instance,
+)
 from honcho_cli.config import identity_headers
 from honcho_cli.experimental import require as require_experimental
 from honcho_cli.output import print_error, print_json, print_result, status, use_json
-from honcho_cli.recall import parse_csv_repeatable, reject_incompatible_recall, scope_for_sdk
+from honcho_cli.recall import (
+    parse_csv_repeatable,
+    reject_incompatible_recall,
+    scope_for_sdk,
+)
 from honcho_cli.validation import validate_resource_id
 
-from honcho_cli._help import HonchoTyperGroup
-from honcho_cli.common import add_common_options, format_evidence, get_client, get_endpoint_client, get_flag_overrides, get_resolved_config, handle_cmd_flags, same_instance
-
-app = typer.Typer(cls=HonchoTyperGroup, help="List, create, inspect, chat, delete, and search workspaces.")
+app = typer.Typer(
+    cls=HonchoTyperGroup,
+    help="List, create, inspect, chat, delete, and search workspaces.",
+)
 add_common_options(app)
 
 
@@ -39,7 +52,10 @@ def _get_workspace_id(workspace_id: str | None) -> str:
     config = get_resolved_config()
     wid = workspace_id or config.workspace_id
     if not wid:
-        print_error("NO_WORKSPACE", "No workspace ID provided. Pass --workspace/-w or set HONCHO_WORKSPACE_ID.")
+        print_error(
+            "NO_WORKSPACE",
+            "No workspace ID provided. Pass --workspace/-w or set HONCHO_WORKSPACE_ID.",
+        )
         raise typer.Exit(1)
     return validate_resource_id(wid, "workspace")
 
@@ -75,7 +91,9 @@ def list_workspaces(
 @app.command("create")
 def create_workspace(
     workspace_id: str = typer.Argument(help="Workspace ID to create or get"),
-    metadata: Optional[str] = typer.Option(None, "--metadata", help="JSON metadata to associate with the workspace"),
+    metadata: str | None = typer.Option(
+        None, "--metadata", help="JSON metadata to associate with the workspace"
+    ),
     auto: bool = typer.Option(
         False,
         "--auto",
@@ -98,7 +116,7 @@ def create_workspace(
             parsed_metadata = json.loads(metadata)
         except json.JSONDecodeError as e:
             print_error("INVALID_JSON", f"--metadata must be valid JSON: {e}", {})
-            raise typer.Exit(1)
+            raise typer.Exit(1) from None
 
     try:
         # Trigger get-or-create via the workspace ensure mechanism
@@ -117,15 +135,19 @@ def create_workspace(
             + " workspace can be made auto: pick another name.",
             {"workspace": wid},
         )
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
     except Exception as e:
         _handle_error(e, "workspace", wid)
 
 
 @app.command()
 def inspect(
-    workspace_id: Optional[str] = typer.Argument(None, help="Workspace ID (uses default if omitted)"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace_id: str | None = typer.Argument(
+        None, help="Workspace ID (uses default if omitted)"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Inspect a workspace: peers, sessions, config."""
@@ -159,7 +181,12 @@ def inspect(
                 for p in raw_peers[:20]
             ],
             "sessions": [
-                {"id": s.id, "is_active": s.is_active, "metadata": s.metadata, "created_at": str(s.created_at)}
+                {
+                    "id": s.id,
+                    "is_active": s.is_active,
+                    "metadata": s.metadata,
+                    "created_at": str(s.created_at),
+                }
                 for s in raw_sessions[:20]
             ],
         }
@@ -171,9 +198,15 @@ def inspect(
 @app.command()
 def delete(
     workspace_id: str = typer.Argument(help="Workspace ID to delete"),
-    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt (for scripted/agent use)"),
-    cascade: bool = typer.Option(False, "--cascade", help="Delete all sessions before deleting the workspace"),
-    dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be deleted without deleting"),
+    yes: bool = typer.Option(
+        False, "--yes", "-y", help="Skip confirmation prompt (for scripted/agent use)"
+    ),
+    cascade: bool = typer.Option(
+        False, "--cascade", help="Delete all sessions before deleting the workspace"
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Show what would be deleted without deleting"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Delete a workspace. Use --dry-run first to see what will be deleted.
@@ -201,13 +234,15 @@ def delete(
     raw_sessions = _raw_list(ws_client.sessions()) if (dry_run or cascade) else []
 
     if dry_run:
-        print_result({
-            "dry_run": True,
-            "workspace_id": workspace_id,
-            "sessions_to_delete": len(raw_sessions),
-            "session_ids": [s.id for s in raw_sessions],
-            "warning": "This action cannot be undone.",
-        })
+        print_result(
+            {
+                "dry_run": True,
+                "workspace_id": workspace_id,
+                "sessions_to_delete": len(raw_sessions),
+                "session_ids": [s.id for s in raw_sessions],
+                "warning": "This action cannot be undone.",
+            }
+        )
         return
 
     if not yes:
@@ -217,7 +252,9 @@ def delete(
                 abort=True,
             )
         else:
-            typer.confirm(f"Delete workspace '{workspace_id}'? This cannot be undone.", abort=True)
+            typer.confirm(
+                f"Delete workspace '{workspace_id}'? This cannot be undone.", abort=True
+            )
 
     try:
         deleted_sessions = []
@@ -228,7 +265,9 @@ def delete(
                 status(f"Deleted session '{s.id}'")
 
         ws_client.delete_workspace(workspace_id)
-        status(f"Workspace '{workspace_id}' deletion accepted (processing in background)")
+        status(
+            f"Workspace '{workspace_id}' deletion accepted (processing in background)"
+        )
         result = {"deleted_workspace": workspace_id, "status": "accepted"}
         if cascade:
             result["deleted_sessions"] = deleted_sessions
@@ -240,8 +279,13 @@ def delete(
 @app.command()
 def chat(
     query: str = typer.Argument(help="Question to ask about the workspace"),
-    reasoning: Optional[str] = typer.Option(None, "--reasoning", "-r", help="Reasoning level: minimal, low, medium, high, max"),
-    scope: Optional[list[str]] = typer.Option(
+    reasoning: str | None = typer.Option(
+        None,
+        "--reasoning",
+        "-r",
+        help="Reasoning level: minimal, low, medium, high, max",
+    ),
+    scope: list[str] | None = typer.Option(
         None,
         "--scope",
         help="Recall only from this scope. Repeat or comma-separate for several (explicit conclusions only). Excludes -s.",
@@ -251,15 +295,22 @@ def chat(
         "--evidence",
         help="Also report what the answer was built from: the conclusions and messages read and the tools called.",
     ),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
-    session: Optional[str] = typer.Option(None, "--session", "-s", help="Override session ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    session: str | None = typer.Option(
+        None, "--session", "-s", help="Override session ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Query the dialectic across all peers in the workspace."""
 
     _REASONING_LEVELS = ("minimal", "low", "medium", "high", "max")
     if reasoning and reasoning not in _REASONING_LEVELS:
-        print_error("INVALID_REASONING", f"--reasoning must be one of: {', '.join(_REASONING_LEVELS)}")
+        print_error(
+            "INVALID_REASONING",
+            f"--reasoning must be one of: {', '.join(_REASONING_LEVELS)}",
+        )
         raise typer.Exit(1)
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
@@ -302,7 +353,9 @@ def chat(
 @app.command()
 def search(
     query: str = typer.Argument(help="Search query"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     limit: int = typer.Option(10, help="Max results"),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
@@ -325,17 +378,25 @@ def search(
             }
             for m in results
         ]
-        print_result(items, columns=["id", "peer_id", "session_id", "content"], title=f"Search: {query}")
+        print_result(
+            items,
+            columns=["id", "peer_id", "session_id", "content"],
+            title=f"Search: {query}",
+        )
     except Exception as e:
         _handle_error(e, "workspace", wid)
 
 
 @app.command("queue-status")
 def queue_status(
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
-    session: Optional[str] = typer.Option(None, "--session", "-s", help="Override session ID"),
-    observer: Optional[str] = typer.Option(None, help="Filter by observer peer"),
-    sender: Optional[str] = typer.Option(None, help="Filter by sender peer"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    session: str | None = typer.Option(
+        None, "--session", "-s", help="Override session ID"
+    ),
+    observer: str | None = typer.Option(None, help="Filter by observer peer"),
+    sender: str | None = typer.Option(None, help="Filter by sender peer"),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Get queue processing status."""
@@ -346,7 +407,9 @@ def queue_status(
     client, config = get_client()
 
     try:
-        result = client.queue_status(observer=observer, sender=sender, session=config.session_id or None)
+        result = client.queue_status(
+            observer=observer, sender=sender, session=config.session_id or None
+        )
         print_result(result.model_dump(mode="json"))
     except Exception as e:
         _handle_error(e, "queue", "status")
@@ -355,24 +418,34 @@ def queue_status(
 @app.command()
 def replay(
     source: str = typer.Option(..., "--from", help="Source workspace ID"),
-    dest: Optional[str] = typer.Option(
+    dest: str | None = typer.Option(
         None,
         "--to",
         help="Destination workspace ID. Defaults to the --from ID, which needs a different destination instance.",
     ),
-    from_url: Optional[str] = typer.Option(
-        None, "--from-url", envvar="HONCHO_FROM_URL",
+    from_url: str | None = typer.Option(
+        None,
+        "--from-url",
+        envvar="HONCHO_FROM_URL",
         help="Source Honcho URL, when it is not the configured instance. Its API key is read from HONCHO_FROM_API_KEY.",
     ),
-    to_url: Optional[str] = typer.Option(
-        None, "--to-url", envvar="HONCHO_TO_URL",
+    to_url: str | None = typer.Option(
+        None,
+        "--to-url",
+        envvar="HONCHO_TO_URL",
         help="Destination Honcho URL, when it is not the configured instance. Its API key is read from HONCHO_TO_API_KEY.",
     ),
-    num_sessions: Optional[int] = typer.Option(
-        None, "--num-sessions", min=1,
+    num_sessions: int | None = typer.Option(
+        None,
+        "--num-sessions",
+        min=1,
         help="Replay only the N sessions with the most recent message",
     ),
-    dry_run: bool = typer.Option(False, "--dry-run", help="Show what a replay would do with each session, without writing anything"),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Show what a replay would do with each session, without writing anything",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Replay a workspace's sessions into another workspace, on this or another instance.
@@ -395,11 +468,17 @@ def replay(
     source_id = validate_resource_id(source, "workspace")
     dest_id = validate_resource_id(dest or source, "workspace")
 
-    source_client = get_endpoint_client(workspace_id=source_id, base_url=from_url, api_key=from_api_key)
-    dest_client = get_endpoint_client(workspace_id=dest_id, base_url=to_url, api_key=to_api_key)
+    source_client = get_endpoint_client(
+        workspace_id=source_id, base_url=from_url, api_key=from_api_key
+    )
+    dest_client = get_endpoint_client(
+        workspace_id=dest_id, base_url=to_url, api_key=to_api_key
+    )
     source_ref = {"url": source_client.base_url, "workspace_id": source_id}
 
-    if source_id == dest_id and same_instance(source_client.base_url, dest_client.base_url):
+    if source_id == dest_id and same_instance(
+        source_client.base_url, dest_client.base_url
+    ):
         print_error(
             "SAME_WORKSPACE",
             "Source and destination are the same workspace. Pass a different --to, or --to-url for another instance.",
@@ -436,7 +515,11 @@ def replay(
         try:
             progress.phase(f"Checking destination workspace '{dest_id}'")
             dest_sessions = replayer.destination_session_count()
-            dest_ref = {"url": dest_client.base_url, "workspace_id": dest_id, "sessions": dest_sessions}
+            dest_ref = {
+                "url": dest_client.base_url,
+                "workspace_id": dest_id,
+                "sessions": dest_sessions,
+            }
             if dry_run:
                 replayer.check_sessions(plans, progress.tick)
                 peer_ids = replayer.peers_for(plans, all_peers=all_peers)
@@ -453,7 +536,11 @@ def replay(
                 f"Replaying {len(plans)} of {replay_view.plural(sessions_in_source, 'session')} "
                 f"from '{source_id}' ({source_client.base_url}) "
                 f"to '{dest_id}' ({dest_client.base_url})"
-                + (f". The destination already has {replay_view.plural(dest_sessions, 'session')}." if dest_sessions else "")
+                + (
+                    f". The destination already has {replay_view.plural(dest_sessions, 'session')}."
+                    if dest_sessions
+                    else ""
+                )
             )
             progress.phase("Copying peers and sessions")
             try:
@@ -513,7 +600,9 @@ def replay(
         "workspace_settings_copied": result.workspace_copied,
         "not_copied": not_copied,
         "elapsed_seconds": round(time.monotonic() - started, 1),
-        "check_derivation": _queue_status_command(dest_client.base_url, dest_id) if messages_created else None,
+        "check_derivation": _queue_status_command(dest_client.base_url, dest_id)
+        if messages_created
+        else None,
         "sessions": [s.to_dict() for s in result.sessions],
         "failed": result.failed,
     }
@@ -551,7 +640,11 @@ def _config_to_dict(config) -> dict:
         for k, v in config.__dict__.items():
             if k.startswith("_"):
                 continue
-            result[k] = _config_to_dict(v) if hasattr(v, "__dict__") and not isinstance(v, str) else v
+            result[k] = (
+                _config_to_dict(v)
+                if hasattr(v, "__dict__") and not isinstance(v, str)
+                else v
+            )
         return result
     return config
 

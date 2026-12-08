@@ -114,7 +114,10 @@ def _goose_dir() -> Path:
 def _chatgpt_desktop_present() -> bool:
     """ChatGPT Desktop: its app bundle on macOS, its Store package on Windows."""
     if sys.platform == "darwin":
-        return any(_exists(d / "ChatGPT.app") for d in (Path("/Applications"), _home() / "Applications"))
+        return any(
+            _exists(d / "ChatGPT.app")
+            for d in (Path("/Applications"), _home() / "Applications")
+        )
     if sys.platform == "win32":
         packages = _env_path("LOCALAPPDATA", _home() / "AppData" / "Local") / "Packages"
         try:
@@ -146,14 +149,21 @@ def _output(argv: list[str]) -> tuple[int, str] | None:
         return None
     try:
         proc = subprocess.run(
-            [exe, *argv[1:]], capture_output=True, text=True, errors="replace", timeout=60, stdin=subprocess.DEVNULL
+            [exe, *argv[1:]],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=60,
+            stdin=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError):
         return None
     return proc.returncode, proc.stdout
 
 
-def _json_list(out: tuple[int, str] | None, key: str | None = None) -> list[dict[str, object]] | None:
+def _json_list(
+    out: tuple[int, str] | None, key: str | None = None
+) -> list[dict[str, object]] | None:
     """The list of objects a ``--json`` status command printed, or None if it didn't."""
     if out is None or out[0] != 0:
         return None
@@ -187,8 +197,14 @@ def _hermes_has_plugin() -> bool:
 
 
 def _openclaw_has_honcho() -> bool | None:
-    plugins = _json_list(_output(["openclaw", "plugins", "list", "--json"]), key="plugins")
-    return None if plugins is None else any(p.get("id") == "openclaw-honcho" for p in plugins)
+    plugins = _json_list(
+        _output(["openclaw", "plugins", "list", "--json"]), key="plugins"
+    )
+    return (
+        None
+        if plugins is None
+        else any(p.get("id") == "openclaw-honcho" for p in plugins)
+    )
 
 
 def _pi_has_honcho() -> bool | None:
@@ -217,14 +233,36 @@ def _codex_install(creds: Credentials) -> list[list[str]]:
     # one copy of the key outside ~/.honcho/config.json.
     return [
         [
-            "codex", "mcp", "add", "honcho", "--",
-            "npx", "-y", "mcp-remote", MCP_URL,
-            "--header", f"Authorization:Bearer {creds.api_key}",
-            "--header", "X-Honcho-Plugin:codex",
+            "codex",
+            "mcp",
+            "add",
+            "honcho",
+            "--",
+            "npx",
+            "-y",
+            "mcp-remote",
+            MCP_URL,
+            "--header",
+            f"Authorization:Bearer {creds.api_key}",
+            "--header",
+            "X-Honcho-Plugin:codex",
         ],
         # the skill that tells Codex when to recall and record, installed by vercel-labs/skills
-        Quiet(["npx", "-y", "skills", "add", "plastic-labs/honcho", "--skill", "honcho-memory",
-               "--agent", "codex", "--global", "--yes"]),
+        Quiet(
+            [
+                "npx",
+                "-y",
+                "skills",
+                "add",
+                "plastic-labs/honcho",
+                "--skill",
+                "honcho-memory",
+                "--agent",
+                "codex",
+                "--global",
+                "--yes",
+            ]
+        ),
     ]
 
 
@@ -234,13 +272,22 @@ def _hermes_install(_: Credentials) -> list[list[str]]:
     enable = ["hermes", "config", "set", "memory.provider", "honcho"]
     if _hermes_has_plugin():
         return [enable]
-    return [["hermes", "plugins", "install", "honcho", "--enable", "--yes-deps"], enable]
+    return [
+        ["hermes", "plugins", "install", "honcho", "--enable", "--yes-deps"],
+        enable,
+    ]
 
 
 def _hermes_notes() -> list[str]:
     # Hermes reads these before ~/.honcho/config.json, so a key in one of them wins.
-    files = dict.fromkeys([_hermes_home() / "honcho.json", _home() / ".hermes" / "honcho.json"])
-    return [f"Hermes reads {f} before ~/.honcho/config.json, so a key there wins." for f in files if _exists(f)]
+    files = dict.fromkeys(
+        [_hermes_home() / "honcho.json", _home() / ".hermes" / "honcho.json"]
+    )
+    return [
+        f"Hermes reads {f} before ~/.honcho/config.json, so a key there wins."
+        for f in files
+        if _exists(f)
+    ]
 
 
 def _openclaw_install(_: Credentials) -> list[list[str]]:
@@ -252,9 +299,21 @@ def _openclaw_install(_: Credentials) -> list[list[str]]:
     # also needs conversation access, which the plugin's own warning says to
     # turn on this way.
     return [
-        ["openclaw", "plugins", "install", "clawhub:@honcho-ai/openclaw-honcho", "--accept-capabilities"],
+        [
+            "openclaw",
+            "plugins",
+            "install",
+            "clawhub:@honcho-ai/openclaw-honcho",
+            "--accept-capabilities",
+        ],
         ["openclaw", "plugins", "enable", "openclaw-honcho"],
-        ["openclaw", "config", "set", "plugins.entries.openclaw-honcho.hooks.allowConversationAccess", "true"],
+        [
+            "openclaw",
+            "config",
+            "set",
+            "plugins.entries.openclaw-honcho.hooks.allowConversationAccess",
+            "true",
+        ],
     ]
 
 
@@ -278,93 +337,164 @@ class Agent:
     requires: tuple[str, ...] = ()
     hosted_only: bool = False  # the hosted MCP server can't reach a self-hosted Honcho
     activate: str | None = None  # extra step after install, beyond restarting the agent
-    notes: Callable[[], list[str]] = field(default=lambda: [])  # warnings to show once installed
+    notes: Callable[[], list[str]] = field(
+        default=lambda: []
+    )  # warnings to show once installed
 
 
 AGENTS: tuple[Agent, ...] = (
     # ---- installed by `honcho install`
     Agent(
-        id="claude-code", name="Claude Code", kind="plugin",
+        id="claude-code",
+        name="Claude Code",
+        kind="plugin",
         docs_url=f"{DOCS}/integrations/claude-code",
-        bins=("claude",), paths=lambda: [_env_path("CLAUDE_CONFIG_DIR", _home() / ".claude")],
+        bins=("claude",),
+        paths=lambda: [_env_path("CLAUDE_CONFIG_DIR", _home() / ".claude")],
         caller_env=("CLAUDECODE", "CLAUDE_CODE"),
-        has_honcho=_claude_code_has_honcho, install=_claude_code_install,
+        has_honcho=_claude_code_has_honcho,
+        install=_claude_code_install,
         requires=("claude", "node"),  # the plugin's hooks run on node
     ),
     Agent(
-        id="codex", name="Codex", kind="mcp", docs_url=f"{MCP_DOCS}#codex",
-        bins=("codex",), paths=lambda: [_env_path("CODEX_HOME", _home() / ".codex")],
+        id="codex",
+        name="Codex",
+        kind="mcp",
+        docs_url=f"{MCP_DOCS}#codex",
+        bins=("codex",),
+        paths=lambda: [_env_path("CODEX_HOME", _home() / ".codex")],
         caller_env=("CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_CI"),
-        has_honcho=_codex_has_honcho, install=_codex_install,
-        requires=("codex", "npx"), hosted_only=True,
+        has_honcho=_codex_has_honcho,
+        install=_codex_install,
+        requires=("codex", "npx"),
+        hosted_only=True,
     ),
     Agent(
-        id="hermes", name="Hermes Agent", kind="plugin",
+        id="hermes",
+        name="Hermes Agent",
+        kind="plugin",
         docs_url=f"{DOCS}/integrations/hermes",
-        bins=("hermes",), paths=lambda: [_hermes_home()],
-        has_honcho=_hermes_has_honcho, install=_hermes_install,
-        requires=("hermes",), notes=_hermes_notes,
+        bins=("hermes",),
+        paths=lambda: [_hermes_home()],
+        has_honcho=_hermes_has_honcho,
+        install=_hermes_install,
+        requires=("hermes",),
+        notes=_hermes_notes,
     ),
     Agent(
-        id="openclaw", name="OpenClaw", kind="plugin",
+        id="openclaw",
+        name="OpenClaw",
+        kind="plugin",
         docs_url=f"{DOCS}/integrations/openclaw",
-        bins=("openclaw",), paths=lambda: [_env_path("OPENCLAW_STATE_DIR", _home() / ".openclaw")],
-        has_honcho=_openclaw_has_honcho, install=_openclaw_install,
-        requires=("openclaw",), activate="openclaw gateway restart",
+        bins=("openclaw",),
+        paths=lambda: [_env_path("OPENCLAW_STATE_DIR", _home() / ".openclaw")],
+        has_honcho=_openclaw_has_honcho,
+        install=_openclaw_install,
+        requires=("openclaw",),
+        activate="openclaw gateway restart",
     ),
     Agent(
-        id="pi", name="Pi", kind="plugin", docs_url=f"{DOCS}/integrations/pi",
-        bins=("pi",), paths=lambda: [_home() / ".pi" / "agent"],
-        has_honcho=_pi_has_honcho, install=lambda _: [["pi", "install", "npm:@honcho-ai/pi-honcho"]],
+        id="pi",
+        name="Pi",
+        kind="plugin",
+        docs_url=f"{DOCS}/integrations/pi",
+        bins=("pi",),
+        paths=lambda: [_home() / ".pi" / "agent"],
+        has_honcho=_pi_has_honcho,
+        install=lambda _: [["pi", "install", "npm:@honcho-ai/pi-honcho"]],
         requires=("pi",),
     ),
     # ---- set up from the guide
     Agent(
-        id="grok-bot", name="Grok Bot", kind="suggest",
-        docs_url=f"{DOCS}/integrations/grok-bot", cloud=True,
+        id="grok-bot",
+        name="Grok Bot",
+        kind="suggest",
+        docs_url=f"{DOCS}/integrations/grok-bot",
+        cloud=True,
     ),
     Agent(
-        id="opencode", name="OpenCode", kind="suggest", docs_url=f"{DOCS}/integrations/opencode",
-        bins=("opencode",), paths=lambda: [_env_path("OPENCODE_CONFIG_DIR", _xdg_config() / "opencode")],
+        id="opencode",
+        name="OpenCode",
+        kind="suggest",
+        docs_url=f"{DOCS}/integrations/opencode",
+        bins=("opencode",),
+        paths=lambda: [_env_path("OPENCODE_CONFIG_DIR", _xdg_config() / "opencode")],
     ),
     Agent(
-        id="kilo", name="Kilo Code", kind="suggest", docs_url=f"{DOCS}/integrations/kilo",
-        bins=("kilo",), paths=lambda: [_xdg_config() / "kilo"],
+        id="kilo",
+        name="Kilo Code",
+        kind="suggest",
+        docs_url=f"{DOCS}/integrations/kilo",
+        bins=("kilo",),
+        paths=lambda: [_xdg_config() / "kilo"],
     ),
     Agent(
-        id="dsh", name="DeepSeek Harness", kind="suggest",
-        docs_url=f"{DOCS}/integrations/deepseek-harness", present=_dsh_present,
+        id="dsh",
+        name="DeepSeek Harness",
+        kind="suggest",
+        docs_url=f"{DOCS}/integrations/deepseek-harness",
+        present=_dsh_present,
     ),
     Agent(
-        id="cursor", name="Cursor", kind="suggest", docs_url=f"{DOCS}/integrations/cursor",
-        bins=("cursor", "cursor-agent"), paths=lambda: [_home() / ".cursor"],
+        id="cursor",
+        name="Cursor",
+        kind="suggest",
+        docs_url=f"{DOCS}/integrations/cursor",
+        bins=("cursor", "cursor-agent"),
+        paths=lambda: [_home() / ".cursor"],
     ),
     Agent(
-        id="claude-desktop", name="Claude Desktop", kind="suggest", docs_url=f"{MCP_DOCS}#claude-desktop",
-        paths=lambda: [_app_support() / "Claude"] if sys.platform in ("darwin", "win32") else [],
+        id="claude-desktop",
+        name="Claude Desktop",
+        kind="suggest",
+        docs_url=f"{MCP_DOCS}#claude-desktop",
+        paths=lambda: (
+            [_app_support() / "Claude"] if sys.platform in ("darwin", "win32") else []
+        ),
     ),
     Agent(
-        id="chatgpt-desktop", name="ChatGPT Desktop", kind="suggest",
-        docs_url=f"{MCP_DOCS}#chatgpt-desktop", present=_chatgpt_desktop_present,
+        id="chatgpt-desktop",
+        name="ChatGPT Desktop",
+        kind="suggest",
+        docs_url=f"{MCP_DOCS}#chatgpt-desktop",
+        present=_chatgpt_desktop_present,
     ),
     Agent(
-        id="windsurf", name="Windsurf", kind="suggest", docs_url=f"{MCP_DOCS}#windsurf",
-        bins=("windsurf",), paths=lambda: [_home() / ".codeium" / "windsurf"],
+        id="windsurf",
+        name="Windsurf",
+        kind="suggest",
+        docs_url=f"{MCP_DOCS}#windsurf",
+        bins=("windsurf",),
+        paths=lambda: [_home() / ".codeium" / "windsurf"],
     ),
     Agent(
-        id="cline", name="Cline", kind="suggest", docs_url=f"{MCP_DOCS}#cline",
+        id="cline",
+        name="Cline",
+        kind="suggest",
+        docs_url=f"{MCP_DOCS}#cline",
         paths=lambda: [_vscode_user() / "globalStorage" / "saoudrizwan.claude-dev"],
     ),
     Agent(
-        id="vscode", name="VS Code", kind="suggest", docs_url=f"{MCP_DOCS}#vs-code-copilot-chat",
-        bins=("code",), paths=lambda: [_vscode_user()],
+        id="vscode",
+        name="VS Code",
+        kind="suggest",
+        docs_url=f"{MCP_DOCS}#vs-code-copilot-chat",
+        bins=("code",),
+        paths=lambda: [_vscode_user()],
     ),
     Agent(
-        id="zed", name="Zed", kind="suggest", docs_url=f"{MCP_DOCS}#zed",
-        bins=("zed", "zeditor"), paths=lambda: [_zed_dir()],
+        id="zed",
+        name="Zed",
+        kind="suggest",
+        docs_url=f"{MCP_DOCS}#zed",
+        bins=("zed", "zeditor"),
+        paths=lambda: [_zed_dir()],
     ),
     Agent(
-        id="goose", name="Goose", kind="suggest", docs_url=f"{MCP_DOCS}#goose",
+        id="goose",
+        name="Goose",
+        kind="suggest",
+        docs_url=f"{MCP_DOCS}#goose",
         # config dir only: "goose" is also the binary of a common Go migration tool
         paths=lambda: [_goose_dir()],
     ),
@@ -376,7 +506,7 @@ class Detection:
     agent: Agent
     found: bool
     installed: bool | None = None  # None = can't tell
-    blocked: str | None = None     # why the install can't run here
+    blocked: str | None = None  # why the install can't run here
 
 
 def calling_agent() -> Agent | None:
@@ -391,7 +521,9 @@ def calling_agent() -> Agent | None:
 def _found(agent: Agent) -> bool:
     if agent.present is not None:
         return agent.present()
-    return any(shutil.which(b) for b in agent.bins) or any(_exists(p) for p in agent.paths())
+    return any(shutil.which(b) for b in agent.bins) or any(
+        _exists(p) for p in agent.paths()
+    )
 
 
 def detect(agent: Agent, creds: Credentials | None = None) -> Detection:
@@ -401,7 +533,9 @@ def detect(agent: Agent, creds: Credentials | None = None) -> Detection:
         return Detection(agent, found=True)
     missing = [b for b in agent.requires if not shutil.which(b)]
     if missing:
-        return Detection(agent, found=True, blocked=f"needs {', '.join(missing)} on PATH")
+        return Detection(
+            agent, found=True, blocked=f"needs {', '.join(missing)} on PATH"
+        )
     try:
         installed = agent.has_honcho()
     except Exception:
