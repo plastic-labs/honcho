@@ -26,13 +26,12 @@ repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.15.12
     hooks:
-      # Linter - only on Python directories
+      # Linter and formatter on every Python file in the repo, so a new
+      # package is covered the day it lands. Packages on older Pythons get
+      # their target from per-file-target-version in pyproject.toml.
       - id: ruff-check
         args: [--fix]
-        files: ^(src/|tests/|scripts/|migrations/|sdks/python/|sandbox/).*\.py$
-      # Formatter - only on Python directories
       - id: ruff-format
-        files: ^(src/|tests/|scripts/|migrations/|sdks/python/|sandbox/).*\.py$
 
   # Security checks - only on main src code (not tests/scripts)
   - repo: https://github.com/PyCQA/bandit

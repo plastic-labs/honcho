@@ -38,9 +38,9 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
       - name: ruff check
-        run: uv run --only-group dev ruff check src tests scripts migrations sdks/python sandbox
+        run: uv run --only-group dev ruff check .
       - name: ruff format
-        run: uv run --only-group dev ruff format --check src tests scripts migrations sdks/python sandbox
+        run: uv run --only-group dev ruff format --check .
 
   openapi-drift:
     runs-on: ubuntu-latest
