@@ -574,105 +574,53 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "search_messages": {
         "name": "search_messages",
-        "description": "Search for messages using semantic similarity and retrieve conversation snippets. Returns matching messages with surrounding context (2 messages before and after). Nearby matches within the same session are merged into a single snippet to avoid repetition.",
+        "description": (
+            "Search raw conversation messages. Set `query` to rank messages by "
+            "meaning, or `text` to find exact, case-insensitive matches (names, "
+            "numbers, units, phrases that semantic search can rank too low). Add "
+            "`after_date` and/or `before_date` to limit a `query` search to a time "
+            "window, or set only dates (no `query` or `text`) to read every "
+            "message in that window in date order. With nothing set, it returns "
+            "the newest messages. Matches come with the messages around them; "
+            "nearby matches in one session are merged into one snippet. Message "
+            "results carry no conclusion ids."
+        ),
         "input_schema": {
             "type": "object",
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "Search query text to find relevant messages",
+                    "description": "Text to rank messages by meaning. Leave out when using `text`.",
                 },
-                "limit": {
-                    "type": "integer",
-                    "description": "Maximum number of matching messages to return (default: 10, max: 20)",
-                    "default": 10,
-                },
-            },
-            "required": ["query"],
-        },
-    },
-    "grep_messages": {
-        "name": "grep_messages",
-        "description": "Search for messages containing specific text (case-insensitive). Unlike semantic search, this finds EXACT text matches. Use for finding specific names, dates, phrases, or keywords mentioned in conversations. Returns messages with surrounding context.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
                 "text": {
                     "type": "string",
-                    "description": "Text to search for (case-insensitive substring match)",
+                    "description": "Exact text to find (case-insensitive substring). Leave out when using `query`; cannot be combined with dates.",
                 },
-                "limit": {
-                    "type": "integer",
-                    "description": "Maximum messages to return (default: 10, max: 30)",
-                    "default": 10,
-                },
-                "context_window": {
-                    "type": "integer",
-                    "description": "Number of messages before/after each match to include (default: 2)",
-                    "default": 2,
-                },
-            },
-            "required": ["text"],
-        },
-    },
-    "get_messages_by_date_range": {
-        "name": "get_messages_by_date_range",
-        "description": "Get messages from a specific date range. Use this to find what was discussed during a particular time period, or to compare information before vs after a date. Essential for knowledge update questions.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
                 "after_date": {
                     "type": "string",
-                    "description": "Start date (ISO format, e.g., '2024-01-15'). Returns messages after this date.",
+                    "description": "Only messages after this date (ISO format, e.g. '2024-01-15').",
                 },
                 "before_date": {
                     "type": "string",
-                    "description": "End date (ISO format). Returns messages before this date.",
-                },
-                "limit": {
-                    "type": "integer",
-                    "description": "Maximum messages to return (default: 20, max: 50)",
-                    "default": 20,
+                    "description": "Only messages before this date (ISO format).",
                 },
                 "order": {
                     "type": "string",
                     "enum": ["asc", "desc"],
-                    "description": "Sort order: 'asc' for oldest first, 'desc' for newest first (default: desc)",
+                    "description": "Date order when reading a window without `query` or `text`: 'desc' newest first (default), 'asc' oldest first.",
                     "default": "desc",
-                },
-            },
-        },
-    },
-    "search_messages_temporal": {
-        "name": "search_messages_temporal",
-        "description": "Semantic search for messages with optional date filtering. Combines the power of semantic search with time constraints. Use after_date to find recent mentions of a topic, or before_date to find what was said about something before a certain point. Best for knowledge update questions where you need to find the MOST RECENT discussion of a topic.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "Semantic search query",
-                },
-                "after_date": {
-                    "type": "string",
-                    "description": "Only return messages after this date (ISO format, e.g., '2024-01-15')",
-                },
-                "before_date": {
-                    "type": "string",
-                    "description": "Only return messages before this date (ISO format)",
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Maximum messages to return (default: 10, max: 20)",
+                    "description": "Maximum results (default 10, or 20 when reading a date window; at most 20, 10 for a dated `query`, 30 for `text`).",
                     "default": 10,
                 },
                 "context_window": {
                     "type": "integer",
-                    "description": "Messages before/after each match (default: 2)",
+                    "description": "Messages before and after each match to include, 0-2 (default 2). Ignored when reading a window by date.",
                     "default": 2,
                 },
             },
-            "required": ["query"],
         },
     },
     "get_recent_observations": {
@@ -803,12 +751,8 @@ TOOLS: dict[str, dict[str, Any]] = {
 # Tools for the dialectic agent (analysis)
 DIALECTIC_TOOLS: list[dict[str, Any]] = [
     TOOLS["search_memory"],
-    TOOLS["search_messages"],
+    TOOLS["search_messages"],  # Semantic, exact-text and date-window message search
     TOOLS["get_observation_context"],
-    # TOOLS["create_observations_deductive"],
-    TOOLS["grep_messages"],  # For exact text search (names, dates, keywords)
-    TOOLS["get_messages_by_date_range"],  # For temporal/date-based queries
-    TOOLS["search_messages_temporal"],  # Semantic search + date filtering
     TOOLS["get_reasoning_chain"],  # Traverse reasoning trees
 ]
 
@@ -828,10 +772,7 @@ WORKSPACE_DIALECTIC_TOOLS: list[dict[str, Any]] = [
     TOOLS["search_memory_workspace"],
     TOOLS["search_messages"],
     TOOLS["get_observation_context"],
-    TOOLS["grep_messages"],
     TOOLS["get_peer_card_by_name"],
-    TOOLS["get_messages_by_date_range"],
-    TOOLS["search_messages_temporal"],
     TOOLS["get_reasoning_chain"],
 ]
 
@@ -848,10 +789,7 @@ WORKSPACE_RECALL_TOOLS: frozenset[str] = frozenset(
     {
         "search_memory",
         "search_messages",
-        "grep_messages",
         "get_observation_context",
-        "get_messages_by_date_range",
-        "search_messages_temporal",
     }
 )
 
@@ -2028,7 +1966,7 @@ async def _handle_search_memory(
             return ToolResult(
                 content=(
                     f"No observations found for query '{query}', and no messages found in "
-                    "history. Try a different phrasing or use grep_messages for exact text."
+                    "history. Try a different phrasing, or search_messages with `text` for exact text."
                 ),
                 metadata=zero_hit_meta,
             )
@@ -2077,7 +2015,39 @@ async def _handle_get_observation_context(
 async def _handle_search_messages(
     ctx: ToolContext, tool_input: dict[str, Any]
 ) -> "str | ToolResult":
-    """Handle search_messages tool."""
+    """Handle search_messages: semantic, exact-text, or date-window search.
+
+    One tool covers the four ways the agents read raw messages, so the model
+    picks a mode by which arguments it sets instead of choosing among tools
+    whose capabilities overlap. Each mode runs the handler that served it as a
+    separate tool.
+    """
+    query = tool_input.get("query") or None
+    text = tool_input.get("text") or None
+    dated = bool(tool_input.get("after_date") or tool_input.get("before_date"))
+    if query and text:
+        return (
+            "ERROR: set either 'query' (search by meaning) or 'text' (exact "
+            + "match), not both"
+        )
+    if text:
+        if dated:
+            return (
+                "ERROR: date filters cannot be combined with 'text'. Use 'query' "
+                + "with dates, or 'text' alone"
+            )
+        return await _handle_grep_messages(ctx, tool_input)
+    if query:
+        if dated:
+            return await _handle_search_messages_temporal(ctx, tool_input)
+        return await _handle_semantic_search_messages(ctx, tool_input)
+    return await _handle_get_messages_by_date_range(ctx, tool_input)
+
+
+async def _handle_semantic_search_messages(
+    ctx: ToolContext, tool_input: dict[str, Any]
+) -> "str | ToolResult":
+    """search_messages with a query and no date filter."""
     from src.utils.types import ToolResult
 
     query = tool_input["query"]
@@ -2126,7 +2096,7 @@ async def _handle_search_messages(
 async def _handle_grep_messages(
     ctx: ToolContext, tool_input: dict[str, Any]
 ) -> "str | ToolResult":
-    """Handle grep_messages tool."""
+    """search_messages with exact text."""
     text = tool_input.get("text", "")
     if not text:
         return "ERROR: 'text' parameter is required"
@@ -2182,7 +2152,7 @@ def _parse_date(date_str: str | None, param_name: str) -> datetime | None | str:
 async def _handle_get_messages_by_date_range(
     ctx: ToolContext, tool_input: dict[str, Any]
 ) -> "str | ToolResult":
-    """Handle get_messages_by_date_range tool."""
+    """search_messages with no query or text: messages in a date window."""
     after_date_str = tool_input.get("after_date")
     before_date_str = tool_input.get("before_date")
     limit = _bounded_int(tool_input.get("limit"), 20, hi=20)
@@ -2245,7 +2215,7 @@ async def _handle_get_messages_by_date_range(
 async def _handle_search_messages_temporal(
     ctx: ToolContext, tool_input: dict[str, Any]
 ) -> "str | ToolResult":
-    """Handle search_messages_temporal tool."""
+    """search_messages with a query and a date filter."""
     query = tool_input.get("query", "")
     if not query:
         return "ERROR: 'query' parameter is required"
@@ -2294,7 +2264,7 @@ async def _handle_search_messages_temporal(
 
     # Matches the search_messages metadata shape so analytics can filter
     # AgentToolCallCompletedEvent uniformly across all embedding-backed
-    # search tools (search_memory / search_messages / search_messages_temporal).
+    # search tools (search_memory and search_messages with a query, dated or not).
     search_meta: dict[str, Any] = {
         "top_k": limit,
         "used_embedding": True,
@@ -2662,6 +2632,16 @@ async def _handle_get_reasoning_chain(
     return "\n".join(output_parts)
 
 
+# The handlers search_messages dispatches to, one per mode.
+SEARCH_MESSAGES_MODE_HANDLERS: tuple[
+    Callable[[ToolContext, dict[str, Any]], Any], ...
+] = (
+    _handle_semantic_search_messages,
+    _handle_search_messages_temporal,
+    _handle_grep_messages,
+    _handle_get_messages_by_date_range,
+)
+
 # Tool handler dispatch table
 _TOOL_HANDLERS: dict[str, Callable[[ToolContext, dict[str, Any]], Any]] = {
     "create_observations_deductive": _handle_create_observations_deductive,
@@ -2671,9 +2651,6 @@ _TOOL_HANDLERS: dict[str, Callable[[ToolContext, dict[str, Any]], Any]] = {
     "search_memory": _handle_search_memory,
     "get_observation_context": _handle_get_observation_context,
     "search_messages": _handle_search_messages,
-    "grep_messages": _handle_grep_messages,
-    "get_messages_by_date_range": _handle_get_messages_by_date_range,
-    "search_messages_temporal": _handle_search_messages_temporal,
     "get_recent_observations": _handle_get_recent_observations,
     "get_session_summaries": _handle_get_session_summaries,
     "delete_observations": _handle_delete_observations,
@@ -3213,9 +3190,6 @@ _WORKSPACE_SAFE_FALLTHROUGH_TOOLS: frozenset[str] = frozenset(
     {
         "get_observation_context",
         "search_messages",
-        "grep_messages",
-        "get_messages_by_date_range",
-        "search_messages_temporal",
     }
 )
 
