@@ -32,7 +32,8 @@ A feature reaches users through up to eight surfaces; work through all of them
    touching anything else.
 4. **Labeled.** Every route, SDK method and CLI command says
    `Experimental: <feature> may change or stop working without notice.`, and
-   the API reference group's name ends in ` (experimental)`.
+   its API reference pages sit in the `experimental` group, tagged
+   `Experimental`.
 
 ## 2. Surface by surface
 
@@ -83,10 +84,13 @@ A feature reaches users through up to eight surfaces; work through all of them
   `Experimental: <feature> may change or stop working without notice.`
   (`src/routers/ingest.py`). New request fields on stable schemas say
   `Experimental.` first in their `description` (`auto` in `src/schemas/api.py`).
-- Give the router its own tag (`tags=["ingest"]`), and name its group in
-  `docs/docs.json` `"<tag> (experimental)"` — the group name is hand-written
-  in `docs.json`, not taken from the tag.
-- Every endpoint page under `docs/v3/api-reference/endpoint/<tag>/` opens with
+- Give the router its own tag (`tags=["ingest"]`), and put its group in
+  `docs/docs.json` as a subgroup named `"<tag>"` inside the `experimental`
+  group, the last group of the API Reference tab. That keeps experimental
+  endpoints below the stable ones and together in one place. The group is
+  hand-written in `docs.json`, not taken from the tag.
+- Every endpoint page under `docs/v3/api-reference/endpoint/<tag>/` has
+  `tag: "Experimental"` in its frontmatter (the sidebar badge) and opens with
   a `<Warning>` (copy `ingest/derive.mdx`): experimental, self-hosted only for
   now, may change without notice, link to the feature's page.
 - Regenerate `docs/v3/openapi.json` with `scripts/generate_openapi.py`.
@@ -168,8 +172,9 @@ touches should match.
 ```bash
 grep -n -A2 "EXPERIMENTAL_FEATURES" src/config.py             # feature registered
 grep -n "Experimental" src/routers/<tag>.py                  # every route
-grep -n '"group": "<tag>' docs/docs.json                      # ends in (experimental)
+jq -r '.. | objects | select(.group? == "experimental") | .pages[] | objects | .group' docs/docs.json  # lists <tag>
 grep -Ln "<Warning>" docs/v3/api-reference/endpoint/<tag>/*.mdx  # prints none
+grep -L '^tag: "Experimental"' docs/v3/api-reference/endpoint/<tag>/*.mdx  # prints none
 grep -n -A12 "def <method>" sdks/python/src/honcho/{client,aio}.py | grep -c Experimental
 grep -n -B4 "<method>(" sdks/typescript/src/client.ts | grep -c @experimental
 grep -n -B2 "def <command>" honcho-cli/src/honcho_cli/commands/*.py | grep -c "@experimental"
@@ -198,7 +203,8 @@ Reverse every surface in one PR, so nothing stays half-labeled:
 - Remove the `Experimental:` lines, `@experimental` tags, and the CLI gate
   (`@experimental`, `require_experimental`). Keep the server opt-in only if it
   is still a product choice, not a safety net.
-- Rename the API group (drop ` (experimental)`) and remove endpoint warnings.
+- Move the API group out of `experimental` to sit with the stable groups, and
+  remove the endpoints' `tag: "Experimental"` lines and warnings.
 - Move the docs page into the regular docs, add a `redirects` entry in
   `docs/docs.json` from the old path, and remove the overview row.
 - Changelogs: "<Feature> is no longer experimental".
