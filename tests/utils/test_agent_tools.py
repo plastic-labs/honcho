@@ -21,11 +21,14 @@ from src.crud.dream_history import DreamHistoryTarget
 from src.utils.agent_tools import (
     _TOOL_HANDLERS,  # pyright: ignore[reportPrivateUsage]
     _WORKSPACE_TOOL_HANDLERS,  # pyright: ignore[reportPrivateUsage]
+    DEDUCTION_SPECIALIST_TOOLS,
     DIALECTIC_TOOLS,
     DIALECTIC_TOOLS_MINIMAL,
+    INDUCTION_SPECIALIST_TOOLS,
     MAX_PEER_CARD_ENTRY_LENGTH,
     MAX_PEER_CARD_FACTS,
     PEER_CARD_ALLOWED_PREFIXES,
+    SEARCH_MESSAGES_MODE_HANDLERS,
     WORKSPACE_DIALECTIC_TOOLS,
     WORKSPACE_TOOLS_MINIMAL,
     ObservationsCreatedResult,
@@ -2985,9 +2988,6 @@ class TestEvidenceCoverage:
     RECORDING_TOOLS: ClassVar[set[str]] = {
         "search_memory",
         "search_messages",
-        "grep_messages",
-        "search_messages_temporal",
-        "get_messages_by_date_range",
         "get_observation_context",
         "get_reasoning_chain",
     }
@@ -3032,6 +3032,15 @@ class TestEvidenceCoverage:
             if tool_name in table
         ]
         assert handlers, f"{tool_name} has no handler"
+
+        if tool_name == "search_messages":
+            # A dispatcher: every mode returns rows, so every mode must record.
+            for mode in SEARCH_MESSAGES_MODE_HANDLERS:
+                assert RECORDING_CALL.search(inspect.getsource(mode)), (
+                    f"search_messages mode {mode.__name__} returns rows to the "
+                    "model but never records them"
+                )
+            return
 
         sources = [inspect.getsource(handler) for handler in handlers]
         assert any(RECORDING_CALL.search(source) for source in sources), (
@@ -3160,3 +3169,93 @@ async def test_executor_bounds_exception_text_returned_to_model(
     assert result.startswith(prefix + head)
     assert len(result) < settings.LLM.MAX_TOOL_OUTPUT_CHARS + 200
     assert result.endswith("chars]")
+
+
+@pytest.mark.asyncio
+class TestSearchMessagesDispatch:
+    """search_messages picks its mode from the arguments the model sets."""
+
+    @pytest.fixture
+    def modes(self, monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
+        import src.utils.agent_tools as agent_tools
+
+        mocks = {
+            name: AsyncMock(return_value=name)
+            for name in (
+                "_handle_semantic_search_messages",
+                "_handle_search_messages_temporal",
+                "_handle_grep_messages",
+                "_handle_get_messages_by_date_range",
+            )
+        }
+        for name, mock in mocks.items():
+            monkeypatch.setattr(agent_tools, name, mock)
+        return mocks
+
+    @pytest.mark.parametrize(
+        ("tool_input", "mode"),
+        [
+            ({"query": "coffee"}, "_handle_semantic_search_messages"),
+            (
+                {"query": "coffee", "after_date": "2024-01-01"},
+                "_handle_search_messages_temporal",
+            ),
+            (
+                {"query": "coffee", "before_date": "2024-01-01"},
+                "_handle_search_messages_temporal",
+            ),
+            ({"text": "coffee"}, "_handle_grep_messages"),
+            ({"after_date": "2024-01-01"}, "_handle_get_messages_by_date_range"),
+            ({"limit": 5, "order": "asc"}, "_handle_get_messages_by_date_range"),
+            ({}, "_handle_get_messages_by_date_range"),
+        ],
+    )
+    async def test_routes_by_arguments(
+        self,
+        modes: dict[str, AsyncMock],
+        tool_input: dict[str, Any],
+        mode: str,
+    ):
+        ctx = AsyncMock(spec=ToolContext)
+        result = await _handle_search_messages(ctx, tool_input)
+        assert result == mode
+        modes[mode].assert_awaited_once_with(ctx, tool_input)
+        for other, mock in modes.items():
+            if other != mode:
+                mock.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        ("tool_input", "fragment"),
+        [
+            ({"query": "coffee", "text": "coffee"}, "not both"),
+            ({"text": "coffee", "after_date": "2024-01-01"}, "cannot be combined"),
+        ],
+    )
+    async def test_rejects_conflicting_arguments(
+        self,
+        modes: dict[str, AsyncMock],
+        tool_input: dict[str, Any],
+        fragment: str,
+    ):
+        result = await _handle_search_messages(AsyncMock(spec=ToolContext), tool_input)
+        assert isinstance(result, str)
+        assert result.startswith("ERROR:")
+        assert fragment in result
+        for mock in modes.values():
+            mock.assert_not_awaited()
+
+    async def test_is_the_only_message_tool_offered(self):
+        loadouts = (
+            DIALECTIC_TOOLS,
+            WORKSPACE_DIALECTIC_TOOLS,
+            DEDUCTION_SPECIALIST_TOOLS,
+            INDUCTION_SPECIALIST_TOOLS,
+        )
+        removed = {
+            "grep_messages",
+            "search_messages_temporal",
+            "get_messages_by_date_range",
+        }
+        for loadout in loadouts:
+            assert not removed & {tool["name"] for tool in loadout}
+        assert not removed & set(_TOOL_HANDLERS)

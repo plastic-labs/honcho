@@ -1090,7 +1090,7 @@ class TestWorkspaceToolExecutor:
         )
 
         # grep_messages is a standard handler, should fall through
-        result = await executor("grep_messages", {"text": "Test message"})
+        result = await executor("search_messages", {"text": "Test message"})
 
         assert isinstance(result, str)
 
@@ -1173,7 +1173,7 @@ class TestWorkspaceMessageToolsUnpinned:
         executor = await create_workspace_tool_executor(
             workspace_name=workspace.name,
         )
-        result = await executor("grep_messages", {"text": "Test message"})
+        result = await executor("search_messages", {"text": "Test message"})
 
         assert isinstance(result, str)
         assert "No messages found" not in result
@@ -1189,7 +1189,7 @@ class TestWorkspaceMessageToolsUnpinned:
         executor = await create_workspace_tool_executor(
             workspace_name=workspace.name,
         )
-        result = await executor("get_messages_by_date_range", {"limit": 10})
+        result = await executor("search_messages", {"limit": 10})
 
         assert isinstance(result, str)
         assert "Found" in result
@@ -1207,7 +1207,7 @@ class TestWorkspaceMessageToolsUnpinned:
             workspace_name=workspace.name,
             session_allowlist=["no-such-session"],
         )
-        result = await executor("grep_messages", {"text": "Test message"})
+        result = await executor("search_messages", {"text": "Test message"})
 
         assert isinstance(result, str)
         assert "No messages found" in result
