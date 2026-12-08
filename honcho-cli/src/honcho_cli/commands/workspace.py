@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import os
 import time
+from typing import Any, NoReturn, cast
 
 import typer
 from honcho import (
     APIError,
     AuthenticationError,
+    ChatResponse,
     ConflictError,
     Honcho,
     NotFoundError,
@@ -60,7 +62,7 @@ def _get_workspace_id(workspace_id: str | None) -> str:
     return validate_resource_id(wid, "workspace")
 
 
-def _raw_list(page) -> list:
+def _raw_list(page) -> list[Any]:
     """Collect all raw API response items across all pages of a SyncPage."""
     items = list(page._raw_items)
     while page.has_next_page():
@@ -257,7 +259,7 @@ def delete(
             )
 
     try:
-        deleted_sessions = []
+        deleted_sessions: list[str] = []
         if cascade and raw_sessions:
             for s in raw_sessions:
                 ws_client.session(s.id).delete()
@@ -268,7 +270,10 @@ def delete(
         status(
             f"Workspace '{workspace_id}' deletion accepted (processing in background)"
         )
-        result = {"deleted_workspace": workspace_id, "status": "accepted"}
+        result: dict[str, object] = {
+            "deleted_workspace": workspace_id,
+            "status": "accepted",
+        }
         if cascade:
             result["deleted_sessions"] = deleted_sessions
         print_result(result)
@@ -324,7 +329,7 @@ def chat(
         session_from_env=not get_flag_overrides()["session"],
     )
 
-    chat_kwargs: dict[str, object] = {
+    chat_kwargs: dict[str, Any] = {
         "session": session_id,
         "reasoning_level": reasoning or None,
     }
@@ -337,7 +342,12 @@ def chat(
             response = client.chat(query, **chat_kwargs)
             print_result({"workspace_id": wid, "query": query, "response": response})
             return
-        result = client.chat(query, include_evidence=True, **chat_kwargs)
+        # Workspace chat has no include_evidence overload; with it on, the SDK
+        # returns a ChatResponse.
+        result = cast(
+            "ChatResponse[Any]",
+            client.chat(query, include_evidence=True, **chat_kwargs),
+        )
         print_result(
             {
                 "workspace_id": wid,
@@ -490,6 +500,11 @@ def replay(
     replayer = replay_lib.Replayer(source_client, dest_client)
     all_peers = num_sessions is None
 
+    # Set only on the path that reads them: the dry run reports the peers, a
+    # real run reports its result.
+    peer_ids: list[str] = []
+    peers_in_destination: set[str] = set()
+    result: replay_lib.ReplayResult | None = None
     with replay_view.Reporter() as progress:
         # Read the source, and look at the destination without writing to it.
         try:
@@ -582,6 +597,7 @@ def replay(
             replay_view.print_plan(report)
         return
 
+    assert result is not None  # not a dry run, so the replay ran
     messages_created = sum(s.messages_created for s in result.sessions)
     report = {
         "source": source_ref,
@@ -633,7 +649,7 @@ def _with_workspace(client, workspace_id: str, *, auto: bool = False):
     )
 
 
-def _config_to_dict(config) -> dict:
+def _config_to_dict(config) -> dict[str, Any]:
     """Convert a config object to a dict, handling nested objects."""
     if hasattr(config, "__dict__"):
         result = {}
@@ -664,7 +680,7 @@ def _handle_chat_error(e: Exception, resource: str, resource_id: str) -> None:
     _handle_error(e, resource, resource_id)
 
 
-def _handle_error(e: Exception, resource: str, resource_id: str) -> None:
+def _handle_error(e: Exception, resource: str, resource_id: str) -> NoReturn:
     """Handle SDK exceptions with structured error output.
 
     Dispatches on the SDK's typed exception hierarchy

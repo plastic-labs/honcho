@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import typer
 from honcho.api_types import PeerConfig
@@ -223,7 +224,7 @@ def chat(
         session_from_env=not get_flag_overrides()["session"],
     )
 
-    chat_kwargs: dict[str, object] = {
+    chat_kwargs: dict[str, Any] = {
         "target": target,
         "session": session_id,
         "reasoning_level": reasoning or None,

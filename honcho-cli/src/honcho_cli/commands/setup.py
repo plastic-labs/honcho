@@ -10,6 +10,7 @@ import contextlib
 import json
 import time
 import webbrowser
+from typing import Any
 
 import typer
 from honcho import (
@@ -68,13 +69,12 @@ def _read_file_values() -> tuple[str, str]:
         return "", ""
     if not isinstance(data, dict):
         return "", ""
-    key = data.get("apiKey") if isinstance(data.get("apiKey"), str) else ""
-    url = (
-        data.get("environmentUrl")
-        if isinstance(data.get("environmentUrl"), str)
-        else ""
+    key = data.get("apiKey")
+    url = data.get("environmentUrl")
+    return (
+        key if isinstance(key, str) else "",
+        url if isinstance(url, str) else "",
     )
-    return key, url
 
 
 def _test_connection(base_url: str, api_key: str) -> tuple[bool, str]:
@@ -428,7 +428,7 @@ def doctor(
     if json_output:
         set_json_mode(True)
 
-    checks: list[dict] = []
+    checks: list[dict[str, Any]] = []
 
     def _add(name: str, ok: bool, detail: str = "") -> None:
         checks.append({"check": name, "ok": ok, "detail": detail})
@@ -483,7 +483,7 @@ def doctor(
             _add("Workspace reachable", True, config.workspace_id)
         except Exception as e:
             _add("Workspace reachable", False, f"{config.workspace_id}: {e}")
-        if ws_ok:
+        if ws_ok and client is not None:
             try:
                 q = client.queue_status()
                 _add(
