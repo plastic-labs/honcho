@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Changed
 
 - The pair dialectic's prompt states the goal, the reasons and what a good answer looks like, in place of a fixed seven-step workflow, `MANDATORY` verification and deduplication tables, an instruction to write out reasoning before answering, and capitalized `CRITICAL`/`ALWAYS`/`NEVER` emphasis. It keeps the same rules: complete, de-duplicated counts, the latest value for updates, contradictions reported, abstaining when memory is empty. The workspace dialectic prompt is unchanged (#1696)
+- The dialectic's four message tools are one: `search_messages` searches by meaning (`query`), by exact text (`text`) or within a date window (`after_date`/`before_date`, alone or with `query`), choosing the mode from the arguments set. `grep_messages`, `search_messages_temporal` and `get_messages_by_date_range` are gone from every loadout; their results, limits and evidence are unchanged under the new arguments. The dreamer specialists' `search_messages` gains the exact-text and date modes (#1697)
 
 ## [3.8.0] - 2026-12-04
 
