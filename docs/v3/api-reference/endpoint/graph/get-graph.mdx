@@ -1,6 +1,11 @@
 ---
+tag: "Experimental"
 openapi: get /v3/workspaces/{workspace_id}/graph
 ---
+
+<Warning>
+The conclusion graph is experimental: this endpoint may change or stop working without notice. Only admin and workspace keys can call it.
+</Warning>
 
 The response is an [Arrow IPC stream](https://arrow.apache.org/docs/format/Columnar.html#ipc-streaming-format) with one row per live conclusion, ordered by creation time and then ID. It carries no conclusion text. Fetch text for the conclusions you show with `POST /graph/text`.
 
