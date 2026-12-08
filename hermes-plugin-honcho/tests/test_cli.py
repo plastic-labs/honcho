@@ -1,7 +1,7 @@
 """Tests for plugins/memory/honcho/cli.py."""
 
-from types import SimpleNamespace
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,15 +11,19 @@ class TestResolveApiKey:
 
     def test_returns_api_key_from_host_block_only(self, monkeypatch):
         import hermes_plugin_honcho.cli as honcho_cli
+
         monkeypatch.setattr(honcho_cli, "_host_key", lambda: "hermes")
         monkeypatch.delenv("HONCHO_API_KEY", raising=False)
-        assert honcho_cli._resolve_api_key({"hosts": {"hermes": {"apiKey": "host-key"}}}) == "host-key"
+        assert (
+            honcho_cli._resolve_api_key({"hosts": {"hermes": {"apiKey": "host-key"}}})
+            == "host-key"
+        )
         assert honcho_cli._resolve_api_key({"apiKey": "root-key"}) == ""
-
 
     def test_rejects_garbage_base_url_without_scheme(self, monkeypatch):
         """Obvious non-URL literals in baseUrl (typos) must not pass the guard."""
         import hermes_plugin_honcho.cli as honcho_cli
+
         monkeypatch.setattr(honcho_cli, "_host_key", lambda: "hermes")
         monkeypatch.delenv("HONCHO_API_KEY", raising=False)
         monkeypatch.delenv("HONCHO_BASE_URL", raising=False)
@@ -27,8 +31,10 @@ class TestResolveApiKey:
         # host-like punctuation are rejected.  Schemeless host:port-style
         # strings are accepted (see test_accepts_legacy_schemeless_host).
         for garbage in ("true", "false", "null", "1", "12345", "localhost"):
-            assert honcho_cli._resolve_api_key({"hosts": {"hermes": {"baseUrl": garbage}}}) == "", \
-                f"expected empty for garbage {garbage!r}"
+            assert (
+                honcho_cli._resolve_api_key({"hosts": {"hermes": {"baseUrl": garbage}}})
+                == ""
+            ), f"expected empty for garbage {garbage!r}"
 
         # file:/// parses with scheme='file' but empty netloc, so the
         # http/https guard rejects; the schemeless fallback also rejects
@@ -40,10 +46,16 @@ class TestResolveApiKey:
 
     def test_accepts_https_base_url(self, monkeypatch):
         import hermes_plugin_honcho.cli as honcho_cli
+
         monkeypatch.setattr(honcho_cli, "_host_key", lambda: "hermes")
         monkeypatch.delenv("HONCHO_API_KEY", raising=False)
         monkeypatch.delenv("HONCHO_BASE_URL", raising=False)
-        assert honcho_cli._resolve_api_key({"hosts": {"hermes": {"baseUrl": "https://honcho.example.com"}}}) == "local"
+        assert (
+            honcho_cli._resolve_api_key(
+                {"hosts": {"hermes": {"baseUrl": "https://honcho.example.com"}}}
+            )
+            == "local"
+        )
 
 
 class TestCmdSetupLocalJwt:
@@ -81,16 +93,18 @@ class TestCmdSetupLocalJwt:
         honcho_cli.cmd_setup(SimpleNamespace())
         return written.get("cfg")
 
-    def test_local_setup_stores_url_and_jwt_under_host_block(self, monkeypatch, tmp_path):
+    def test_local_setup_stores_url_and_jwt_under_host_block(
+        self, monkeypatch, tmp_path
+    ):
         """A self-hosted URL and JWT are written to hosts.<host>, the only place the plugin reads."""
         cfg = self._run_setup(
             monkeypatch,
             tmp_path,
             initial_cfg={},
             prompt_answers=[
-                "local",                       # deployment
-                "http://localhost:8000",       # base URL
-                "my-local-jwt-token",          # local JWT
+                "local",  # deployment
+                "http://localhost:8000",  # base URL
+                "my-local-jwt-token",  # local JWT
             ],
         )
         assert cfg is not None
@@ -101,7 +115,9 @@ class TestCmdSetupLocalJwt:
 
 
 class TestCmdStatus:
-    def test_reports_connection_failure_when_session_setup_fails(self, monkeypatch, capsys, tmp_path):
+    def test_reports_connection_failure_when_session_setup_fails(
+        self, monkeypatch, capsys, tmp_path
+    ):
         import hermes_plugin_honcho.cli as honcho_cli
 
         cfg_path = tmp_path / "honcho.json"
@@ -203,7 +219,9 @@ class TestCmdStatus:
             "hermes_plugin_honcho.client.HonchoClientConfig.from_global_config",
             lambda host=None, config_path=None: FakeConfig(),
         )
-        monkeypatch.setattr("hermes_plugin_honcho.client.get_honcho_client", lambda cfg: object())
+        monkeypatch.setattr(
+            "hermes_plugin_honcho.client.get_honcho_client", lambda cfg: object()
+        )
         monkeypatch.setattr(honcho_cli, "_show_peer_cards", lambda hcfg, client: None)
         monkeypatch.setitem(__import__("sys").modules, "honcho", SimpleNamespace())
 
@@ -219,6 +237,7 @@ def _default_profile_config(monkeypatch, cfg, profile):
     that profile's own honcho.json, where a clone writes its block."""
     import hermes_plugin_honcho.cli as honcho_cli
     from hermes_constants import get_hermes_home
+
     home = get_hermes_home()
     (home / "honcho.json").write_text(json.dumps(cfg))
     (home / "profiles" / profile).mkdir(parents=True, exist_ok=True)
@@ -238,6 +257,7 @@ class TestCloneHonchoForProfile:
     def _setup_clone_env(self, monkeypatch, tmp_path, cfg):
         """``cfg`` as the default profile's honcho.json; returns a reader of the new profile's own file."""
         import hermes_plugin_honcho.cli as honcho_cli
+
         return honcho_cli, _default_profile_config(monkeypatch, cfg, "coder")
 
     def test_user_peer_aliases_carry_into_cloned_profile(self, monkeypatch, tmp_path):
@@ -254,9 +274,14 @@ class TestCloneHonchoForProfile:
         ok = honcho_cli.clone_honcho_for_profile("coder")
         assert ok is True
         new_block = written()["hosts"]["hermes_coder"]
-        assert new_block["userPeerAliases"] == {"7654321": "eri", "discord-491827364": "eri"}
+        assert new_block["userPeerAliases"] == {
+            "7654321": "eri",
+            "discord-491827364": "eri",
+        }
 
-    def test_runtime_peer_prefix_carries_into_cloned_profile(self, monkeypatch, tmp_path):
+    def test_runtime_peer_prefix_carries_into_cloned_profile(
+        self, monkeypatch, tmp_path
+    ):
         cfg = {
             "apiKey": "***",
             "hosts": {
@@ -272,7 +297,9 @@ class TestCloneHonchoForProfile:
         new_block = written()["hosts"]["hermes_coder"]
         assert new_block["runtimePeerPrefix"] == "telegram_"
 
-    def test_legacy_pin_peer_name_migrates_to_canonical_on_clone(self, monkeypatch, tmp_path):
+    def test_legacy_pin_peer_name_migrates_to_canonical_on_clone(
+        self, monkeypatch, tmp_path
+    ):
         cfg = {
             "apiKey": "***",
             "hosts": {
@@ -289,7 +316,9 @@ class TestCloneHonchoForProfile:
         assert new_block["pinUserPeer"] is True
         assert "pinPeerName" not in new_block
 
-    def test_unset_identity_keys_do_not_appear_in_cloned_profile(self, monkeypatch, tmp_path):
+    def test_unset_identity_keys_do_not_appear_in_cloned_profile(
+        self, monkeypatch, tmp_path
+    ):
         cfg = {
             "apiKey": "***",
             "hosts": {"hermes": {"peerName": "eri"}},
@@ -317,15 +346,26 @@ class TestSetupWizardDeploymentShape:
     semantics stay locked even as adjacent prompts are added.
     """
 
-    def _run_setup(self, monkeypatch, tmp_path, *, answers, initial_cfg=None,
-                   gateway_platforms=("telegram",)):
+    def _run_setup(
+        self,
+        monkeypatch,
+        tmp_path,
+        *,
+        answers,
+        initial_cfg=None,
+        gateway_platforms=("telegram",),
+    ):
         import hermes_plugin_honcho.cli as honcho_cli
 
         cfg_path = tmp_path / "config.json"
-        cfg_path.write_text(json.dumps(initial_cfg if initial_cfg is not None else {"apiKey": "***"}))
+        cfg_path.write_text(
+            json.dumps(initial_cfg if initial_cfg is not None else {"apiKey": "***"})
+        )
         monkeypatch.setattr(honcho_cli, "_config_path", lambda: cfg_path)
         monkeypatch.setattr(honcho_cli, "_host_key", lambda: "hermes")
-        cfg = honcho_cli._read_config()  # the view the wizard edits: top-level settings already in the block
+        cfg = (
+            honcho_cli._read_config()
+        )  # the view the wizard edits: top-level settings already in the block
         monkeypatch.setattr(honcho_cli, "_read_config", lambda: cfg)
         monkeypatch.setattr(honcho_cli, "_ensure_sdk_installed", lambda: True)
         monkeypatch.setattr(honcho_cli, "_write_config", lambda *a, **k: None)
@@ -339,15 +379,20 @@ class TestSetupWizardDeploymentShape:
 
         # Bypass config.yaml + connection test side effects.
         monkeypatch.setattr(
-            "hermes_cli.config.load_config", lambda: {"memory": {}}, raising=False,
+            "hermes_cli.config.load_config",
+            lambda: {"memory": {}},
+            raising=False,
         )
         monkeypatch.setattr(
-            "hermes_cli.config.save_config", lambda c: None, raising=False,
+            "hermes_cli.config.save_config",
+            lambda c: None,
+            raising=False,
         )
 
         class _FakeClientCfg:
             def resolve_session_name(self):
                 return "hermes-test"
+
             workspace_id = "hermes"
             peer_name = "eri"
             ai_peer = "hermetika"
@@ -371,6 +416,7 @@ class TestSetupWizardDeploymentShape:
 
         # Scripted _prompt: pop answers in order. Default-return for unconsumed prompts.
         answer_iter = iter(answers)
+
         def _scripted_prompt(label, default=None, secret=False):
             # Auth-method prompt is orthogonal to shape; auto-answer apikey so the answer lists stay shape-only.
             if "OAuth" in label:
@@ -379,6 +425,7 @@ class TestSetupWizardDeploymentShape:
                 return next(answer_iter)
             except StopIteration:
                 return default if default is not None else ""
+
         monkeypatch.setattr(honcho_cli, "_prompt", _scripted_prompt)
 
         honcho_cli.cmd_setup(SimpleNamespace())
@@ -386,35 +433,41 @@ class TestSetupWizardDeploymentShape:
 
     def test_just_me_pins_and_clears_aliases(self, monkeypatch, tmp_path):
         answers = [
-            "cloud",           # deployment
-            "",                # api key (keep)
-            "eri",             # peer name
-            "hermetika",       # ai peer
-            "hermes",          # workspace
-            "1",               # tree: just me ← key answer
+            "cloud",  # deployment
+            "",  # api key (keep)
+            "eri",  # peer name
+            "hermetika",  # ai peer
+            "hermes",  # workspace
+            "1",  # tree: just me ← key answer
             # remaining prompts fall through to defaults
         ]
         initial_cfg = {
             "apiKey": "***",
-            "hosts": {"hermes": {
-                "userPeerAliases": {"old": "stale"},
-                "runtimePeerPrefix": "old_",
-            }},
+            "hosts": {
+                "hermes": {
+                    "userPeerAliases": {"old": "stale"},
+                    "runtimePeerPrefix": "old_",
+                }
+            },
         }
-        host = self._run_setup(monkeypatch, tmp_path, answers=answers, initial_cfg=initial_cfg)
+        host = self._run_setup(
+            monkeypatch, tmp_path, answers=answers, initial_cfg=initial_cfg
+        )
         assert host["pinUserPeer"] is True
         assert "userPeerAliases" not in host
         assert "runtimePeerPrefix" not in host
 
-    def test_only_others_leaves_pin_false_and_accepts_prefix(self, monkeypatch, tmp_path):
+    def test_only_others_leaves_pin_false_and_accepts_prefix(
+        self, monkeypatch, tmp_path
+    ):
         answers = [
-            "cloud",           # deployment
-            "",                # api key (keep)
-            "eri",             # peer name
-            "hermetika",       # ai peer
-            "hermes",          # workspace
-            "3",               # tree: only other people
-            "telegram_",       # runtime peer prefix
+            "cloud",  # deployment
+            "",  # api key (keep)
+            "eri",  # peer name
+            "hermetika",  # ai peer
+            "hermes",  # workspace
+            "3",  # tree: only other people
+            "telegram_",  # runtime peer prefix
         ]
         host = self._run_setup(monkeypatch, tmp_path, answers=answers)
         assert host["pinUserPeer"] is False
@@ -424,20 +477,22 @@ class TestSetupWizardDeploymentShape:
         assert "userPeerAliases" not in host
         assert host["runtimePeerPrefix"] == "telegram_"
 
-    def test_pooled_aliases_operator_runtime_ids_to_peer_name(self, monkeypatch, tmp_path):
+    def test_pooled_aliases_operator_runtime_ids_to_peer_name(
+        self, monkeypatch, tmp_path
+    ):
         answers = [
-            "cloud",           # deployment
-            "",                # api key (keep)
-            "eri",             # peer name
-            "hermetika",       # ai peer
-            "hermes",          # workspace
-            "2",               # tree: me + other people
-            "y",               # keep my memory pooled? → hybrid
-            "7654321",        # telegram uid
-            "491827364",       # discord snowflake
-            "",                # slack (skip)
-            "",                # matrix (skip)
-            "",                # runtime peer prefix (skip)
+            "cloud",  # deployment
+            "",  # api key (keep)
+            "eri",  # peer name
+            "hermetika",  # ai peer
+            "hermes",  # workspace
+            "2",  # tree: me + other people
+            "y",  # keep my memory pooled? → hybrid
+            "7654321",  # telegram uid
+            "491827364",  # discord snowflake
+            "",  # slack (skip)
+            "",  # matrix (skip)
+            "",  # runtime peer prefix (skip)
         ]
         host = self._run_setup(monkeypatch, tmp_path, answers=answers)
         assert host["pinUserPeer"] is False
@@ -452,16 +507,25 @@ class TestSetupWizardDeploymentShape:
         # except for the on-load migration onto the canonical key.
         initial_cfg = {
             "apiKey": "***",
-            "hosts": {"hermes": {
-                "pinPeerName": True,
-                "userPeerAliases": {"keep": "me"},
-                "runtimePeerPrefix": "keep_",
-            }},
+            "hosts": {
+                "hermes": {
+                    "pinPeerName": True,
+                    "userPeerAliases": {"keep": "me"},
+                    "runtimePeerPrefix": "keep_",
+                }
+            },
         }
         answers = [
-            "cloud", "", "eri", "hermetika", "hermes", "s",
+            "cloud",
+            "",
+            "eri",
+            "hermetika",
+            "hermes",
+            "s",
         ]
-        host = self._run_setup(monkeypatch, tmp_path, answers=answers, initial_cfg=initial_cfg)
+        host = self._run_setup(
+            monkeypatch, tmp_path, answers=answers, initial_cfg=initial_cfg
+        )
         assert host["pinUserPeer"] is True
         assert "pinPeerName" not in host
         assert host["userPeerAliases"] == {"keep": "me"}
@@ -477,26 +541,31 @@ class TestSetupWizardDeploymentShape:
             "hosts": {"hermes": {"pinPeerName": True, "peerName": "eri"}},
         }
         answers = [
-            "cloud",           # deployment
-            "",                # api key (keep)
-            "eri",             # peer name
-            "hermetika",       # ai peer
-            "hermes",          # workspace
-            "3",               # tree: only others — triggers the orphan guard
-            "y",               # pool my own memory instead? → hybrid
-            "7654321",        # telegram uid
-            "",                # discord (skip)
-            "",                # slack (skip)
-            "",                # matrix (skip)
-            "",                # runtime prefix (skip)
+            "cloud",  # deployment
+            "",  # api key (keep)
+            "eri",  # peer name
+            "hermetika",  # ai peer
+            "hermes",  # workspace
+            "3",  # tree: only others — triggers the orphan guard
+            "y",  # pool my own memory instead? → hybrid
+            "7654321",  # telegram uid
+            "",  # discord (skip)
+            "",  # slack (skip)
+            "",  # matrix (skip)
+            "",  # runtime prefix (skip)
         ]
-        host = self._run_setup(monkeypatch, tmp_path, answers=answers, initial_cfg=initial_cfg)
+        host = self._run_setup(
+            monkeypatch, tmp_path, answers=answers, initial_cfg=initial_cfg
+        )
         assert host["pinUserPeer"] is False
         assert host["userPeerAliases"] == {"7654321": "eri"}
 
-
     def test_mapping_step_points_at_peers_map(self, monkeypatch, tmp_path, capsys):
-        self._run_setup(monkeypatch, tmp_path, answers=["cloud", "", "eri", "hermetika", "hermes", "s"])
+        self._run_setup(
+            monkeypatch,
+            tmp_path,
+            answers=["cloud", "", "eri", "hermetika", "hermes", "s"],
+        )
         assert "hermes honcho peers map" in capsys.readouterr().out
 
     def test_host_pin_user_peer_true_is_detected_as_single(self, monkeypatch, tmp_path):
@@ -516,11 +585,12 @@ class TestSetupWizardDeploymentShape:
         # choice "1").  Scripting an explicit "" would NOT exercise that
         # fallthrough — the mock returns it literally.
         answers = ["cloud", "", "eri", "hermetika", "hermes"]
-        host = self._run_setup(monkeypatch, tmp_path, answers=answers, initial_cfg=initial_cfg)
+        host = self._run_setup(
+            monkeypatch, tmp_path, answers=answers, initial_cfg=initial_cfg
+        )
         # Scrub-then-write normalises onto the canonical pinUserPeer.
         assert host["pinUserPeer"] is True
         assert "pinPeerName" not in host
-
 
     def test_root_user_peer_aliases_detected_as_hybrid(self, monkeypatch, tmp_path):
         """Root-level ``userPeerAliases`` must classify as ``hybrid`` even
@@ -532,30 +602,71 @@ class TestSetupWizardDeploymentShape:
             "hosts": {"hermes": {"peerName": "eri"}},
         }
         answers = ["cloud", "", "eri", "hermetika", "hermes"]
-        host = self._run_setup(monkeypatch, tmp_path, answers=answers, initial_cfg=initial_cfg)
+        host = self._run_setup(
+            monkeypatch, tmp_path, answers=answers, initial_cfg=initial_cfg
+        )
         assert host["pinUserPeer"] is False
         # Hybrid materialises the root aliases into the host so subsequent
         # operator edits live on the host block they're inspecting.
         assert host["userPeerAliases"] == {"7654321": "eri"}
 
-    @pytest.mark.parametrize("initial_cfg, expected_pin", [
-        (None, True),
-        ({"apiKey": "***", "hosts": {"hermes": {}}}, True),
-        ({"apiKey": "***", "hosts": {"hermes": {"pinUserPeer": False, "peerName": "eri"}}}, False),
-        ({"apiKey": "***", "hosts": {"hermes": {"enabled": True, "workspace": "hermes", "peerName": "eri"}}}, False),
-        ({"apiKey": "***", "enabled": True, "workspace": "hermes", "peerName": "eri"}, False),
-    ], ids=["fresh-config-defaults-to-single", "empty-host-block-defaults-to-single",
-            "configured-multi-keeps-multi", "existing-install-without-mapping-keys-keeps-multi",
-            "legacy-root-level-install-keeps-multi"])
-    def test_choice_default_follows_config(self, monkeypatch, tmp_path, initial_cfg, expected_pin):
+    @pytest.mark.parametrize(
+        "initial_cfg, expected_pin",
+        [
+            (None, True),
+            ({"apiKey": "***", "hosts": {"hermes": {}}}, True),
+            (
+                {
+                    "apiKey": "***",
+                    "hosts": {"hermes": {"pinUserPeer": False, "peerName": "eri"}},
+                },
+                False,
+            ),
+            (
+                {
+                    "apiKey": "***",
+                    "hosts": {
+                        "hermes": {
+                            "enabled": True,
+                            "workspace": "hermes",
+                            "peerName": "eri",
+                        }
+                    },
+                },
+                False,
+            ),
+            (
+                {
+                    "apiKey": "***",
+                    "enabled": True,
+                    "workspace": "hermes",
+                    "peerName": "eri",
+                },
+                False,
+            ),
+        ],
+        ids=[
+            "fresh-config-defaults-to-single",
+            "empty-host-block-defaults-to-single",
+            "configured-multi-keeps-multi",
+            "existing-install-without-mapping-keys-keeps-multi",
+            "legacy-root-level-install-keeps-multi",
+        ],
+    )
+    def test_choice_default_follows_config(
+        self, monkeypatch, tmp_path, initial_cfg, expected_pin
+    ):
         """Enter on a fresh config picks the pinned personal shape. An existing install, with or
         without mapping keys, keeps its detected shape so Enter never merges every account onto one peer."""
         answers = ["cloud", "", "eri", "hermetika", "hermes"]
-        host = self._run_setup(monkeypatch, tmp_path, answers=answers, initial_cfg=initial_cfg)
+        host = self._run_setup(
+            monkeypatch, tmp_path, answers=answers, initial_cfg=initial_cfg
+        )
         assert host["pinUserPeer"] is expected_pin
 
-
-    def test_no_gateway_connected_skips_mapping_when_declined(self, monkeypatch, tmp_path):
+    def test_no_gateway_connected_skips_mapping_when_declined(
+        self, monkeypatch, tmp_path
+    ):
         """With no gateway platforms connected, the tree is gated off; declining
         the 'configure anyway?' prompt leaves identity mapping untouched."""
         initial_cfg = {
@@ -564,14 +675,19 @@ class TestSetupWizardDeploymentShape:
         }
         answers = ["cloud", "", "eri", "hermetika", "hermes", "n"]
         host = self._run_setup(
-            monkeypatch, tmp_path, answers=answers, initial_cfg=initial_cfg,
+            monkeypatch,
+            tmp_path,
+            answers=answers,
+            initial_cfg=initial_cfg,
             gateway_platforms=[],
         )
         assert "pinUserPeer" not in host
         assert "userPeerAliases" not in host
         assert "runtimePeerPrefix" not in host
 
-    def test_undetectable_gateway_skips_mapping_when_declined(self, monkeypatch, tmp_path):
+    def test_undetectable_gateway_skips_mapping_when_declined(
+        self, monkeypatch, tmp_path
+    ):
         """When the gateway package can't be inspected (None), the wizard asks
         whether the gateway is running; 'no' skips the mapping step."""
         initial_cfg = {
@@ -580,7 +696,10 @@ class TestSetupWizardDeploymentShape:
         }
         answers = ["cloud", "", "eri", "hermetika", "hermes", "n"]
         host = self._run_setup(
-            monkeypatch, tmp_path, answers=answers, initial_cfg=initial_cfg,
+            monkeypatch,
+            tmp_path,
+            answers=answers,
+            initial_cfg=initial_cfg,
             gateway_platforms=None,
         )
         assert "pinUserPeer" not in host
@@ -589,12 +708,16 @@ class TestSetupWizardDeploymentShape:
         """The [e] escape hatch lets a power user set pinUserPeer + an alias +
         prefix directly, bypassing the intent tree."""
         answers = [
-            "cloud", "", "eri", "hermetika", "hermes",
-            "e",               # tree: edit raw keys
-            "false",           # pinUserPeer
-            "99887766=eri",    # one alias pair
-            "",                # finish aliases
-            "discord_",        # runtimePeerPrefix
+            "cloud",
+            "",
+            "eri",
+            "hermetika",
+            "hermes",
+            "e",  # tree: edit raw keys
+            "false",  # pinUserPeer
+            "99887766=eri",  # one alias pair
+            "",  # finish aliases
+            "discord_",  # runtimePeerPrefix
         ]
         host = self._run_setup(monkeypatch, tmp_path, answers=answers)
         assert host["pinUserPeer"] is False
@@ -629,15 +752,16 @@ class TestMigratePinKey:
     canonical ``pinUserPeer`` in place, without clobbering an existing
     canonical value."""
 
-
     def test_canonical_key_wins_when_both_present(self):
         import hermes_plugin_honcho.cli as honcho_cli
+
         block = {"pinPeerName": True, "pinUserPeer": False}
         assert honcho_cli._migrate_pin_key(block) is True
         assert block == {"pinUserPeer": False}
 
     def test_noop_when_no_legacy_key(self):
         import hermes_plugin_honcho.cli as honcho_cli
+
         block = {"pinUserPeer": True}
         assert honcho_cli._migrate_pin_key(block) is False
         assert block == {"pinUserPeer": True}
@@ -646,8 +770,17 @@ class TestMigratePinKey:
 class TestCmdSetupDeviceFlow:
     """The cloud auth-method menu's device-code branch (RFC 8628)."""
 
-    def _run_setup(self, monkeypatch, tmp_path, *, answers, device_available=True,
-                   headless=(False, True), device_result=None, device_error=None):
+    def _run_setup(
+        self,
+        monkeypatch,
+        tmp_path,
+        *,
+        answers,
+        device_available=True,
+        headless=(False, True),
+        device_result=None,
+        device_error=None,
+    ):
         """Run cmd_setup with the device flow stubbed; returns (cfg, calls, prompts)."""
         import hermes_plugin_honcho.cli as honcho_cli
         import hermes_plugin_honcho.oauth_flow as oauth_flow
@@ -663,18 +796,25 @@ class TestCmdSetupDeviceFlow:
         monkeypatch.setattr(honcho_cli, "_ensure_sdk_installed", lambda: True)
         monkeypatch.setattr(honcho_cli, "_write_config", lambda *a, **k: None)
         monkeypatch.setattr(honcho_cli, "_gateway_platforms", lambda: [])
-        monkeypatch.setattr(honcho_cli, "_device_login_available", lambda: device_available)
+        monkeypatch.setattr(
+            honcho_cli, "_device_login_available", lambda: device_available
+        )
         monkeypatch.setattr(honcho_cli, "_headless", lambda: headless)
         monkeypatch.setattr(
-            "hermes_cli.config.load_config", lambda: {"memory": {}}, raising=False,
+            "hermes_cli.config.load_config",
+            lambda: {"memory": {}},
+            raising=False,
         )
         monkeypatch.setattr(
-            "hermes_cli.config.save_config", lambda c: None, raising=False,
+            "hermes_cli.config.save_config",
+            lambda c: None,
+            raising=False,
         )
 
         class _FakeClientCfg:
             def resolve_session_name(self):
                 return "hermes-test"
+
             workspace_id = "hermes"
             peer_name = "eri"
             ai_peer = "hermetika"
@@ -687,13 +827,20 @@ class TestCmdSetupDeviceFlow:
             "hermes_plugin_honcho.client.HonchoClientConfig.from_global_config",
             lambda host=None, config_path=None: _FakeClientCfg(),
         )
-        monkeypatch.setattr("hermes_plugin_honcho.client.reset_honcho_client", lambda: None)
-        monkeypatch.setattr("hermes_plugin_honcho.client.get_honcho_client", lambda hcfg: object())
+        monkeypatch.setattr(
+            "hermes_plugin_honcho.client.reset_honcho_client", lambda: None
+        )
+        monkeypatch.setattr(
+            "hermes_plugin_honcho.client.get_honcho_client", lambda hcfg: object()
+        )
 
         calls: list[dict] = []
         cred = OAuthCredential(
-            access_token="hch-at-x", refresh_token="hch-rt-x", expires_at=9_999_999_999,
-            client_id="hermes-agent", token_endpoint="http://x/oauth/token",
+            access_token="hch-at-x",
+            refresh_token="hch-rt-x",
+            expires_at=9_999_999_999,
+            client_id="hermes-agent",
+            token_endpoint="http://x/oauth/token",
             consent_peer_name="lyra",
         )
 
@@ -707,6 +854,7 @@ class TestCmdSetupDeviceFlow:
 
         prompts: list[tuple[str, str | None]] = []
         answer_iter = iter(answers)
+
         def _scripted_prompt(label, default=None, secret=False):
             prompts.append((label, default))
             try:
@@ -714,13 +862,16 @@ class TestCmdSetupDeviceFlow:
                 return next(answer_iter) or (default or "")
             except StopIteration:
                 return default if default is not None else ""
+
         monkeypatch.setattr(honcho_cli, "_prompt", _scripted_prompt)
 
         honcho_cli.cmd_setup(SimpleNamespace())
         return cfg, calls, prompts
 
     def test_device_choice_runs_flow_and_stores_grant(self, monkeypatch, tmp_path):
-        cfg, calls, _ = self._run_setup(monkeypatch, tmp_path, answers=["cloud", "device"])
+        cfg, calls, _ = self._run_setup(
+            monkeypatch, tmp_path, answers=["cloud", "device"]
+        )
         assert len(calls) == 1
         assert calls[0]["apply_config"] is False
         assert calls[0]["source"] == "hermes-cli"
@@ -733,7 +884,10 @@ class TestCmdSetupDeviceFlow:
         # Blank answer takes the prompt default, which flips to device on a
         # remote/no-browser environment.
         cfg, calls, prompts = self._run_setup(
-            monkeypatch, tmp_path, answers=["cloud", ""], headless=(True, False),
+            monkeypatch,
+            tmp_path,
+            answers=["cloud", ""],
+            headless=(True, False),
         )
         method_prompts = [p for p in prompts if "apikey" in p[0]]
         assert method_prompts[0][1] == "device"
@@ -745,7 +899,9 @@ class TestCmdSetupDeviceFlow:
         from hermes_plugin_honcho.oauth_flow import AccessDenied
 
         cfg, calls, _ = self._run_setup(
-            monkeypatch, tmp_path, answers=["cloud", "device"],
+            monkeypatch,
+            tmp_path,
+            answers=["cloud", "device"],
             device_error=AccessDenied("access_denied", "user denied"),
         )
         assert len(calls) == 1
@@ -755,6 +911,7 @@ class TestCmdSetupDeviceFlow:
 def _point_cli_at(monkeypatch, cfg_path, **attrs):
     """Route the honcho CLI's config reads and writes at ``cfg_path``; ``attrs`` replace other module names."""
     import hermes_plugin_honcho.cli as honcho_cli
+
     for name, value in {"_config_path": lambda: cfg_path, **attrs}.items():
         monkeypatch.setattr(honcho_cli, name, value)
     return honcho_cli
@@ -763,15 +920,29 @@ def _point_cli_at(monkeypatch, cfg_path, **attrs):
 class TestWriteRefusesUnparseableStore:
     """An unparseable honcho.json reads as {} on the tolerant path; writing that back would drop every other host."""
 
-    @pytest.mark.parametrize("run", [
-        lambda cli: cli.honcho_command(SimpleNamespace(honcho_command="peer", user="alice", ai=None, target_profile=None)),
-        lambda cli: cli.cmd_setup(SimpleNamespace()),
-    ], ids=["command", "setup"])
-    def test_command_prints_one_sentence_asks_nothing_and_writes_nothing(self, monkeypatch, tmp_path, capsys, run):
+    @pytest.mark.parametrize(
+        "run",
+        [
+            lambda cli: cli.honcho_command(
+                SimpleNamespace(
+                    honcho_command="peer", user="alice", ai=None, target_profile=None
+                )
+            ),
+            lambda cli: cli.cmd_setup(SimpleNamespace()),
+        ],
+        ids=["command", "setup"],
+    )
+    def test_command_prints_one_sentence_asks_nothing_and_writes_nothing(
+        self, monkeypatch, tmp_path, capsys, run
+    ):
         cfg_path = tmp_path / "honcho.json"
         cfg_path.write_text("{not json", encoding="utf-8")
-        honcho_cli = _point_cli_at(monkeypatch, cfg_path, _host_key=lambda: "hermes_coder",
-                                   _prompt=lambda *a, **k: pytest.fail("asked a question"))
+        honcho_cli = _point_cli_at(
+            monkeypatch,
+            cfg_path,
+            _host_key=lambda: "hermes_coder",
+            _prompt=lambda *a, **k: pytest.fail("asked a question"),
+        )
         run(honcho_cli)
         out = capsys.readouterr().out
         assert "could not be read as JSON" in out and "Nothing was written" in out
@@ -781,29 +952,61 @@ class TestWriteRefusesUnparseableStore:
 class TestSetupApiKeyReplacesStaleGrant:
     """Choosing apikey after a revoked grant left hosts.<name>.oauth in place, shadowing the fresh key."""
 
-    @pytest.mark.parametrize("grant, answer, ok, host_key, shown", [
-        (True, "hch-v3-fresh", True, "hch-v3-fresh", ""),
-        (True, "", False, "hch-at-dead", "Current API key: not set"),
-        (False, "", True, "hch-v3-hostkey", ""),
-    ], ids=["new key clears oauth", "dead access token not offered", "static host key kept"])
-    def test_apikey_answer(self, monkeypatch, tmp_path, capsys, grant, answer, ok, host_key, shown):
+    @pytest.mark.parametrize(
+        "grant, answer, ok, host_key, shown",
+        [
+            (True, "hch-v3-fresh", True, "hch-v3-fresh", ""),
+            (True, "", False, "hch-at-dead", "Current API key: not set"),
+            (False, "", True, "hch-v3-hostkey", ""),
+        ],
+        ids=[
+            "new key clears oauth",
+            "dead access token not offered",
+            "static host key kept",
+        ],
+    )
+    def test_apikey_answer(
+        self, monkeypatch, tmp_path, capsys, grant, answer, ok, host_key, shown
+    ):
         host = {"apiKey": "hch-v3-hostkey"}
         if grant:
-            host = {"apiKey": "hch-at-dead", "oauth": {"refreshToken": "hch-rt-dead", "expiresAt": 1,
-                                                       "clientId": "hermes-agent", "tokenEndpoint": "https://api.honcho.dev/oauth/token"}}
+            host = {
+                "apiKey": "hch-at-dead",
+                "oauth": {
+                    "refreshToken": "hch-rt-dead",
+                    "expiresAt": 1,
+                    "clientId": "hermes-agent",
+                    "tokenEndpoint": "https://api.honcho.dev/oauth/token",
+                },
+            }
         cfg = {"hosts": {"hermes": host}}
-        honcho_cli = _point_cli_at(monkeypatch, tmp_path / "honcho.json", _device_login_available=lambda: False,
-                                   _headless=lambda: (False, True),
-                                   _prompt=lambda label, default=None, secret=False: "apikey" if "OAuth" in label else answer)
+        honcho_cli = _point_cli_at(
+            monkeypatch,
+            tmp_path / "honcho.json",
+            _device_login_available=lambda: False,
+            _headless=lambda: (False, True),
+            _prompt=lambda label, default=None, secret=False: (
+                "apikey" if "OAuth" in label else answer
+            ),
+        )
         assert honcho_cli._setup_cloud_auth(cfg, host, tmp_path / "honcho.json") is ok
         assert host["apiKey"] == host_key and "apiKey" not in cfg
         assert ("oauth" in host) is (grant and not ok)
         assert shown in capsys.readouterr().out
 
 
-_OAUTH_DEFAULT = {"peerName": "eri", "hosts": {"hermes": {
-    "enabled": True, "apiKey": "hch-at-live", "workspace": "hermes", "peerName": "eri", "oauth": {"refreshToken": "hch-rt-live"},
-}}}
+_OAUTH_DEFAULT = {
+    "peerName": "eri",
+    "hosts": {
+        "hermes": {
+            "enabled": True,
+            "apiKey": "hch-at-live",
+            "workspace": "hermes",
+            "peerName": "eri",
+            "oauth": {"refreshToken": "hch-rt-live"},
+        }
+    },
+}
 _KEYLESS_DEFAULT = {"hosts": {"hermes": {"workspace": "hermes"}}}
 
 
@@ -811,7 +1014,16 @@ class TestEnabledRequiresACredential:
     """A host block is written with enabled: true only when it can authenticate. Named profiles do not
     inherit the default host's apiKey, so a clone of an OAuth default block has nothing to sign with."""
 
-    def _env(self, monkeypatch, tmp_path, cfg, *, env_key=None, host="hermes_dreamer", profile="dreamer"):
+    def _env(
+        self,
+        monkeypatch,
+        tmp_path,
+        cfg,
+        *,
+        env_key=None,
+        host="hermes_dreamer",
+        profile="dreamer",
+    ):
         """``cfg`` as the profile's own honcho.json (enable reads it) and the default profile's (a clone reads it)."""
         written = {}
         cfg_path = tmp_path / "honcho.json"
@@ -821,18 +1033,47 @@ class TestEnabledRequiresACredential:
         if env_key:
             monkeypatch.setenv("HONCHO_API_KEY", env_key)
         honcho_cli = _point_cli_at(
-            monkeypatch, cfg_path, _host_key=lambda: host, _active_profile_name=lambda: profile,
-            _ensure_peer_exists=lambda *a, **k: True, _write_config=lambda c, path=None: written.setdefault("cfg", c))
+            monkeypatch,
+            cfg_path,
+            _host_key=lambda: host,
+            _active_profile_name=lambda: profile,
+            _ensure_peer_exists=lambda *a, **k: True,
+            _write_config=lambda c, path=None: written.setdefault("cfg", c),
+        )
         return honcho_cli, written
 
-    @pytest.mark.parametrize("cfg, env_key, enabled", [
-        (_OAUTH_DEFAULT, None, False),
-        ({"hosts": {"hermes": {"enabled": True, "apiKey": "hch-v3-hostonly", "workspace": "hermes"}}}, None, False),
-        ({"apiKey": "hch-v3-root", **_KEYLESS_DEFAULT}, None, True),
-        (_KEYLESS_DEFAULT, "hch-v3-from-env", False),
-        ({"baseUrl": "http://localhost:8000", **_KEYLESS_DEFAULT}, None, True),
-    ], ids=["oauth default", "host-only static key", "root key", "env key only", "self-hosted url"])
-    def test_clone_is_enabled_only_by_an_on_disk_credential(self, monkeypatch, tmp_path, cfg, env_key, enabled):
+    @pytest.mark.parametrize(
+        "cfg, env_key, enabled",
+        [
+            (_OAUTH_DEFAULT, None, False),
+            (
+                {
+                    "hosts": {
+                        "hermes": {
+                            "enabled": True,
+                            "apiKey": "hch-v3-hostonly",
+                            "workspace": "hermes",
+                        }
+                    }
+                },
+                None,
+                False,
+            ),
+            ({"apiKey": "hch-v3-root", **_KEYLESS_DEFAULT}, None, True),
+            (_KEYLESS_DEFAULT, "hch-v3-from-env", False),
+            ({"baseUrl": "http://localhost:8000", **_KEYLESS_DEFAULT}, None, True),
+        ],
+        ids=[
+            "oauth default",
+            "host-only static key",
+            "root key",
+            "env key only",
+            "self-hosted url",
+        ],
+    )
+    def test_clone_is_enabled_only_by_an_on_disk_credential(
+        self, monkeypatch, tmp_path, cfg, env_key, enabled
+    ):
         honcho_cli, _ = self._env(monkeypatch, tmp_path, cfg, env_key=env_key)
         written = _default_profile_config(monkeypatch, cfg, "dreamer")
         assert honcho_cli.clone_honcho_for_profile("dreamer") is True
@@ -842,23 +1083,80 @@ class TestEnabledRequiresACredential:
         assert block.get("apiKey") == cfg.get("apiKey") and "oauth" not in block
         assert block["aiPeer"] == "dreamer" and block["workspace"] == "hermes"
 
-    @pytest.mark.parametrize("cfg, env_key, profile, expect, enabled", [
-        ({"hosts": {"hermes_dreamer": {"workspace": "hermes"}}}, "hch-v3-from-env", "dreamer", ["setup"], False),
-        (_OAUTH_DEFAULT, None, "dreamer",
-         ["stays disabled", "hermes honcho setup --target-profile dreamer", "hosts.hermes_dreamer"], False),
-        ({"hosts": {"hermes_dreamer": {"enabled": True, "aiPeer": "dreamer", "workspace": "hermes"}}}, None, "dreamer",
-         ["stays disabled"], False),
-        ({"hosts": {}}, None, "default", ["Run 'hermes honcho setup' to sign in"], False),
-        ({"apiKey": "hch-v3-root", **_KEYLESS_DEFAULT}, None, "dreamer", ["Honcho enabled"], True),
-    ], ids=["env key only", "empty block", "legacy enabled keyless block", "default profile hint", "root key"])
-    def test_enable_writes_enabled_only_for_an_on_disk_credential(self, monkeypatch, tmp_path, capsys,
-                                                                   cfg, env_key, profile, expect, enabled):
+    @pytest.mark.parametrize(
+        "cfg, env_key, profile, expect, enabled",
+        [
+            (
+                {"hosts": {"hermes_dreamer": {"workspace": "hermes"}}},
+                "hch-v3-from-env",
+                "dreamer",
+                ["setup"],
+                False,
+            ),
+            (
+                _OAUTH_DEFAULT,
+                None,
+                "dreamer",
+                [
+                    "stays disabled",
+                    "hermes honcho setup --target-profile dreamer",
+                    "hosts.hermes_dreamer",
+                ],
+                False,
+            ),
+            (
+                {
+                    "hosts": {
+                        "hermes_dreamer": {
+                            "enabled": True,
+                            "aiPeer": "dreamer",
+                            "workspace": "hermes",
+                        }
+                    }
+                },
+                None,
+                "dreamer",
+                ["stays disabled"],
+                False,
+            ),
+            (
+                {"hosts": {}},
+                None,
+                "default",
+                ["Run 'hermes honcho setup' to sign in"],
+                False,
+            ),
+            (
+                {"apiKey": "hch-v3-root", **_KEYLESS_DEFAULT},
+                None,
+                "dreamer",
+                ["Honcho enabled"],
+                True,
+            ),
+        ],
+        ids=[
+            "env key only",
+            "empty block",
+            "legacy enabled keyless block",
+            "default profile hint",
+            "root key",
+        ],
+    )
+    def test_enable_writes_enabled_only_for_an_on_disk_credential(
+        self, monkeypatch, tmp_path, capsys, cfg, env_key, profile, expect, enabled
+    ):
         host = "hermes" if profile == "default" else "hermes_dreamer"
-        honcho_cli, written = self._env(monkeypatch, tmp_path, cfg, env_key=env_key, host=host, profile=profile)
+        honcho_cli, written = self._env(
+            monkeypatch, tmp_path, cfg, env_key=env_key, host=host, profile=profile
+        )
         honcho_cli.cmd_enable(SimpleNamespace())
         out = capsys.readouterr().out
         assert all(s in out for s in expect) and "already enabled" not in out
-        assert written["cfg"]["hosts"][host]["enabled"] is True if enabled else written == {}
+        assert (
+            written["cfg"]["hosts"][host]["enabled"] is True
+            if enabled
+            else written == {}
+        )
 
 
 # What a migration adds to a block: the mark.
@@ -876,12 +1174,25 @@ class TestWriteConfigMergesOntoDisk:
 
     def _rotate_on_disk(self, cfg_path):
         disk = json.loads(cfg_path.read_text())
-        disk["hosts"]["hermes"].update(apiKey="hch-at-new", oauth={"refreshToken": "hch-rt-new"})
+        disk["hosts"]["hermes"].update(
+            apiKey="hch-at-new", oauth={"refreshToken": "hch-rt-new"}
+        )
         cfg_path.write_text(json.dumps(disk))
 
-    def test_untouched_keys_take_disk_and_the_commands_edits_apply(self, monkeypatch, tmp_path):
-        disk = {"apiKey": "root", "hosts": {"hermes": {"apiKey": "hch-at-old", "oauth": {"refreshToken": "hch-rt-old"},
-                                                     "workspace": "w", "runtimePeerPrefix": "tg_"}}}
+    def test_untouched_keys_take_disk_and_the_commands_edits_apply(
+        self, monkeypatch, tmp_path
+    ):
+        disk = {
+            "apiKey": "root",
+            "hosts": {
+                "hermes": {
+                    "apiKey": "hch-at-old",
+                    "oauth": {"refreshToken": "hch-rt-old"},
+                    "workspace": "w",
+                    "runtimePeerPrefix": "tg_",
+                }
+            },
+        }
         honcho_cli, cfg_path = self._paths(monkeypatch, tmp_path, disk)
         cfg = honcho_cli._read_config()
         self._rotate_on_disk(cfg_path)
@@ -890,22 +1201,49 @@ class TestWriteConfigMergesOntoDisk:
         cfg["hosts"]["hermes"]["pinUserPeer"] = True
         honcho_cli._write_config(cfg)
         out = json.loads(cfg_path.read_text())
-        assert out["hosts"]["hermes"] == {"apiKey": "hch-at-new", "oauth": {"refreshToken": "hch-rt-new"}, "workspace": "w2",
-                                          "pinUserPeer": True, **_MIGRATED}
-        assert out["apiKey"] == "root"  # the top level is never read, so never cleaned either
+        assert out["hosts"]["hermes"] == {
+            "apiKey": "hch-at-new",
+            "oauth": {"refreshToken": "hch-rt-new"},
+            "workspace": "w2",
+            "pinUserPeer": True,
+            **_MIGRATED,
+        }
+        assert (
+            out["apiKey"] == "root"
+        )  # the top level is never read, so never cleaned either
 
     def test_a_credential_the_command_set_wins(self, monkeypatch, tmp_path):
-        disk = {"hosts": {"hermes": {"apiKey": "hch-at-old", "oauth": {"refreshToken": "hch-rt-old"}}}}
+        disk = {
+            "hosts": {
+                "hermes": {
+                    "apiKey": "hch-at-old",
+                    "oauth": {"refreshToken": "hch-rt-old"},
+                }
+            }
+        }
         honcho_cli, cfg_path = self._paths(monkeypatch, tmp_path, disk)
         cfg = honcho_cli._read_config()
         self._rotate_on_disk(cfg_path)
         cfg["hosts"]["hermes"]["apiKey"] = "hch-v3-pasted"
         cfg["hosts"]["hermes"].pop("oauth")
         honcho_cli._write_config(cfg)
-        assert json.loads(cfg_path.read_text())["hosts"]["hermes"] == {"apiKey": "hch-v3-pasted", **_MIGRATED}
+        assert json.loads(cfg_path.read_text())["hosts"]["hermes"] == {
+            "apiKey": "hch-v3-pasted",
+            **_MIGRATED,
+        }
 
-    def test_a_second_write_on_the_same_read_applies_only_the_edits_made_since_the_first(self, monkeypatch, tmp_path):
-        disk = {"hosts": {"hermes": {"apiKey": "hch-at-old", "oauth": {"refreshToken": "hch-rt-old"}, "workspace": "A"}}}
+    def test_a_second_write_on_the_same_read_applies_only_the_edits_made_since_the_first(
+        self, monkeypatch, tmp_path
+    ):
+        disk = {
+            "hosts": {
+                "hermes": {
+                    "apiKey": "hch-at-old",
+                    "oauth": {"refreshToken": "hch-rt-old"},
+                    "workspace": "A",
+                }
+            }
+        }
         honcho_cli, cfg_path = self._paths(monkeypatch, tmp_path, disk)
         cfg = honcho_cli._read_config()
         cfg["hosts"]["hermes"]["workspace"] = "B"
@@ -914,39 +1252,91 @@ class TestWriteConfigMergesOntoDisk:
         cfg["hosts"]["hermes"]["workspace"] = "A"
         honcho_cli._write_config(cfg)
         out = json.loads(cfg_path.read_text())["hosts"]["hermes"]
-        assert out == {"apiKey": "hch-at-new", "oauth": {"refreshToken": "hch-rt-new"}, "workspace": "A", **_MIGRATED}
+        assert out == {
+            "apiKey": "hch-at-new",
+            "oauth": {"refreshToken": "hch-rt-new"},
+            "workspace": "A",
+            **_MIGRATED,
+        }
 
-    def test_a_grant_the_login_installed_yields_to_a_later_rotation(self, monkeypatch, tmp_path):
+    def test_a_grant_the_login_installed_yields_to_a_later_rotation(
+        self, monkeypatch, tmp_path
+    ):
         import hermes_plugin_honcho.oauth as oauth
-        honcho_cli, cfg_path = self._paths(monkeypatch, tmp_path, {"hosts": {"hermes": {"peerName": "alice"}}})
+
+        honcho_cli, cfg_path = self._paths(
+            monkeypatch, tmp_path, {"hosts": {"hermes": {"peerName": "alice"}}}
+        )
         monkeypatch.setattr(honcho_cli, "_host_key", lambda: "hermes")
         cfg = honcho_cli._read_config()
-        grant = {"access_token": "hch-at-login", "refresh_token": "hch-rt-login", "expires_in": 3600}
-        cred = oauth.install_grant(cfg_path, "hermes", grant, client_id="c", token_endpoint="e", apply_config=False)
+        grant = {
+            "access_token": "hch-at-login",
+            "refresh_token": "hch-rt-login",
+            "expires_in": 3600,
+        }
+        cred = oauth.install_grant(
+            cfg_path,
+            "hermes",
+            grant,
+            client_id="c",
+            token_endpoint="e",
+            apply_config=False,
+        )
         honcho_cli._apply_grant_to_host(cfg, cfg["hosts"]["hermes"], cred)
         self._rotate_on_disk(cfg_path)
         cfg["hosts"]["hermes"]["recallMode"] = "tools"
         honcho_cli._write_config(cfg)
         out = json.loads(cfg_path.read_text())["hosts"]["hermes"]
-        assert out["apiKey"] == "hch-at-new" and out["oauth"] == {"refreshToken": "hch-rt-new"}
+        assert out["apiKey"] == "hch-at-new" and out["oauth"] == {
+            "refreshToken": "hch-rt-new"
+        }
         assert out["peerName"] == "alice" and out["recallMode"] == "tools"
 
-    def test_a_profile_without_its_own_file_writes_the_block_it_read_into_its_own(self, monkeypatch, tmp_path):
+    def test_a_profile_without_its_own_file_writes_the_block_it_read_into_its_own(
+        self, monkeypatch, tmp_path
+    ):
         from hermes_constants import get_hermes_home
-        seed, local = get_hermes_home() / "honcho.json", tmp_path / "honcho.json"  # the default profile's file
-        seed.write_text(json.dumps({"pinUserPeer": True, "hosts": {"hermes": {"peerName": "alice"}}}))
+
+        seed, local = (
+            get_hermes_home() / "honcho.json",
+            tmp_path / "honcho.json",
+        )  # the default profile's file
+        seed.write_text(
+            json.dumps(
+                {"pinUserPeer": True, "hosts": {"hermes": {"peerName": "alice"}}}
+            )
+        )
         honcho_cli = _point_cli_at(monkeypatch, local, _host_key=lambda: "hermes")
         cfg = honcho_cli._read_config()
         cfg["hosts"]["hermes"]["workspace"] = "w2"
         honcho_cli._write_config(cfg)
-        assert json.loads(local.read_text()) == {"hosts": {"hermes": {
-            "peerName": "alice", "pinUserPeer": True, "workspace": "w2", **_MIGRATED}}}
-        assert json.loads(seed.read_text()) == {"pinUserPeer": True, "hosts": {"hermes": {"peerName": "alice"}}}
+        assert json.loads(local.read_text()) == {
+            "hosts": {
+                "hermes": {
+                    "peerName": "alice",
+                    "pinUserPeer": True,
+                    "workspace": "w2",
+                    **_MIGRATED,
+                }
+            }
+        }
+        assert json.loads(seed.read_text()) == {
+            "pinUserPeer": True,
+            "hosts": {"hermes": {"peerName": "alice"}},
+        }
 
-    @pytest.mark.parametrize("build", [lambda cli: {"hosts": {"other": {"apiKey": "o"}}}, lambda cli: dict(cli._read_config())],
-                             ids=["never read", "rebuilt from the read"])
+    @pytest.mark.parametrize(
+        "build",
+        [
+            lambda cli: {"hosts": {"other": {"apiKey": "o"}}},
+            lambda cli: dict(cli._read_config()),
+        ],
+        ids=["never read", "rebuilt from the read"],
+    )
     def test_a_plain_dict_is_written_whole(self, monkeypatch, tmp_path, build):
-        honcho_cli, cfg_path = self._paths(monkeypatch, tmp_path, {"hosts": {"hermes": {"apiKey": "hch-at-old"}}})
+        honcho_cli, cfg_path = self._paths(
+            monkeypatch, tmp_path, {"hosts": {"hermes": {"apiKey": "hch-at-old"}}}
+        )
         cfg = build(honcho_cli)
         self._rotate_on_disk(cfg_path)
         honcho_cli._write_config(cfg)

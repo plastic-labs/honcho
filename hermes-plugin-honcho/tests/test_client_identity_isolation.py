@@ -18,10 +18,9 @@ extended in #81401 (angel12).
 import json
 import threading
 
-import pytest
-
 import hermes_plugin_honcho.client as client_mod
 import hermes_plugin_honcho.client_cache as client_cache_mod
+import pytest
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from hermes_plugin_honcho.client import (
     HonchoClientConfig,
@@ -42,8 +41,14 @@ def _clean_client_cache():
     reset_honcho_client()
 
 
-def _make_profile(tmp_path, name: str, workspace: str, api_key: str,
-                  host: str | None = None, oauth: dict | None = None):
+def _make_profile(
+    tmp_path,
+    name: str,
+    workspace: str,
+    api_key: str,
+    host: str | None = None,
+    oauth: dict | None = None,
+):
     home = tmp_path / name
     home.mkdir(parents=True, exist_ok=True)
     host = host or "hermes"
@@ -154,8 +159,8 @@ class TestBackgroundThreadIsolation:
 
     def test_spawn_context_thread_sees_profile_override(self, tmp_path):
         """spawn_context_thread must carry the caller's HERMES_HOME override."""
-        from hermes_constants import get_hermes_home
         from agent.memory_provider import spawn_context_thread
+        from hermes_constants import get_hermes_home
 
         home_b = tmp_path / "profiles" / "b"
         home_b.mkdir(parents=True)
@@ -198,7 +203,9 @@ class TestBackgroundThreadIsolation:
 
 
 class TestCredentialIdentity:
-    def test_account_swap_creates_new_client_and_evicts_old(self, tmp_path, fake_honcho):
+    def test_account_swap_creates_new_client_and_evicts_old(
+        self, tmp_path, fake_honcho
+    ):
         """Switching accounts via setup (same path/host, new apiKey) must not
         keep serving the old account's client — the collision a
         provenance-only cache key cannot close."""
@@ -210,9 +217,18 @@ class TestCredentialIdentity:
             c1 = get_honcho_client(cfg1)
 
             # Operator re-runs setup: same file, new account credentials.
-            (home / "honcho.json").write_text(json.dumps({
-                "hosts": {"hermes": {"apiKey": "key-account-2", "workspace": "tenant-a"}},
-            }))
+            (home / "honcho.json").write_text(
+                json.dumps(
+                    {
+                        "hosts": {
+                            "hermes": {
+                                "apiKey": "key-account-2",
+                                "workspace": "tenant-a",
+                            }
+                        },
+                    }
+                )
+            )
             cfg2 = HonchoClientConfig.from_global_config()
             c2 = get_honcho_client(cfg2)
         finally:
@@ -222,9 +238,7 @@ class TestCredentialIdentity:
         assert c2.kwargs["api_key"] == "key-account-2"
         # Old slot evicted: the stale client is no longer reachable via the map.
         with client_mod._client_slots_lock:
-            cached_clients = [
-                s.peek() for s in client_mod._client_slots.values()
-            ]
+            cached_clients = [s.peek() for s in client_mod._client_slots.values()]
         assert c1 not in cached_clients
 
     def test_oauth_refresh_token_is_fingerprint_basis(self, tmp_path):
@@ -238,10 +252,19 @@ class TestCredentialIdentity:
             "clientId": "cid",
             "expiresAt": 9999999999,
         }
-        (home / "honcho.json").write_text(json.dumps({
-            "hosts": {"hermes": {"apiKey": "access-token-1", "workspace": "w",
-                                  "oauth": oauth_block}},
-        }))
+        (home / "honcho.json").write_text(
+            json.dumps(
+                {
+                    "hosts": {
+                        "hermes": {
+                            "apiKey": "access-token-1",
+                            "workspace": "w",
+                            "oauth": oauth_block,
+                        }
+                    },
+                }
+            )
+        )
 
         token = set_hermes_home_override(home)
         try:
@@ -255,10 +278,19 @@ class TestCredentialIdentity:
 
             # Re-auth: new refresh token.
             oauth_block2 = dict(oauth_block, refreshToken="refresh-2")
-            (home / "honcho.json").write_text(json.dumps({
-                "hosts": {"hermes": {"apiKey": "access-token-3", "workspace": "w",
-                                      "oauth": oauth_block2}},
-            }))
+            (home / "honcho.json").write_text(
+                json.dumps(
+                    {
+                        "hosts": {
+                            "hermes": {
+                                "apiKey": "access-token-3",
+                                "workspace": "w",
+                                "oauth": oauth_block2,
+                            }
+                        },
+                    }
+                )
+            )
             cfg2 = HonchoClientConfig.from_global_config()
             fp2 = client_cache_mod._credential_fingerprint(cfg2)
         finally:

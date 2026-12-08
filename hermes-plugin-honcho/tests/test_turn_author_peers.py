@@ -16,7 +16,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-
 from hermes_plugin_honcho import HonchoMemoryProvider
 from hermes_plugin_honcho.client import HonchoClientConfig
 from hermes_plugin_honcho.session import HonchoSessionManager
@@ -28,30 +27,33 @@ def _config(**overrides) -> HonchoClientConfig:
     return HonchoClientConfig(**base)
 
 
-def _manager(config: HonchoClientConfig, runtime_id: str | None = None, runtime_id_alt: str | None = None) -> HonchoSessionManager:
+def _manager(
+    config: HonchoClientConfig,
+    runtime_id: str | None = None,
+    runtime_id_alt: str | None = None,
+) -> HonchoSessionManager:
     mgr = HonchoSessionManager(
         honcho=MagicMock(),
         config=config,
         runtime_user_peer_name=runtime_id,
         runtime_user_peer_name_alt=runtime_id_alt,
     )
-    mgr._get_or_create_peer = MagicMock(side_effect=lambda pid: MagicMock(name=f"peer:{pid}"))
+    mgr._get_or_create_peer = MagicMock(
+        side_effect=lambda pid: MagicMock(name=f"peer:{pid}")
+    )
     mgr._get_or_create_honcho_session = MagicMock(return_value=(MagicMock(), [], None))
     return mgr
 
 
 class TestResolveAuthorPeerId:
-
     def test_author_is_the_session_peer(self):
         """The session's own participant needs no second peer."""
         mgr = _manager(_config(), runtime_id="7654321")
         assert mgr.resolve_author_peer_id("telegram:group1", "7654321") is None
 
-
     def test_other_participant_gets_its_own_peer(self):
         mgr = _manager(_config(), runtime_id="7654321")
         assert mgr.resolve_author_peer_id("telegram:group1", "111222") == "111222"
-
 
     def test_pin_peer_name_collapses_authors(self):
         """pinPeerName is an explicit request to unify identities."""
@@ -63,11 +65,12 @@ class TestResolveAuthorPeerId:
         mgr = _manager(_config(), runtime_id="7654321")
         assert mgr.resolve_author_peer_id("telegram:dm1", "bot:coder") == "coder"
 
-
     def test_bot_author_named_like_the_owner_never_lands_on_the_owner_peer(self):
         """``bot:eri`` with ``peerName: eri`` is another agent, not the operator."""
         for pinned in (False, True):
-            mgr = _manager(_config(peer_name="eri", pin_peer_name=pinned), runtime_id="7654321")
+            mgr = _manager(
+                _config(peer_name="eri", pin_peer_name=pinned), runtime_id="7654321"
+            )
             peer = mgr.resolve_author_peer_id("telegram:dm1", "bot:eri", is_bot=True)
             assert peer != mgr._declared_owner_peer_id()
             assert peer.startswith("eri-")
@@ -77,7 +80,13 @@ class TestResolveAuthorPeerId:
         cases = [
             (_config(), "coder", None, "bot:coder", "coder"),
             (_config(), "7654321", "coder", "bot:coder", "coder"),
-            (_config(runtime_peer_prefix="tg_"), "7654321", None, "bot:tg_7654321", "tg_7654321"),
+            (
+                _config(runtime_peer_prefix="tg_"),
+                "7654321",
+                None,
+                "bot:tg_7654321",
+                "tg_7654321",
+            ),
         ]
         for config, runtime_id, alt, author, human_peer in cases:
             mgr = _manager(config, runtime_id=runtime_id, runtime_id_alt=alt)
@@ -85,16 +94,20 @@ class TestResolveAuthorPeerId:
             peer = mgr.resolve_author_peer_id("telegram:dm1", author, is_bot=True)
             assert peer != human_peer and peer.startswith(f"{human_peer}-")
 
-
     def test_connection_qualified_bot_author_keeps_its_connection(self):
         """The Desktop relays ``bot:<connection>/<profile>``; two connections' ``coder`` are two agents."""
-        mgr = _manager(_config(user_peer_aliases={"bot:local/coder": "coder-here"}), runtime_id="7654321")
+        mgr = _manager(
+            _config(user_peer_aliases={"bot:local/coder": "coder-here"}),
+            runtime_id="7654321",
+        )
         east = mgr.resolve_author_peer_id("Bot-Chat", "bot:east/coder", is_bot=True)
         west = mgr.resolve_author_peer_id("Bot-Chat", "bot:west/coder", is_bot=True)
         assert east != west
         assert east.startswith("east-coder-") and west.startswith("west-coder-")
-        assert mgr.resolve_author_peer_id("Bot-Chat", "bot:local/coder", is_bot=True) == "coder-here"
-
+        assert (
+            mgr.resolve_author_peer_id("Bot-Chat", "bot:local/coder", is_bot=True)
+            == "coder-here"
+        )
 
     def test_pin_peer_name_does_not_collapse_bot_authors(self):
         """The pin unifies the operator's accounts. A bot's words never land under the human's peer."""
@@ -103,9 +116,15 @@ class TestResolveAuthorPeerId:
 
     def test_platform_bot_gets_its_own_peer_even_when_pinned(self):
         """A Telegram bot arrives with a raw user id and the bot flag, never a ``bot:`` id."""
-        mgr = _manager(_config(pin_peer_name=True, runtime_peer_prefix="tg_"), runtime_id="7654321")
-        assert mgr.resolve_author_peer_id("telegram:dm1", "5551234", "SomeBot", is_bot=True) == "tg_5551234"
-
+        mgr = _manager(
+            _config(pin_peer_name=True, runtime_peer_prefix="tg_"), runtime_id="7654321"
+        )
+        assert (
+            mgr.resolve_author_peer_id(
+                "telegram:dm1", "5551234", "SomeBot", is_bot=True
+            )
+            == "tg_5551234"
+        )
 
     def test_display_name_never_becomes_a_peer_id(self):
         """Display names are attacker-influenceable on most platforms."""
@@ -139,7 +158,6 @@ class TestFlushAttributesMessages:
         # session's — that is the whole point of the change.
         assert mgr._get_or_create_peer.call_args_list[-1][0][0] == "alice"
 
-
     def test_author_peer_joins_once(self):
         """A shared session's roster is open, so peers join when they write."""
         mgr = _manager(_config(), runtime_id="7654321")
@@ -154,7 +172,6 @@ class TestFlushAttributesMessages:
 
         assert honcho_session.add_peers.call_count == 1
 
-
     def test_author_joins_observing_only_itself(self):
         """Every peer in a session observes itself and nobody else, the author of a shared turn included."""
         mgr = _manager(_config(), runtime_id="7654321")
@@ -165,7 +182,7 @@ class TestFlushAttributesMessages:
         session.add_message("user", "hello", author_peer_id="alice")
         assert mgr._flush_session(session) is True
 
-        (_, join_config), = honcho_session.add_peers.call_args[0][0]
+        ((_, join_config),) = honcho_session.add_peers.call_args[0][0]
         assert (join_config.observe_me, join_config.observe_others) == (True, False)
 
     def test_join_failure_still_writes_under_the_author(self):
@@ -180,7 +197,9 @@ class TestFlushAttributesMessages:
         assert mgr._flush_session(session) is True
         assert mgr._get_or_create_peer.call_args_list[-1][0][0] == "alice"
         # Not remembered as joined, so the next write retries the join.
-        assert "alice" not in mgr._joined_author_peers.get(session.honcho_session_id, set())
+        assert "alice" not in mgr._joined_author_peers.get(
+            session.honcho_session_id, set()
+        )
 
 
 class TestProviderReadsTheAuthor:
@@ -191,7 +210,6 @@ class TestProviderReadsTheAuthor:
         provider._cron_skipped = False
         provider._config = SimpleNamespace(message_max_chars=25000)
         return provider
-
 
     def test_sync_turn_attaches_the_resolved_author_peer(self):
         provider = self._provider()
@@ -210,7 +228,6 @@ class TestProviderReadsTheAuthor:
         ]
         assert user_calls, "the user turn was never written"
         assert all(c[1]["author_peer_id"] == "alice" for c in user_calls)
-
 
     def test_sync_turn_resolves_before_the_write_thread_starts(self):
         """A following turn must not retag a write that is already queued."""

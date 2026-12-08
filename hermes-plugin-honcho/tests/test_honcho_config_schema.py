@@ -4,14 +4,13 @@ Asserts on this plugin's CONFIG_SCHEMA directly: Hermes' `get_provider_config_sc
 registry lookup resolves its bundled copy, not this one.
 """
 
+from hermes_plugin_honcho.config_schema import CONFIG_SCHEMA as provider
 from plugins.memory.config_schema import (
     KIND_BOOL,
     KIND_JSON,
     KIND_SECRET,
     STORAGE_PROVIDER,
 )
-
-from hermes_plugin_honcho.config_schema import CONFIG_SCHEMA as provider
 
 # The curated set shown in the compact panel; everything else lives in the modal.
 INLINE_KEYS = {
@@ -30,7 +29,7 @@ def test_honcho_is_declared():
     # Field keys are unique, and the curated inline set is present.
     keys = [field.key for field in provider.fields]
     assert len(keys) == len(set(keys))
-    assert INLINE_KEYS <= set(keys)
+    assert set(keys) >= INLINE_KEYS
 
 
 def test_inline_fields_are_the_curated_subset():

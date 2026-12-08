@@ -21,9 +21,10 @@ import json
 import re
 import shutil
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 from urllib.parse import urlsplit
 
 from . import oauth
@@ -36,8 +37,14 @@ _CONNECTION = ("apiKey", "baseUrl", "peerName", "workspace", "aiPeer")
 # The rest of the block: Hermes's gateway identity settings, ``enabled`` and ``logging``, which 1.1.0 read from
 # the block, else the top level. Aliases share one lookup.
 _SETTINGS = (
-    ("enabled",), ("pinUserPeer", "pinPeerName"), ("userPeerAliases",), ("runtimePeerPrefix",), ("a2aSessions",),
-    ("logging",), ("dialecticCadence",), ("autoRecall",),
+    ("enabled",),
+    ("pinUserPeer", "pinPeerName"),
+    ("userPeerAliases",),
+    ("runtimePeerPrefix",),
+    ("a2aSessions",),
+    ("logging",),
+    ("dialecticCadence",),
+    ("autoRecall",),
 )
 # How 1.1.0 decided the block's value counted: when truthy, when present; otherwise when not None.
 _TRUTHY = set(_CONNECTION)
@@ -45,12 +52,37 @@ _PRESENT = {"userPeerAliases", "runtimePeerPrefix"}
 # Settings 1.1.0 had and this release fixes (sessions, recall, injection, capture): the migration removes them.
 # ``recallMode`` becomes ``autoRecall``, and ``dialecticReasoningLevel`` stays where the heuristic was off.
 DEAD_KEYS = (
-    "observationMode", "observation", "recallMode", "recallSync", "initOnSessionStart", "injectionFrequency",
-    "contextCadence", "injection", "contextTokens", "dialecticReasoningLevel", "dialecticDynamic",
-    "dialecticMaxChars", "dialecticDepth", "dialecticDepthLevels", "dialecticMaxInputChars", "reasoningHeuristic",
-    "reasoningLevelCap", "queryRewrite", "firstTurnBaseWait", "firstTurnDialecticWait", "saveMessages",
-    "writeFrequency", "messageMaxChars", "sessionStrategy", "sessionPeerPrefix", "sessionAiPeerPrefix", "sessions",
-    "environment", "base_url", "timeout", "requestTimeout",
+    "observationMode",
+    "observation",
+    "recallMode",
+    "recallSync",
+    "initOnSessionStart",
+    "injectionFrequency",
+    "contextCadence",
+    "injection",
+    "contextTokens",
+    "dialecticReasoningLevel",
+    "dialecticDynamic",
+    "dialecticMaxChars",
+    "dialecticDepth",
+    "dialecticDepthLevels",
+    "dialecticMaxInputChars",
+    "reasoningHeuristic",
+    "reasoningLevelCap",
+    "queryRewrite",
+    "firstTurnBaseWait",
+    "firstTurnDialecticWait",
+    "saveMessages",
+    "writeFrequency",
+    "messageMaxChars",
+    "sessionStrategy",
+    "sessionPeerPrefix",
+    "sessionAiPeerPrefix",
+    "sessions",
+    "environment",
+    "base_url",
+    "timeout",
+    "requestTimeout",
 )
 
 
@@ -69,7 +101,7 @@ def _legacy_block(file: dict, host: str) -> tuple[str, dict]:
     hosts = _hosts(file)
     block = hosts.get(host)
     if not (isinstance(block, dict) and block) and host.startswith(f"{_HOST}_"):
-        dotted = f"{_HOST}.{host[len(_HOST) + 1:]}"
+        dotted = f"{_HOST}.{host[len(_HOST) + 1 :]}"
         if isinstance(hosts.get(dotted), dict):
             return dotted, hosts[dotted]
     return host, block if isinstance(block, dict) else {}
@@ -98,17 +130,26 @@ def legacy_settings(file: dict, host: str) -> dict[str, str | None]:
         return _text(block.get(key)) or _text(file.get(key))
 
     endpoint = file.get("endpoint")
-    url = (_text(block.get("baseUrl")) or _text(block.get("base_url"))
-           or (_text(endpoint.get("baseUrl")) if isinstance(endpoint, dict) else None)
-           or _text(file.get("baseUrl")) or _text(file.get("base_url")))
+    url = (
+        _text(block.get("baseUrl"))
+        or _text(block.get("base_url"))
+        or (_text(endpoint.get("baseUrl")) if isinstance(endpoint, dict) else None)
+        or _text(file.get("baseUrl"))
+        or _text(file.get("base_url"))
+    )
     if url and not all(0x20 <= ord(c) < 0x7F for c in url):
         url = None
     if url:
         base_url: str | None = re.sub(r"/v\d+/*$", "", url).rstrip("/")
     else:
         base_url = "http://localhost:8000" if pick("environment") == "local" else None
-    return {"apiKey": pick("apiKey"), "baseUrl": base_url, "peerName": pick("peerName"),
-            "workspace": pick("workspace"), "aiPeer": pick("aiPeer")}
+    return {
+        "apiKey": pick("apiKey"),
+        "baseUrl": base_url,
+        "peerName": pick("peerName"),
+        "workspace": pick("workspace"),
+        "aiPeer": pick("aiPeer"),
+    }
 
 
 def normalize_url(url: str | None) -> str:
@@ -132,7 +173,11 @@ def same_server(a: str | None, b: str | None) -> bool:
 def is_marked(block: Any) -> bool:
     """The block is schema 2: the plugin reads only it."""
     version = block.get("schemaVersion") if isinstance(block, dict) else None
-    return isinstance(version, (int, float)) and not isinstance(version, bool) and version >= SCHEMA_VERSION
+    return (
+        isinstance(version, (int, float))
+        and not isinstance(version, bool)
+        and version >= SCHEMA_VERSION
+    )
 
 
 def _block_counts(block: dict, keys: tuple[str, ...]) -> bool:
@@ -150,7 +195,11 @@ def legacy_path(path: Path) -> Path | None:
     profile's and ``~/.honcho/config.json`` that exists."""
     from hermes_cli.profiles import _get_default_hermes_home
 
-    for candidate in (path, _get_default_hermes_home() / "honcho.json", Path.home() / ".honcho" / "config.json"):
+    for candidate in (
+        path,
+        _get_default_hermes_home() / "honcho.json",
+        Path.home() / ".honcho" / "config.json",
+    ):
         if candidate.exists():
             return candidate
     return None
@@ -216,13 +265,21 @@ def migrate_block(file: dict, host: str, source: dict) -> list[str]:
         return top.get(key) if value is None else value
 
     # recallMode "tools" (no automatic injection) is autoRecall false; hybrid and context keep the default.
-    recall_mode, level = str(legacy("recallMode") or "").strip().lower(), legacy("dialecticReasoningLevel")
+    recall_mode, level = (
+        str(legacy("recallMode") or "").strip().lower(),
+        legacy("dialecticReasoningLevel"),
+    )
     heuristic = legacy("reasoningHeuristic")
-    heuristic_on = (heuristic.strip().lower() not in {"0", "false", "no", "off", ""}) if isinstance(heuristic, str) \
+    heuristic_on = (
+        (heuristic.strip().lower() not in {"0", "false", "no", "off", ""})
+        if isinstance(heuristic, str)
         else (True if heuristic is None else bool(heuristic))
+    )
     level = str(level).strip().lower() if level else None
     save_messages = legacy("saveMessages")
-    removed = sorted({k for k in DEAD_KEYS if k not in _FOLDED and (k in source_block or k in top)})
+    removed = sorted(
+        {k for k in DEAD_KEYS if k not in _FOLDED and (k in source_block or k in top)}
+    )
 
     # An explicit cloud URL stays: dropped, HONCHO_BASE_URL would win and receive the cloud key.
     if old["baseUrl"] and same_server(old["baseUrl"], None):
@@ -256,18 +313,30 @@ def migrate_block(file: dict, host: str, source: dict) -> list[str]:
             put("dialecticReasoningLevel", kept)
         removed = [k for k in removed if k != "dialecticReasoningLevel"]
     else:
-        info.append("Automatic recall now runs at medium, the same level as Honcho's tools. Change it with "
-                    "dialecticReasoningLevel or dialecticCadence in honcho.json")
-    if save_messages is False or (isinstance(save_messages, str) and save_messages.strip().lower() in {"false", "0", "no", "off"}):
-        notice.append("Every message is now saved to Honcho. To opt out: hermes honcho disable, then use the Honcho "
-                      "MCP server (mcp.honcho.dev) to get equivalent behavior")
+        info.append(
+            "Automatic recall now runs at medium, the same level as Honcho's tools. Change it with "
+            "dialecticReasoningLevel or dialecticCadence in honcho.json"
+        )
+    if save_messages is False or (
+        isinstance(save_messages, str)
+        and save_messages.strip().lower() in {"false", "0", "no", "off"}
+    ):
+        notice.append(
+            "Every message is now saved to Honcho. To opt out: hermes honcho disable, then use the Honcho "
+            "MCP server (mcp.honcho.dev) to get equivalent behavior"
+        )
     if source_block or top:
         # An install that already ran Honcho: its memory files went up under that release, or its session
         # strategy kept them out. Either way Honcho already knows this user, so nothing is uploaded now.
         block.setdefault("memoryFilesUploaded", "before-schema-2")
     if removed:
         from .client import _plugin_version
-        record: dict[str, Any] = {"version": _plugin_version(), "date": time.strftime("%Y-%m-%d"), "removed": removed}
+
+        record: dict[str, Any] = {
+            "version": _plugin_version(),
+            "date": time.strftime("%Y-%m-%d"),
+            "removed": removed,
+        }
         if notice:
             record["notice"] = notice
         if info:
@@ -291,7 +360,11 @@ def migrated_block(file: dict, host: str, path: Path) -> dict:
 def _note_backup(block: dict, path: Path) -> dict:
     """Add the backup's path to the block's migration record, once the backup exists."""
     record = block.get("migration")
-    if isinstance(record, dict) and "backup" not in record and backup_path(path).exists():
+    if (
+        isinstance(record, dict)
+        and "backup" not in record
+        and backup_path(path).exists()
+    ):
         record["backup"] = str(backup_path(path))
     return block
 
@@ -299,7 +372,8 @@ def _note_backup(block: dict, path: Path) -> dict:
 def _needs_backup(file: dict) -> bool:
     """The file holds settings from before schema 2: a top-level setting, or a host block not yet marked."""
     return any(k not in ("hosts", "defaultHost") for k in file) or any(
-        not is_marked(b) for b in _hosts(file).values())
+        not is_marked(b) for b in _hosts(file).values()
+    )
 
 
 def effective_block(path: Path, host: str, file: dict | None = None) -> dict:
@@ -316,6 +390,7 @@ def locked_config(path: Path) -> Iterator[dict]:
     writes it back by temp file + rename, mode 0600. A file that does not parse raises ValueError
     before anything is written, since writing back a partial file would drop every other host."""
     from hermes_constants import mkdir_under_hermes_home
+
     from utils import atomic_json_write
 
     mkdir_under_hermes_home(path.parent)
@@ -349,7 +424,11 @@ def apply_patch(block: dict, patch: dict[str, Any]) -> None:
     """Merge ``patch`` into a migrated block (None removes a key) and mark it. A key belongs to the
     server it was saved for: a patch that moves the block to another server drops its key and grant
     unless it sets ``apiKey``. A new ``apiKey`` replaces a grant, whose access token held that slot."""
-    if "baseUrl" in patch and "apiKey" not in patch and not same_server(patch["baseUrl"], block.get("baseUrl")):
+    if (
+        "baseUrl" in patch
+        and "apiKey" not in patch
+        and not same_server(patch["baseUrl"], block.get("baseUrl"))
+    ):
         block.pop("apiKey", None)
         block.pop("oauth", None)
     if "apiKey" in patch and "oauth" not in patch:
@@ -372,7 +451,17 @@ def apply_granted_config(block: dict, granted: dict, host: str) -> None:
     """A sign-in's ``config`` (shaped like a whole file) applied to one block, as 1.1.0 merged it into the
     file: its top-level settings where the block's own did not count, then its ``hosts.<host>`` on top.
     The credential and server are the sign-in's, never the config's."""
-    skip = {"hosts", "apiKey", "oauth", "baseUrl", "base_url", "environment", "endpoint", "schemaVersion", *DEAD_KEYS}
+    skip = {
+        "hosts",
+        "apiKey",
+        "oauth",
+        "baseUrl",
+        "base_url",
+        "environment",
+        "endpoint",
+        "schemaVersion",
+        *DEAD_KEYS,
+    }
     for key, value in granted.items():
         if key not in skip and not _block_counts(block, (key,)):
             block[key] = copy.deepcopy(value)

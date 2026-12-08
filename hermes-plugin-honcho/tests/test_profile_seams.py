@@ -5,8 +5,11 @@ from contextlib import contextmanager
 from unittest import mock
 
 import pytest
-from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
-
+from hermes_constants import (
+    get_hermes_home,
+    reset_hermes_home_override,
+    set_hermes_home_override,
+)
 from hermes_plugin_honcho import HonchoMemoryProvider
 
 
@@ -23,22 +26,45 @@ def _profile_home(path):
 def test_profile_create_rename_and_panel_round_trip():
     default_home = get_hermes_home()
     honcho_json = default_home / "honcho.json"
-    honcho_json.write_text(json.dumps({
-        "apiKey": "hch-v3-root",
-        "hosts": {"hermes": {"workspace": "hermes", "peerName": "user", "recallMode": "tools"}},
-    }))
+    honcho_json.write_text(
+        json.dumps(
+            {
+                "apiKey": "hch-v3-root",
+                "hosts": {
+                    "hermes": {
+                        "workspace": "hermes",
+                        "peerName": "user",
+                        "recallMode": "tools",
+                    }
+                },
+            }
+        )
+    )
     provider = HonchoMemoryProvider()
 
     coder = default_home / "profiles" / "coder"
     coder.mkdir(parents=True)
-    with _profile_home(coder), mock.patch("hermes_plugin_honcho.cli._ensure_peer_exists", return_value=True):
+    with (
+        _profile_home(coder),
+        mock.patch("hermes_plugin_honcho.cli._ensure_peer_exists", return_value=True),
+    ):
         provider.on_profile_created("coder", str(coder))
     # The block lands in the profile's own file: what it read from the default profile's file until now (the
     # top-level key), then the clone. No other host's block or credential comes with it.
     coder_json = coder / "honcho.json"
-    assert json.loads(coder_json.read_text()) == {"hosts": {"hermes_coder": {
-        "apiKey": "hch-v3-root", "aiPeer": "coder", "workspace": "hermes", "peerName": "user",
-        "enabled": True, "memoryFilesUploaded": "before-schema-2", "schemaVersion": 2}}}
+    assert json.loads(coder_json.read_text()) == {
+        "hosts": {
+            "hermes_coder": {
+                "apiKey": "hch-v3-root",
+                "aiPeer": "coder",
+                "workspace": "hermes",
+                "peerName": "user",
+                "enabled": True,
+                "memoryFilesUploaded": "before-schema-2",
+                "schemaVersion": 2,
+            }
+        }
+    }
     assert "hermes_coder" not in json.loads(honcho_json.read_text())["hosts"]
 
     writer = default_home / "profiles" / "writer"
@@ -51,20 +77,36 @@ def test_profile_create_rename_and_panel_round_trip():
 
     stored = provider.read_config_fields(str(default_home))
     assert stored["values"]["workspace"] == "hermes"
-    assert stored["values"]["apiKey"] == "hch-v3-root"  # the top-level key 1.1.0 read, now in the block
+    assert (
+        stored["values"]["apiKey"] == "hch-v3-root"
+    )  # the top-level key 1.1.0 read, now in the block
     assert stored["placeholders"] == {"workspace": "hermes", "aiPeer": "hermes"}
 
     provider.write_config_fields(
-        {"workspace": "ws2", "baseUrl": "http://localhost:8000", "recallMode": None, "apiKey": "hch-v3-new"},
+        {
+            "workspace": "ws2",
+            "baseUrl": "http://localhost:8000",
+            "recallMode": None,
+            "apiKey": "hch-v3-new",
+        },
         str(default_home),
     )
     cfg = json.loads(honcho_json.read_text())
     migration = cfg["hosts"]["hermes"].pop("migration")
     assert cfg["hosts"]["hermes"].pop("memoryFilesUploaded") == "before-schema-2"
-    assert (migration["removed"], migration["backup"]) == (["recallMode"], f"{honcho_json}.pre-schema-2.bak")
+    assert (migration["removed"], migration["backup"]) == (
+        ["recallMode"],
+        f"{honcho_json}.pre-schema-2.bak",
+    )
     # recallMode "tools" carried over as autoRecall off.
-    assert cfg["hosts"]["hermes"] == {"workspace": "ws2", "peerName": "user", "apiKey": "hch-v3-new",
-                                      "baseUrl": "http://localhost:8000", "autoRecall": False, "schemaVersion": 2}
+    assert cfg["hosts"]["hermes"] == {
+        "workspace": "ws2",
+        "peerName": "user",
+        "apiKey": "hch-v3-new",
+        "baseUrl": "http://localhost:8000",
+        "autoRecall": False,
+        "schemaVersion": 2,
+    }
     assert "baseUrl" not in cfg  # every field is the block's
 
 

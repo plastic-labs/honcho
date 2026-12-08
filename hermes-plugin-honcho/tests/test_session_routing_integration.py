@@ -4,15 +4,18 @@
 import subprocess
 
 import pytest
-
 from agent import runtime_cwd
 from hermes_plugin_honcho import HonchoMemoryProvider
 from hermes_plugin_honcho.client import session_scopes
 
 
 def _git(*args, cwd):
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=cwd, check=True,
-                   capture_output=True)
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+    )
 
 
 @pytest.fixture
@@ -33,10 +36,14 @@ def test_chat_joins_its_logical_workspace_repo(monkeypatch, workspace_repo, cwd_
     launch, repo = workspace_repo
     child = repo / "src"
     child.mkdir()
-    monkeypatch.setenv("TERMINAL_CWD", str(child if cwd_source == "terminal" else launch))
+    monkeypatch.setenv(
+        "TERMINAL_CWD", str(child if cwd_source == "terminal" else launch)
+    )
     token = runtime_cwd.set_session_cwd(str(child) if cwd_source == "context" else None)
     try:
-        scopes = HonchoMemoryProvider._resolve_scopes(**({"cwd": str(child)} if cwd_source == "explicit" else {}))
+        scopes = HonchoMemoryProvider._resolve_scopes(
+            **({"cwd": str(child)} if cwd_source == "explicit" else {})
+        )
     finally:
         runtime_cwd._SESSION_CWD.reset(token)
     assert scopes == ["project", *session_scopes(None)]
@@ -60,7 +67,9 @@ def test_local_gateway_chat_joins_its_pinned_workspace_repo(workspace_repo):
     _launch, repo = workspace_repo
     token = runtime_cwd.set_session_cwd(str(repo))
     try:
-        scopes = HonchoMemoryProvider._resolve_scopes(gateway_session_key=LOCAL_GATEWAY_KEY, platform="desktop")
+        scopes = HonchoMemoryProvider._resolve_scopes(
+            gateway_session_key=LOCAL_GATEWAY_KEY, platform="desktop"
+        )
     finally:
         runtime_cwd._SESSION_CWD.reset(token)
     assert scopes == ["project", *session_scopes(None)]
@@ -72,7 +81,8 @@ def test_messaging_gateway_chat_joins_only_the_machine(workspace_repo):
     token = runtime_cwd.set_session_cwd(str(repo))
     try:
         scopes = HonchoMemoryProvider._resolve_scopes(
-            gateway_session_key="agent:main:telegram:dm:8439114563", platform="telegram")
+            gateway_session_key="agent:main:telegram:dm:8439114563", platform="telegram"
+        )
     finally:
         runtime_cwd._SESSION_CWD.reset(token)
     assert scopes == session_scopes(None)

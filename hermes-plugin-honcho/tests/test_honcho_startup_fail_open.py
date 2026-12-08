@@ -8,7 +8,6 @@ import time
 from types import SimpleNamespace
 
 import pytest
-
 from hermes_plugin_honcho import HonchoMemoryProvider
 
 
@@ -21,7 +20,9 @@ class _FakeHonchoConfig(SimpleNamespace):
 
 
 def _configured_config() -> _FakeHonchoConfig:
-    return _FakeHonchoConfig(enabled=True, api_key=None, base_url="http://127.0.0.1:8000", timeout=None)
+    return _FakeHonchoConfig(
+        enabled=True, api_key=None, base_url="http://127.0.0.1:8000", timeout=None
+    )
 
 
 def test_stalled_init_only_delays_first_turn_prefetch(monkeypatch):
@@ -83,8 +84,6 @@ def test_honcho_background_init_rechecks_state_after_lock_race():
 
     assert provider._init_thread is None
     assert provider._session_initialized is True
-
-
 
 
 def test_first_turn_prefetch_waits_for_init_within_a_bound():
@@ -156,8 +155,12 @@ def test_honcho_sync_turn_waits_for_full_background_startup(monkeypatch):
         "hermes_plugin_honcho.client.HonchoClientConfig.from_global_config",
         lambda: cfg,
     )
-    monkeypatch.setattr("hermes_plugin_honcho.client.get_honcho_client", lambda cfg: object())
-    monkeypatch.setattr("hermes_plugin_honcho.session.HonchoSessionManager", StartupManager)
+    monkeypatch.setattr(
+        "hermes_plugin_honcho.client.get_honcho_client", lambda cfg: object()
+    )
+    monkeypatch.setattr(
+        "hermes_plugin_honcho.session.HonchoSessionManager", StartupManager
+    )
 
     provider.initialize("session-1", platform="cli")
     try:
@@ -181,7 +184,9 @@ def test_honcho_sync_turn_waits_for_full_background_startup(monkeypatch):
     assert provider._session_initialized is True
 
 
-def test_honcho_system_prompt_gives_the_directives_while_background_init_runs(monkeypatch):
+def test_honcho_system_prompt_gives_the_directives_while_background_init_runs(
+    monkeypatch,
+):
     """The directives do not need a completed network session; only the card does, and its wait is bounded."""
     provider = HonchoMemoryProvider()
     cfg = _configured_config()
@@ -209,8 +214,6 @@ def test_honcho_system_prompt_gives_the_directives_while_background_init_runs(mo
         init_thread = getattr(provider, "_init_thread", None)
         if init_thread:
             init_thread.join(timeout=1)
-
-
 
 
 def test_honcho_failed_init_does_not_leave_ready_manager(monkeypatch):
@@ -248,17 +251,23 @@ def test_honcho_failed_init_does_not_leave_ready_manager(monkeypatch):
     assert provider._manager is None
 
 
-def _init_with_unresolved_peer(monkeypatch, cfg, platform: str = "cli") -> tuple[HonchoMemoryProvider, list[int]]:
+def _init_with_unresolved_peer(
+    monkeypatch, cfg, platform: str = "cli"
+) -> tuple[HonchoMemoryProvider, list[int]]:
     """Provider whose session init fails because no user peer can be named. Returns the attempt log."""
     from hermes_plugin_honcho.session_peers import HonchoPeerUnresolvedError
 
     provider = HonchoMemoryProvider()
-    monkeypatch.setattr("hermes_plugin_honcho.client.HonchoClientConfig.from_global_config", lambda: cfg)
+    monkeypatch.setattr(
+        "hermes_plugin_honcho.client.HonchoClientConfig.from_global_config", lambda: cfg
+    )
     attempts: list[int] = []
 
     def no_peer(self, cfg, session_id, **kwargs):
         attempts.append(1)
-        raise HonchoPeerUnresolvedError("Honcho has no user peer for session 'x': honcho.json declares no peerName.")
+        raise HonchoPeerUnresolvedError(
+            "Honcho has no user peer for session 'x': honcho.json declares no peerName."
+        )
 
     monkeypatch.setattr(HonchoMemoryProvider, "_do_session_init", no_peer)
     provider.initialize("session-1", platform=platform)
@@ -267,15 +276,22 @@ def _init_with_unresolved_peer(monkeypatch, cfg, platform: str = "cli") -> tuple
     return provider, attempts
 
 
-@pytest.mark.parametrize("platform, present, absent", [
-    ("cli", "hermes honcho peer --user", "Do not suggest peerName"),
-    ("telegram", "Do not suggest peerName", "hermes honcho peer --user"),
-])
-def test_honcho_unresolved_peer_notices_once_and_stops_retrying(monkeypatch, platform, present, absent):
+@pytest.mark.parametrize(
+    "platform, present, absent",
+    [
+        ("cli", "hermes honcho peer --user", "Do not suggest peerName"),
+        ("telegram", "Do not suggest peerName", "hermes honcho peer --user"),
+    ],
+)
+def test_honcho_unresolved_peer_notices_once_and_stops_retrying(
+    monkeypatch, platform, present, absent
+):
     """No runtime identity and no peerName: memory stays off for the session, the model hears it once, and
     later turns do not re-run init for a config gap that cannot heal (#93326). The notice recommends peerName
     only on a local platform: on a multi-user gateway a shared peerName would merge every human onto one peer."""
-    provider, attempts = _init_with_unresolved_peer(monkeypatch, _configured_config(), platform=platform)
+    provider, attempts = _init_with_unresolved_peer(
+        monkeypatch, _configured_config(), platform=platform
+    )
 
     assert provider._manager is None
     assert provider._can_start_init() is False
@@ -288,11 +304,16 @@ def test_honcho_unresolved_peer_notices_once_and_stops_retrying(monkeypatch, pla
     assert attempts == [1]
 
 
-@pytest.mark.parametrize("platform, present, absent", [
-    ("cli", "hermes honcho peer --user", "could not be initialized"),
-    ("discord", "supplied no user id", "hermes honcho peer --user"),
-])
-def test_honcho_unresolved_peer_tool_error_names_the_fix_for_the_platform(monkeypatch, platform, present, absent):
+@pytest.mark.parametrize(
+    "platform, present, absent",
+    [
+        ("cli", "hermes honcho peer --user", "could not be initialized"),
+        ("discord", "supplied no user id", "hermes honcho peer --user"),
+    ],
+)
+def test_honcho_unresolved_peer_tool_error_names_the_fix_for_the_platform(
+    monkeypatch, platform, present, absent
+):
     cfg = _configured_config()
     provider, _ = _init_with_unresolved_peer(monkeypatch, cfg, platform=platform)
 
@@ -318,7 +339,7 @@ def test_honcho_sync_turn_skips_anchored_gateway_notifications():
         "[PRIOR CONTEXT — for reference only; not a new message]",
         "[Your active task list was preserved across context compression]",
         "[CONTEXT SUMMARY]: previous context",
-        "[IMPORTANT: Background process 12 matched watch pattern \"foo\"\nCommand: x",
+        '[IMPORTANT: Background process 12 matched watch pattern "foo"\nCommand: x',
         "[Heartbeat — recurring instruction, fires every 30m]\nCheck the inbox",
     )
 
@@ -338,23 +359,29 @@ def test_honcho_sync_turn_skips_anchored_gateway_notifications():
 
         provider.sync_turn(wrapper, "assistant reply")
 
-        assert provider._sync_thread is None, f"wrapper not suppressed: {wrapper[:60]!r}"
+        assert provider._sync_thread is None, (
+            f"wrapper not suppressed: {wrapper[:60]!r}"
+        )
         assert manager_calls == [], f"wrapper not suppressed: {wrapper[:60]!r}"
 
 
-@pytest.mark.parametrize("harness", [
-    (
-        '[Group chat: "Skill Handoff"] You are @slina, one participant in a group chat '
-        "with @dev and the user.\n\nYou (user): hello"
-    ),
-    (
-        '[Discussion: "Skill Handoff"] You are @slina, one participant '
-        "with @dev and the user.\n\n"
-        "New messages in this thread since your last turn (oldest first):\n"
-        "  User (user): hello\n\nRules for this Discussion:\n"
-        "- Reply with one conversational message only when you have something new worth adding."
-    ),
-], ids=["group-chat", "discussion"])
+@pytest.mark.parametrize(
+    "harness",
+    [
+        (
+            '[Group chat: "Skill Handoff"] You are @slina, one participant in a group chat '
+            "with @dev and the user.\n\nYou (user): hello"
+        ),
+        (
+            '[Discussion: "Skill Handoff"] You are @slina, one participant '
+            "with @dev and the user.\n\n"
+            "New messages in this thread since your last turn (oldest first):\n"
+            "  User (user): hello\n\nRules for this Discussion:\n"
+            "- Reply with one conversational message only when you have something new worth adding."
+        ),
+    ],
+    ids=["group-chat", "discussion"],
+)
 def test_honcho_sync_turn_skips_room_harness(harness):
     """Group-chat and hosted Discussion harnesses must not become user speech."""
     marker = harness.split(":", 1)[0]
@@ -374,7 +401,9 @@ def test_honcho_sync_turn_skips_room_harness(harness):
             def get_or_create(self, session_key):
                 manager_calls.append(session_key)
                 return SimpleNamespace(
-                    add_message=lambda role, content, **kwargs: messages.append((role, content)),
+                    add_message=lambda role, content, **kwargs: messages.append(
+                        (role, content)
+                    ),
                 )
 
             def resolve_author_peer_id(self, session_key, author_id, author_name=None):
@@ -392,7 +421,9 @@ def test_honcho_sync_turn_skips_room_harness(harness):
         if provider._sync_thread is not None:
             provider._sync_thread.join(timeout=5)
 
-        assert provider._sync_thread is None, f"harness not suppressed: {wrapper[:60]!r}"
+        assert provider._sync_thread is None, (
+            f"harness not suppressed: {wrapper[:60]!r}"
+        )
         assert manager_calls == [], f"harness not suppressed: {wrapper[:60]!r}"
         assert messages == [], f"harness turn was written: {messages!r}"
 
@@ -438,7 +469,9 @@ def test_honcho_sync_turn_skips_prose_gateway_notifications():
 
         provider.sync_turn(wrapper, "assistant reply")
 
-        assert provider._sync_thread is None, f"prose wrapper not suppressed: {wrapper[:60]!r}"
+        assert provider._sync_thread is None, (
+            f"prose wrapper not suppressed: {wrapper[:60]!r}"
+        )
         assert manager_calls == [], f"prose wrapper not suppressed: {wrapper[:60]!r}"
 
 
@@ -466,7 +499,9 @@ def test_honcho_sync_turn_does_not_suppress_genuine_user_messages():
         messages = []
         saved_sessions = []
         session = SimpleNamespace(
-            add_message=lambda role, content, **kwargs: messages.append((role, content)),
+            add_message=lambda role, content, **kwargs: messages.append(
+                (role, content)
+            ),
         )
 
         class Manager:
@@ -487,10 +522,14 @@ def test_honcho_sync_turn_does_not_suppress_genuine_user_messages():
 
         provider.sync_turn(msg, "assistant reply")
 
-        assert provider._sync_thread is not None, f"genuine message suppressed: {msg[:60]!r}"
+        assert provider._sync_thread is not None, (
+            f"genuine message suppressed: {msg[:60]!r}"
+        )
         provider._sync_thread.join(timeout=5)
         assert not provider._sync_thread.is_alive()
-        assert manager_calls == ["test-session"], f"genuine message suppressed: {msg[:60]!r}"
+        assert manager_calls == ["test-session"], (
+            f"genuine message suppressed: {msg[:60]!r}"
+        )
         assert messages == [("user", msg), ("assistant", "assistant reply")]
         assert saved_sessions == [session]
 
