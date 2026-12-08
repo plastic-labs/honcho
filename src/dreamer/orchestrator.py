@@ -146,16 +146,17 @@ async def _dream_readable_sessions(
     Returns:
         Session names, possibly empty, which makes message reads return nothing.
     """
+    # ponytail: callers send this list as an IN list (one bind per session,
+    # ~65k Postgres protocol cap); move to an EXISTS if a collection gets near that.
     allowed: list[str] = []
-    for name, raw in await crud.get_explicit_sessions(
+    for session in await crud.get_explicit_sessions(
         db, workspace_name, observer=observer, observed=observed
     ):
-        if name != configured_session:
-            stand_in = models.Session(configuration=raw)
-            resolved = get_configuration(None, stand_in, workspace)
+        if session.name != configured_session:
+            resolved = get_configuration(None, session, workspace)
             if not (resolved.dream.enabled and resolved.reasoning.enabled):
                 continue
-        allowed.append(name)
+        allowed.append(session.name)
     return allowed
 
 
@@ -192,7 +193,8 @@ async def run_dream(
         session_scoped: Whether message search stays in `session_name`. A
             dream scheduled for one session does; a scheduled dream, which
             takes the newest session only for configuration, reads every
-            session the observer is in
+            session its explicit conclusions came from that still allows
+            dreaming and reasoning. A dream with no session reads that way too
     """
     if not settings.DREAM.ENABLED:
         return None
@@ -204,6 +206,10 @@ async def run_dream(
     logger.info(
         f"[{run_id}] Starting dream cycle for {workspace_name}/{observer}/{observed}"
     )
+
+    # Without a session there is nothing to pin to: read like a scheduled
+    # dream, so each session's opt-outs are checked.
+    session_scoped = session_scoped and session_name is not None
 
     # Short-lived DB session for config resolution
     async with tracked_db("dream.config") as db:
@@ -217,21 +223,22 @@ async def run_dream(
         workspace = await crud.get_workspace(db, workspace_name=workspace_name)
         configuration = get_configuration(None, session, workspace)
         resolved_session_id = session.id if session else None
-        message_sessions: list[str] | None = None
-        if not session_scoped:
-            message_sessions = await _dream_readable_sessions(
-                db,
-                workspace_name=workspace_name,
-                observer=observer,
-                observed=observed,
-                workspace=workspace,
-                configured_session=session_name,
-            )
     if not configuration.dream.enabled:
         logger.info(
             f"[{run_id}] Dreams disabled for {workspace_name}/{session_name}, skipping dream"
         )
         return None
+    message_sessions: list[str] | None = None
+    if not session_scoped:
+        async with tracked_db("dream.sessions", read_only=True) as db:
+            message_sessions = await _dream_readable_sessions(
+                db,
+                workspace_name=workspace_name,
+                observer=observer,
+                observed=observed,
+                workspace=await crud.get_workspace(db, workspace_name=workspace_name),
+                configured_session=session_name,
+            )
 
     # Track specialist outcomes
     deduction_success = False
@@ -351,7 +358,6 @@ async def run_dream(
                 queue_item_id=queue_item_id,
                 state=state,
                 history=history,
-                pin_message_search=session_scoped,
                 message_session_allowlist=message_sessions,
             )
             logger.info(
@@ -385,7 +391,6 @@ async def run_dream(
                 queue_item_id=queue_item_id,
                 state=state,
                 history=history,
-                pin_message_search=session_scoped,
                 message_session_allowlist=message_sessions,
             )
             logger.info(

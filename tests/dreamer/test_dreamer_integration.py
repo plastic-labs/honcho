@@ -480,7 +480,7 @@ class TestExecuteDreamSessionFilter:
             f"session that wasn't in the triggering cohort."
         )
         # That session resolves configuration only: the dream's message search
-        # reads every session the observer is in.
+        # reads the sessions its explicit conclusions came from.
         assert captured_kwargs["session_scoped"] is False
 
 

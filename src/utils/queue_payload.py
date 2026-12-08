@@ -66,10 +66,10 @@ class DreamPayload(BasePayload):
     observed: str
     # The session whose configuration the dream runs under. With
     # session_scoped, also the only session its message search reads; without,
-    # it reads every session the observer is in. Scheduled dreams take the
-    # newest session for configuration only; a dream requested for a session
-    # stays in it. True by default, so a payload queued before the field
-    # existed runs as it was queued.
+    # it reads every session its explicit conclusions came from. Scheduled
+    # dreams take the newest session for configuration only; a dream requested
+    # for a session stays in it. True by default, so a payload queued before
+    # the field existed runs as it was queued.
     session_name: str | None = None
     session_scoped: bool = True
     # scheduling context captured at schedule time so the

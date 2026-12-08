@@ -1340,15 +1340,18 @@ class TestSearchMessages:
 
         assert seen_limits == [1]
 
-    @pytest.mark.parametrize("pin", [True, False])
+    @pytest.mark.parametrize("allowlist", [None, ["chat-a"]])
     async def test_reads_only_its_session_when_pinned(
         self,
         make_tool_context: Callable[..., ToolContext],
         monkeypatch: pytest.MonkeyPatch,
-        pin: bool,
+        allowlist: list[str] | None,
     ):
-        """Unpinned, the search scopes by the observer's sessions instead."""
-        ctx = dataclasses.replace(make_tool_context(), pin_message_search=pin)
+        """Unpinned, the search is scoped by the message allowlist rather than
+        the session and the observer's memberships."""
+        ctx = dataclasses.replace(
+            make_tool_context(), message_session_allowlist=allowlist
+        )
         seen: list[tuple[str | None, str | None]] = []
 
         async def fake_embed(query: str) -> list[float]:
@@ -1375,7 +1378,8 @@ class TestSearchMessages:
 
         await _handle_search_messages(ctx, {"query": "anything"})
 
-        assert seen == [(ctx.session_name if pin else None, ctx.observer)]
+        pinned = allowlist is None
+        assert seen == [(ctx.session_name, ctx.observer) if pinned else (None, None)]
 
 
 class TestFormatMessageSnippets:

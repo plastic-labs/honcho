@@ -1,8 +1,9 @@
 """Which sessions a dream's message search reads.
 
 A scheduled dream takes its observed peer's newest session only for
-configuration, and searches messages across every session the observer is in.
-A dream requested for one session stays in it.
+configuration, and searches messages across the sessions its explicit
+conclusions came from that still allow dreaming and reasoning. So does a dream
+requested with no session. A dream requested for one session stays in it.
 """
 
 import asyncio
@@ -17,8 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src import crud, models
 from src.config import settings
 from src.dreamer import orchestrator
-from src.dreamer.specialists import SPECIALISTS, DeductionSpecialist, SpecialistResult
-from src.llm import HonchoLLMCallResponse
+from src.dreamer.specialists import SPECIALISTS, SpecialistResult
 from src.models import Peer, Workspace
 from src.schemas import DreamType
 from src.utils.agent_tools import (
@@ -107,88 +107,45 @@ async def test_process_dream_hands_the_session_scope_to_run_dream(
 @pytest.mark.parametrize("session_scoped", [True, False])
 async def test_run_dream_pins_both_specialists_only_when_session_scoped(
     sample_data: tuple[Workspace, Peer],
+    db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
     session_scoped: bool,
 ):
     workspace, peer = sample_data
     monkeypatch.setattr(settings.DREAM.SURPRISAL, "ENABLED", False)
     monkeypatch.setattr(settings.DREAM, "HISTORY_ENABLED", False)
-    seen: list[bool] = []
     allowlists: list[list[str] | None] = []
+    session = models.Session(name=str(generate_nanoid()), workspace_name=workspace.name)
+    db_session.add(session)
+    await db_session.commit()
 
-    async def run(**kwargs: Any) -> SpecialistResult:
-        seen.append(kwargs["pin_message_search"])
-        allowlists.append(kwargs["message_session_allowlist"])
-        return SpecialistResult(
-            run_id="r",
-            specialist_type="x",
-            iterations=1,
-            tool_calls_count=0,
-            input_tokens=1,
-            output_tokens=1,
-            duration_ms=1.0,
-            success=True,
-            content="done",
-        )
-
-    stub = type("Stub", (), {"run": staticmethod(run)})()
+    stub = _stub_specialists(allowlists)
     with patch.dict(SPECIALISTS, {"deduction": stub, "induction": stub}):
         await orchestrator.run_dream(
-            workspace.name, peer.name, peer.name, session_scoped=session_scoped
+            workspace.name,
+            peer.name,
+            peer.name,
+            session.name,
+            session_scoped=session_scoped,
         )
 
-    assert seen == [session_scoped, session_scoped]
     # No sessions to read from here, so an unpinned dream gets an empty list
     # (nothing readable) and a pinned one gets no list.
     assert allowlists == [None if session_scoped else []] * 2
 
 
-async def test_the_specialist_hands_the_pin_to_its_tools():
-    llm_call = AsyncMock(
-        return_value=HonchoLLMCallResponse(
-            content="DONE", input_tokens=1, output_tokens=1, finish_reasons=["stop"]
-        )
-    )
-    make_executor = AsyncMock(return_value=AsyncMock())
-    with (
-        patch("src.dreamer.specialists.tracked_db") as tracked_db,
-        patch("src.dreamer.specialists.crud.get_peer", new=AsyncMock()),
-        patch("src.dreamer.specialists.crud.get_peer_card", new=AsyncMock()),
-        patch("src.dreamer.specialists.crud.get_session", new=AsyncMock()),
-        patch("src.dreamer.specialists.create_tool_executor", new=make_executor),
-        patch("src.dreamer.specialists.honcho_llm_call", new=llm_call),
-    ):
-        tracked_db.return_value.__aenter__.return_value = AsyncMock()
-        await DeductionSpecialist().run(
-            workspace_name="w",
-            observer="alice",
-            observed="alice",
-            session_name="chat-1",
-            pin_message_search=False,
-        )
-        await DeductionSpecialist().run(
-            workspace_name="w",
-            observer="alice",
-            observed="alice",
-            session_name="chat-1",
-        )
-
-    unpinned, default = make_executor.call_args_list
-    # The session still reaches the tools, which stamp it on what they create.
-    assert unpinned.kwargs["session_name"] == default.kwargs["session_name"] == "chat-1"
-    assert unpinned.kwargs["pin_message_search"] is False
-    assert default.kwargs["pin_message_search"] is True
-
-
 async def test_an_unpinned_dream_reads_only_sessions_that_allow_dreaming_and_reasoning():
     # The sessions the collection's explicit conclusions came from.
-    sessions: list[tuple[str, dict[str, Any]]] = [
-        ("config", {"dream": {"enabled": True}}),
-        ("plain", {}),
-        ("no-dream", {"dream": {"enabled": False}}),
-        ("no-reasoning", {"reasoning": {"enabled": False}}),
-        # The configuration session was checked by the dream itself.
-        ("config-no-reasoning", {"reasoning": {"enabled": False}}),
+    sessions = [
+        models.Session(name=name, configuration=configuration)
+        for name, configuration in (
+            ("config", {"dream": {"enabled": True}}),
+            ("plain", {}),
+            ("no-dream", {"dream": {"enabled": False}}),
+            ("no-reasoning", {"reasoning": {"enabled": False}}),
+            # The configuration session was checked by the dream itself.
+            ("config-no-reasoning", {"reasoning": {"enabled": False}}),
+        )
     ]
     with patch(
         "src.dreamer.orchestrator.crud.get_explicit_sessions",
@@ -305,4 +262,62 @@ async def test_the_readable_sessions_are_those_its_explicit_conclusions_came_fro
         db_session, workspace.name, observer=alice.name, observed=alice.name
     )
 
-    assert [name for name, _ in sessions] == ["newer", "older"]
+    assert [session.name for session in sessions] == ["newer", "older"]
+
+
+def _stub_specialists(allowlists: list[list[str] | None]) -> Any:
+    async def run(**kwargs: Any) -> SpecialistResult:
+        allowlists.append(kwargs["message_session_allowlist"])
+        return SpecialistResult(
+            run_id="r",
+            specialist_type="x",
+            iterations=1,
+            tool_calls_count=0,
+            input_tokens=1,
+            output_tokens=1,
+            duration_ms=1.0,
+            success=True,
+            content="done",
+        )
+
+    return type("Stub", (), {"run": staticmethod(run)})()
+
+
+async def test_a_dream_with_no_session_checks_each_sessions_opt_outs(
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Requested without a session (the API, scope maintenance), a dream has no
+    session to stay in: it reads like a scheduled dream, each session's opt-outs
+    checked, never every session the observer is in."""
+    workspace, peer = sample_data
+    monkeypatch.setattr(settings.DREAM.SURPRISAL, "ENABLED", False)
+    monkeypatch.setattr(settings.DREAM, "HISTORY_ENABLED", False)
+    allowlists: list[list[str] | None] = []
+
+    stub = _stub_specialists(allowlists)
+    with patch.dict(SPECIALISTS, {"deduction": stub, "induction": stub}):
+        await orchestrator.run_dream(
+            workspace.name, peer.name, peer.name, None, session_scoped=True
+        )
+
+    # No sessions to read from here: an allowlist, empty, rather than none.
+    assert allowlists == [[], []]
+
+
+async def test_a_dream_turned_off_reads_no_sessions(
+    sample_data: tuple[Workspace, Peer],
+    db_session: AsyncSession,
+):
+    workspace, peer = sample_data
+    workspace.configuration = {"dream": {"enabled": False}}
+    await db_session.commit()
+    readable = AsyncMock(return_value=[])
+
+    with patch("src.dreamer.orchestrator._dream_readable_sessions", new=readable):
+        result = await orchestrator.run_dream(
+            workspace.name, peer.name, peer.name, session_scoped=False
+        )
+
+    assert result is None
+    readable.assert_not_awaited()

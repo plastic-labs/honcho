@@ -1375,19 +1375,17 @@ class ToolContext:
     # History. Write handlers record their changes to it in the same
     # transaction as the change.
     history: DreamHistoryTarget | None = None
-    # Whether message reads stay in `session_name`. False lets them read every
-    # session the observer is in, while `session_name` still stamps what the
-    # agent writes: a scheduled dream takes its session only for configuration.
-    pin_message_search: bool = True
-    # Sessions message reads are further limited to, on top of `session_allowlist`
-    # and observer membership. None adds no limit; an empty list fails closed.
-    # Unlike `session_allowlist` it leaves conclusion recall alone.
+    # Sessions message reads are limited to instead of `session_name` and the
+    # observer's memberships (a scope peer keeps its membership check), and on
+    # top of `session_allowlist`. None adds no limit; an empty list fails
+    # closed. Unlike `session_allowlist` it leaves conclusion recall alone. An
+    # unpinned dream sets it; `session_name` then only stamps what it writes.
     message_session_allowlist: list[str] | None = None
 
 
 def _message_session(ctx: ToolContext) -> str | None:
-    """The one session message reads are limited to, or None for all of the observer's."""
-    return ctx.session_name if ctx.pin_message_search else None
+    """The one session message reads are limited to, or None when an allowlist scopes them."""
+    return None if ctx.message_session_allowlist is not None else ctx.session_name
 
 
 def _message_observer(ctx: ToolContext) -> str | None:
@@ -2741,7 +2739,6 @@ async def create_tool_executor(
     handler_resolver: Callable[[str], Any] | None = None,
     evidence: EvidenceAccumulator | None = None,
     history: DreamHistoryTarget | None = None,
-    pin_message_search: bool = True,
     message_session_allowlist: list[str] | None = None,
 ) -> Callable[[str, dict[str, Any]], Any]:
     """
@@ -2774,12 +2771,10 @@ async def create_tool_executor(
             not requested and nothing is collected.
         history: Dream run that write handlers record their changes to, for
             Representation History. None records nothing.
-        pin_message_search: When False, message tools read every session the
-            observer is in rather than only `session_name`, which still stamps
-            the conclusions the agent creates
         message_session_allowlist: When set, message tools read only these
-            sessions (and only those the observer is in); conclusion tools are
-            unaffected
+            sessions, without the observer-membership check (a scope peer
+            keeps it); conclusion tools are unaffected, and `session_name`
+            still stamps the conclusions the agent creates
 
     Returns:
         An async callable that executes tools with the captured context
@@ -2803,7 +2798,6 @@ async def create_tool_executor(
         parent_category=parent_category,
         evidence=evidence,
         history=history,
-        pin_message_search=pin_message_search,
         message_session_allowlist=message_session_allowlist,
     )
 

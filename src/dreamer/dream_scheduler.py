@@ -269,7 +269,7 @@ class DreamScheduler:
             observed=observed,
             dream_type=dream_type,
             # The newest session gives the dream its configuration; its message
-            # search reads every session the observer is in, not just that one.
+            # search reads every session its explicit conclusions came from.
             session_name=session_name,
             session_scoped=False,
             trigger_reason=trigger_reason,

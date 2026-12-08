@@ -183,7 +183,7 @@ async def get_explicit_sessions(
     *,
     observer: str,
     observed: str,
-) -> list[tuple[str, dict[str, Any]]]:
+) -> list[models.Session]:
     """The live sessions a collection's explicit conclusions came from.
 
     The deriver formed those under each session's opt-outs, so these are the
@@ -196,9 +196,7 @@ async def get_explicit_sessions(
         observed: The collection's observed peer
 
     Returns:
-        (session_name, session_configuration) pairs by session name. The
-        configuration is the session's own, not merged with the workspace's or
-        the defaults.
+        The sessions, by name.
     """
     sources = (
         select(models.Document.session_name)
@@ -213,7 +211,7 @@ async def get_explicit_sessions(
         .subquery()
     )
     stmt = (
-        select(models.Session.name, models.Session.configuration)
+        select(models.Session)
         .join(sources, models.Session.name == sources.c.session_name)
         .where(
             models.Session.tenant_id == models.scoped_tenant_id(),
@@ -222,7 +220,7 @@ async def get_explicit_sessions(
         .order_by(models.Session.name)
     )
     result = await db.execute(stmt)
-    return [(name, configuration or {}) for name, configuration in result.all()]
+    return list(result.scalars())
 
 
 async def query_documents_recent(
