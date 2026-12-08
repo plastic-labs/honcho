@@ -44,7 +44,8 @@ test('every Honcho request carries host, plugin, and current agent model telemet
   const since = (start) => calls.slice(start)
   try {
     for (const [key, value] of Object.entries(env))
-      value === undefined ? delete process.env[key] : (process.env[key] = value)
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
     const hooks = await createHonchoRuntimePlugin()({
       client: { app: { log: async () => undefined } },
       project: { id: 'kilo', worktree: rootDir },
@@ -115,6 +116,7 @@ test('every Honcho request carries host, plugin, and current agent model telemet
   } finally {
     globalThis.fetch = originalFetch
     for (const [key, value] of Object.entries(saved))
-      value === undefined ? delete process.env[key] : (process.env[key] = value)
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
   }
 })

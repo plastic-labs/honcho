@@ -21,8 +21,10 @@ export const getPluginVersion = (): string => {
     const pkg = JSON.parse(
       readFileSync(new URL('../package.json', import.meta.url), 'utf-8')
     ) as { version?: unknown }
-    if (typeof pkg.version === 'string' && pkg.version)
-      return (pluginVersion = pkg.version)
+    if (typeof pkg.version === 'string' && pkg.version) {
+      pluginVersion = pkg.version
+      return pluginVersion
+    }
   } catch {
     // fall through to "unknown"; the next call retries
   }
