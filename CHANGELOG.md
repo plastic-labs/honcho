@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 - Ingest suggestions (experimental) refresh on their own: a batch that adds, edits or deletes records marks its auto workspace, and a reconciler task queues one refresh once no batch has come for `ORGANIZER_REFRESH_QUIET_SECONDS` (300), or once changes have kept coming for `ORGANIZER_REFRESH_MAX_WAIT_SECONDS` (3600), so a source followed live still gets one now and then. `ORGANIZER_AUTO_REFRESH=false` turns it off; `POST .../ingest/suggestions/refresh` still queues one at once. During the dry run a refresh takes back a link the organizer applied when its two accounts are found talking to each other, putting them back as undo does and reopening the suggestion as `low` for a person; a link a person accepted is never taken back, nor one a later link into the same person still stands on. The decision log gains `promoted` (a same-person suggestion going from `low` to `high`) and `dropped` (going from `high` to `low`, withdrawn, or a link taken back), both by the organizer, and `GET .../ingest/decisions` takes `record_id` for the decisions about the account that wrote one record. Migration `d39099b26c52` adds `workspaces.organize_pending_since` and `organize_changed_at`, with a partial index, and the two log actions
 
+### Changed
+
+- The pair dialectic's prompt states the goal, the reasons and what a good answer looks like, in place of a fixed seven-step workflow, `MANDATORY` verification and deduplication tables, an instruction to write out reasoning before answering, and capitalized `CRITICAL`/`ALWAYS`/`NEVER` emphasis. It keeps the same rules: complete, de-duplicated counts, the latest value for updates, contradictions reported, abstaining when memory is empty. The workspace dialectic prompt is unchanged (#1696)
+
 ## [3.8.0] - 2026-12-04
 
 ### Added
