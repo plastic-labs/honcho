@@ -228,3 +228,19 @@ def test_init_with_unparsable_file_exits_without_writing(cfg_path):
     assert result.exit_code == 1
     assert "config_unreadable" in result.output
     assert cfg_path.read_text() == '{"hosts": {"opencode": {"apiKey": "k"}},'
+
+
+def test_device_login_with_unparsable_file_exits_before_the_browser_step(cfg_path):
+    """Don't make the user authorize in the browser only to fail at the save."""
+    cfg_path.write_text("not-json{{{")
+    with (
+        patch("honcho_cli.oauth.supports_device_login", return_value=True),
+        patch("honcho_cli.commands.setup._prompt_auth_method", return_value="device"),
+        patch("honcho_cli.commands.setup._prompt_url", return_value="http://localhost:8000"),
+        patch("honcho_cli.commands.setup._device_login") as login,
+    ):
+        result = CliRunner().invoke(app, ["init"])
+    assert result.exit_code == 1
+    assert "config_unreadable" in result.output
+    login.assert_not_called()
+    assert cfg_path.read_text() == "not-json{{{"

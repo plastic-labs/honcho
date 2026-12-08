@@ -13,6 +13,8 @@ from honcho_cli.config import (
     ConfigFileError,
     OAuthTokens,
     _config_dir,
+    check_config_file,
+    write_config_atomic,
     get_client_kwargs,
 )
 from honcho_cli.oauth import TokenResponse
@@ -337,3 +339,34 @@ def test_client_kwargs_identify_the_cli_as_the_host():
     kwargs = get_client_kwargs(CLIConfig(workspace_id="ws"))
 
     assert kwargs["default_headers"]["X-Honcho-Host"].startswith(f"honcho-cli/{__version__} (")
+
+
+class TestWriteConfigAtomic:
+    def test_failed_write_leaves_the_old_file_and_no_temp(self, cfg_path, monkeypatch):
+        cfg_path.write_text('{"apiKey": "old"}')
+
+        def boom(*_a, **_k):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(os, "fsync", boom)
+        monkeypatch.setattr("honcho_cli.config._write_in_place", boom)
+        with pytest.raises(OSError):
+            write_config_atomic({"apiKey": "new"})
+        assert cfg_path.read_text() == '{"apiKey": "old"}'
+        assert [p.name for p in cfg_path.parent.iterdir()] == ["config.json"]
+
+    def test_temp_file_lives_next_to_the_config_file(self, cfg_path, tmp_path, monkeypatch):
+        """Not in CONFIG_DIR, which can be a different (or missing) directory."""
+        elsewhere = tmp_path / "elsewhere"
+        monkeypatch.setattr("honcho_cli.config.CONFIG_DIR", elsewhere)
+        write_config_atomic({"apiKey": "k"})
+        assert json.loads(cfg_path.read_text()) == {"apiKey": "k"}
+        assert not elsewhere.exists()
+
+    def test_check_config_file_matches_what_save_refuses(self, cfg_path):
+        check_config_file()  # missing file is fine
+        cfg_path.write_text("{}")
+        check_config_file()
+        cfg_path.write_text("[1]")
+        with pytest.raises(ConfigFileError):
+            check_config_file()

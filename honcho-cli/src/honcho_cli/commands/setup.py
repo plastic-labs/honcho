@@ -29,7 +29,9 @@ from honcho_cli.config import (
     CONFIG_FILE,
     DEFAULT_BASE_URL,
     CLIConfig,
+    ConfigFileError,
     OAuthTokens,
+    check_config_file,
     identity_headers,
 )
 from honcho_cli.output import print_error, print_result, set_json_mode, use_json
@@ -186,6 +188,12 @@ def _init_interactive(key_val: str, url_val: str, file_url: str) -> None:
         return
 
     if method == "device":
+        # Find out now, not after the browser step, that the result can't be saved.
+        try:
+            check_config_file()
+        except ConfigFileError as e:
+            print_error("config_unreadable", str(e))
+            raise typer.Exit(1) from e
         tokens = _device_login(final_url)
         save_config(CLIConfig(base_url=final_url, oauth=tokens))
         _console.print(f"  {ICON_OK} [dim]Saved to {CONFIG_FILE}[/dim]")

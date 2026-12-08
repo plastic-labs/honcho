@@ -119,8 +119,13 @@ def maybe_refresh_token(config: CLIConfig) -> None:
                 config.save(oauth_only=True)
             except ConfigFileError as e:
                 # The refreshed token still works for this command; it just
-                # isn't persisted until the file is repaired.
-                typer.echo(f"Warning: {e}", err=True)
+                # isn't persisted until the file is repaired. The server may
+                # have rotated the refresh token, so the saved one can be dead.
+                typer.echo(
+                    f"Warning: {e} The session was refreshed for this command "
+                    "only; you may need to run `honcho init` to log in again.",
+                    err=True,
+                )
             return
 
     if config.api_key:

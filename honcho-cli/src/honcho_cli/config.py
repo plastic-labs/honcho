@@ -89,6 +89,15 @@ def _read_for_update() -> dict[str, Any]:
     return cast(dict[str, Any], loaded)
 
 
+def check_config_file() -> None:
+    """Raise ``ConfigFileError`` if a save would be refused, without writing.
+
+    Lets a command find out before it does something it can't redo, such as a
+    browser login or a token refresh that rotates the refresh token.
+    """
+    _read_for_update()
+
+
 def _write_in_place(target: Path, text: str) -> None:
     """Rewrite ``target`` keeping its inode, for files a rename can't replace."""
     with open(target, "w", encoding="utf-8") as f:
@@ -118,6 +127,8 @@ def write_config_atomic(data: dict[str, Any]) -> None:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
             if old is not None:
                 # Under sudo the new file is root's; hand it back to the owner.
                 with contextlib.suppress(OSError):

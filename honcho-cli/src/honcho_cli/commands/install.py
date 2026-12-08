@@ -200,6 +200,12 @@ def _ensure_peer_name(interactive: bool) -> None:
         return
     default = _default_peer_name()
     name = typer.prompt("  What should your agents call you?", default=default).strip() if interactive else ""
+    # The prompt can take a while; merge into what the file holds now so a
+    # plugin's write in the meantime isn't undone.
+    data = _read_config()
+    if data is None:
+        _console.print(f"  [yellow]![/yellow] Couldn't read {CONFIG_FILE}, so no peerName was saved.")
+        return
     data["peerName"] = name or default
     CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
     write_config_atomic(data)
