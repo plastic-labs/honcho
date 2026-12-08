@@ -6,6 +6,7 @@ Agents hallucinate bad IDs. Catch them early with clear errors.
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from honcho_cli.output import print_error
 
@@ -38,7 +39,7 @@ def validate_resource_id(value: str, resource_type: str = "resource") -> str:
     return value
 
 
-def _fail(code: str, message: str, details: dict) -> None:
+def _fail(code: str, message: str, details: dict[str, Any]) -> None:
     """Print structured error and exit."""
     print_error(code, message, details)
     raise SystemExit(1)

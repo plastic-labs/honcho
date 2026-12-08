@@ -61,7 +61,7 @@ def _changes(run: Any) -> Text:
     return text
 
 
-def _print_runs(runs: list, title: str) -> None:
+def _print_runs(runs: list[Any], title: str) -> None:
     """Dream runs as a table. Run IDs never truncate: they feed `dream inspect`."""
     table = Table(title=title, show_header=True, header_style="bold")
     # min_width holds the id whole in a narrow terminal; the rest wrap instead.

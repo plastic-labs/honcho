@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import replace
+from typing import Any
 
 import typer
 from honcho import Honcho
@@ -167,7 +168,7 @@ def get_endpoint_client(
         maybe_refresh_token(config)
         key = config.resolved_api_key()
 
-    kwargs: dict = {
+    kwargs: dict[str, Any] = {
         "base_url": url,
         "workspace_id": workspace_id,
         "default_headers": identity_headers(),
@@ -235,7 +236,7 @@ def add_common_options(app: typer.Typer) -> None:
             typer.echo(ctx.get_help())
 
 
-def format_evidence(evidence) -> dict:
+def format_evidence(evidence) -> dict[str, Any]:
     """Shape a dialectic `Evidence` for output.
 
     Evidence is collated from what the agent accessed rather than reported by

@@ -7,6 +7,7 @@ was actually stored — no Markdown reflow, no truncated identifiers.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from honcho_cli import output
@@ -29,7 +30,7 @@ def render(monkeypatch, capsys):
     return _render
 
 
-def _msg(content: str = "hi", **overrides) -> dict:
+def _msg(content: str = "hi", **overrides) -> dict[str, Any]:
     return {
         "id": "V1StGXR8_Z5jdHi6B-myT",
         "peer_id": "alice",

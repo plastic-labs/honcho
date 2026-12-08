@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import typer
 
@@ -37,7 +38,7 @@ _ATTRIBUTION_COLUMNS = [
 ]
 
 
-def _format_conclusion(c, workspace_id: str | None) -> dict:
+def _format_conclusion(c, workspace_id: str | None) -> dict[str, Any]:
     """Shape a Conclusion for output.
 
     ``level``, ``source_ids`` and ``times_derived`` are the attribution the
@@ -128,7 +129,7 @@ def list_conclusions(
 
     p = client.peer(observer)
 
-    filters: dict = {}
+    filters: dict[str, Any] = {}
     if level:
         filters["level"] = level
     if derived_from:

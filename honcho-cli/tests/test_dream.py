@@ -33,8 +33,8 @@ def runner():
     return CliRunner()
 
 
-def _run(**overrides) -> DreamRunResponse:
-    fields = {
+def _run(**overrides: object) -> DreamRunResponse:
+    fields: dict[str, object] = {
         "id": "run1",
         "observer_id": "maya",
         "observed_id": "maya",
@@ -48,52 +48,54 @@ def _run(**overrides) -> DreamRunResponse:
         "finished_at": FINISHED,
     }
     fields.update(overrides)
-    return DreamRunResponse(**fields)
+    return DreamRunResponse.model_validate(fields)
 
 
 def _detail() -> DreamRunDetailResponse:
-    return DreamRunDetailResponse(
-        **_run().model_dump(),
-        created=[
-            {
-                "conclusion": {
-                    "id": "c3",
-                    "content": "Maya relies on caffeine to get through night shifts",
-                    "level": "deductive",
-                    "status": "current",
-                },
-                "sources": [
-                    {
-                        "id": "c1",
-                        "content": "Maya drinks coffee daily",
-                        "level": "explicit",
-                        "status": "removed",
-                        "removed_in_run": "run1",
-                    },
-                    {
-                        "id": "c2",
-                        "content": "Maya works night shifts",
-                        "level": "explicit",
+    return DreamRunDetailResponse.model_validate(
+        {
+            **_run().model_dump(),
+            "created": [
+                {
+                    "conclusion": {
+                        "id": "c3",
+                        "content": "Maya relies on caffeine to get through night shifts",
+                        "level": "deductive",
                         "status": "current",
                     },
-                    {"id": "c0", "status": "unavailable"},
-                ],
-                "specialist": "deduction",
-            }
-        ],
-        removed=[
-            {
-                "id": "c1",
-                "content": "Maya drinks coffee daily",
-                "level": "explicit",
-                "replaced_by": "c3",
-                "specialist": "deduction",
-            }
-        ],
-        peer_card={
-            "before": ["IDENTITY: Name: Maya", "ATTRIBUTE: Drinks coffee"],
-            "after": ["IDENTITY: Name: Maya", "ATTRIBUTE: Works night shifts"],
-        },
+                    "sources": [
+                        {
+                            "id": "c1",
+                            "content": "Maya drinks coffee daily",
+                            "level": "explicit",
+                            "status": "removed",
+                            "removed_in_run": "run1",
+                        },
+                        {
+                            "id": "c2",
+                            "content": "Maya works night shifts",
+                            "level": "explicit",
+                            "status": "current",
+                        },
+                        {"id": "c0", "status": "unavailable"},
+                    ],
+                    "specialist": "deduction",
+                }
+            ],
+            "removed": [
+                {
+                    "id": "c1",
+                    "content": "Maya drinks coffee daily",
+                    "level": "explicit",
+                    "replaced_by": "c3",
+                    "specialist": "deduction",
+                }
+            ],
+            "peer_card": {
+                "before": ["IDENTITY: Name: Maya", "ATTRIBUTE: Drinks coffee"],
+                "after": ["IDENTITY: Name: Maya", "ATTRIBUTE: Works night shifts"],
+            },
+        }
     )
 
 

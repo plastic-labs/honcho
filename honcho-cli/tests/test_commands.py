@@ -11,6 +11,7 @@ import json
 import os
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -54,7 +55,7 @@ def _view_msg(i: int) -> MagicMock:
 
 
 def _fake_page(
-    items: list,
+    items: list[Any],
     *,
     total: int | None = None,
     page: int | None = None,
@@ -650,7 +651,7 @@ class TestJsonContract:
     )
     def test_next_page_command_carries_the_invocation_scope(self, kwargs, expected):
         """A copied hint must land on the same workspace, peer, and ordering."""
-        opts = {
+        opts: dict[str, Any] = {
             "reverse": False,
             "show_ids": False,
             "workspace": None,
@@ -800,7 +801,11 @@ class TestJsonContract:
         )
         sess = MagicMock()
         sess.context.return_value = SessionContext(
-            session_id="sess1", messages=[message], summary=_summary("short")
+            session_id="sess1",
+            messages=[message],
+            summary=_summary("short"),
+            peer_representation=None,
+            peer_card=None,
         )
         client = MagicMock()
         client.session.return_value = sess

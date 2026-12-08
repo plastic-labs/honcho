@@ -65,3 +65,30 @@ jobs:
       # when a command or flag changed without regenerating it.
       - name: Check the generated CLI reference
         run: uv run python scripts/generate_cli_docs.py --check
+
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: "Set up Python"
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+
+      # The root dev dependencies bring basedpyright; --all-packages installs
+      # the CLI and the workspace SDK it imports.
+      - name: Install
+        run: uv sync --locked --all-packages --extra dev
+
+      # Uses the root basedpyright configuration. Errors only: the CLI still
+      # has ~3,000 warnings (mostly unannotated test parameters), so unlike
+      # the connectors it doesn't gate on warnings yet.
+      - name: Type check
+        run: uv run basedpyright --level error honcho-cli
