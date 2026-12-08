@@ -12,18 +12,26 @@
  * These tests mock fetch to verify client behavior without a server.
  */
 
-import { describe, test, expect, beforeEach, afterEach, mock, spyOn } from 'bun:test'
-import { HonchoHTTPClient, defaultHostHeader } from '../src/http/client'
-import { VERSION } from '../src/api-version'
 import {
-  HonchoError,
-  BadRequestError,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  spyOn,
+  test,
+} from 'bun:test'
+import { VERSION } from '../src/api-version'
+import { defaultHostHeader, HonchoHTTPClient } from '../src/http/client'
+import {
   AuthenticationError,
+  BadRequestError,
+  ConnectionError,
+  HonchoError,
   NotFoundError,
   RateLimitError,
   ServerError,
   TimeoutError,
-  ConnectionError,
 } from '../src/http/errors'
 
 // =============================================================================
@@ -41,7 +49,11 @@ function mockResponse(
     headers?: Record<string, string>
   } = {}
 ): Response {
-  const { status = 200, ok = status >= 200 && status < 300, headers = {} } = options
+  const {
+    status = 200,
+    ok = status >= 200 && status < 300,
+    headers = {},
+  } = options
 
   const responseHeaders = new Headers(headers)
   const bodyString = typeof body === 'string' ? body : JSON.stringify(body)
@@ -141,7 +153,9 @@ describe('HonchoHTTPClient constructor', () => {
   test('sends X-Honcho-Host naming the SDK unless the caller overrides it', () => {
     const client = new HonchoHTTPClient({ baseURL: 'https://api.example.com' })
 
-    expect(defaultHostHeader()).toBe(`honcho-typescript/${VERSION} (${process.platform})`)
+    expect(defaultHostHeader()).toBe(
+      `honcho-typescript/${VERSION} (${process.platform})`
+    )
     expect(client.defaultHeaders['X-Honcho-Host']).toBe(defaultHostHeader())
 
     // A harness plugin's own host identity replaces the SDK default.
@@ -149,7 +163,9 @@ describe('HonchoHTTPClient constructor', () => {
       baseURL: 'https://api.example.com',
       defaultHeaders: { 'X-Honcho-Host': 'claude-code/2.1.3 (darwin)' },
     })
-    expect(overridden.defaultHeaders['X-Honcho-Host']).toBe('claude-code/2.1.3 (darwin)')
+    expect(overridden.defaultHeaders['X-Honcho-Host']).toBe(
+      'claude-code/2.1.3 (darwin)'
+    )
   })
 
   test('custom headers can override default Content-Type', () => {
@@ -489,7 +505,8 @@ describe('Response handling', () => {
   })
 
   test('parses JSON response body', async () => {
-    globalThis.fetch = async () => mockResponse({ result: 'success', count: 42 })
+    globalThis.fetch = async () =>
+      mockResponse({ result: 'success', count: 42 })
 
     const data = await client.get<{ result: string; count: number }>('/test')
 
@@ -545,7 +562,9 @@ describe('Error responses', () => {
     globalThis.fetch = async () =>
       mockErrorResponse(401, { detail: 'Invalid token' })
 
-    await expect(client.get('/test')).rejects.toBeInstanceOf(AuthenticationError)
+    await expect(client.get('/test')).rejects.toBeInstanceOf(
+      AuthenticationError
+    )
   })
 
   test('404 throws NotFoundError', async () => {
@@ -748,7 +767,9 @@ describe('Retry logic', () => {
       return mockErrorResponse(401, { detail: 'Unauthorized' })
     }
 
-    await expect(client.get('/test')).rejects.toBeInstanceOf(AuthenticationError)
+    await expect(client.get('/test')).rejects.toBeInstanceOf(
+      AuthenticationError
+    )
     expect(attempts).toBe(1)
   })
 
@@ -840,7 +861,11 @@ describe('Retry-After header parsing', () => {
     })
 
     globalThis.fetch = async () =>
-      mockErrorResponse(429, { detail: 'Rate limited' }, { 'Retry-After': '10' })
+      mockErrorResponse(
+        429,
+        { detail: 'Rate limited' },
+        { 'Retry-After': '10' }
+      )
 
     try {
       await client.get('/test')
@@ -1280,7 +1305,10 @@ describe('upload() method', () => {
     const formData = new FormData()
     formData.append('file', new Blob(['test content']), 'test.txt')
 
-    const result = await client.upload<{ uploaded: boolean }>('/upload', formData)
+    const result = await client.upload<{ uploaded: boolean }>(
+      '/upload',
+      formData
+    )
 
     expect(result.uploaded).toBe(true)
     expect(capturedBody).toBeInstanceOf(FormData)

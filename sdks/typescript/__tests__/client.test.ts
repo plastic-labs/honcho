@@ -12,8 +12,9 @@
  * - GET /v3/workspaces/:workspaceId/queue/status (queue status)
  */
 
-import { describe, test, expect, beforeAll, afterAll } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { Honcho } from '../src'
+import { testMetadata } from './helpers'
 import {
   createTestClient,
   generateId,
@@ -21,7 +22,6 @@ import {
   requireServer,
   TEST_CONFIG,
 } from './setup'
-import { testMetadata } from './helpers'
 
 describe('Honcho Client', () => {
   let client: Honcho
@@ -123,7 +123,9 @@ describe('Honcho Client', () => {
       // After refresh, cache is populated
       await freshClient.refresh()
       expect(freshClient.metadata).toEqual({ a: 1 })
-      expect(freshClient.configuration).toMatchObject({ reasoning: { enabled: true } })
+      expect(freshClient.configuration).toMatchObject({
+        reasoning: { enabled: true },
+      })
     })
   })
 
@@ -301,7 +303,9 @@ describe('Honcho Client', () => {
     })
 
     test('search with filters scopes results', async () => {
-      const session = await client.session('search-filtered-session', { metadata: {} })
+      const session = await client.session('search-filtered-session', {
+        metadata: {},
+      })
       const peer = await client.peer('search-filtered-peer')
 
       await session.addPeers([peer.id])
