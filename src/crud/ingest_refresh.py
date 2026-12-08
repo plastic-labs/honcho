@@ -25,7 +25,16 @@ Experimental, like the rest of ingest.
 
 import datetime
 
-from sqlalchemy import ColumnElement, and_, func, or_, select, update
+from sqlalchemy import (
+    ColumnElement,
+    Interval,
+    and_,
+    func,
+    literal_column,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models
@@ -93,11 +102,24 @@ async def queue_refresh(db: AsyncSession, workspace_name: str) -> bool:
     return queued
 
 
+def interval_of_seconds(seconds: float) -> ColumnElement[datetime.timedelta]:
+    """An interval of exactly `seconds`, for the database's clock arithmetic.
+
+    Counted in seconds, never days: a `timedelta` of a day or more binds as
+    calendar days, which in a zone that changes its clocks last 23 or 25 hours.
+    """
+    return literal_column("interval '1 second'", Interval()) * seconds
+
+
 def refresh_due_clause() -> ColumnElement[bool]:
-    """Auto workspaces whose suggestions are due for a refresh on their own."""
-    now = datetime.datetime.now(datetime.UTC)
-    quiet = datetime.timedelta(seconds=settings.ORGANIZER.REFRESH_QUIET_SECONDS)
-    longest = datetime.timedelta(seconds=settings.ORGANIZER.REFRESH_MAX_WAIT_SECONDS)
+    """Auto workspaces whose suggestions are due for a refresh on their own.
+
+    Judged by the database's clock, which wrote every timestamp compared here,
+    so a deriver host whose clock drifts finds nothing due early or late.
+    """
+    now = func.statement_timestamp()
+    quiet = interval_of_seconds(settings.ORGANIZER.REFRESH_QUIET_SECONDS)
+    longest = interval_of_seconds(settings.ORGANIZER.REFRESH_MAX_WAIT_SECONDS)
     workspace = models.Workspace
     return and_(
         workspace.auto_enabled_at.is_not(None),

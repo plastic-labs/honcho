@@ -27,7 +27,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, cast
 
-from sqlalchemy import select
+from sqlalchemy import DateTime, func, select
 from sqlalchemy.exc import DBAPIError
 
 from src import models
@@ -180,10 +180,20 @@ async def settle_held(
     refresh. Records when the next window ends, so a refresh comes due then.
     Returns how many people were released.
     """
-    now = datetime.datetime.now(datetime.UTC)
     window = hold_window(configuration)
     suggestion = models.IngestSuggestion
     async with tracked_db("organize_held_read", read_only=True) as db:
+        # The database's clock wrote every `held_at`, so it judges the windows,
+        # in UTC as `hold_ends` keeps them.
+        now = (
+            (
+                await db.execute(
+                    select(func.statement_timestamp(type_=DateTime(timezone=True)))
+                )
+            )
+            .scalar_one()
+            .astimezone(datetime.UTC)
+        )
         held = await held_accounts(db, workspace_name)
         named = {
             str(account.get("subject"))
@@ -200,7 +210,9 @@ async def settle_held(
     people: dict[str, list[tuple[bool, datetime.datetime]]] = {}
     unread: set[str] = set()
     for binding_id, peer_name, held_at in held:
-        people.setdefault(peer_name, []).append((binding_id in named, held_at + window))
+        people.setdefault(peer_name, []).append(
+            (binding_id in named, hold_ends(held_at, window))
+        )
         if binding_id not in accounts:
             unread.add(peer_name)
     waiting = {
@@ -234,6 +246,17 @@ async def settle_held(
         await set_hold_due(db, workspace_name, min(later) if later else None)
         await db.commit()
     return released
+
+
+def hold_ends(
+    held_at: datetime.datetime, window: datetime.timedelta
+) -> datetime.datetime:
+    """When a hold that began at `held_at` ends, in UTC.
+
+    The database hands back times in its own zone, which may change its clocks;
+    two times in one zone compare by wall clock, so deadlines are kept in UTC.
+    """
+    return held_at.astimezone(datetime.UTC) + window
 
 
 TALK = "the two accounts talk to each other"

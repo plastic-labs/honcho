@@ -1218,8 +1218,9 @@ class IngestDecision(BaseModel):
         ...,
         description="What was decided. `promoted` and `dropped` are a refresh's:"
         + " a suggestion that rose to `high`, or one that fell back to `low`, was"
-        + " withdrawn, or (an applied link) was taken back. `released` and"
-        + " `discarded` are about a person whose accounts were held for review:"
+        + " withdrawn while `high`, or (an applied link) was taken back."
+        + " `released` and `discarded` are about a person whose accounts were"
+        + " held for review:"
         + " their records were written, or dropped",
     )
     actor: Literal["organizer", "person"] = Field(

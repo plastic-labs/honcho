@@ -716,6 +716,57 @@ async def test_a_held_account_waits_out_the_window(
 
 
 @pytest.mark.asyncio
+async def test_the_hold_window_is_judged_by_the_database_clock(
+    client: TestClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deriver host whose clock runs a day ahead doesn't end a window early."""
+    import types
+
+    from src.organizer import run
+
+    workspace = _derived_workspace(client)
+    [held] = _send(client, workspace, _record(2, SAM, "First post."))
+    ahead = datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=1)
+
+    class _Ahead(datetime.datetime):
+        @classmethod
+        def now(cls, tz: datetime.tzinfo | None = None) -> "_Ahead":
+            return cls.fromtimestamp(ahead.timestamp(), tz)
+
+    monkeypatch.setattr(
+        run,
+        "datetime",
+        types.SimpleNamespace(
+            datetime=_Ahead, timedelta=datetime.timedelta, UTC=datetime.UTC
+        ),
+    )
+
+    await refresh_suggestions(workspace)
+
+    assert (await _record_row(db_session, held["record_id"])).derivation == "held"
+
+
+def test_a_hold_window_is_elapsed_time_across_a_clock_change() -> None:
+    """The database may hand back times in a zone that changes its clocks: a
+    window is elapsed time, compared in UTC, never wall-clock time."""
+    from zoneinfo import ZoneInfo
+
+    from src.organizer.run import hold_ends
+
+    new_york = ZoneInfo("America/New_York")
+    hour = datetime.timedelta(minutes=60)
+    # Clocks spring forward at 02:00 on 2026-03-08: 01:50 EST is 06:50 UTC, so
+    # at 03:10 EDT only 20 minutes have passed.
+    spring = hold_ends(datetime.datetime(2026, 3, 8, 1, 50, tzinfo=new_york), hour)
+    assert spring.tzinfo is datetime.UTC
+    assert spring == datetime.datetime(2026, 3, 8, 7, 50, tzinfo=datetime.UTC)
+    assert spring > datetime.datetime(2026, 3, 8, 3, 10, tzinfo=new_york)
+    # Clocks fall back at 02:00 EDT on 2026-11-01: the first 01:30 is EDT.
+    fall = hold_ends(datetime.datetime(2026, 11, 1, 1, 30, tzinfo=new_york), hour)
+    assert fall == datetime.datetime(2026, 11, 1, 6, 30, tzinfo=datetime.UTC)
+
+
+@pytest.mark.asyncio
 async def test_a_failed_model_call_releases_no_one(
     client: TestClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:

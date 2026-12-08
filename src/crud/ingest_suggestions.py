@@ -674,7 +674,9 @@ async def _log_rescoring(
 ) -> None:
     """Log what a refresh did to open same-person suggestions: `promoted` for
     one that rose from `low` to `high`, `dropped` for one that fell from `high`
-    to `low` or was withdrawn. A new suggestion isn't logged."""
+    to `low` or was withdrawn while `high`. A new suggestion isn't logged, nor
+    a `low` one withdrawn: neither ever placed a record."""
+    withdrawn = [row for row in withdrawn if row.confidence == "high"]
     changes: dict[str, Action] = {}
     for key, (suggestion_id, confidence) in after.items():
         was = before.get(key)
