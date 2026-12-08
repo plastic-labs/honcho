@@ -20,6 +20,7 @@ members = [
     "honcho-cli",
     "honcho-discord-connector",
     "honcho-github-connector",
+    "honcho-granola-connector",
     "honcho-linear-connector",
     "honcho-slack-connector",
 ]
@@ -1476,6 +1477,28 @@ provides-extras = ["dev"]
 name = "honcho-github-connector"
 version = "0.1.0"
 source = { editable = "connectors/github" }
+dependencies = [
+    { name = "honcho-ai" },
+    { name = "httpx" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "honcho-ai", editable = "sdks/python" },
+    { name = "httpx", specifier = ">=0.27.0" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
+]
+provides-extras = ["dev"]
+
+[[package]]
+name = "honcho-granola-connector"
+version = "0.1.0"
+source = { editable = "connectors/granola" }
 dependencies = [
     { name = "honcho-ai" },
     { name = "httpx" },

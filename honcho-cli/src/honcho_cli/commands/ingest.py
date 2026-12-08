@@ -456,6 +456,12 @@ class _SourceRecordError(Exception):
         self.container = container
 
 
+def _source_bots(loaded: ingest_sources.IngestSource) -> str:
+    """The `--bots` default for a source: its own `bots`, else interacted."""
+    value = getattr(loaded, "bots", None)
+    return value if isinstance(value, str) else "interacted"
+
+
 def _list_sources(*, as_text: bool = False) -> None:
     rows: list[dict[str, str]] = []
     for name, point in ingest_sources.installed().items():
@@ -499,7 +505,11 @@ def import_from(
     derive: str | None = typer.Option(
         None, "--derive", help=_DERIVE_HELP + " (default: later; auto with --follow)"
     ),
-    bots: str = typer.Option("interacted", "--bots", help=_BOTS_HELP),
+    bots: str | None = typer.Option(
+        None,
+        "--bots",
+        help=_BOTS_HELP + " (a source whose bot records are its content sets its own)",
+    ),
     follow: bool = typer.Option(
         False,
         "--follow",
@@ -557,8 +567,9 @@ def import_from(
         )
         raise typer.Exit(1)
     derive = derive or ("auto" if follow else "later")
-    _check_choices(derive, bots)
     loaded = _load_source(source)
+    bots = bots or _source_bots(loaded)
+    _check_choices(derive, bots)
     if follow:
         if not getattr(loaded, "follows", False):
             print_error(
