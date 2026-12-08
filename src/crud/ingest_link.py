@@ -737,7 +737,7 @@ async def link_peers_logged(
                 binding.tenant_id == models.scoped_tenant_id(),
                 binding.id.in_([b.id for b in bindings]),
             )
-            .values(peer_name=keep_name, confirmed_at=now)
+            .values(peer_name=keep_name, confirmed_at=now, discarded_at=None)
         )
         # People already linked into this one now belong to the kept person,
         # so unlinking one of their accounts finds where it came from.

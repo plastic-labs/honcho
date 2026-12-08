@@ -239,14 +239,13 @@ async def test_a_hold_deadline_makes_a_refresh_due(
     assert done.failed == 0
     assert await _refreshes(db_session, workspace) == 1
     db_session.expire_all()
-    assert (
-        await db_session.scalar(
-            select(models.Workspace.organize_hold_due_at).where(
-                models.Workspace.name == workspace
-            )
+    # Not cleared before the refresh runs: a failed one must leave a deadline.
+    due = await db_session.scalar(
+        select(models.Workspace.organize_hold_due_at).where(
+            models.Workspace.name == workspace
         )
-        is None
     )
+    assert due is not None and due > datetime.datetime.now(datetime.UTC)
 
 
 @pytest.mark.asyncio

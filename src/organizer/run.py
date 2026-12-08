@@ -171,8 +171,9 @@ async def settle_held(
     """Release the held people no suggestion names, once their window has passed.
 
     A person held for review whose accounts no open `same_person` suggestion
-    names (one nobody can apply to it names no one), and who has waited the workspace's hold window, matches
-    no one: it's released as a new person, each in a transaction of its own,
+    names (one nobody can apply to it names no one), and who has waited the
+    workspace's hold window, matches no one: it's released as a new person, each
+    in a transaction of its own,
     and logged as the organizer's. Only when this refresh's `assessed` the
     workspace in full (the model is off or unreachable, or its call ran): after
     a failed call nobody is released, and a refresh is due again after the
@@ -225,9 +226,9 @@ async def settle_held(
         if binding_id not in accounts:
             unread.add(peer_name)
     waiting = {
-        name: max(due for _, due in accounts)
-        for name, accounts in people.items()
-        if not any(is_named for is_named, _ in accounts)
+        name: max(due for _, due in entries)
+        for name, entries in people.items()
+        if not any(is_named for is_named, _ in entries)
     }
     released = 0
     for name in sorted(

@@ -13,7 +13,9 @@ runs, so it covers every change committed before then.
 A refresh after the dry run also settles accounts held for review
 (`organizer.run.settle_held`) and records when the next one's hold window ends
 (`set_hold_due`, `workspaces.organize_hold_due_at`): a refresh comes due then
-too, even with no new records, and queueing one clears it.
+too, even with no new records. Queueing one moves it out by
+`ORGANIZER_REFRESH_MAX_WAIT_SECONDS`, until the refresh writes the real one,
+so a refresh that fails leaves a deadline and another comes due.
 
 The batch marks the workspace last, just before it commits. The only other
 writer of the workspace row is the end of the dry run, which holds the
@@ -86,10 +88,16 @@ async def queue_refresh(db: AsyncSession, workspace_name: str) -> bool:
         select(workspace.organize_changed_at).where(*this_workspace)
     )
     queued = await insert_organize_task(db, workspace_name)
+    # Not cleared: the refresh's `settle_held` writes the real deadline. Until
+    # then it moves out by the longest wait, so a refresh that fails first
+    # leaves a deadline that brings another, not none.
     await db.execute(
         update(workspace)
         .where(*this_workspace, workspace.organize_hold_due_at.is_not(None))
-        .values(organize_hold_due_at=None)
+        .values(
+            organize_hold_due_at=func.statement_timestamp()
+            + interval_of_seconds(settings.ORGANIZER.REFRESH_MAX_WAIT_SECONDS)
+        )
         .execution_options(synchronize_session=False)
     )
     if changed_at is not None:

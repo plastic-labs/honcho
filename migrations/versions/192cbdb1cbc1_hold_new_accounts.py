@@ -110,7 +110,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Drop held and discarded records, the two actions' log rows, and the columns."""
+    """Drop held and discarded records, the two actions' log rows, and the columns.
+
+    Lossy: a held record's message lives only in `held_message`, so downgrading
+    with held records present deletes that content for good.
+    """
     inspector = sa.inspect(op.get_bind())
     if table_exists(DECISIONS, inspector):
         op.execute(
