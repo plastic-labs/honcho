@@ -10,9 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-
-from hermes_plugin_honcho import HonchoMemoryProvider
-from hermes_plugin_honcho import oauth
+from hermes_plugin_honcho import HonchoMemoryProvider, oauth
 from hermes_plugin_honcho.client import HonchoClientConfig
 from hermes_plugin_honcho.session import (
     HonchoAuthError,
@@ -90,7 +88,9 @@ class TestExchangeRetry:
         saved = json.loads(path.read_text())["hosts"]["hermes"]
         assert saved["oauth"]["refreshToken"] == "hch-rt-new1"
 
-    def test_invalid_grant_stops_retries_and_marks_reauth_required(self, tmp_path, monkeypatch):
+    def test_invalid_grant_stops_retries_and_marks_reauth_required(
+        self, tmp_path, monkeypatch
+    ):
         path = tmp_path / "honcho.json"
         _write(path, {"hosts": {"hermes": _host_block()}})
         monkeypatch.setattr(oauth, "_REFRESH_RETRY_DELAY_SECONDS", 0)
@@ -123,15 +123,21 @@ class TestExchangeRetry:
         _write(path, {"hosts": {"hermes": _host_block()}})
         monkeypatch.setattr(oauth, "_REFRESH_RETRY_DELAY_SECONDS", 0)
         monkeypatch.setattr(
-            oauth, "_http_post_form_status",
+            oauth,
+            "_http_post_form_status",
             lambda *a, **k: (400, {"error": "invalid_grant"}),
         )
         oauth.ensure_fresh_token(path, "hermes", now=1000)
         assert oauth.reauth_required(path, "hermes") is True
 
         oauth.install_grant(
-            path, "hermes",
-            {"access_token": "hch-at-fresh", "refresh_token": "hch-rt-fresh", "expires_in": 3600},
+            path,
+            "hermes",
+            {
+                "access_token": "hch-at-fresh",
+                "refresh_token": "hch-rt-fresh",
+                "expires_in": 3600,
+            },
             client_id="hermes-desktop",
             token_endpoint="http://localhost:8000/oauth/token",
             now=2000,
@@ -145,8 +151,12 @@ class TestExchangeRetry:
         _write(path, {"hosts": {"hermes": _host_block()}})
         monkeypatch.setattr(oauth, "_REFRESH_RETRY_DELAY_SECONDS", 0)
         monkeypatch.setattr(
-            oauth, "_http_post_form_status",
-            lambda *a, **k: (400, {"error": "invalid_grant", "error_description": "grant revoked"}),
+            oauth,
+            "_http_post_form_status",
+            lambda *a, **k: (
+                400,
+                {"error": "invalid_grant", "error_description": "grant revoked"},
+            ),
         )
         with caplog.at_level(logging.WARNING, logger="hermes_plugin_honcho.oauth"):
             oauth.ensure_fresh_token(path, "hermes", now=1000)
@@ -158,8 +168,10 @@ class TestExchangeRetry:
         runs the shared redactor (logs, tool output, chat egress) masks Honcho tokens, not only
         this module's own error strings."""
         from agent.redact import redact_sensitive_text
+
         redacted = redact_sensitive_text(
-            "exchange failed for hch-rt-supersecret123 got hch-at-alsosecret456", force=True
+            "exchange failed for hch-rt-supersecret123 got hch-at-alsosecret456",
+            force=True,
         )
         assert "supersecret123" not in redacted
         assert "alsosecret456" not in redacted
@@ -190,13 +202,21 @@ class TestForceRefreshToken:
         rotated["apiKey"] = "hch-at-2"
         _write(path, {"hosts": {"hermes": rotated}})
         monkeypatch.setattr(
-            oauth, "_http_post_form_status",
-            lambda *a, **k: pytest.fail("must adopt the on-disk rotation, not exchange"),
+            oauth,
+            "_http_post_form_status",
+            lambda *a, **k: pytest.fail(
+                "must adopt the on-disk rotation, not exchange"
+            ),
         )
         assert oauth.force_refresh_token(path, "hermes") == "hch-at-2"
 
-    @pytest.mark.parametrize("rotated_by", ["first waiter", "sibling process", "sibling process during our cooldown"])
-    def test_401_on_a_bearer_disk_has_moved_off_adopts_without_exchange(self, tmp_path, monkeypatch, rotated_by):
+    @pytest.mark.parametrize(
+        "rotated_by",
+        ["first waiter", "sibling process", "sibling process during our cooldown"],
+    )
+    def test_401_on_a_bearer_disk_has_moved_off_adopts_without_exchange(
+        self, tmp_path, monkeypatch, rotated_by
+    ):
         """The failing bearer disagreeing with disk is enough to adopt: a replayed refresh token can
         revoke the grant, and the expiry cache is empty in a sibling process. Adopting is a disk read,
         so our own recent failed exchange (the cooldown) does not block it."""
@@ -204,19 +224,51 @@ class TestForceRefreshToken:
         far = time.time() + 7200
         _write(path, {"hosts": {"hermes": _host_block(expires_at=far)}})
         if rotated_by == "first waiter":
-            monkeypatch.setattr(oauth, "_http_post_form_status", lambda *a, **k: (200, {**_rotated_body(2), "expires_in": 7200}))
-            assert oauth.force_refresh_token(path, "hermes", failed_access_token="hch-at-old") == "hch-at-new2"
+            monkeypatch.setattr(
+                oauth,
+                "_http_post_form_status",
+                lambda *a, **k: (200, {**_rotated_body(2), "expires_in": 7200}),
+            )
+            assert (
+                oauth.force_refresh_token(
+                    path, "hermes", failed_access_token="hch-at-old"
+                )
+                == "hch-at-new2"
+            )
         else:
-            _write(path, {"hosts": {"hermes": {**_host_block(refresh="hch-rt-new2", expires_at=far), "apiKey": "hch-at-new2"}}})
+            _write(
+                path,
+                {
+                    "hosts": {
+                        "hermes": {
+                            **_host_block(refresh="hch-rt-new2", expires_at=far),
+                            "apiKey": "hch-at-new2",
+                        }
+                    }
+                },
+            )
             oauth._expiry_cache.clear()
             if rotated_by.endswith("cooldown"):
                 oauth._refresh_failure_at[(str(path), "hermes")] = time.monotonic()
-        monkeypatch.setattr(oauth, "_http_post_form_status", lambda *a, **k: pytest.fail("must adopt the on-disk grant, not exchange"))
-        assert oauth.force_refresh_token(path, "hermes", failed_access_token="hch-at-old") == "hch-at-new2"
+        monkeypatch.setattr(
+            oauth,
+            "_http_post_form_status",
+            lambda *a, **k: pytest.fail("must adopt the on-disk grant, not exchange"),
+        )
+        assert (
+            oauth.force_refresh_token(path, "hermes", failed_access_token="hch-at-old")
+            == "hch-at-new2"
+        )
         assert oauth._expiry_cache[(str(path), "hermes")][1] == "hch-at-new2"
 
-    @pytest.mark.parametrize("sibling_persists", [True, False], ids=["disk rotated during exchange", "disk unchanged"])
-    def test_invalid_grant_adopts_a_rotation_that_landed_during_the_exchange(self, tmp_path, monkeypatch, sibling_persists):
+    @pytest.mark.parametrize(
+        "sibling_persists",
+        [True, False],
+        ids=["disk rotated during exchange", "disk unchanged"],
+    )
+    def test_invalid_grant_adopts_a_rotation_that_landed_during_the_exchange(
+        self, tmp_path, monkeypatch, sibling_persists
+    ):
         """The endpoint says invalid_grant because a sibling used the refresh token first. Its rotation
         on disk is adopted; only an unchanged disk marks the grant dead."""
         path = tmp_path / "honcho.json"
@@ -226,15 +278,33 @@ class TestForceRefreshToken:
 
         def exchange(url, data, timeout):
             if sibling_persists:
-                _write(path, {"hosts": {"hermes": {**_host_block(refresh="hch-rt-sibling", expires_at=far), "apiKey": "hch-at-sibling"}}})
-            return 400, {"error": "invalid_grant", "error_description": "reuse detected"}
+                _write(
+                    path,
+                    {
+                        "hosts": {
+                            "hermes": {
+                                **_host_block(refresh="hch-rt-sibling", expires_at=far),
+                                "apiKey": "hch-at-sibling",
+                            }
+                        }
+                    },
+                )
+            return 400, {
+                "error": "invalid_grant",
+                "error_description": "reuse detected",
+            }
 
         monkeypatch.setattr(oauth, "_http_post_form_status", exchange)
-        token = oauth.force_refresh_token(path, "hermes", failed_access_token="hch-at-old")
+        token = oauth.force_refresh_token(
+            path, "hermes", failed_access_token="hch-at-old"
+        )
         assert token == ("hch-at-sibling" if sibling_persists else None)
         assert oauth.reauth_required(path, "hermes") is (not sibling_persists)
         if sibling_persists:
-            assert oauth.ensure_fresh_token(path, "hermes", now=time.time())[0] == "hch-at-sibling"
+            assert (
+                oauth.ensure_fresh_token(path, "hermes", now=time.time())[0]
+                == "hch-at-sibling"
+            )
 
     def test_transient_failure_returns_none(self, tmp_path, monkeypatch):
         path = tmp_path / "honcho.json"
@@ -386,9 +456,15 @@ class TestForceReauth:
 
         fake_client = object()
         applied = {}
-        monkeypatch.setattr(session_mod, "get_honcho_client", lambda *a, **k: fake_client)
-        monkeypatch.setattr(client_mod, "resolve_config_path", lambda: tmp_path / "honcho.json")
-        monkeypatch.setattr(oauth, "force_refresh_token", lambda p, h, **kw: "hch-at-new")
+        monkeypatch.setattr(
+            session_mod, "get_honcho_client", lambda *a, **k: fake_client
+        )
+        monkeypatch.setattr(
+            client_mod, "resolve_config_path", lambda: tmp_path / "honcho.json"
+        )
+        monkeypatch.setattr(
+            oauth, "force_refresh_token", lambda p, h, **kw: "hch-at-new"
+        )
 
         def apply(client, token):
             applied["client"] = client
@@ -404,12 +480,16 @@ class TestForceReauth:
     def test_returns_false_when_refresh_yields_nothing(self, tmp_path, monkeypatch):
         from hermes_plugin_honcho import client as client_mod
 
-        monkeypatch.setattr(client_mod, "resolve_config_path", lambda: tmp_path / "honcho.json")
+        monkeypatch.setattr(
+            client_mod, "resolve_config_path", lambda: tmp_path / "honcho.json"
+        )
         monkeypatch.setattr(oauth, "force_refresh_token", lambda p, h, **kw: None)
         mgr = HonchoSessionManager(config=HonchoClientConfig(host="hermes"))
         assert mgr._force_reauth() is False
 
-    def test_passes_the_bearer_the_operation_sent_not_the_rotated_one(self, tmp_path, monkeypatch):
+    def test_passes_the_bearer_the_operation_sent_not_the_rotated_one(
+        self, tmp_path, monkeypatch
+    ):
         """A sibling waiter rotates the shared client's api_key in place while the operation fails with
         the old bearer; passing the rotated one would match disk and exchange again."""
         from hermes_plugin_honcho import client as client_mod
@@ -417,12 +497,22 @@ class TestForceReauth:
 
         http = SimpleNamespace(api_key="hch-at-old")
         shared_client = SimpleNamespace(_http=http)
-        monkeypatch.setattr(session_mod, "get_honcho_client", lambda *a, **k: shared_client)
-        monkeypatch.setattr(client_mod, "resolve_config_path", lambda: tmp_path / "honcho.json")
+        monkeypatch.setattr(
+            session_mod, "get_honcho_client", lambda *a, **k: shared_client
+        )
+        monkeypatch.setattr(
+            client_mod, "resolve_config_path", lambda: tmp_path / "honcho.json"
+        )
         seen = {}
-        monkeypatch.setattr(oauth, "force_refresh_token", lambda p, h, **kw: seen.update(kw) or "hch-at-new1")
+        monkeypatch.setattr(
+            oauth,
+            "force_refresh_token",
+            lambda p, h, **kw: seen.update(kw) or "hch-at-new1",
+        )
         monkeypatch.setattr(oauth, "apply_token_to_client", lambda c, t: True)
-        mgr = HonchoSessionManager(config=HonchoClientConfig(host="hermes", enabled=True))
+        mgr = HonchoSessionManager(
+            config=HonchoClientConfig(host="hermes", enabled=True)
+        )
 
         def operation():
             if http.api_key == "hch-at-old":
@@ -516,7 +606,8 @@ def _kill_grant(tmp_path, monkeypatch) -> Path:
     _write(path, {"hosts": {"hermes": _host_block()}})
     monkeypatch.setattr(oauth, "_REFRESH_RETRY_DELAY_SECONDS", 0)
     monkeypatch.setattr(
-        oauth, "_http_post_form_status",
+        oauth,
+        "_http_post_form_status",
         lambda *a, **k: (400, {"error": "invalid_grant"}),
     )
     oauth.ensure_fresh_token(path, "hermes", now=1000)
@@ -527,8 +618,13 @@ def _kill_grant(tmp_path, monkeypatch) -> Path:
 
 def _relogin(path: Path) -> None:
     oauth.install_grant(
-        path, "hermes",
-        {"access_token": "hch-at-fresh", "refresh_token": "hch-rt-fresh", "expires_in": 3600},
+        path,
+        "hermes",
+        {
+            "access_token": "hch-at-fresh",
+            "refresh_token": "hch-rt-fresh",
+            "expires_in": 3600,
+        },
         client_id="hermes-desktop",
         token_endpoint="http://localhost:8000/oauth/token",
     )
@@ -609,6 +705,7 @@ class TestAuthNotice:
     def test_provider_prefetch_repeats_the_notice_while_auth_is_dead(self):
         """Every turn carries it while the credential stays rejected (the model may not relay it the first time,
         and is told not to repeat itself); a recovered credential ends it."""
+
         class _FakeManager:
             _auth_failure = "Invalid or expired access token"
 
@@ -722,6 +819,7 @@ class TestDeadGrantSkipsReadsAndSearch:
             mgr.search_context("k", "query")
         client.search.assert_not_called()
 
+
 class TestNonAuthFailuresNotRetried:
     def test_representation_timeout_fails_open_without_refresh(self):
         class _TimeoutPeer:
@@ -782,12 +880,19 @@ def _wire_rebuild(tmp_path, monkeypatch, fresh_client):
     from hermes_plugin_honcho import session as session_mod
 
     clients = {"current": MagicMock()}
-    monkeypatch.setattr(session_mod, "get_honcho_client", lambda *a, **k: clients["current"])
-    monkeypatch.setattr(client_mod, "resolve_config_path", lambda: tmp_path / "honcho.json")
-    monkeypatch.setattr(oauth, "force_refresh_token", lambda p, h, **kw: "hch-at-rotated")
+    monkeypatch.setattr(
+        session_mod, "get_honcho_client", lambda *a, **k: clients["current"]
+    )
+    monkeypatch.setattr(
+        client_mod, "resolve_config_path", lambda: tmp_path / "honcho.json"
+    )
+    monkeypatch.setattr(
+        oauth, "force_refresh_token", lambda p, h, **kw: "hch-at-rotated"
+    )
     monkeypatch.setattr(oauth, "apply_token_to_client", lambda c, t: False)
     monkeypatch.setattr(
-        client_mod, "reset_honcho_client",
+        client_mod,
+        "reset_honcho_client",
         lambda: clients.__setitem__("current", fresh_client),
     )
     return clients
@@ -796,7 +901,9 @@ def _wire_rebuild(tmp_path, monkeypatch, fresh_client):
 class TestClientRebuildRetry:
     def test_flush_retry_uses_rebuilt_session_not_stale(self, tmp_path, monkeypatch):
         stale_session = MagicMock()
-        stale_session.add_messages.side_effect = Exception("Invalid or expired access token")
+        stale_session.add_messages.side_effect = Exception(
+            "Invalid or expired access token"
+        )
         stale_peer = MagicMock()
         stale_peer.message.side_effect = lambda content: content
 
@@ -827,9 +934,13 @@ class TestClientRebuildRetry:
         assert all(m["_synced"] for m in session.messages)
         assert mgr._auth_failure is None
 
-    def test_representation_retry_uses_rebuilt_peer_not_stale(self, tmp_path, monkeypatch):
+    def test_representation_retry_uses_rebuilt_peer_not_stale(
+        self, tmp_path, monkeypatch
+    ):
         stale_peer = MagicMock()
-        stale_peer.representation.side_effect = Exception("Invalid or expired access token")
+        stale_peer.representation.side_effect = Exception(
+            "Invalid or expired access token"
+        )
 
         fresh_peer = MagicMock()
         fresh_peer.representation.return_value = "rep after rebuild"
@@ -870,7 +981,9 @@ class TestToolAuthVisibility:
             def dialectic_query(self, key, query, **kwargs):
                 raise HonchoAuthError("Honcho rejected our credentials")
 
-        out = self._provider(_Mgr()).handle_tool_call("honcho_chat", {"query": "what do I prefer?"})
+        out = self._provider(_Mgr()).handle_tool_call(
+            "honcho_chat", {"query": "what do I prefer?"}
+        )
         assert "No result from Honcho" not in out
         assert "authentication failed" in out
 
@@ -879,7 +992,9 @@ class TestToolAuthVisibility:
             def search_context(self, key, query, max_tokens=800, peer="user"):
                 raise HonchoAuthError("Honcho rejected our credentials")
 
-        out = self._provider(_Mgr()).handle_tool_call("honcho_search", {"query": "schema"})
+        out = self._provider(_Mgr()).handle_tool_call(
+            "honcho_search", {"query": "schema"}
+        )
         assert "No relevant context found" not in out
         assert "authentication failed" in out
 
@@ -925,7 +1040,11 @@ def _wire_init(tmp_path, monkeypatch, client, *, dead_refresh=True):
     if dead_refresh:
         monkeypatch.setattr(oauth, "force_refresh_token", lambda p, h, **kw: None)
     cfg = HonchoClientConfig(
-        host="hermes", api_key="hch-at-old", enabled=True, timeout=0.5, peer_name="operator",
+        host="hermes",
+        api_key="hch-at-old",
+        enabled=True,
+        timeout=0.5,
+        peer_name="operator",
     )
     monkeypatch.setattr(
         client_mod.HonchoClientConfig, "from_global_config", lambda *a, **k: cfg
@@ -964,7 +1083,9 @@ class TestInitAuthFailureNotice:
         for query in ("second question", "third question"):
             assert "hermes honcho setup" in provider.prefetch(query)
 
-    def test_dead_grant_during_session_setup_produces_notice(self, tmp_path, monkeypatch):
+    def test_dead_grant_during_session_setup_produces_notice(
+        self, tmp_path, monkeypatch
+    ):
         client = _healthy_client()
         env = {}
 
@@ -984,7 +1105,9 @@ class TestInitAuthFailureNotice:
         notice = provider.prefetch("what happened before the grant died?")
         assert "hermes honcho setup" in notice
 
-    def test_tool_call_after_failed_init_reports_auth_error(self, tmp_path, monkeypatch):
+    def test_tool_call_after_failed_init_reports_auth_error(
+        self, tmp_path, monkeypatch
+    ):
         client = MagicMock()
         client.peer.side_effect = Exception("Invalid or expired access token")
         _wire_init(tmp_path, monkeypatch, client)
@@ -1016,7 +1139,9 @@ class TestInitAuthFailureNotice:
         client.peer.side_effect = Exception("Invalid or expired access token")
         path = _wire_init(tmp_path, monkeypatch, client)
         provider = _initialized_provider()
-        assert "authentication failed" in provider.handle_tool_call("honcho_profile", {})
+        assert "authentication failed" in provider.handle_tool_call(
+            "honcho_profile", {}
+        )
 
         _relogin(path)
         client.peer.side_effect = None
@@ -1026,12 +1151,16 @@ class TestInitAuthFailureNotice:
         assert provider._session_initialized is True
         assert provider._init_auth_failure is None
 
-    def test_non_auth_init_timeout_fails_open_without_notice(self, tmp_path, monkeypatch):
+    def test_non_auth_init_timeout_fails_open_without_notice(
+        self, tmp_path, monkeypatch
+    ):
         client = MagicMock()
         client.peer.side_effect = TimeoutError("request timed out")
         _wire_init(tmp_path, monkeypatch, client, dead_refresh=False)
         reauths = []
-        monkeypatch.setattr(oauth, "force_refresh_token", lambda p, h, **kw: reauths.append(1))
+        monkeypatch.setattr(
+            oauth, "force_refresh_token", lambda p, h, **kw: reauths.append(1)
+        )
         provider = _initialized_provider()
 
         assert provider._manager is None
@@ -1039,7 +1168,9 @@ class TestInitAuthFailureNotice:
         assert provider.prefetch("a real question") == ""
         assert reauths == []
 
-    def test_non_auth_init_failure_keeps_generic_tool_error(self, tmp_path, monkeypatch):
+    def test_non_auth_init_failure_keeps_generic_tool_error(
+        self, tmp_path, monkeypatch
+    ):
         client = MagicMock()
         client.peer.side_effect = TimeoutError("request timed out")
         _wire_init(tmp_path, monkeypatch, client, dead_refresh=False)
@@ -1055,7 +1186,9 @@ class TestInitAuthFailureNotice:
 
 
 class TestExchangeBudget:
-    def test_timed_out_first_attempt_skips_retry_when_budget_spent(self, tmp_path, monkeypatch):
+    def test_timed_out_first_attempt_skips_retry_when_budget_spent(
+        self, tmp_path, monkeypatch
+    ):
         """A first attempt that consumed the whole budget must not start a
         second full-timeout exchange while holding the global refresh locks."""
         path = tmp_path / "honcho.json"
@@ -1100,7 +1233,9 @@ class TestExchangeBudget:
 
 
 class TestFailureCooldown:
-    def test_repeated_calls_within_cooldown_do_not_reexchange(self, tmp_path, monkeypatch):
+    def test_repeated_calls_within_cooldown_do_not_reexchange(
+        self, tmp_path, monkeypatch
+    ):
         """After a transient failure, waiting callers fail open instead of
         serializing their own full exchange cycles (dogpile guard)."""
         path = tmp_path / "honcho.json"

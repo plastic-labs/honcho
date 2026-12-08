@@ -4,10 +4,13 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 import hermes_plugin_honcho.client as client_mod
-from hermes_plugin_honcho.client import HonchoClientConfig, get_honcho_client, telemetry_headers
+import pytest
+from hermes_plugin_honcho.client import (
+    HonchoClientConfig,
+    get_honcho_client,
+    telemetry_headers,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -26,7 +29,11 @@ def test_plugin_header_carries_the_manifest_version(tmp_path, monkeypatch):
 
 def test_plugin_header_matches_the_shipped_manifest():
     manifest = Path(client_mod.__file__).with_name("plugin.yaml").read_text()
-    version = next(line.split(":", 1)[1].strip() for line in manifest.splitlines() if line.startswith("version:"))
+    version = next(
+        line.split(":", 1)[1].strip()
+        for line in manifest.splitlines()
+        if line.startswith("version:")
+    )
 
     assert telemetry_headers()["X-Honcho-Plugin"] == f"hermes-plugin-honcho/{version}"
 
@@ -47,14 +54,18 @@ def test_host_header_includes_the_hermes_version(monkeypatch):
 
 
 def test_host_header_omits_an_unresolvable_hermes_version(monkeypatch):
-    monkeypatch.setitem(sys.modules, "hermes_cli", None)  # makes `from hermes_cli import ...` raise
+    monkeypatch.setitem(
+        sys.modules, "hermes_cli", None
+    )  # makes `from hermes_cli import ...` raise
 
     assert client_mod._hermes_version() == ""
     assert telemetry_headers()["X-Honcho-Host"] == f"hermes ({sys.platform})"
 
 
 def test_built_client_sends_the_telemetry_headers():
-    cfg = HonchoClientConfig(api_key="k", base_url="http://localhost:8000", workspace_id="hermes")
+    cfg = HonchoClientConfig(
+        api_key="k", base_url="http://localhost:8000", workspace_id="hermes"
+    )
 
     with patch("honcho.Honcho", return_value=MagicMock(name="Honcho")) as mock_honcho:
         get_honcho_client(cfg)

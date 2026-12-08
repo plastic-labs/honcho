@@ -11,10 +11,10 @@
  * - POST /v3/workspaces/:workspaceId/sessions/:sessionId/messages/upload (file upload)
  */
 
-import { describe, test, expect, beforeAll, afterAll } from 'bun:test'
-import { Honcho } from '../src'
-import { createTestClient, requireServer } from './setup'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import type { Honcho } from '../src'
 import { assertMessageShape, collectAll } from './helpers'
+import { createTestClient, requireServer } from './setup'
 
 describe('Messages', () => {
   let client: Honcho
@@ -37,7 +37,9 @@ describe('Messages', () => {
 
   describe('POST /messages (create)', () => {
     test('creates single message', async () => {
-      const session = await client.session('single-msg-session', { metadata: {} })
+      const session = await client.session('single-msg-session', {
+        metadata: {},
+      })
       const peer = await client.peer('single-msg-peer')
       await session.addPeers([peer.id])
 
@@ -51,7 +53,9 @@ describe('Messages', () => {
     })
 
     test('creates batch of messages', async () => {
-      const session = await client.session('batch-msg-session', { metadata: {} })
+      const session = await client.session('batch-msg-session', {
+        metadata: {},
+      })
       const peer = await client.peer('batch-msg-peer')
       await session.addPeers([peer.id])
 
@@ -80,7 +84,9 @@ describe('Messages', () => {
     })
 
     test('message with configuration', async () => {
-      const session = await client.session('config-msg-session', { metadata: {} })
+      const session = await client.session('config-msg-session', {
+        metadata: {},
+      })
       const peer = await client.peer('config-msg-peer')
       await session.addPeers([peer.id])
 
@@ -95,7 +101,9 @@ describe('Messages', () => {
     })
 
     test('message with custom createdAt', async () => {
-      const session = await client.session('timestamp-msg-session', { metadata: {} })
+      const session = await client.session('timestamp-msg-session', {
+        metadata: {},
+      })
       const peer = await client.peer('timestamp-msg-peer')
       await session.addPeers([peer.id])
 
@@ -111,7 +119,9 @@ describe('Messages', () => {
     })
 
     test('messages from multiple peers', async () => {
-      const session = await client.session('multi-peer-msg-session', { metadata: {} })
+      const session = await client.session('multi-peer-msg-session', {
+        metadata: {},
+      })
       const alice = await client.peer('alice')
       const bob = await client.peer('bob')
       await session.addPeers([alice.id, bob.id])
@@ -128,7 +138,9 @@ describe('Messages', () => {
     })
 
     test('batch up to 100 messages', async () => {
-      const session = await client.session('large-batch-session', { metadata: {} })
+      const session = await client.session('large-batch-session', {
+        metadata: {},
+      })
       const peer = await client.peer('large-batch-peer')
       await session.addPeers([peer.id])
 
@@ -144,7 +156,9 @@ describe('Messages', () => {
     })
 
     test('tokenCount is calculated', async () => {
-      const session = await client.session('token-count-session', { metadata: {} })
+      const session = await client.session('token-count-session', {
+        metadata: {},
+      })
       const peer = await client.peer('token-count-peer')
       await session.addPeers([peer.id])
 
@@ -179,7 +193,9 @@ describe('Messages', () => {
     })
 
     test('pagination works', async () => {
-      const session = await client.session('paginate-msg-session', { metadata: {} })
+      const session = await client.session('paginate-msg-session', {
+        metadata: {},
+      })
       const peer = await client.peer('paginate-msg-peer')
       await session.addPeers([peer.id])
 
@@ -214,7 +230,9 @@ describe('Messages', () => {
     })
 
     test('filter by peer', async () => {
-      const session = await client.session('filter-peer-msg-session', { metadata: {} })
+      const session = await client.session('filter-peer-msg-session', {
+        metadata: {},
+      })
       const alice = await client.peer('filter-alice')
       const bob = await client.peer('filter-bob')
       await session.addPeers([alice.id, bob.id])
@@ -230,7 +248,9 @@ describe('Messages', () => {
     })
 
     test('filter by metadata', async () => {
-      const session = await client.session('filter-meta-msg-session', { metadata: {} })
+      const session = await client.session('filter-meta-msg-session', {
+        metadata: {},
+      })
       const peer = await client.peer('filter-meta-peer')
       await session.addPeers([peer.id])
       await session.addMessages([
@@ -238,14 +258,18 @@ describe('Messages', () => {
         peer.message('Untagged'),
       ])
 
-      const page = await session.messages({ filters: { metadata: { category: 'important' } } })
+      const page = await session.messages({
+        filters: { metadata: { category: 'important' } },
+      })
 
       expect(page.items.length).toBe(1)
       expect(page.items[0].metadata.category).toBe('important')
     })
 
     test('accepts legacy raw filter objects', async () => {
-      const session = await client.session('legacy-filter-msg-session', { metadata: {} })
+      const session = await client.session('legacy-filter-msg-session', {
+        metadata: {},
+      })
       const alice = await client.peer('legacy-filter-alice')
       const bob = await client.peer('legacy-filter-bob')
       await session.addPeers([alice.id, bob.id])
@@ -267,7 +291,9 @@ describe('Messages', () => {
 
   describe('PUT /messages/:id (update)', () => {
     test('updateMessage with MessageResponse', async () => {
-      const session = await client.session('update-msg-response-session', { metadata: {} })
+      const session = await client.session('update-msg-response-session', {
+        metadata: {},
+      })
       const peer = await client.peer('update-msg-response-peer')
       await session.addPeers([peer.id])
 
@@ -283,7 +309,9 @@ describe('Messages', () => {
     })
 
     test('updateMessage with string ID', async () => {
-      const session = await client.session('update-msg-string-session', { metadata: {} })
+      const session = await client.session('update-msg-string-session', {
+        metadata: {},
+      })
       const peer = await client.peer('update-msg-string-peer')
       await session.addPeers([peer.id])
 
@@ -295,7 +323,9 @@ describe('Messages', () => {
     })
 
     test('updateMessage replaces metadata entirely', async () => {
-      const session = await client.session('update-msg-replace-session', { metadata: {} })
+      const session = await client.session('update-msg-replace-session', {
+        metadata: {},
+      })
       const peer = await client.peer('update-msg-replace-peer')
       await session.addPeers([peer.id])
 
@@ -330,7 +360,9 @@ describe('Messages', () => {
     })
 
     test('upload with metadata', async () => {
-      const session = await client.session('upload-meta-session', { metadata: {} })
+      const session = await client.session('upload-meta-session', {
+        metadata: {},
+      })
       const peer = await client.peer('upload-meta-peer')
       await session.addPeers([peer.id])
 
@@ -344,7 +376,9 @@ describe('Messages', () => {
     })
 
     test('upload with buffer-style object', async () => {
-      const session = await client.session('upload-buffer-session', { metadata: {} })
+      const session = await client.session('upload-buffer-session', {
+        metadata: {},
+      })
       const peer = await client.peer('upload-buffer-peer')
       await session.addPeers([peer.id])
 
@@ -363,7 +397,9 @@ describe('Messages', () => {
     })
 
     test('upload with peer ID string', async () => {
-      const session = await client.session('upload-peer-string-session', { metadata: {} })
+      const session = await client.session('upload-peer-string-session', {
+        metadata: {},
+      })
       await session.addPeers(['upload-string-peer'])
 
       const file = new Blob(['Content'], { type: 'text/plain' })
@@ -404,7 +440,9 @@ describe('Messages', () => {
     })
 
     test('message IDs are unique', async () => {
-      const session = await client.session('unique-id-session', { metadata: {} })
+      const session = await client.session('unique-id-session', {
+        metadata: {},
+      })
       const peer = await client.peer('unique-id-peer')
       await session.addPeers([peer.id])
 
@@ -461,7 +499,9 @@ describe('Messages', () => {
 
   describe('Pagination controls', () => {
     test('messages with custom page size', async () => {
-      const session = await client.session('page-size-session', { metadata: {} })
+      const session = await client.session('page-size-session', {
+        metadata: {},
+      })
       const peer = await client.peer('page-size-peer')
       await session.addPeers([peer.id])
 
@@ -519,9 +559,7 @@ describe('Messages', () => {
 
       expect(normalItems.length).toBe(reversedItems.length)
       // Reversed order should have different first element
-      expect(normalItems[0].content).not.toBe(
-        reversedItems[0].content
-      )
+      expect(normalItems[0].content).not.toBe(reversedItems[0].content)
     })
   })
 })

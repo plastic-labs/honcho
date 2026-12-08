@@ -38,9 +38,18 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
       - name: ruff check
-        run: uv run --only-group dev ruff check src tests scripts migrations sdks/python sandbox
+        run: uv run --only-group dev ruff check .
       - name: ruff format
-        run: uv run --only-group dev ruff format --check src tests scripts migrations sdks/python sandbox
+        run: uv run --only-group dev ruff format --check .
+
+  biome:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      # Same version as the pre-commit hook and sdks/typescript's devDependency.
+      - name: biome ci
+        run: bunx @biomejs/biome@2.3.8 ci .
 
   openapi-drift:
     runs-on: ubuntu-latest

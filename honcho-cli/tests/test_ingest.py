@@ -28,9 +28,8 @@ from honcho.api_types import (
     QueueStatusResponse,
     SessionConfiguration,
 )
-from typer.testing import CliRunner
-
 from honcho_cli.main import app
+from typer.testing import CliRunner
 
 BASE_URL = "http://localhost:8000"
 
@@ -249,11 +248,17 @@ def test_an_unknown_derive_mode_is_refused(cfg, runner, tmp_path):
 # --- status and exclusions ------------------------------------------------------
 
 
-def _person(peer_id: str, name: str, messages: int, modeled: bool = True) -> IngestPerson:
+def _person(
+    peer_id: str, name: str, messages: int, modeled: bool = True
+) -> IngestPerson:
     return IngestPerson(
         peer_id=peer_id,
         display_name=name,
-        accounts=[IngestAccount(source="discord", source_instance="g1", id=peer_id, display_name=name)],
+        accounts=[
+            IngestAccount(
+                source="discord", source_instance="g1", id=peer_id, display_name=name
+            )
+        ],
         messages=messages,
         modeled=modeled,
     )
@@ -267,12 +272,20 @@ PEOPLE = [
 ]
 SESSIONS = [
     IngestSession(
-        session_id="dev-1", display_name="#dev", source="discord",
-        source_instance="g1", messages=40, modeled=True,
+        session_id="dev-1",
+        display_name="#dev",
+        source="discord",
+        source_instance="g1",
+        messages=40,
+        modeled=True,
     ),
     IngestSession(
-        session_id="random-1", display_name="#random", source="discord",
-        source_instance="g1", messages=18, modeled=True,
+        session_id="random-1",
+        display_name="#random",
+        source="discord",
+        source_instance="g1",
+        messages=18,
+        modeled=True,
     ),
 ]
 STATUS = IngestStatusResponse(
@@ -307,11 +320,18 @@ def test_status_lists_people_and_sessions(cfg, runner):
     assert result.exit_code == 0, result.stderr
     out = json.loads(result.stdout)
     assert out["status"]["records"]["deferred"] == 58
-    assert [p["peer_id"] for p in out["people"]] == ["jess-1", "alex-1", "alex-2", "stats-1"]
+    assert [p["peer_id"] for p in out["people"]] == [
+        "jess-1",
+        "alex-1",
+        "alex-2",
+        "stats-1",
+    ]
     assert [s["display_name"] for s in out["sessions"]] == ["#dev", "#random"]
 
 
-def _exclude(runner, command: list[str], client: MagicMock, peer_cls=None, session_cls=None):
+def _exclude(
+    runner, command: list[str], client: MagicMock, peer_cls=None, session_cls=None
+):
     patches = [
         patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config()))
     ]
@@ -338,27 +358,35 @@ def test_exclude_a_person_by_their_number_from_status(cfg, runner):
     assert _status(runner, _review_client()).exit_code == 0
     peer_cls, peer = _peer_cls()
 
-    result = _exclude(runner, ["peer", "exclude", "4"], _review_client(), peer_cls=peer_cls)
+    result = _exclude(
+        runner, ["peer", "exclude", "4"], _review_client(), peer_cls=peer_cls
+    )
 
     assert result.exit_code == 0, result.stderr
     assert peer_cls.call_args.args[0] == "stats-1"
     peer.set_configuration.assert_called_once_with(PeerConfig(observe_me=False))
     assert json.loads(result.stdout) == {
-        "peer_id": "stats-1", "display_name": "Usage Stats", "modeled": False,
+        "peer_id": "stats-1",
+        "display_name": "Usage Stats",
+        "modeled": False,
     }
 
 
 def test_exclude_a_person_by_display_name_or_id(cfg, runner):
     for ref in ("usage stats", "stats-1"):
         peer_cls, peer = _peer_cls()
-        result = _exclude(runner, ["peer", "exclude", ref], _review_client(), peer_cls=peer_cls)
+        result = _exclude(
+            runner, ["peer", "exclude", ref], _review_client(), peer_cls=peer_cls
+        )
         assert result.exit_code == 0, result.stderr
         assert peer_cls.call_args.args[0] == "stats-1"
 
 
 def test_a_name_two_people_share_is_ambiguous(cfg, runner):
     peer_cls, peer = _peer_cls()
-    result = _exclude(runner, ["peer", "exclude", "Alex"], _review_client(), peer_cls=peer_cls)
+    result = _exclude(
+        runner, ["peer", "exclude", "Alex"], _review_client(), peer_cls=peer_cls
+    )
 
     assert result.exit_code == 1
     error = json.loads(result.stderr)["error"]
@@ -369,7 +397,9 @@ def test_a_name_two_people_share_is_ambiguous(cfg, runner):
 
 def test_an_unknown_person_is_never_created(cfg, runner):
     peer_cls, _ = _peer_cls()
-    result = _exclude(runner, ["peer", "exclude", "Nobody"], _review_client(), peer_cls=peer_cls)
+    result = _exclude(
+        runner, ["peer", "exclude", "Nobody"], _review_client(), peer_cls=peer_cls
+    )
 
     assert result.exit_code == 1
     assert json.loads(result.stderr)["error"]["code"] == "PERSON_NOT_FOUND"
@@ -378,7 +408,9 @@ def test_an_unknown_person_is_never_created(cfg, runner):
 
 def test_a_number_needs_a_status_listing_first(cfg, runner):
     peer_cls, _ = _peer_cls()
-    result = _exclude(runner, ["peer", "exclude", "2"], _review_client(), peer_cls=peer_cls)
+    result = _exclude(
+        runner, ["peer", "exclude", "2"], _review_client(), peer_cls=peer_cls
+    )
 
     assert result.exit_code == 1
     assert json.loads(result.stderr)["error"]["code"] == "NO_LISTING"
@@ -386,7 +418,9 @@ def test_a_number_needs_a_status_listing_first(cfg, runner):
 
 def test_include_keeps_other_settings(cfg, runner):
     peer_cls, peer = _peer_cls()
-    result = _exclude(runner, ["peer", "include", "Jessica"], _review_client(), peer_cls=peer_cls)
+    result = _exclude(
+        runner, ["peer", "include", "Jessica"], _review_client(), peer_cls=peer_cls
+    )
 
     assert result.exit_code == 0, result.stderr
     peer.set_configuration.assert_called_once_with(PeerConfig(observe_me=True))
@@ -456,7 +490,9 @@ def test_numbers_from_another_credential_are_not_used(cfg, runner):
 
 
 def test_exclusions_need_an_auto_workspace(cfg, runner):
-    client = _client(ingest_people=MagicMock(side_effect=_api_error(ConflictError, 409)))
+    client = _client(
+        ingest_people=MagicMock(side_effect=_api_error(ConflictError, 409))
+    )
     result = _exclude(runner, ["peer", "exclude", "Jessica"], client)
 
     assert result.exit_code == 1
@@ -481,8 +517,10 @@ def test_derive_releases_everything(cfg, runner):
 def test_derive_watch_follows_the_queue_until_it_is_empty(cfg, runner):
     def queue(pending: int, in_progress: int) -> QueueStatusResponse:
         return QueueStatusResponse(
-            total_work_units=10, completed_work_units=10 - pending - in_progress,
-            in_progress_work_units=in_progress, pending_work_units=pending,
+            total_work_units=10,
+            completed_work_units=10 - pending - in_progress,
+            in_progress_work_units=in_progress,
+            pending_work_units=pending,
         )
 
     pending = STATUS.model_copy(
@@ -492,7 +530,9 @@ def test_derive_watch_follows_the_queue_until_it_is_empty(cfg, runner):
         update={"records": IngestRecordCounts(deferred=0, pending=0, queued=58)}
     )
     client = _client(
-        ingest_derive=MagicMock(return_value=IngestDeriveResponse(pending=58, remaining=0)),
+        ingest_derive=MagicMock(
+            return_value=IngestDeriveResponse(pending=58, remaining=0)
+        ),
         # An empty queue with records still pending isn't finished.
         queue_status=MagicMock(
             side_effect=[queue(6, 2), queue(0, 0), queue(1, 1), queue(0, 0)]
@@ -500,7 +540,9 @@ def test_derive_watch_follows_the_queue_until_it_is_empty(cfg, runner):
         ingest_status=MagicMock(side_effect=[pending, pending, done, done]),
     )
     with (
-        patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())),
+        patch(
+            "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+        ),
         patch("honcho_cli.commands.ingest.time.sleep"),
     ):
         result = runner.invoke(app, ["ingest", "derive", "--watch", "-w", "ws1"])
@@ -517,7 +559,10 @@ def test_workspace_create_auto_asks_for_an_auto_workspace(cfg, runner):
     created = MagicMock()
     honcho_cls = MagicMock(return_value=created)
     with (
-        patch("honcho_cli.commands.workspace.get_client", return_value=(_client(), _config(""))),
+        patch(
+            "honcho_cli.commands.workspace.get_client",
+            return_value=(_client(), _config("")),
+        ),
         patch("honcho_cli.commands.workspace.Honcho", honcho_cls),
     ):
         result = runner.invoke(app, ["workspace", "create", "acme", "--auto"])
@@ -531,7 +576,10 @@ def test_workspace_create_auto_on_a_regular_workspace_explains(cfg, runner):
     created = MagicMock()
     created.get_configuration.side_effect = _api_error(ConflictError, 409)
     with (
-        patch("honcho_cli.commands.workspace.get_client", return_value=(_client(), _config(""))),
+        patch(
+            "honcho_cli.commands.workspace.get_client",
+            return_value=(_client(), _config("")),
+        ),
         patch("honcho_cli.commands.workspace.Honcho", MagicMock(return_value=created)),
     ):
         result = runner.invoke(app, ["workspace", "create", "acme", "--auto"])
@@ -553,7 +601,9 @@ def test_reset_asks_first_and_waits_for_the_deletion(cfg, runner):
         ingest_status=MagicMock(side_effect=[deleting, done]),
     )
     with (
-        patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())),
+        patch(
+            "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+        ),
         patch("honcho_cli.commands.ingest.time.sleep"),
     ):
         refused = runner.invoke(app, ["ingest", "reset", "-w", "ws1"])
@@ -587,12 +637,16 @@ def test_link_resolves_people_and_keeps_the_first(cfg, runner):
 
 
 def test_a_refused_link_says_why(cfg, runner):
-    link = MagicMock(side_effect=ConflictError("Peer stats-1 already has messages. Reset the import"))
+    link = MagicMock(
+        side_effect=ConflictError("Peer stats-1 already has messages. Reset the import")
+    )
     with patch(
         "honcho_cli.commands.ingest.get_client",
         return_value=(_review_client(ingest_link=link), _config()),
     ):
-        result = runner.invoke(app, ["ingest", "link", "jess-1", "stats-1", "-w", "ws1"])
+        result = runner.invoke(
+            app, ["ingest", "link", "jess-1", "stats-1", "-w", "ws1"]
+        )
 
     assert result.exit_code == 1
     error = json.loads(result.stderr)["error"]
@@ -612,20 +666,36 @@ def test_unlink_finds_the_account_by_name_or_source_and_id(cfg, runner):
     linked = _person("jess-1", "Jessica", 30).model_copy(
         update={
             "accounts": [
-                IngestAccount(source="discord", source_instance="g1", id="u1", display_name="Jessica"),
-                IngestAccount(source="github", source_instance="acme", id="g9", display_name="jessd"),
+                IngestAccount(
+                    source="discord",
+                    source_instance="g1",
+                    id="u1",
+                    display_name="Jessica",
+                ),
+                IngestAccount(
+                    source="github",
+                    source_instance="acme",
+                    id="g9",
+                    display_name="jessd",
+                ),
             ]
         }
     )
     for ref in ("jessd", "github:g9", "g9"):
         unlink = MagicMock(
-            return_value=IngestUnlinkResponse(peer_id="jessd-1", account=linked.accounts[1])
+            return_value=IngestUnlinkResponse(
+                peer_id="jessd-1", account=linked.accounts[1]
+            )
         )
         client = _client(
             ingest_people=MagicMock(return_value=iter([linked])), ingest_unlink=unlink
         )
-        with patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())):
-            result = runner.invoke(app, ["ingest", "unlink", "Jessica", ref, "-w", "ws1"])
+        with patch(
+            "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+        ):
+            result = runner.invoke(
+                app, ["ingest", "unlink", "Jessica", ref, "-w", "ws1"]
+            )
 
         assert result.exit_code == 0, result.stderr
         unlink.assert_called_once_with(
@@ -635,8 +705,12 @@ def test_unlink_finds_the_account_by_name_or_source_and_id(cfg, runner):
 
 def test_unlink_of_an_unknown_account_lists_the_persons_accounts(cfg, runner):
     client = _client(ingest_people=MagicMock(return_value=iter(PEOPLE)))
-    with patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())):
-        result = runner.invoke(app, ["ingest", "unlink", "Jessica", "nope", "-w", "ws1"])
+    with patch(
+        "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+    ):
+        result = runner.invoke(
+            app, ["ingest", "unlink", "Jessica", "nope", "-w", "ws1"]
+        )
 
     assert result.exit_code == 1
     error = json.loads(result.stderr)["error"]
@@ -648,7 +722,9 @@ def test_link_can_keep_a_peer_no_import_created(cfg, runner):
     from honcho.api_types import IngestLinkResponse
 
     link = MagicMock(
-        return_value=IngestLinkResponse(peer_id="alice", merged=["stats-1"], accounts=[])
+        return_value=IngestLinkResponse(
+            peer_id="alice", merged=["stats-1"], accounts=[]
+        )
     )
     with patch(
         "honcho_cli.commands.ingest.get_client",
@@ -663,13 +739,23 @@ def test_link_can_keep_a_peer_no_import_created(cfg, runner):
 def test_unlink_reads_an_account_id_that_contains_a_colon(cfg, runner):
     from honcho.api_types import IngestUnlinkResponse
 
-    account = IngestAccount(source="github", source_instance="acme", id="org:user", display_name="org-user")
+    account = IngestAccount(
+        source="github", source_instance="acme", id="org:user", display_name="org-user"
+    )
     person = _person("jess-1", "Jessica", 30).model_copy(update={"accounts": [account]})
     for ref in ("org:user", "github:org:user"):
-        unlink = MagicMock(return_value=IngestUnlinkResponse(peer_id="x-1", account=account))
-        client = _client(ingest_people=MagicMock(return_value=iter([person])), ingest_unlink=unlink)
-        with patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())):
-            result = runner.invoke(app, ["ingest", "unlink", "Jessica", ref, "-w", "ws1"])
+        unlink = MagicMock(
+            return_value=IngestUnlinkResponse(peer_id="x-1", account=account)
+        )
+        client = _client(
+            ingest_people=MagicMock(return_value=iter([person])), ingest_unlink=unlink
+        )
+        with patch(
+            "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+        ):
+            result = runner.invoke(
+                app, ["ingest", "unlink", "Jessica", ref, "-w", "ws1"]
+            )
 
         assert result.exit_code == 0, (ref, result.stderr)
         unlink.assert_called_once_with(
@@ -683,7 +769,9 @@ def test_keep_takes_a_peer_id_literally(cfg, runner):
 
     for kept in ("123", "jessica"):
         link = MagicMock(
-            return_value=IngestLinkResponse(peer_id=kept, merged=["stats-1"], accounts=[])
+            return_value=IngestLinkResponse(
+                peer_id=kept, merged=["stats-1"], accounts=[]
+            )
         )
         with patch(
             "honcho_cli.commands.ingest.get_client",
@@ -706,15 +794,21 @@ def test_link_with_reset_finds_people_before_resetting(cfg, runner):
     done = STATUS.model_copy(update={"sessions_being_deleted": 0})
     client = _review_client(
         ingest_reset=MagicMock(
-            side_effect=lambda: calls.append("reset") or IngestResetResponse(sessions=["s"])
+            side_effect=lambda: (
+                calls.append("reset") or IngestResetResponse(sessions=["s"])
+            )
         ),
         ingest_link=MagicMock(
-            side_effect=lambda ids: calls.append(f"link {ids}")
-            or IngestLinkResponse(peer_id=ids[0], merged=ids[1:], accounts=[])
+            side_effect=lambda ids: (
+                calls.append(f"link {ids}")
+                or IngestLinkResponse(peer_id=ids[0], merged=ids[1:], accounts=[])
+            )
         ),
     )
     client.ingest_status = MagicMock(return_value=done)
-    with patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())):
+    with patch(
+        "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+    ):
         result = runner.invoke(
             app, ["ingest", "link", "1", "4", "--reset", "--yes", "-w", "ws1"]
         )
@@ -724,12 +818,18 @@ def test_link_with_reset_finds_people_before_resetting(cfg, runner):
 
 
 def test_a_refused_link_suggests_reset(cfg, runner):
-    link = MagicMock(side_effect=ConflictError("Peer stats-1 already has messages. Reset the import first."))
+    link = MagicMock(
+        side_effect=ConflictError(
+            "Peer stats-1 already has messages. Reset the import first."
+        )
+    )
     with patch(
         "honcho_cli.commands.ingest.get_client",
         return_value=(_review_client(ingest_link=link), _config()),
     ):
-        result = runner.invoke(app, ["ingest", "link", "jess-1", "stats-1", "-w", "ws1"])
+        result = runner.invoke(
+            app, ["ingest", "link", "jess-1", "stats-1", "-w", "ws1"]
+        )
 
     assert result.exit_code == 1
     assert "--reset" in json.loads(result.stderr)["error"]["message"]
@@ -741,7 +841,9 @@ def test_reset_before_link_needs_confirmation(cfg, runner):
         "honcho_cli.commands.ingest.get_client",
         return_value=(_review_client(ingest_link=link), _config()),
     ):
-        result = runner.invoke(app, ["ingest", "link", "jess-1", "stats-1", "--reset", "-w", "ws1"])
+        result = runner.invoke(
+            app, ["ingest", "link", "jess-1", "stats-1", "--reset", "-w", "ws1"]
+        )
 
     assert result.exit_code == 1
     assert json.loads(result.stderr)["error"]["code"] == "CONFIRMATION_REQUIRED"
@@ -791,7 +893,9 @@ def test_a_plain_workspace_create_needs_no_opt_in(cfg, runner, monkeypatch):
         patch(
             "honcho_cli.commands.workspace.get_client", return_value=(client, _config())
         ),
-        patch("honcho_cli.commands.workspace._with_workspace", return_value=MagicMock()),
+        patch(
+            "honcho_cli.commands.workspace._with_workspace", return_value=MagicMock()
+        ),
     ):
         result = runner.invoke(app, ["workspace", "create", "ws1"])
 
@@ -855,8 +959,12 @@ def test_import_check_lists_every_invalid_line(cfg, runner, tmp_path):
     del bad["source"]
     path = tmp_path / "records.jsonl"
     path.write_text(
-        json.dumps(_record(0)) + "\n" + json.dumps(bad) + "\n"
-        + json.dumps(_record(2)) + "\nnot json\n"
+        json.dumps(_record(0))
+        + "\n"
+        + json.dumps(bad)
+        + "\n"
+        + json.dumps(_record(2))
+        + "\nnot json\n"
     )
     with patch("honcho_cli.commands.ingest.get_client", _no_client):
         result = runner.invoke(app, ["ingest", "import", str(path), "--check"])
@@ -872,7 +980,12 @@ def test_import_check_lists_every_invalid_line(cfg, runner, tmp_path):
 def test_import_check_takes_deletes_and_reports_lines_that_arent_objects(
     cfg, runner, tmp_path
 ):
-    delete = {"op": "delete", "source": "discord", "source_instance": "g1", "source_id": "m9"}
+    delete = {
+        "op": "delete",
+        "source": "discord",
+        "source_instance": "g1",
+        "source_id": "m9",
+    }
     path = tmp_path / "records.jsonl"
     path.write_text(
         json.dumps(_record(0)) + "\n" + json.dumps(delete) + "\nnull\n[1, 2]\n"
@@ -930,7 +1043,9 @@ def _installed(**sources):
 def _from(runner, args, client, **sources):
     with (
         _installed(**sources),
-        patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())),
+        patch(
+            "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+        ),
     ):
         return runner.invoke(app, ["ingest", "from", *args])
 
@@ -941,8 +1056,9 @@ def _sending_client():
 
 
 def test_from_lists_the_installed_sources(cfg, runner):
-    with _installed(fake=_FakeSource({})), patch(
-        "honcho_cli.commands.ingest.get_client", _no_client
+    with (
+        _installed(fake=_FakeSource({})),
+        patch("honcho_cli.commands.ingest.get_client", _no_client),
     ):
         result = runner.invoke(app, ["ingest", "from"])
 
@@ -957,7 +1073,9 @@ def test_from_runs_the_source_and_imports_each_container(cfg, runner):
     client, ingest = _sending_client()
 
     result = _from(
-        runner, ["fake", "--guild", "1", "-w", "ws1", "--token-file", "t"], client,
+        runner,
+        ["fake", "--guild", "1", "-w", "ws1", "--token-file", "t"],
+        client,
         fake=source,
     )
 
@@ -987,8 +1105,9 @@ def test_from_an_unknown_source_is_an_error(cfg, runner):
 
 
 def test_from_passes_help_to_the_source_without_credentials(cfg, runner):
-    with _installed(fake=_FakeSource({})), patch(
-        "honcho_cli.commands.ingest.get_client", _no_client
+    with (
+        _installed(fake=_FakeSource({})),
+        patch("honcho_cli.commands.ingest.get_client", _no_client),
     ):
         result = runner.invoke(app, ["ingest", "from", "fake", "--help"])
 
@@ -998,7 +1117,9 @@ def test_from_passes_help_to_the_source_without_credentials(cfg, runner):
 
 def test_from_refuses_a_workspace_that_isnt_auto_before_reading(cfg, runner):
     source = _FakeSource({"#dev": [_record(0)]})
-    client = _client(ingest_status=MagicMock(side_effect=_api_error(ConflictError, 409)))
+    client = _client(
+        ingest_status=MagicMock(side_effect=_api_error(ConflictError, 409))
+    )
 
     result = _from(runner, ["fake", "-w", "ws1"], client, fake=source)
 
@@ -1013,7 +1134,9 @@ def test_from_names_the_container_of_an_invalid_record(cfg, runner):
     client, ingest = _sending_client()
 
     result = _from(
-        runner, ["fake", "-w", "ws1"], client,
+        runner,
+        ["fake", "-w", "ws1"],
+        client,
         fake=_FakeSource({"#dev": [_record(0)], "#random": [bad]}),
     )
 
@@ -1024,14 +1147,18 @@ def test_from_names_the_container_of_an_invalid_record(cfg, runner):
     assert error["code"] == "INVALID_RECORD"
     assert error["details"]["container"] == "#random"
     # The container before it was complete, and was sent.
-    assert [r.source_id for (chunk,), _ in ingest.call_args_list for r in chunk] == ["m0"]
+    assert [r.source_id for (chunk,), _ in ingest.call_args_list for r in chunk] == [
+        "m0"
+    ]
 
 
 def test_from_sends_what_it_read_and_keeps_the_source_exit_code(cfg, runner):
     client, ingest = _sending_client()
 
     result = _from(
-        runner, ["fake", "-w", "ws1"], client,
+        runner,
+        ["fake", "-w", "ws1"],
+        client,
         fake=_FakeSource({"#dev": [_record(0)]}, code=1),
     )
 
@@ -1085,8 +1212,9 @@ def test_from_help_shows_its_options_and_the_sources(cfg, runner, monkeypatch, f
     # Like `--help` on the other ingest commands: no opt-in needed, and text
     # even when the output isn't a terminal (as under the test runner).
     monkeypatch.delenv("HONCHO_EXPERIMENTAL")
-    with _installed(fake=_FakeSource({})), patch(
-        "honcho_cli.commands.ingest.get_client", _no_client
+    with (
+        _installed(fake=_FakeSource({})),
+        patch("honcho_cli.commands.ingest.get_client", _no_client),
     ):
         result = runner.invoke(app, ["ingest", "from", flag])
 
@@ -1100,8 +1228,9 @@ def test_from_help_shows_its_options_and_the_sources(cfg, runner, monkeypatch, f
 
 def test_a_sources_help_needs_no_opt_in(cfg, runner, monkeypatch):
     monkeypatch.delenv("HONCHO_EXPERIMENTAL")
-    with _installed(fake=_FakeSource({})), patch(
-        "honcho_cli.commands.ingest.get_client", _no_client
+    with (
+        _installed(fake=_FakeSource({})),
+        patch("honcho_cli.commands.ingest.get_client", _no_client),
     ):
         result = runner.invoke(app, ["ingest", "from", "fake", "--help"])
 
@@ -1156,7 +1285,9 @@ def _suggestions_client(**extra) -> MagicMock:
 
 
 def _invoke(runner, client, *args: str):
-    with patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())):
+    with patch(
+        "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+    ):
         return runner.invoke(app, ["ingest", "suggestions", *args, "-w", "ws1"])
 
 
@@ -1197,7 +1328,10 @@ def test_suggestions_without_refresh_show_the_label_and_evidence(cfg, runner):
     kwargs = client.ingest_suggestions.call_args.kwargs
     assert (kwargs["stage"], kwargs["confidence"]) == ("rules", "high")
     # Each suggestion carries its label, as `accept` takes it.
-    assert [s["label"] for s in json.loads(result.stdout)] == ["rules:high", "rules:low"]
+    assert [s["label"] for s in json.loads(result.stdout)] == [
+        "rules:high",
+        "rules:low",
+    ]
     assert "alexdev on github as its own" in result.stdout
 
 
@@ -1249,12 +1383,16 @@ def test_accept_by_label_resets_once_then_links_each(cfg, runner):
         calls.append(f"accept {suggestion_id}")
         return IngestSuggestionAccepted(
             suggestion=SUGGESTIONS[0],
-            link=IngestLinkResponse(peer_id="alex-1", merged=["alexdev-1"], accounts=[]),
+            link=IngestLinkResponse(
+                peer_id="alex-1", merged=["alexdev-1"], accounts=[]
+            ),
         )
 
     client = _suggestions_client(
         ingest_reset=MagicMock(
-            side_effect=lambda: calls.append("reset") or IngestResetResponse(sessions=["s"])
+            side_effect=lambda: (
+                calls.append("reset") or IngestResetResponse(sessions=["s"])
+            )
         ),
         ingest_accept_suggestion=MagicMock(side_effect=accept),
     )
@@ -1311,16 +1449,22 @@ def test_a_refused_accept_is_reported_and_fails(cfg, runner):
 
 def test_accept_needs_a_suggestion_and_keep_needs_exactly_one(cfg, runner):
     assert _invoke(runner, _suggestions_client(), "accept").exit_code == 1
-    result = _invoke(runner, _suggestions_client(), "accept", "sg1", "sg2", "--keep", "x")
+    result = _invoke(
+        runner, _suggestions_client(), "accept", "sg1", "sg2", "--keep", "x"
+    )
     assert result.exit_code == 1
     assert json.loads(result.stderr)["error"]["code"] == "INVALID_ARGUMENT"
-    result = _invoke(runner, _suggestions_client(), "accept", "rules:high", "--keep", "x")
+    result = _invoke(
+        runner, _suggestions_client(), "accept", "rules:high", "--keep", "x"
+    )
     assert result.exit_code == 1
     assert json.loads(result.stderr)["error"]["code"] == "INVALID_ARGUMENT"
 
 
 def test_dismiss_by_id(cfg, runner):
-    dismiss = MagicMock(return_value=SUGGESTIONS[0].model_copy(update={"status": "dismissed"}))
+    dismiss = MagicMock(
+        return_value=SUGGESTIONS[0].model_copy(update={"status": "dismissed"})
+    )
     result = _invoke(runner, _suggestions_client(ingest_dismiss_suggestion=dismiss),
                      "dismiss", "sg1")  # fmt: skip
 
@@ -1346,7 +1490,9 @@ def test_a_batch_reports_what_was_done_before_a_failure(cfg, runner):
             raise ConflictError("was accepted")
         return SUGGESTIONS[0].model_copy(update={"status": "dismissed"})
 
-    client = _suggestions_client(ingest_dismiss_suggestion=MagicMock(side_effect=dismiss))
+    client = _suggestions_client(
+        ingest_dismiss_suggestion=MagicMock(side_effect=dismiss)
+    )
     result = _invoke(runner, client, "dismiss", "sg1", "sg2", "--json")
     assert result.exit_code == 1
     body = json.loads(result.stdout)
@@ -1359,7 +1505,9 @@ def test_a_workspace_given_before_the_subcommand_applies_to_it(cfg, runner):
     from honcho_cli.common import get_flag_overrides
 
     seen: list[str | None] = []
-    dismiss = MagicMock(return_value=SUGGESTIONS[0].model_copy(update={"status": "dismissed"}))
+    dismiss = MagicMock(
+        return_value=SUGGESTIONS[0].model_copy(update={"status": "dismissed"})
+    )
     client = _suggestions_client(ingest_dismiss_suggestion=dismiss)
 
     def get_client():
@@ -1406,8 +1554,11 @@ def _noisy_suggestion(**changes) -> IngestSuggestion:
             session_id="alerts-1", display_name="#alerts", records=40
         ),
         evidence=[
-            {"signal": "mostly_bots", "level": "medium",
-             "detail": "36 of its 40 records come from bots"},
+            {
+                "signal": "mostly_bots",
+                "level": "medium",
+                "detail": "36 of its 40 records come from bots",
+            },
         ],  # fmt: skip
         **changes,
     )
@@ -1447,7 +1598,9 @@ def test_a_label_accepts_same_person_only_unless_kind_says_otherwise(cfg, runner
 
     # With --kind bot, a bot already excluded by hand is left alone.
     client.ingest_suggestions = MagicMock(
-        return_value=_Page([_bot_suggestion(), _bot_suggestion(id="sgx", excluded=True)])
+        return_value=_Page(
+            [_bot_suggestion(), _bot_suggestion(id="sgx", excluded=True)]
+        )
     )
     accept.reset_mock()
     result = _invoke(runner, client, "accept", "rules:high", "--kind", "bot", "--json")
@@ -1516,7 +1669,9 @@ def test_a_link_in_the_dry_run_says_the_records_moved(cfg, runner, capfd):
         ),
         patch("honcho_cli.commands.ingest.use_json", return_value=False),
     ):
-        result = runner.invoke(app, ["ingest", "link", "jess-1", "stats-1", "-w", "ws1"])
+        result = runner.invoke(
+            app, ["ingest", "link", "jess-1", "stats-1", "-w", "ws1"]
+        )
 
     assert result.exit_code == 0, result.stderr
     said = " ".join((result.stderr + capfd.readouterr().err).split())
@@ -1534,12 +1689,16 @@ def test_undo_takes_back_each_suggestion(cfg, runner):
                 suggestion=_suggestion(1, status="dismissed"),
                 unlinked=[
                     IngestUnlinkResponse(
-                        peer_id="alexdev-1", account=PEOPLE[0].accounts[0],
-                        moved_records=1, sessions=["s1"],
+                        peer_id="alexdev-1",
+                        account=PEOPLE[0].accounts[0],
+                        moved_records=1,
+                        sessions=["s1"],
                     )
                 ],
             ),  # fmt: skip
-            ConflictError("Undo takes back only a link made before anything is derived."),
+            ConflictError(
+                "Undo takes back only a link made before anything is derived."
+            ),
         ]
     )
     client = _suggestions_client(ingest_undo_suggestion=undo)
@@ -1602,7 +1761,9 @@ def test_decisions_list_the_log_for_a_person(cfg, runner):
     client = _review_client(ingest_decisions=decisions)
 
     def run(*args: str):
-        with patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())):
+        with patch(
+            "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+        ):
             return runner.invoke(app, ["ingest", "decisions", *args, "-w", "ws1"])
 
     result = run("--json")
@@ -1631,7 +1792,9 @@ def test_the_decisions_table_says_who_did_what(cfg, runner, monkeypatch):
         )
     )
     with (
-        patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())),
+        patch(
+            "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+        ),
         patch("honcho_cli.commands.ingest.use_json", return_value=False),
         stdout_console.capture() as shown,
     ):
@@ -1647,7 +1810,9 @@ def test_the_decisions_table_says_who_did_what(cfg, runner, monkeypatch):
 def test_decisions_for_a_record_pass_its_id(cfg, runner):
     decisions = MagicMock(return_value=_Page([_decision()]))
     client = _review_client(ingest_decisions=decisions)
-    with patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())):
+    with patch(
+        "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+    ):
         result = runner.invoke(
             app, ["ingest", "decisions", "--record", "rec-1", "--json", "-w", "ws1"]
         )
@@ -1669,7 +1834,9 @@ def test_a_dropped_link_reads_as_given_back(cfg, runner, monkeypatch):
     dropped = _decision(action="dropped", confidence="low", evidence=[talk])
     client = _review_client(ingest_decisions=MagicMock(return_value=_Page([dropped])))
     with (
-        patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())),
+        patch(
+            "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+        ),
         patch("honcho_cli.commands.ingest.use_json", return_value=False),
         stdout_console.capture() as shown,
     ):
@@ -1685,7 +1852,9 @@ def test_a_dropped_link_reads_as_given_back(cfg, runner, monkeypatch):
 def test_decisions_for_an_unknown_record_say_the_record_is_missing(cfg, runner):
     decisions = MagicMock(side_effect=NotFoundError("Record rec-9 not found"))
     client = _review_client(ingest_decisions=decisions)
-    with patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config())):
+    with patch(
+        "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+    ):
         result = runner.invoke(
             app, ["ingest", "decisions", "--record", "rec-9", "--json", "-w", "ws1"]
         )

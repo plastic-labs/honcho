@@ -8,7 +8,7 @@
         "zod": "4.0.0",
       },
       "devDependencies": {
-        "@biomejs/biome": "^2.1.2",
+        "@biomejs/biome": "2.3.8",
         "@types/bun": "latest",
         "@types/node": "^24.0.1",
         "typescript": "^5.0.0",

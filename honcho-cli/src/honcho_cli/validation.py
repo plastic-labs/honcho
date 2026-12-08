@@ -9,7 +9,7 @@ import re
 
 from honcho_cli.output import print_error
 
-UNSAFE_CHARS = re.compile(r'[?#%\x00-\x1f\x7f/\\]')
+UNSAFE_CHARS = re.compile(r"[?#%\x00-\x1f\x7f/\\]")
 
 
 def validate_resource_id(value: str, resource_type: str = "resource") -> str:

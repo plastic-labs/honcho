@@ -30,7 +30,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
-from typing import Any, NoReturn, Optional, TypeVar
+from typing import Any, NoReturn, TypeVar
 
 import typer
 from honcho import ConflictError, Honcho, NotFoundError, Peer, filter_bot_records
@@ -176,7 +176,9 @@ def _hold_back(
     """
     if bots == "all":
         return records, 0
-    return filter_bot_records(records, keep="interacted" if bots == "interacted" else "none")
+    return filter_bot_records(
+        records, keep="interacted" if bots == "interacted" else "none"
+    )
 
 
 class _Sender:
@@ -210,7 +212,9 @@ class _Sender:
     def stored_before(self) -> None:
         """Say what was stored before a failure; a second import is safe."""
         if self.sent:
-            status(f"{self.sent:,} records were stored before this; importing again is safe.")
+            status(
+                f"{self.sent:,} records were stored before this; importing again is safe."
+            )
 
     def summary(self, workspace: str) -> dict[str, Any]:
         return {
@@ -243,7 +247,9 @@ def _print_import_summary(summary: dict[str, Any], bots: str) -> None:
     )
     for reason, count in Counter(summary["rejected_reasons"]).most_common():
         stdout_console.print(f"  rejected, {reason}: {count:,}")
-    stdout_console.print(f"{summary['sessions']:,} sessions, {summary['authors']:,} authors")
+    stdout_console.print(
+        f"{summary['sessions']:,} sessions, {summary['authors']:,} authors"
+    )
     held_back = summary["bot_records_held_back"]
     if held_back:
         stdout_console.print(
@@ -299,8 +305,20 @@ def _check_file(path: str, bots: str) -> None:
         "invalid": invalid,
         "errors": errors,
         "sources": dict(sources),
-        "containers": len({(r.source, r.source_instance, r.container.id) for r in valid if r.container}),
-        "authors": len({(r.source, r.source_instance, r.author.id or r.author.name) for r in valid if r.author}),
+        "containers": len(
+            {
+                (r.source, r.source_instance, r.container.id)
+                for r in valid
+                if r.container
+            }
+        ),
+        "authors": len(
+            {
+                (r.source, r.source_instance, r.author.id or r.author.name)
+                for r in valid
+                if r.author
+            }
+        ),
         "bot_records": sum(1 for r in valid if r.author is not None and r.author.bot),
         "bot_records_held_back": held_back,
         "would_send": len(valid) + deletes - held_back,
@@ -351,7 +369,9 @@ def import_records(
         "--check",
         help="Validate every line and report what would be sent; send nothing",
     ),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Import source records, such as a connector's `records.jsonl`.
@@ -466,10 +486,10 @@ def _list_sources(*, as_text: bool = False) -> None:
 )
 def import_from(
     ctx: typer.Context,
-    source: Optional[str] = typer.Argument(
+    source: str | None = typer.Argument(
         None, help="An installed source; leave it out to list them"
     ),
-    derive: Optional[str] = typer.Option(
+    derive: str | None = typer.Option(
         None, "--derive", help=_DERIVE_HELP + " (default: later; auto with --follow)"
     ),
     bots: str = typer.Option("interacted", "--bots", help=_BOTS_HELP),
@@ -484,7 +504,9 @@ def import_from(
         "--bot-window",
         help="With --follow: minutes a bot record waits for a person to interact",
     ),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Experimental: import straight from an installed connector, such as `github`.
@@ -628,7 +650,9 @@ def _follow(
         )
         return 1
     except KeyboardInterrupt:
-        status("Stopped without saving the latest position; it carries on from the last one.")
+        status(
+            "Stopped without saving the latest position; it carries on from the last one."
+        )
         return 130
     except Exception as e:
         _ingest_error(e, wid)
@@ -639,7 +663,10 @@ def _follow(
         "workspace": wid,
         "source": source,
         "records": sink.sent,
-        **{key: sink.outcomes[key] for key in ("created", "updated", "deleted", "duplicate", "rejected")},
+        **{
+            key: sink.outcomes[key]
+            for key in ("created", "updated", "deleted", "duplicate", "rejected")
+        },
         "rejected_reasons": dict(sink.reasons),
         "bot_records_held_back": sink.held_back,
         "derive": derive,
@@ -754,7 +781,9 @@ def _print_status(
     if r.deferred:
         stdout_console.print(f"{st.deferred_tokens:,} tokens waiting to be derived")
     if r.held:
-        people = "1 new person" if st.people_held == 1 else f"{st.people_held:,} new people"
+        people = (
+            "1 new person" if st.people_held == 1 else f"{st.people_held:,} new people"
+        )
         stdout_console.print(
             f"{_n_records(r.held)} from {people} held for review"
             + f" ({st.held_tokens:,} tokens): `honcho ingest link`, `release` or"
@@ -785,12 +814,17 @@ def _print_status(
     people_table.add_column("held", justify="right")
     people_table.add_column("modeled")
     for number, p in enumerate(people, start=1):
-        accounts = ", ".join(
-            dict.fromkeys(a.source for a in p.accounts)
-        ) + (f" ({len(p.accounts)})" if len(p.accounts) > 1 else "")
+        accounts = ", ".join(dict.fromkeys(a.source for a in p.accounts)) + (
+            f" ({len(p.accounts)})" if len(p.accounts) > 1 else ""
+        )
         people_table.add_row(
-            str(number), p.display_name or "", p.peer_id, accounts,
-            f"{p.messages:,}", f"{p.held:,}" if p.held else "", _modeled(p.modeled),
+            str(number),
+            p.display_name or "",
+            p.peer_id,
+            accounts,
+            f"{p.messages:,}",
+            f"{p.held:,}" if p.held else "",
+            _modeled(p.modeled),
         )
     stdout_console.print(people_table)
     if len(people) < st.people:
@@ -809,8 +843,12 @@ def _print_status(
     sessions_table.add_column("modeled")
     for number, s in enumerate(sessions, start=1):
         sessions_table.add_row(
-            str(number), s.display_name or "", s.session_id, s.source,
-            f"{s.messages:,}", _modeled(s.modeled),
+            str(number),
+            s.display_name or "",
+            s.session_id,
+            s.source,
+            f"{s.messages:,}",
+            _modeled(s.modeled),
         )
     stdout_console.print(sessions_table)
     if len(sessions) < st.sessions:
@@ -843,8 +881,12 @@ def _print_status(
 @app.command("status")
 @experimental
 def ingest_status(
-    limit: int = typer.Option(50, "--limit", help="People and sessions to list, most records first"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    limit: int = typer.Option(
+        50, "--limit", help="People and sessions to list, most records first"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """What the workspace's imports became: records, people and sessions.
@@ -891,8 +933,12 @@ STALL_SECONDS = 90
 @app.command("derive")
 @experimental
 def derive_records(
-    watch: bool = typer.Option(False, "--watch", help="Follow the queue until derivation finishes"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    watch: bool = typer.Option(
+        False, "--watch", help="Follow the queue until derivation finishes"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Derive the records imported with `--derive later`.
@@ -913,8 +959,12 @@ def derive_records(
             return
         stdout_console.print(f"Released {released.pending:,} records for derivation.")
         if released.remaining:
-            status(f"{released.remaining:,} are still deferred (records still arriving).")
-        status("Follow progress with `honcho ingest derive --watch` or `honcho workspace queue-status`.")
+            status(
+                f"{released.remaining:,} are still deferred (records still arriving)."
+            )
+        status(
+            "Follow progress with `honcho ingest derive --watch` or `honcho workspace queue-status`."
+        )
         return
     _watch(client, released.pending)
 
@@ -985,8 +1035,12 @@ def set_peer_modeled(ref: str, modeled: bool) -> None:
     except Exception as e:
         _ingest_error(e, wid)
     peer_id = resolve(
-        ref, kind="people", base_url=str(client.base_url),
-        credential=_credential(client), workspace_id=wid, candidates=people,
+        ref,
+        kind="people",
+        base_url=str(client.base_url),
+        credential=_credential(client),
+        workspace_id=wid,
+        candidates=people,
     )
     try:
         # `observe_me` is a peer's only configuration, so nothing else to keep.
@@ -1015,8 +1069,12 @@ def set_session_modeled(ref: str, modeled: bool) -> None:
     except Exception as e:
         _ingest_error(e, wid)
     session_id = resolve(
-        ref, kind="sessions", base_url=str(client.base_url),
-        credential=_credential(client), workspace_id=wid, candidates=listed,
+        ref,
+        kind="sessions",
+        base_url=str(client.base_url),
+        credential=_credential(client),
+        workspace_id=wid,
+        candidates=listed,
     )
     try:
         # Read through the list, which never creates; the update replaces the
@@ -1078,7 +1136,9 @@ def _reset(client: Honcho, wid: str, *, yes: bool, wait: bool = True) -> Any:
     """
     if not yes:
         if use_json():
-            print_error("CONFIRMATION_REQUIRED", "Pass --yes to reset without a prompt.")
+            print_error(
+                "CONFIRMATION_REQUIRED", "Pass --yes to reset without a prompt."
+            )
             raise typer.Exit(1)
         typer.confirm(
             f"Delete every imported session in '{wid}', with its messages?", abort=True
@@ -1113,8 +1173,12 @@ def _people(client: Honcho) -> list[Any]:
 @experimental
 def reset_import(
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask for confirmation"),
-    wait: bool = typer.Option(True, "--wait/--no-wait", help="Wait until the deletion has finished"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    wait: bool = typer.Option(
+        True, "--wait/--no-wait", help="Wait until the deletion has finished"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Delete the imported sessions, to import again after a link or a fix.
@@ -1158,7 +1222,9 @@ def _settle_held(refs: list[str], *, discard: bool) -> None:
     ]  # fmt: skip
     try:
         settled = (
-            client.ingest_discard(peer_ids) if discard else client.ingest_release(peer_ids)
+            client.ingest_discard(peer_ids)
+            if discard
+            else client.ingest_release(peer_ids)
         )
     except ConflictError as e:
         _refused(e, "DISCARD_REFUSED" if discard else "RELEASE_REFUSED", hint=None)
@@ -1182,7 +1248,9 @@ def release_people(
     refs: list[str] = typer.Argument(
         help="People: number from `ingest status`, peer ID, or display name"
     ),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Release people whose new accounts were held for review.
@@ -1203,7 +1271,9 @@ def discard_people(
     refs: list[str] = typer.Argument(
         help="People: number from `ingest status`, peer ID, or display name"
     ),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Discard people whose new accounts were held for review.
@@ -1222,7 +1292,7 @@ def link_people(
         help="People: number from `ingest status`, peer ID, or display name. Without"
         + " --keep, the first is kept"
     ),
-    keep: Optional[str] = typer.Option(
+    keep: str | None = typer.Option(
         None,
         "--keep",
         help="Keep this peer ID, taken literally (any peer, including one no import"
@@ -1235,7 +1305,9 @@ def link_people(
         + " people are found before the reset, so their numbers stay right",
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before --reset"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Treat several imported accounts as one person.
@@ -1263,8 +1335,12 @@ def link_people(
 
     def person(ref: str) -> str:
         return resolve(
-            ref, kind="people", base_url=str(client.base_url),
-            credential=_credential(client), workspace_id=wid, candidates=candidates,
+            ref,
+            kind="people",
+            base_url=str(client.base_url),
+            credential=_credential(client),
+            workspace_id=wid,
+            candidates=candidates,
         )
 
     # The kept person can be any peer, including one made by hand that no
@@ -1274,9 +1350,7 @@ def link_people(
         peer_ids = [keep, *(person(ref) for ref in refs)]
     else:
         first = refs[0]
-        listed = {i for i, _ in candidates} | {
-            n.casefold() for _, n in candidates if n
-        }
+        listed = {i for i, _ in candidates} | {n.casefold() for _, n in candidates if n}
         kept = (
             person(first)
             if first.isdigit() or first in listed or first.casefold() in listed
@@ -1313,10 +1387,14 @@ def unlink_account(
         help="The account: its ID or display name in the source, or SOURCE:ID"
     ),
     reset: bool = typer.Option(
-        False, "--reset", help="Reset the import first (deletes the imported sessions and waits)"
+        False,
+        "--reset",
+        help="Reset the import first (deletes the imported sessions and waits)",
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before --reset"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Take a linked account back out of a person.
@@ -1333,8 +1411,11 @@ def unlink_account(
     except Exception as e:
         _ingest_error(e, wid)
     peer_id = resolve(
-        person, kind="people", base_url=str(client.base_url),
-        credential=_credential(client), workspace_id=wid,
+        person,
+        kind="people",
+        base_url=str(client.base_url),
+        credential=_credential(client),
+        workspace_id=wid,
         candidates=[(p.peer_id, p.display_name) for p in people],
     )
     accounts = next(p.accounts for p in people if p.peer_id == peer_id)
@@ -1561,8 +1642,12 @@ def list_suggestions(
     state: str = typer.Option(
         "open", "--status", help="open (default), applied, accepted, dismissed or all"
     ),
-    limit: int = typer.Option(50, "--limit", help="Suggestions to list, strongest first"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    limit: int = typer.Option(
+        50, "--limit", help="Suggestions to list, strongest first"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """What the organizer noticed about the imports, with the evidence.
@@ -1620,10 +1705,15 @@ def list_suggestions(
         total = page.total or len(found)
     except Exception as e:
         _ingest_error(e, wid)
-    save_suggestions(str(client.base_url), _credential(client), wid, [s.id for s in found])
+    save_suggestions(
+        str(client.base_url), _credential(client), wid, [s.id for s in found]
+    )
     if use_json():
         print_json(
-            [{**s.model_dump(mode="json"), "label": _suggestion_label(s)} for s in found]
+            [
+                {**s.model_dump(mode="json"), "label": _suggestion_label(s)}
+                for s in found
+            ]
         )
         return
     _print_suggestions(found, total, show_status=state == "all")
@@ -1658,7 +1748,8 @@ def accept_suggestions(
     kind: str = typer.Option(
         "same_person",
         "--kind",
-        help="The kind a label accepts: " + ", ".join(SUGGESTION_KINDS)
+        help="The kind a label accepts: "
+        + ", ".join(SUGGESTION_KINDS)
         + " (same_person by default: a bot or noisy session is accepted by name)",
     ),
     reset: bool = typer.Option(
@@ -1669,7 +1760,9 @@ def accept_suggestions(
         + " imported records",
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before --reset"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Accept suggestions.
@@ -1744,9 +1837,13 @@ def accept_suggestions(
             if result.suggestion.kind == "bot":
                 stdout_console.print(f"Not modeled: {_subject(result.suggestion)}")
             elif result.suggestion.kind == "noisy_session":
-                stdout_console.print(f"Not reasoned about: {_subject(result.suggestion)}")
+                stdout_console.print(
+                    f"Not reasoned about: {_subject(result.suggestion)}"
+                )
             elif result.link is None:
-                stdout_console.print(f"Already one person: {_subject(result.suggestion)}")
+                stdout_console.print(
+                    f"Already one person: {_subject(result.suggestion)}"
+                )
             else:
                 accounts = ", ".join(
                     f"{a.source} {a.display_name or a.id}" for a in result.link.accounts
@@ -1763,7 +1860,9 @@ def accept_suggestions(
         print_json({"accepted": accepted, "failed": failed})
     else:
         for failure in failed:
-            print_error("ACCEPT_REFUSED", f"{failure['suggestion']}: {failure['reason']}")
+            print_error(
+                "ACCEPT_REFUSED", f"{failure['suggestion']}: {failure['reason']}"
+            )
         if reset and any(a["suggestion"]["kind"] == "same_person" for a in accepted):
             status("Run `honcho ingest import` again: linked records go to one person.")
     if failed:
@@ -1776,7 +1875,9 @@ def dismiss_suggestions(
     refs: list[str] = typer.Argument(
         help="Suggestions: numbers from `ingest suggestions`, or IDs"
     ),
-    workspace: str | None = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Dismiss suggestions: nothing changes, and a refresh won't bring them back."""
@@ -1798,7 +1899,9 @@ def dismiss_suggestions(
         print_json({"dismissed": dismissed, "failed": failed})
     else:
         for failure in failed:
-            print_error("DISMISS_REFUSED", f"{failure['suggestion']}: {failure['reason']}")
+            print_error(
+                "DISMISS_REFUSED", f"{failure['suggestion']}: {failure['reason']}"
+            )
     if failed:
         raise typer.Exit(1)
 
@@ -1809,7 +1912,9 @@ def undo_suggestions(
     refs: list[str] = typer.Argument(
         help="Suggestions: numbers from `ingest suggestions`, or IDs"
     ),
-    workspace: str | None = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Take back links that applied or accepted suggestions made.
@@ -1862,7 +1967,9 @@ def list_decisions(
         + " record_id from the import): why the record is on the person it is",
     ),
     limit: int = typer.Option(20, "--limit", help="Decisions to list, newest first"),
-    workspace: str | None = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Who decided who is who, and why: the decision log, newest first.
@@ -1890,8 +1997,11 @@ def list_decisions(
         # them: an ID that isn't listed is taken as it is.
         peer_id = (
             resolve(
-                person, kind="people", base_url=str(client.base_url),
-                credential=_credential(client), workspace_id=wid,
+                person,
+                kind="people",
+                base_url=str(client.base_url),
+                credential=_credential(client),
+                workspace_id=wid,
                 candidates=candidates,
             )
             if person.isdigit() or person in known or person.casefold() in known
@@ -1911,12 +2021,14 @@ def list_decisions(
                 + " the import returned.",
                 {"record": record, "workspace": wid},
             )
-            raise typer.Exit(1)
+            raise typer.Exit(1) from None
         _ingest_error(e, wid)
     if use_json():
         print_json([d.model_dump(mode="json") for d in found])
         return
-    table = Table(title=f"Decisions ({len(found)})", show_header=True, header_style="bold")
+    table = Table(
+        title=f"Decisions ({len(found)})", show_header=True, header_style="bold"
+    )
     table.add_column("when", style="dim")
     table.add_column("who")
     table.add_column("did")
@@ -1930,7 +2042,9 @@ def list_decisions(
             about += f" -> back to {', '.join(d.merged)}"
         if d.moved_records:
             about += f" ({d.moved_records} records moved)"
-        label = d.action if d.stage is None else f"{d.action} ({d.stage}:{d.confidence})"
+        label = (
+            d.action if d.stage is None else f"{d.action} ({d.stage}:{d.confidence})"
+        )
         table.add_row(
             _ago(d.created_at),
             d.actor,

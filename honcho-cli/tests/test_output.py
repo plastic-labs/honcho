@@ -6,10 +6,9 @@ was actually stored — no Markdown reflow, no truncated identifiers.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
-
 from honcho_cli import output
 from honcho_cli.output import _format_timestamp, print_transcript
 
@@ -21,7 +20,9 @@ def render(monkeypatch, capsys):
     monkeypatch.setattr(output, "_force_json", False)
 
     def _render(messages, width: int = 120, **kwargs):
-        monkeypatch.setattr(output, "stdout_console", output.Console(width=width, no_color=True))
+        monkeypatch.setattr(
+            output, "stdout_console", output.Console(width=width, no_color=True)
+        )
         print_transcript(messages, **kwargs)
         return capsys.readouterr().out
 
@@ -71,7 +72,7 @@ class TestFormatTimestamp:
         assert (a, b) == ("2026-01-01T00:00:03.000Z", "2026-01-01T00:00:03.080Z")
 
     def test_accepts_datetime_objects(self):
-        value = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        value = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         assert _format_timestamp(value) == "2026-01-01T12:00:00.000Z"
 
     @pytest.mark.parametrize("value", [None, ""])
@@ -129,7 +130,13 @@ class TestNextPageHint:
     def test_given_hint_is_printed(self, render, monkeypatch):
         printed: list[str] = []
         monkeypatch.setattr(output, "status", printed.append)
-        render([_msg()], session_id="s1", page=1, pages=3, next_page_hint="honcho ... --page 2")
+        render(
+            [_msg()],
+            session_id="s1",
+            page=1,
+            pages=3,
+            next_page_hint="honcho ... --page 2",
+        )
         assert printed == ["more: honcho ... --page 2"]
 
     def test_no_hint_when_none_given(self, render, monkeypatch):

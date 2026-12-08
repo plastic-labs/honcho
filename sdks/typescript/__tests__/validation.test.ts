@@ -4,15 +4,15 @@
  * Unit tests for Zod validation schemas. No server required.
  */
 
-import { describe, test, expect } from 'bun:test'
-import { z, ZodError } from 'zod'
+import { describe, expect, test } from 'bun:test'
+import { ZodError, z } from 'zod'
 import {
   ChatQuerySchema,
   ContextParamsSchema,
+  FileUploadSchema,
   HonchoConfigSchema,
   MessageInputSchema,
   PeerAdditionToApiSchema,
-  FileUploadSchema,
   RepresentationOptionsSchema,
 } from '../src/validation'
 
@@ -60,23 +60,35 @@ describe('ChatQuerySchema', () => {
     expect(result.session).toBe('session-1')
   })
 
-  test.each(['minimal', 'low', 'medium', 'high', 'max'] as const)(
-    'reasoning level "%s" is valid',
-    (level) => {
-      const result = ChatQuerySchema.parse({ query: 'hello', reasoningLevel: level })
-      expect(result.reasoningLevel).toBe(level)
-    }
-  )
+  test.each([
+    'minimal',
+    'low',
+    'medium',
+    'high',
+    'max',
+  ] as const)('reasoning level "%s" is valid', (level) => {
+    const result = ChatQuerySchema.parse({
+      query: 'hello',
+      reasoningLevel: level,
+    })
+    expect(result.reasoningLevel).toBe(level)
+  })
 
   test('responseFormat as plain JSON schema object is valid', () => {
     const schema = { type: 'object', properties: { a: { type: 'string' } } }
-    const result = ChatQuerySchema.parse({ query: 'hello', responseFormat: schema })
+    const result = ChatQuerySchema.parse({
+      query: 'hello',
+      responseFormat: schema,
+    })
     expect(result.responseFormat).toEqual(schema)
   })
 
   test('responseFormat as Zod schema instance is valid and passed through', () => {
     const schema = z.object({ a: z.string() })
-    const result = ChatQuerySchema.parse({ query: 'hello', responseFormat: schema })
+    const result = ChatQuerySchema.parse({
+      query: 'hello',
+      responseFormat: schema,
+    })
     expect(result.responseFormat).toBe(schema)
   })
 
@@ -109,9 +121,9 @@ describe('ChatQuerySchema', () => {
   })
 
   test('empty target string throws', () => {
-    expect(() =>
-      ChatQuerySchema.parse({ query: 'hello', target: '' })
-    ).toThrow(ZodError)
+    expect(() => ChatQuerySchema.parse({ query: 'hello', target: '' })).toThrow(
+      ZodError
+    )
   })
 
   test('empty session string throws', () => {

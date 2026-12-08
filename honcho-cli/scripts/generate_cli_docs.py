@@ -21,7 +21,6 @@ from pathlib import Path
 
 import click
 import typer.main
-
 from honcho_cli.main import app
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -156,9 +155,7 @@ def _render_param(param: click.Parameter) -> list[str]:
     return [open_tag.replace(">", " />")]
 
 
-def _params_of(
-    cmd: click.Command, *, strip_globals: bool
-) -> list[click.Parameter]:
+def _params_of(cmd: click.Command, *, strip_globals: bool) -> list[click.Parameter]:
     args = [p for p in cmd.params if isinstance(p, click.Argument)]
     opts = [
         p
@@ -205,9 +202,7 @@ def _render_top(cmd: click.Command, path: list[str]) -> list[str]:
     if isinstance(cmd, click.Group) and cmd.commands:
         lines.append("<AccordionGroup>")
         for sub_name in sorted(cmd.commands):
-            lines.extend(
-                _render_accordion(cmd.commands[sub_name], path + [sub_name])
-            )
+            lines.extend(_render_accordion(cmd.commands[sub_name], path + [sub_name]))
         lines.append("</AccordionGroup>")
         lines.append("")
         return lines

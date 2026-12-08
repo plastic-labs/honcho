@@ -61,7 +61,11 @@ def _run(argv: Sequence[str], quiet: bool) -> int:
     try:
         if quiet:
             proc = subprocess.run(
-                [exe, *argv[1:]], check=False, capture_output=True, text=True, errors="replace",
+                [exe, *argv[1:]],
+                check=False,
+                capture_output=True,
+                text=True,
+                errors="replace",
                 stdin=subprocess.DEVNULL,
             )
             if proc.returncode != 0:
@@ -154,15 +158,23 @@ def _ensure_api_key(interactive: bool) -> str | None:
     else:
         why = f"Agents read it from {CONFIG_FILE}."
     if not interactive:
-        _console.print(f"  {ICON_FAIL} No Honcho API key yet. {why} Run: honcho init --api-key <key>")
+        _console.print(
+            f"  {ICON_FAIL} No Honcho API key yet. {why} Run: honcho init --api-key <key>"
+        )
         return None
 
     hosted = cfg.base_url.rstrip("/") == DEFAULT_BASE_URL
-    where = "Create one at https://app.honcho.dev and paste it here" if hosted else f"Paste an API key for {cfg.base_url}"
+    where = (
+        "Create one at https://app.honcho.dev and paste it here"
+        if hosted
+        else f"Paste an API key for {cfg.base_url}"
+    )
     _console.print(f"  [yellow]![/yellow] No Honcho API key yet. {why}")
     _console.print(f"  [dim]{where}. Press Enter to cancel.[/dim]")
     while True:
-        key = typer.prompt("  API key", default="", show_default=False, hide_input=True).strip()
+        key = typer.prompt(
+            "  API key", default="", show_default=False, hide_input=True
+        ).strip()
         if not key:
             return None
         ok, detail = _test_connection(cfg.base_url, key)
@@ -190,16 +202,24 @@ def _ensure_peer_name(interactive: bool) -> None:
         return
     data = _read_config()
     if data is None:
-        _console.print(f"  [yellow]![/yellow] Couldn't read {CONFIG_FILE}, so no peerName was saved.")
+        _console.print(
+            f"  [yellow]![/yellow] Couldn't read {CONFIG_FILE}, so no peerName was saved."
+        )
         return
     default = _default_peer_name()
-    name = typer.prompt("  What should your agents call you?", default=default).strip() if interactive else ""
+    name = (
+        typer.prompt("  What should your agents call you?", default=default).strip()
+        if interactive
+        else ""
+    )
     data["peerName"] = name or default
     CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
     CONFIG_FILE.write_text(json.dumps(data, indent=2) + "\n")
     with contextlib.suppress(OSError):
         os.chmod(CONFIG_FILE, 0o600)
-    _console.print(f"  {ICON_OK} [dim]Agents will call you {data['peerName']} (peerName in {CONFIG_FILE})[/dim]")
+    _console.print(
+        f"  {ICON_OK} [dim]Agents will call you {data['peerName']} (peerName in {CONFIG_FILE})[/dim]"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -211,7 +231,9 @@ def _preview(d: Detection, creds: Credentials) -> str:
     return _fmt(d.agent.install(creds), creds.api_key)
 
 
-def _print_status(detections: list[Detection], creds: Credentials, caller: Agent | None) -> None:
+def _print_status(
+    detections: list[Detection], creds: Credentials, caller: Agent | None
+) -> None:
     installable = [d for d in detections if d.found and d.agent.install]
     guides = [d for d in detections if d.found and not d.agent.install]
     missing = [d.agent.name for d in detections if not d.found and not d.agent.cloud]
@@ -219,7 +241,9 @@ def _print_status(detections: list[Detection], creds: Credentials, caller: Agent
 
     _console.print()
     if caller:
-        _console.print(f"  [dim]Running inside {caller.name}: setting up {caller.name} only, no prompts.[/dim]\n")
+        _console.print(
+            f"  [dim]Running inside {caller.name}: setting up {caller.name} only, no prompts.[/dim]\n"
+        )
     if installable:
         _console.print("  [bold]Agents found on this machine[/bold]\n")
         for d in installable:
@@ -228,17 +252,28 @@ def _print_status(detections: list[Detection], creds: Credentials, caller: Agent
             elif d.blocked:
                 icon, detail = "[yellow]![/yellow]", f"[yellow]{d.blocked}[/yellow]"
             else:
-                note = "  [dim](couldn't check if already added)[/dim]" if d.installed is None else ""
+                note = (
+                    "  [dim](couldn't check if already added)[/dim]"
+                    if d.installed is None
+                    else ""
+                )
                 icon, detail = f"[{BRAND}]●[/{BRAND}]", f"{_preview(d, creds)}{note}"
             _console.print(f"  {icon} {d.agent.name:<{width}}{detail}", highlight=False)
     else:
         names = ", ".join(a.name for a in AGENTS if a.install)
         _console.print(f"  [bold]None of these is on this machine: {names}[/bold]")
     if guides:
-        _console.print("\n  [bold]Also found[/bold] [dim](set up from the guide)[/dim]\n")
+        _console.print(
+            "\n  [bold]Also found[/bold] [dim](set up from the guide)[/dim]\n"
+        )
         for d in guides:
-            _console.print(f"  [dim]○[/dim] {d.agent.name:<{width}}[dim]{d.agent.docs_url}[/dim]", highlight=False)
-    _console.print("\n  [dim]Grok Bot: `honcho install grok-bot` copies a setup prompt to paste into any Bot.[/dim]")
+            _console.print(
+                f"  [dim]○[/dim] {d.agent.name:<{width}}[dim]{d.agent.docs_url}[/dim]",
+                highlight=False,
+            )
+    _console.print(
+        "\n  [dim]Grok Bot: `honcho install grok-bot` copies a setup prompt to paste into any Bot.[/dim]"
+    )
     if missing:
         _console.print(f"  [dim]Not found: {', '.join(missing)}[/dim]")
     _console.print(f"  [dim]Full list: {CATALOG_URL}[/dim]\n")
@@ -253,7 +288,9 @@ def _as_json(detections: list[Detection], creds: Credentials) -> list[dict[str, 
             "found": d.found,
             "installed": d.installed,
             "blocked": d.blocked,
-            "command": _preview(d, creds) if d.found and d.agent.install and not d.installed else None,
+            "command": _preview(d, creds)
+            if d.found and d.agent.install and not d.installed
+            else None,
             "docs_url": d.agent.docs_url,
         }
         for d in detections
@@ -268,17 +305,21 @@ def _pick(candidates: list[Detection]) -> list[Detection] | None:
     """Checkbox picker. Returns the ticked rows, or None if the user cancelled."""
     import questionary
 
-    style = questionary.Style([
-        ("qmark", f"fg:{BRAND} bold"),
-        ("pointer", f"fg:{BRAND} bold"),
-        ("highlighted", f"fg:{BRAND} bold"),
-        ("selected", f"fg:{BRAND}"),
-        ("instruction", "fg:#808080"),
-        ("disabled", "fg:#808080 italic"),
-    ])
+    style = questionary.Style(
+        [
+            ("qmark", f"fg:{BRAND} bold"),
+            ("pointer", f"fg:{BRAND} bold"),
+            ("highlighted", f"fg:{BRAND} bold"),
+            ("selected", f"fg:{BRAND}"),
+            ("instruction", "fg:#808080"),
+            ("disabled", "fg:#808080 italic"),
+        ]
+    )
     choices = [
         questionary.Choice(
-            title=d.agent.name if d.agent.install else f"{d.agent.name}  (copies a setup prompt)",
+            title=d.agent.name
+            if d.agent.install
+            else f"{d.agent.name}  (copies a setup prompt)",
             value=d.agent.id,
             checked=bool(d.agent.install) and not d.blocked,
             disabled=d.blocked or None,
@@ -298,12 +339,19 @@ def _pick(candidates: list[Detection]) -> list[Detection] | None:
 
 
 def _copy(text: str) -> bool:
-    for argv in (["pbcopy"], ["wl-copy"], ["xclip", "-selection", "clipboard"], ["clip"]):
+    for argv in (
+        ["pbcopy"],
+        ["wl-copy"],
+        ["xclip", "-selection", "clipboard"],
+        ["clip"],
+    ):
         exe = shutil.which(argv[0])
         if not exe:
             continue
         try:
-            subprocess.run([exe, *argv[1:]], input=text, text=True, check=True, timeout=5)
+            subprocess.run(
+                [exe, *argv[1:]], input=text, text=True, check=True, timeout=5
+            )
             return True
         except (OSError, subprocess.SubprocessError):
             continue
@@ -315,22 +363,34 @@ def _show_guide(agent: Agent) -> None:
         _console.print(f"  {ICON_RUN} {agent.name}: follow {agent.docs_url}")
         return
     copied = " (copied to your clipboard)" if _copy(GROK_BOT_PROMPT) else ""
-    _console.print(f"\n  {ICON_RUN} [bold]Grok Bot[/bold]: paste this into any Bot{copied}:\n")
+    _console.print(
+        f"\n  {ICON_RUN} [bold]Grok Bot[/bold]: paste this into any Bot{copied}:\n"
+    )
     _console.print(f"  {GROK_BOT_PROMPT}\n", highlight=False, soft_wrap=True)
-    _console.print(f"  [dim]The Bot signs you in to Honcho itself. Guide: {agent.docs_url}[/dim]")
+    _console.print(
+        f"  [dim]The Bot signs you in to Honcho itself. Guide: {agent.docs_url}[/dim]"
+    )
 
 
 def _install_one(agent: Agent, creds: Credentials) -> bool:
     assert agent.install is not None
     for argv in agent.install(creds):
         shown = _fmt([argv], creds.api_key)
-        _console.print(f"\n  {ICON_RUN} [bold]{agent.name}[/bold]  [dim]{shown}[/dim]", highlight=False)
+        _console.print(
+            f"\n  {ICON_RUN} [bold]{agent.name}[/bold]  [dim]{shown}[/dim]",
+            highlight=False,
+        )
         code = runner(argv, isinstance(argv, Quiet))
         if code != 0:
-            _console.print(f"  {ICON_FAIL} {agent.name}: exited {code}. Retry with: {shown}", highlight=False)
+            _console.print(
+                f"  {ICON_FAIL} {agent.name}: exited {code}. Retry with: {shown}",
+                highlight=False,
+            )
             return False
     if agent.has_honcho() is False:
-        _console.print(f"  {ICON_FAIL} {agent.name}: the commands ran, but {agent.name} doesn't report Honcho yet.")
+        _console.print(
+            f"  {ICON_FAIL} {agent.name}: the commands ran, but {agent.name} doesn't report Honcho yet."
+        )
         return False
     _console.print(f"  {ICON_OK} {agent.name}: Honcho added")
     for note in agent.notes():
@@ -338,7 +398,9 @@ def _install_one(agent: Agent, creds: Credentials) -> bool:
     return True
 
 
-def _run_installs(chosen: list[Detection], interactive: bool, results: dict[str, str]) -> int:
+def _run_installs(
+    chosen: list[Detection], interactive: bool, results: dict[str, str]
+) -> int:
     """Install or show each row, recording the outcome in results."""
     if not chosen:
         _console.print("  Nothing to install.")
@@ -374,7 +436,9 @@ def _run_installs(chosen: list[Detection], interactive: bool, results: dict[str,
         _console.print(f"  Restart {', '.join(a.name for a in done)} to load Honcho.")
     for agent in done:
         if agent.activate:
-            _console.print(f"  {agent.name}: run [bold]{agent.activate}[/bold] to activate.")
+            _console.print(
+                f"  {agent.name}: run [bold]{agent.activate}[/bold] to activate."
+            )
     if failed:
         _console.print(f"  [red]{len(failed)} failed:[/red] {', '.join(failed)}")
         return 1
@@ -430,7 +494,9 @@ def install(
         help=f"Agents to set up without the picker, or 'all' for every one found. Ids: {', '.join(a.id for a in AGENTS)}",
         show_default=False,
     ),
-    list_only: bool = typer.Option(False, "--list", help="Only show what was found; install nothing"),
+    list_only: bool = typer.Option(
+        False, "--list", help="Only show what was found; install nothing"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Find the AI agents on this machine and add Honcho to them.
@@ -442,7 +508,9 @@ def install(
     if json_output:
         set_json_mode(True)
 
-    creds = Credentials(api_key=_saved_key() or KEY_PLACEHOLDER, base_url=CLIConfig.load().base_url)
+    creds = Credentials(
+        api_key=_saved_key() or KEY_PLACEHOLDER, base_url=CLIConfig.load().base_url
+    )
     detections = detect_all(creds)
     caller = None if targets or list_only else calling_agent()
     if caller:
@@ -452,7 +520,9 @@ def install(
         print_result(_as_json(detections, creds))
         return
 
-    interactive = sys.stdin.isatty() and sys.stdout.isatty() and not use_json() and caller is None
+    interactive = (
+        sys.stdin.isatty() and sys.stdout.isatty() and not use_json() and caller is None
+    )
     if not use_json():
         _print_status(detections, creds, caller)
     if list_only:
@@ -463,7 +533,11 @@ def install(
         known = {a.id for a in AGENTS}
         unknown = [t for t in targets if t != "all" and t not in known]
         if unknown:
-            print_error("UNKNOWN_AGENT", f"Unknown agent: {', '.join(unknown)}", {"known": sorted(known)})
+            print_error(
+                "UNKNOWN_AGENT",
+                f"Unknown agent: {', '.join(unknown)}",
+                {"known": sorted(known)},
+            )
             raise typer.Exit(2)
         chosen, problem = _resolve_targets(targets, detections, results)
         code = _run_installs(chosen, interactive, results)
@@ -471,10 +545,14 @@ def install(
             print_result([{"id": k, "status": v} for k, v in results.items()])
         raise typer.Exit(1 if problem or code else 0)
 
-    candidates = [d for d in detections if d.found and d.agent.install and not d.installed]
+    candidates = [
+        d for d in detections if d.found and d.agent.install and not d.installed
+    ]
     candidates += [d for d in detections if d.agent.cloud]
     if not interactive:
-        _console.print("  No terminal to ask on. Run `honcho install all`, or `honcho install <id>`.\n")
+        _console.print(
+            "  No terminal to ask on. Run `honcho install all`, or `honcho install <id>`.\n"
+        )
         raise typer.Exit(1)
     chosen = _pick(candidates)
     if chosen is None:
