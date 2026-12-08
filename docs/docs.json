@@ -463,29 +463,6 @@
             ]
           },
           {
-            "group": "ingest (experimental)",
-            "pages": [
-              "v3/api-reference/endpoint/ingest/ingest-records",
-              "v3/api-reference/endpoint/ingest/derive",
-              "v3/api-reference/endpoint/ingest/status",
-              "v3/api-reference/endpoint/ingest/people",
-              "v3/api-reference/endpoint/ingest/sessions",
-              "v3/api-reference/endpoint/ingest/link",
-              "v3/api-reference/endpoint/ingest/unlink",
-              "v3/api-reference/endpoint/ingest/reset",
-              "v3/api-reference/endpoint/ingest/suggestions-refresh",
-              "v3/api-reference/endpoint/ingest/suggestions",
-              "v3/api-reference/endpoint/ingest/suggestions-accept",
-              "v3/api-reference/endpoint/ingest/suggestions-dismiss",
-              "v3/api-reference/endpoint/ingest/suggestions-undo",
-              "v3/api-reference/endpoint/ingest/decisions",
-              "v3/api-reference/endpoint/ingest/sync-list",
-              "v3/api-reference/endpoint/ingest/sync-get",
-              "v3/api-reference/endpoint/ingest/sync-save",
-              "v3/api-reference/endpoint/ingest/sync-forget"
-            ]
-          },
-          {
             "group": "dreams",
             "pages": [
               "v3/api-reference/endpoint/dreams/list-dreams",
@@ -559,14 +536,6 @@
             ]
           },
           {
-            "group": "graph",
-            "pages": [
-              "v3/api-reference/endpoint/graph/get-graph",
-              "v3/api-reference/endpoint/graph/get-graph-overview",
-              "v3/api-reference/endpoint/graph/get-graph-text"
-            ]
-          },
-          {
             "group": "webhooks",
             "pages": [
               "v3/api-reference/endpoint/webhooks/list-webhook-endpoints",
@@ -578,8 +547,44 @@
           {
             "group": "miscellaneous",
             "pages": [
-              "v3/api-reference/endpoint/keys/create-key",
-              "v3/api-reference/endpoint/experimental/list-experimental-features"
+              "v3/api-reference/endpoint/keys/create-key"
+            ]
+          },
+          {
+            "group": "experimental",
+            "pages": [
+              "v3/api-reference/endpoint/experimental/list-experimental-features",
+              {
+                "group": "ingest",
+                "pages": [
+                  "v3/api-reference/endpoint/ingest/ingest-records",
+                  "v3/api-reference/endpoint/ingest/derive",
+                  "v3/api-reference/endpoint/ingest/status",
+                  "v3/api-reference/endpoint/ingest/people",
+                  "v3/api-reference/endpoint/ingest/sessions",
+                  "v3/api-reference/endpoint/ingest/link",
+                  "v3/api-reference/endpoint/ingest/unlink",
+                  "v3/api-reference/endpoint/ingest/reset",
+                  "v3/api-reference/endpoint/ingest/suggestions-refresh",
+                  "v3/api-reference/endpoint/ingest/suggestions",
+                  "v3/api-reference/endpoint/ingest/suggestions-accept",
+                  "v3/api-reference/endpoint/ingest/suggestions-dismiss",
+                  "v3/api-reference/endpoint/ingest/suggestions-undo",
+                  "v3/api-reference/endpoint/ingest/decisions",
+                  "v3/api-reference/endpoint/ingest/sync-list",
+                  "v3/api-reference/endpoint/ingest/sync-get",
+                  "v3/api-reference/endpoint/ingest/sync-save",
+                  "v3/api-reference/endpoint/ingest/sync-forget"
+                ]
+              },
+              {
+                "group": "graph",
+                "pages": [
+                  "v3/api-reference/endpoint/graph/get-graph",
+                  "v3/api-reference/endpoint/graph/get-graph-overview",
+                  "v3/api-reference/endpoint/graph/get-graph-text"
+                ]
+              }
             ]
           }
         ]
