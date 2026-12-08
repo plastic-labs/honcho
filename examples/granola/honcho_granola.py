@@ -28,7 +28,7 @@ import traceback
 import webbrowser
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -68,6 +68,7 @@ MAX_MESSAGE_LEN = 24000
 # OAuth callback handler (must be a class for BaseHTTPRequestHandler)
 # ---------------------------------------------------------------------------
 
+
 class _OAuthCallback(BaseHTTPRequestHandler):
     auth_result: dict[str, str | None] = {"code": None, "error": None}
 
@@ -80,11 +81,15 @@ class _OAuthCallback(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"<h1>Authenticated! You can close this window.</h1>")
         elif "error" in params:
-            _OAuthCallback.auth_result["error"] = params.get("error_description", params["error"])[0]
+            _OAuthCallback.auth_result["error"] = params.get(
+                "error_description", params["error"]
+            )[0]
             self.send_response(400)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
-            self.wfile.write(f"<h1>Error: {_OAuthCallback.auth_result['error']}</h1>".encode())
+            self.wfile.write(
+                f"<h1>Error: {_OAuthCallback.auth_result['error']}</h1>".encode()
+            )
         else:
             self.send_response(404)
             self.end_headers()
@@ -96,6 +101,7 @@ class _OAuthCallback(BaseHTTPRequestHandler):
 # ---------------------------------------------------------------------------
 # Granola OAuth + MCP
 # ---------------------------------------------------------------------------
+
 
 async def authenticate(http_client: httpx.AsyncClient) -> str:
     """Perform OAuth (DCR + PKCE) with Granola. Returns access token."""
@@ -120,17 +126,23 @@ async def authenticate(http_client: httpx.AsyncClient) -> str:
 
     # PKCE
     verifier = secrets.token_urlsafe(32)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+        .rstrip(b"=")
+        .decode()
+    )
 
     # Browser auth
-    auth_url = f"{AUTH_BASE}/oauth2/authorize?" + urlencode({
-        "client_id": client_id,
-        "redirect_uri": OAUTH_REDIRECT_URI,
-        "response_type": "code",
-        "state": "granola-honcho-transfer",
-        "code_challenge": challenge,
-        "code_challenge_method": "S256",
-    })
+    auth_url = f"{AUTH_BASE}/oauth2/authorize?" + urlencode(
+        {
+            "client_id": client_id,
+            "redirect_uri": OAUTH_REDIRECT_URI,
+            "response_type": "code",
+            "state": "granola-honcho-transfer",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }
+    )
 
     server = HTTPServer(("localhost", OAUTH_REDIRECT_PORT), _OAuthCallback)
     thread = threading.Thread(target=server.handle_request)
@@ -233,40 +245,57 @@ def extract_mcp_text(result: dict[str, Any]) -> str:
 # Granola data fetching
 # ---------------------------------------------------------------------------
 
+
 async def list_meetings(
-    http_client: httpx.AsyncClient, access_token: str, limit: int = 100,
+    http_client: httpx.AsyncClient,
+    access_token: str,
+    limit: int = 100,
 ) -> list[dict[str, Any]]:
     """List meetings from Granola MCP. Parses Granola's XML-like response format."""
-    result = await call_mcp_tool(http_client, access_token, "list_meetings", {"limit": limit})
+    result = await call_mcp_tool(
+        http_client, access_token, "list_meetings", {"limit": limit}
+    )
     text = extract_mcp_text(result)
 
     meetings: list[dict[str, Any]] = []
-    for match in re.finditer(r'<meeting\s+id="([^"]+)"\s+title="([^"]+)"\s+date="([^"]+)"', text):
+    for match in re.finditer(
+        r'<meeting\s+id="([^"]+)"\s+title="([^"]+)"\s+date="([^"]+)"', text
+    ):
         mid, title, date = match.groups()
         block_end = text.find("</meeting>", match.end())
-        block = text[match.end():block_end] if block_end != -1 else ""
-        p_match = re.search(r"<known_participants>\s*(.*?)\s*</known_participants>", block, re.DOTALL)
-        meetings.append({
-            "id": mid,
-            "title": title,
-            "date": date,
-            "participants": p_match.group(1).strip() if p_match else "",
-        })
+        block = text[match.end() : block_end] if block_end != -1 else ""
+        p_match = re.search(
+            r"<known_participants>\s*(.*?)\s*</known_participants>", block, re.DOTALL
+        )
+        meetings.append(
+            {
+                "id": mid,
+                "title": title,
+                "date": date,
+                "participants": p_match.group(1).strip() if p_match else "",
+            }
+        )
 
     return meetings
 
 
 async def get_meeting_details(
-    http_client: httpx.AsyncClient, access_token: str, meeting_id: str,
+    http_client: httpx.AsyncClient,
+    access_token: str,
+    meeting_id: str,
 ) -> dict[str, Any]:
     """Get full meeting details including notes."""
-    result = await call_mcp_tool(http_client, access_token, "get_meetings", {"meeting_ids": [meeting_id]})
+    result = await call_mcp_tool(
+        http_client, access_token, "get_meetings", {"meeting_ids": [meeting_id]}
+    )
     text = extract_mcp_text(result)
     return {"id": meeting_id, "raw_content": text}
 
 
 async def get_meeting_transcript(
-    http_client: httpx.AsyncClient, access_token: str, meeting_id: str,
+    http_client: httpx.AsyncClient,
+    access_token: str,
+    meeting_id: str,
     max_retries: int = 3,
 ) -> str | None:
     """Get transcript for a meeting (paid tiers only).
@@ -275,7 +304,12 @@ async def get_meeting_transcript(
     """
     for attempt in range(max_retries):
         try:
-            result = await call_mcp_tool(http_client, access_token, "get_meeting_transcript", {"meeting_id": meeting_id})
+            result = await call_mcp_tool(
+                http_client,
+                access_token,
+                "get_meeting_transcript",
+                {"meeting_id": meeting_id},
+            )
             text = extract_mcp_text(result)
         except Exception as e:
             print(f"   Transcript unavailable: {e}")
@@ -286,8 +320,10 @@ async def get_meeting_transcript(
 
         # Granola returns rate limit errors as content text, not HTTP errors
         if "rate limit" in text.lower():
-            wait = 2 ** attempt * 3  # 3s, 6s, 12s
-            print(f"   ⚠ Granola rate limit hit (attempt {attempt + 1}/{max_retries}), waiting {wait}s...")
+            wait = 2**attempt * 3  # 3s, 6s, 12s
+            print(
+                f"   ⚠ Granola rate limit hit (attempt {attempt + 1}/{max_retries}), waiting {wait}s..."
+            )
             await asyncio.sleep(wait)
             continue
 
@@ -298,7 +334,8 @@ async def get_meeting_transcript(
 
 
 async def fetch_all_meetings(
-    http_client: httpx.AsyncClient, access_token: str,
+    http_client: httpx.AsyncClient,
+    access_token: str,
 ) -> list[dict[str, Any]]:
     """Fetch meeting list and enrich each with transcript and details."""
     print("\nFetching meetings from Granola...")
@@ -324,7 +361,15 @@ async def fetch_all_meetings(
 
         has_t = "transcript" in m
         has_s = bool(extract_summary(m))
-        label = "transcript+summary" if has_t and has_s else "transcript only" if has_t else "summary only" if has_s else "basic only"
+        label = (
+            "transcript+summary"
+            if has_t and has_s
+            else "transcript only"
+            if has_t
+            else "summary only"
+            if has_s
+            else "basic only"
+        )
         print(f"  [{i}/{len(meetings)}] {label}: {m.get('title', 'Untitled')[:45]}")
         await asyncio.sleep(1.5)  # rate limit
 
@@ -334,6 +379,7 @@ async def fetch_all_meetings(
 # ---------------------------------------------------------------------------
 # Parsing helpers
 # ---------------------------------------------------------------------------
+
 
 def parse_participants(participants_str: str) -> ParsedParticipants:
     """Parse Granola's participant string into structured participants.
@@ -460,6 +506,7 @@ def parse_date(date_str: str) -> datetime:
 # Honcho import helpers
 # ---------------------------------------------------------------------------
 
+
 def build_messages(
     peer: Any,
     content: str,
@@ -470,7 +517,7 @@ def build_messages(
     messages = []
     content = sanitize(content)
     for start in range(0, len(content), MAX_MESSAGE_LEN):
-        chunk = content[start:start + MAX_MESSAGE_LEN]
+        chunk = content[start : start + MAX_MESSAGE_LEN]
         msg_meta = metadata if start == 0 else None
         messages.append(peer.message(chunk, metadata=msg_meta, created_at=created_at))
     return messages
@@ -479,7 +526,7 @@ def build_messages(
 def send_messages(session: Any, messages: list[Any]) -> None:
     """Send messages to a session in batches of 100."""
     for batch_start in range(0, len(messages), 100):
-        session.add_messages(messages[batch_start:batch_start + 100])
+        session.add_messages(messages[batch_start : batch_start + 100])
 
 
 def import_two_person(
@@ -528,7 +575,9 @@ def import_summary(
         raw_t = meeting.get("transcript", "")
         try:
             parsed = json.loads(raw_t)
-            summary = str(parsed.get("transcript", "")) if isinstance(parsed, dict) else raw_t
+            summary = (
+                str(parsed.get("transcript", "")) if isinstance(parsed, dict) else raw_t
+            )
         except (json.JSONDecodeError, TypeError):
             summary = raw_t
     summary = summary or "No content available"
@@ -597,18 +646,26 @@ def review_meeting(
             print("  ** Very short — might be empty **")
     elif has_transcript:
         raw = meeting["transcript"]
-        print(f"  Transcript: present ({len(raw)} chars) but could not parse speaker turns")
+        print(
+            f"  Transcript: present ({len(raw)} chars) but could not parse speaker turns"
+        )
         print(f"  Preview: {raw[:200]!r}")
     else:
-        print(f"  Content: {'summary available' if extract_summary(meeting) else 'metadata only'}")
+        print(
+            f"  Content: {'summary available' if extract_summary(meeting) else 'metadata only'}"
+        )
 
     # Two-person default: exactly one other participant with transcript
     if len(others) == 1 and them_turns > 0:
-        them_label = others[0].name + (f" <{others[0].email}>" if others[0].email else "")
+        them_label = others[0].name + (
+            f" <{others[0].email}>" if others[0].email else ""
+        )
         print(f"\n  Detected: 2-person call (you + {them_label})")
         choice = input("  [Enter] 2-person / [s]ummary / [k] skip: ").strip().lower()
         while choice not in ("", "s", "k"):
-            choice = input("  [Enter] 2-person / [s]ummary / [k] skip: ").strip().lower()
+            choice = (
+                input("  [Enter] 2-person / [s]ummary / [k] skip: ").strip().lower()
+            )
         if choice == "k":
             return ("skip", None)
         if choice == "s":
@@ -620,7 +677,9 @@ def review_meeting(
         print(f"\n  {len(others)} participants")
         choice = input("  [Enter] summary / [2] 2-person / [k] skip: ").strip().lower()
         while choice not in ("", "2", "k"):
-            choice = input("  [Enter] summary / [2] 2-person / [k] skip: ").strip().lower()
+            choice = (
+                input("  [Enter] summary / [2] 2-person / [k] skip: ").strip().lower()
+            )
         if choice == "k":
             return ("skip", None)
         if choice == "2":
@@ -642,6 +701,7 @@ def review_meeting(
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
+
 
 async def main():
     print("=" * 60)
@@ -676,7 +736,11 @@ async def main():
                     continue
 
                 participants = parse_participants(m.get("participants", ""))
-                turns = parse_transcript_turns(m["transcript"]) if m.get("transcript") else []
+                turns = (
+                    parse_transcript_turns(m["transcript"])
+                    if m.get("transcript")
+                    else []
+                )
 
                 mode, them = review_meeting(i, len(meetings), m, participants, turns)
 
@@ -714,9 +778,19 @@ async def main():
                         if them_peer_id not in seen_peers:
                             print(f"  New peer: {them_source} ({them_peer_id})")
                             seen_peers.add(them_peer_id)
-                        import_two_person(honcho, session, me_peer_id, them_peer_id, turns, metadata, created_at)
+                        import_two_person(
+                            honcho,
+                            session,
+                            me_peer_id,
+                            them_peer_id,
+                            turns,
+                            metadata,
+                            created_at,
+                        )
                     else:
-                        import_summary(honcho, session, me_peer_id, m, metadata, created_at)
+                        import_summary(
+                            honcho, session, me_peer_id, m, metadata, created_at
+                        )
 
                     results["imported"] += 1
 

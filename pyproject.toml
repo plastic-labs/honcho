@@ -102,7 +102,8 @@ honcho-cli = { workspace = true }
 # The root requires-python (3.13) is ruff's default target. Packages that ship
 # to older interpreters get their own, so pyupgrade fixes never emit syntax
 # their users can't run. Keep in step with each package's requires-python.
-per-file-target-version = { "honcho-cli/**" = "py311", "hermes-plugin-honcho/**" = "py311", "connectors/**" = "py311", "examples/zo/**" = "py39" }
+# examples/ holds standalone scripts, so it targets the oldest Python one uses.
+per-file-target-version = { "honcho-cli/**" = "py311", "hermes-plugin-honcho/**" = "py311", "connectors/**" = "py311", "examples/**" = "py39" }
 
 [tool.ruff.lint]
 # from https://docs.astral.sh/ruff/linter/#rule-selection example
