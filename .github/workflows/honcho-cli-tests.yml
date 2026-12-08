@@ -89,6 +89,13 @@ jobs:
 
       # Uses the root basedpyright configuration. Errors only: the CLI still
       # has ~3,000 warnings (mostly unannotated test parameters), so unlike
-      # the connectors it doesn't gate on warnings yet.
+      # the connectors it doesn't gate on warnings yet. Under GitHub Actions
+      # basedpyright exits 1 on warnings even with --level error, so gate on
+      # the error count in its JSON report instead of its exit code.
       - name: Type check
-        run: uv run basedpyright --level error honcho-cli
+        run: |
+          uv run basedpyright --outputjson honcho-cli > basedpyright.json || true
+          jq -r '.generalDiagnostics[] | select(.severity == "error")
+            | "::error file=\(.file),line=\(.range.start.line + 1)::\(.message)"' basedpyright.json
+          jq '.summary' basedpyright.json
+          jq -e '.summary.errorCount == 0' basedpyright.json > /dev/null
