@@ -1,5 +1,6 @@
 """Tests for config management."""
 
+import errno
 import json
 import os
 import time
@@ -121,6 +122,35 @@ class TestSave:
         CLIConfig(api_key="k").save()
         assert json.loads(cfg_path.read_text())["apiKey"] == "k"
         assert (cfg_path.stat().st_mode & 0o777) == 0o600
+        assert [p.name for p in cfg_path.parent.iterdir()] == ["config.json"]
+
+    def test_writes_through_a_symlink(self, cfg_path, tmp_path):
+        """A dotfile-managed link must stay a link and its target must update."""
+        real = tmp_path / "dotfiles" / "honcho.json"
+        real.parent.mkdir()
+        real.write_text(json.dumps({"hosts": {"claude_code": {"apiKey": "k"}}}))
+        cfg_path.symlink_to(real)
+        CLIConfig(api_key="new-key").save()
+        assert cfg_path.is_symlink()
+        saved = json.loads(real.read_text())
+        assert saved["apiKey"] == "new-key"
+        assert saved["hosts"] == {"claude_code": {"apiKey": "k"}}
+        assert [p.name for p in real.parent.iterdir()] == ["honcho.json"]
+
+    def test_falls_back_to_in_place_when_rename_fails(self, cfg_path, monkeypatch):
+        """A single-file bind mount can't be renamed over (EBUSY); write in place."""
+        cfg_path.write_text(json.dumps({"hosts": {"claude_code": {"apiKey": "k"}}}))
+        inode = cfg_path.stat().st_ino
+
+        def busy(*_args, **_kwargs):
+            raise OSError(errno.EBUSY, "Device or resource busy")
+
+        monkeypatch.setattr(os, "replace", busy)
+        CLIConfig(api_key="new-key").save()
+        saved = json.loads(cfg_path.read_text())
+        assert saved["apiKey"] == "new-key"
+        assert saved["hosts"] == {"claude_code": {"apiKey": "k"}}
+        assert cfg_path.stat().st_ino == inode
         assert [p.name for p in cfg_path.parent.iterdir()] == ["config.json"]
 
     def test_writes_only_cli_owned_keys(self, cfg_path):

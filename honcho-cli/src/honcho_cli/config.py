@@ -89,22 +89,48 @@ def _read_for_update() -> dict[str, Any]:
     return cast(dict[str, Any], loaded)
 
 
+def _write_in_place(target: Path, text: str) -> None:
+    """Rewrite ``target`` keeping its inode, for files a rename can't replace."""
+    with open(target, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
 def write_config_atomic(data: dict[str, Any]) -> None:
     """Write config.json through a temp file and a rename, mode 0600.
 
     A crash mid-write then leaves the old file, never a truncated one. The
     file holds API keys in plaintext, so only the owner can read it.
+
+    The file keeps its identity: a symlink is written through to its target,
+    the replacement keeps the old owner, and where a rename can't work (a
+    single-file bind mount, an unwritable directory) the file is rewritten in
+    place, as it was before the atomic write.
     """
-    tmp = CONFIG_DIR / f".config.json.{os.getpid()}.{time.time_ns()}.tmp"
+    text = json.dumps(data, indent=2) + "\n"
+    target = CONFIG_FILE.resolve()
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(data, indent=2) + "\n")
-        os.replace(tmp, CONFIG_FILE)
+        old = target.stat()
+    except OSError:
+        old = None
+    tmp = target.parent / f".{target.name}.{os.getpid()}.{time.time_ns()}.tmp"
+    try:
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            if old is not None:
+                # Under sudo the new file is root's; hand it back to the owner.
+                with contextlib.suppress(OSError):
+                    os.chown(tmp, old.st_uid, old.st_gid)
+            os.replace(tmp, target)
+        except OSError:
+            if old is None:
+                raise
+            _write_in_place(target, text)
     finally:
         tmp.unlink(missing_ok=True)
     with contextlib.suppress(OSError):
-        os.chmod(CONFIG_FILE, 0o600)
+        os.chmod(target, 0o600)
 
 
 def _redact_token(token: str) -> str:
