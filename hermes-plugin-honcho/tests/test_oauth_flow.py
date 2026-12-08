@@ -16,7 +16,6 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
-
 from hermes_plugin_honcho import oauth, oauth_flow
 
 # Opt-in: эти тесты поднимают собственный loopback OAuth-сервер внутри теста
@@ -51,11 +50,16 @@ class _FakeAS(BaseHTTPRequestHandler):
                 self.send_response(404)
                 self.end_headers()
                 return
-            self._send_json(200, {
-                "grant_types_supported": [
-                    "authorization_code", "refresh_token", oauth_flow.DEVICE_GRANT_TYPE,
-                ],
-            })
+            self._send_json(
+                200,
+                {
+                    "grant_types_supported": [
+                        "authorization_code",
+                        "refresh_token",
+                        oauth_flow.DEVICE_GRANT_TYPE,
+                    ],
+                },
+            )
             return
         if parsed.path != "/authorize":
             self.send_response(404)
@@ -66,7 +70,9 @@ class _FakeAS(BaseHTTPRequestHandler):
         # The redirect must be the IP literal matching the bound host — a
         # `localhost` redirect can resolve to ::1 and miss the IPv4 listener.
         # Host must be the IP literal (port may fall back off :8765).
-        assert redirect.startswith("http://127.0.0.1:") and "/callback" in redirect, redirect
+        assert redirect.startswith("http://127.0.0.1:") and "/callback" in redirect, (
+            redirect
+        )
         # Consent shows a home-relative display path — never an absolute path
         # that would leak the username / home layout off the machine.
         cp = q["config_path"][0]
@@ -85,14 +91,17 @@ class _FakeAS(BaseHTTPRequestHandler):
         if parsed.path == "/oauth/device_authorization":
             _FakeAS.last_device_form = {k: v[0] for k, v in form.items()}
             base = f"http://{self.server.server_address[0]}:{self.server.server_address[1]}"
-            self._send_json(200, {
-                "device_code": "dev-code-1",
-                "user_code": "ABCD-EFGH",
-                "verification_uri": f"{base}/device",
-                "verification_uri_complete": f"{base}/device?user_code=ABCD-EFGH",
-                "expires_in": 600,
-                "interval": 0,
-            })
+            self._send_json(
+                200,
+                {
+                    "device_code": "dev-code-1",
+                    "user_code": "ABCD-EFGH",
+                    "verification_uri": f"{base}/device",
+                    "verification_uri_complete": f"{base}/device?user_code=ABCD-EFGH",
+                    "expires_in": 600,
+                    "interval": 0,
+                },
+            )
             return
         if parsed.path != "/oauth/token":
             self.send_response(404)
@@ -100,20 +109,27 @@ class _FakeAS(BaseHTTPRequestHandler):
             return
         grant_type = form["grant_type"][0]
         if grant_type == oauth_flow.DEVICE_GRANT_TYPE:
-            outcome = _FakeAS.device_responses.pop(0) if _FakeAS.device_responses else "ok"
+            outcome = (
+                _FakeAS.device_responses.pop(0) if _FakeAS.device_responses else "ok"
+            )
             if outcome != "ok":
-                self._send_json(400, {"error": outcome, "error_description": f"scripted {outcome}"})
+                self._send_json(
+                    400, {"error": outcome, "error_description": f"scripted {outcome}"}
+                )
                 return
             self.issued["n"] += 1
             n = self.issued["n"]
-            self._send_json(200, {
-                "access_token": f"hch-at-{n}",
-                "refresh_token": f"hch-rt-{n}",
-                "token_type": "Bearer",
-                "expires_in": 3600,
-                "scope": "write",
-                "config": {"peerName": "lyra"},
-            })
+            self._send_json(
+                200,
+                {
+                    "access_token": f"hch-at-{n}",
+                    "refresh_token": f"hch-rt-{n}",
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                    "scope": "write",
+                    "config": {"peerName": "lyra"},
+                },
+            )
             return
         self.issued["n"] += 1
         n = self.issued["n"]
@@ -184,7 +200,9 @@ def _browser_driver(authorize_url: str) -> None:
 
 def test_full_loopback_flow_then_refresh(tmp_path, fake_as):
     config_path = tmp_path / "honcho.json"
-    config_path.write_text(json.dumps({"hosts": {"obsidian": {"workspace": "obsidian"}}}))
+    config_path.write_text(
+        json.dumps({"hosts": {"obsidian": {"workspace": "obsidian"}}})
+    )
 
     cred = oauth_flow.authorize_via_loopback(
         config_path=config_path,
@@ -217,8 +235,11 @@ def test_state_mismatch_is_rejected(fake_as, tmp_path):
     _, state = oauth_flow.begin_authorization(endpoints)
     with pytest.raises(ValueError, match="unknown or expired"):
         oauth_flow.complete_authorization(
-            endpoints, "code", "not-the-real-state",
-            config_path=tmp_path / "honcho.json", host="hermes",
+            endpoints,
+            "code",
+            "not-the-real-state",
+            config_path=tmp_path / "honcho.json",
+            host="hermes",
         )
 
 
@@ -236,20 +257,29 @@ def test_authorize_link_carries_hermes_attribution(fake_as):
     for source in ("hermes-cli", None):
         url, _ = oauth_flow.begin_authorization(endpoints, source=source)
         q = parse_qs(urlparse(url).query)
-        assert (q["utm_source"], q["utm_medium"], q["utm_content"]) == (["hermes"], ["plugin"], ["oauth"])
-        assert q["client_id"] == [endpoints.client_id] and q["code_challenge_method"] == ["S256"]
-
+        assert (q["utm_source"], q["utm_medium"], q["utm_content"]) == (
+            ["hermes"],
+            ["plugin"],
+            ["oauth"],
+        )
+        assert q["client_id"] == [endpoints.client_id] and q[
+            "code_challenge_method"
+        ] == ["S256"]
 
 
 def test_authorize_url_override_with_a_query_is_extended(fake_as):
     """An overridden /authorize URL that already has a query keeps it, and its utm_* values win."""
     endpoints = oauth_flow.resolve_endpoints()
-    endpoints = dataclasses.replace(endpoints, authorize_url=f"{endpoints.authorize_url}?tenant=x&utm_source=staging")
+    endpoints = dataclasses.replace(
+        endpoints,
+        authorize_url=f"{endpoints.authorize_url}?tenant=x&utm_source=staging",
+    )
     url, _ = oauth_flow.begin_authorization(endpoints)
     assert url.count("?") == 1
     q = parse_qs(urlparse(url).query)
     assert q["tenant"] == ["x"] and q["utm_source"] == ["staging"]
     assert q["utm_content"] == ["oauth"] and q["client_id"] == [endpoints.client_id]
+
 
 def test_client_id_defaults_to_hermes_agent(monkeypatch):
     # One client for every surface; the env var overrides for unusual deployments.
@@ -281,7 +311,9 @@ def test_grant_persists_default_client_id(tmp_path, fake_as, monkeypatch):
 
 def test_config_path_rides_the_authorize_link(fake_as):
     endpoints = oauth_flow.resolve_endpoints()
-    url, _ = oauth_flow.begin_authorization(endpoints, config_path="~/.hermes/honcho.json")
+    url, _ = oauth_flow.begin_authorization(
+        endpoints, config_path="~/.hermes/honcho.json"
+    )
     q = parse_qs(urlparse(url).query)
     assert q["config_path"][0] == "~/.hermes/honcho.json"
     bare, _ = oauth_flow.begin_authorization(endpoints)
@@ -293,8 +325,13 @@ def test_display_config_path_never_leaks_absolute_path():
 
     # Under home → collapsed to ~/…; outside home → bare filename only.
     under_home = Path.home() / ".hermes" / "profiles" / "work" / "honcho.json"
-    assert oauth_flow._display_config_path(under_home) == "~/.hermes/profiles/work/honcho.json"
-    assert oauth_flow._display_config_path("/var/folders/tmp/honcho.json") == "honcho.json"
+    assert (
+        oauth_flow._display_config_path(under_home)
+        == "~/.hermes/profiles/work/honcho.json"
+    )
+    assert (
+        oauth_flow._display_config_path("/var/folders/tmp/honcho.json") == "honcho.json"
+    )
 
 
 def test_cli_flow_stores_tokens_without_applying_config(tmp_path, fake_as):
@@ -344,10 +381,18 @@ class _FakeClock:
 def test_device_endpoint_derived_from_token_url(monkeypatch):
     monkeypatch.delenv("HONCHO_OAUTH_DEVICE_AUTH_URL", raising=False)
     monkeypatch.delenv("HONCHO_OAUTH_TOKEN_URL", raising=False)
-    cloud = oauth_flow.resolve_endpoints(environment="production", base_url="https://api.honcho.dev")
-    assert cloud.device_authorization_url == "https://api.honcho.dev/oauth/device_authorization"
+    cloud = oauth_flow.resolve_endpoints(
+        environment="production", base_url="https://api.honcho.dev"
+    )
+    assert (
+        cloud.device_authorization_url
+        == "https://api.honcho.dev/oauth/device_authorization"
+    )
     local = oauth_flow.resolve_endpoints(environment="local", base_url=None)
-    assert local.device_authorization_url == "http://localhost:8000/oauth/device_authorization"
+    assert (
+        local.device_authorization_url
+        == "http://localhost:8000/oauth/device_authorization"
+    )
 
 
 def test_supports_device_login_from_metadata(fake_as):
@@ -373,8 +418,14 @@ def test_request_device_code_parses_response_and_sends_identity(fake_as):
     assert device.verification_uri.endswith("/device")
     q = parse_qs(urlparse(device.verification_uri_complete).query)
     assert q["user_code"] == ["ABCD-EFGH"]
-    assert (q["utm_source"], q["utm_medium"], q["utm_content"]) == (["hermes"], ["plugin"], ["device"])
-    assert device.verification_uri.endswith("/device")  # the URL people type stays short and untagged
+    assert (q["utm_source"], q["utm_medium"], q["utm_content"]) == (
+        ["hermes"],
+        ["plugin"],
+        ["device"],
+    )
+    assert device.verification_uri.endswith(
+        "/device"
+    )  # the URL people type stays short and untagged
     assert (device.expires_in, device.interval) == (600, 0)
     assert _FakeAS.last_device_form["client_id"] == "hermes-desktop"
     assert _FakeAS.last_device_form["scope"] == "write"
@@ -385,11 +436,17 @@ def test_poll_backs_off_on_slow_down(fake_as):
     _FakeAS.device_responses = ["slow_down", "slow_down", "ok"]
     endpoints = oauth_flow.resolve_endpoints()
     device = oauth_flow.DeviceCode(
-        device_code="dev-code-1", user_code="X", verification_uri="u",
-        verification_uri_complete="u?c", expires_in=600, interval=5,
+        device_code="dev-code-1",
+        user_code="X",
+        verification_uri="u",
+        verification_uri_complete="u?c",
+        expires_in=600,
+        interval=5,
     )
     clock = _FakeClock()
-    grant = oauth_flow.poll_for_token(endpoints, device, sleep=clock.sleep, monotonic=clock.monotonic)
+    grant = oauth_flow.poll_for_token(
+        endpoints, device, sleep=clock.sleep, monotonic=clock.monotonic
+    )
     assert grant["access_token"] == "hch-at-1"
     assert clock.sleeps == [5, 10, 15]
 
@@ -398,11 +455,17 @@ def test_slow_down_interval_caps_at_60(fake_as):
     _FakeAS.device_responses = ["slow_down", "ok"]
     endpoints = oauth_flow.resolve_endpoints()
     device = oauth_flow.DeviceCode(
-        device_code="dev-code-1", user_code="X", verification_uri="u",
-        verification_uri_complete="u?c", expires_in=600, interval=58,
+        device_code="dev-code-1",
+        user_code="X",
+        verification_uri="u",
+        verification_uri_complete="u?c",
+        expires_in=600,
+        interval=58,
     )
     clock = _FakeClock()
-    oauth_flow.poll_for_token(endpoints, device, sleep=clock.sleep, monotonic=clock.monotonic)
+    oauth_flow.poll_for_token(
+        endpoints, device, sleep=clock.sleep, monotonic=clock.monotonic
+    )
     assert clock.sleeps == [58, 60]  # 58 + 5 clamps to the 60s cap
 
 
@@ -454,7 +517,9 @@ def _wait_until(predicate, timeout=2.0):
     return False
 
 
-def test_launcher_runs_flow_in_background_and_reports_connected(monkeypatch, reset_flow):
+def test_launcher_runs_flow_in_background_and_reports_connected(
+    monkeypatch, reset_flow
+):
     seen = {}
     gate = threading.Event()
 
@@ -465,9 +530,13 @@ def test_launcher_runs_flow_in_background_and_reports_connected(monkeypatch, res
     monkeypatch.setattr(oauth_flow, "authorize_via_loopback", fake)
     monkeypatch.setattr(oauth_flow, "_detect_connection", lambda: (True, "oauth"))
 
-    st = oauth_flow.start_loopback_flow_background(config_path=Path("/t/honcho.json"), host="hermes")
+    st = oauth_flow.start_loopback_flow_background(
+        config_path=Path("/t/honcho.json"), host="hermes"
+    )
     assert st["state"] == "pending"  # returns immediately, before the flow finishes
-    assert _wait_until(lambda: seen.get("source") == "hermes-desktop")  # default source tag
+    assert _wait_until(
+        lambda: seen.get("source") == "hermes-desktop"
+    )  # default source tag
     assert seen["host"] == "hermes"
     gate.set()
     assert _wait_until(lambda: oauth_flow.get_flow_status()["state"] == "connected")
@@ -488,10 +557,22 @@ def test_get_flow_status_reports_stored_connection(tmp_path, monkeypatch, reset_
     s = oauth_flow.get_flow_status()
     assert s["connected"] is True and s["auth"] == "apikey"
 
-    cfgfile.write_text(json.dumps({"hosts": {"hermes": {
-        "apiKey": "hch-at-tok",
-        "oauth": {"refreshToken": "hch-rt-x", "expiresAt": 9_999_999_999,
-                  "clientId": "hermes-desktop", "tokenEndpoint": "http://x/oauth/token"},
-    }}}))
+    cfgfile.write_text(
+        json.dumps(
+            {
+                "hosts": {
+                    "hermes": {
+                        "apiKey": "hch-at-tok",
+                        "oauth": {
+                            "refreshToken": "hch-rt-x",
+                            "expiresAt": 9_999_999_999,
+                            "clientId": "hermes-desktop",
+                            "tokenEndpoint": "http://x/oauth/token",
+                        },
+                    }
+                }
+            }
+        )
+    )
     s = oauth_flow.get_flow_status()
     assert s["connected"] is True and s["auth"] == "oauth"

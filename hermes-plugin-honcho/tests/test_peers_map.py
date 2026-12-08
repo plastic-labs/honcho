@@ -4,9 +4,8 @@ import json
 import sqlite3
 from types import SimpleNamespace
 
-import pytest
-
 import hermes_plugin_honcho.cli as honcho_cli
+import pytest
 from hermes_plugin_honcho.cli import _preview_peer_resolution, _seen_gateway_accounts
 from hermes_plugin_honcho.session_peers import sanitize_peer_id
 
@@ -40,15 +39,40 @@ def _cfg(root=None, **host):
 class TestSeenGatewayAccounts:
     def test_groups_orders_and_filters_rows(self, tmp_path):
         db = tmp_path / "state.db"
-        _make_state_db(db, [
-            ("s1", "telegram", "111", None, "Eri", _origin("eri"), 100.0),  # predates session_key
-            ("s2", "telegram", "111", "", "Eri", _origin("eri"), 200.0),
-            ("s3", "discord", "222", "k2", "Tek DM", None, 900.0),
-            ("s5", "cli", None, None, None, None, 999.0),
-        ])
+        _make_state_db(
+            db,
+            [
+                (
+                    "s1",
+                    "telegram",
+                    "111",
+                    None,
+                    "Eri",
+                    _origin("eri"),
+                    100.0,
+                ),  # predates session_key
+                ("s2", "telegram", "111", "", "Eri", _origin("eri"), 200.0),
+                ("s3", "discord", "222", "k2", "Tek DM", None, 900.0),
+                ("s5", "cli", None, None, None, None, 999.0),
+            ],
+        )
         assert _seen_gateway_accounts(db) == [
-            {"platform": "discord", "user_id": "222", "user_id_alt": "", "label": "Tek DM", "sessions": 1, "profiles": []},
-            {"platform": "telegram", "user_id": "111", "user_id_alt": "", "label": "eri", "sessions": 2, "profiles": []},
+            {
+                "platform": "discord",
+                "user_id": "222",
+                "user_id_alt": "",
+                "label": "Tek DM",
+                "sessions": 1,
+                "profiles": [],
+            },
+            {
+                "platform": "telegram",
+                "user_id": "111",
+                "user_id_alt": "",
+                "label": "eri",
+                "sessions": 2,
+                "profiles": [],
+            },
         ]
 
     def test_shared_session_lists_only_its_last_author(self, tmp_path):
@@ -57,8 +81,12 @@ class TestSeenGatewayAccounts:
 
         db = SessionDB(tmp_path / "state.db")
         for uid in ("alice", "bob"):
-            db.record_gateway_session_peer("shared", source="telegram", user_id=uid, session_key="telegram:group:1")
-        assert [a["user_id"] for a in _seen_gateway_accounts(tmp_path / "state.db")] == ["bob"]
+            db.record_gateway_session_peer(
+                "shared", source="telegram", user_id=uid, session_key="telegram:group:1"
+            )
+        assert [
+            a["user_id"] for a in _seen_gateway_accounts(tmp_path / "state.db")
+        ] == ["bob"]
 
     def test_missing_db_or_table_returns_empty(self, tmp_path):
         assert _seen_gateway_accounts(tmp_path / "absent.db") == []
@@ -66,36 +94,94 @@ class TestSeenGatewayAccounts:
         assert _seen_gateway_accounts(tmp_path / "empty.db") == []
 
 
-@pytest.mark.parametrize("user_id, kwargs, expected", [
-    ("111", dict(pin=True, aliases={"111": "alice"}, prefix="tg_", peer_name="eri"), "eri (pinned)"),
-    ("111", dict(pin=True, aliases={}, prefix="", peer_name=""), "111"),
-    ("111", dict(pin=False, aliases={"111": "alice"}, prefix="tg_", peer_name="eri"), "alice"),
-    ("111", dict(pin=False, aliases={}, prefix="tg_", peer_name="eri"), "tg_111 (prefixed)"),
-    ("@you:matrix.org", dict(pin=False, aliases={}, prefix="", peer_name=""), "-you-matrix-org"),
-    ("device-777", dict(pin=False, aliases={"uuid-abc": "eri"}, prefix="", peer_name="", user_id_alt="uuid-abc"), "eri"),
-    ("111", dict(pin=False, aliases={"111": "alice", "uuid-abc": "bob"}, prefix="", peer_name="", user_id_alt="uuid-abc"),
-     "alice"),
-], ids=["pin-wins", "pin-without-peer-name", "alias", "prefix", "raw-sanitized", "alt-id-alias", "primary-alias-over-alt"])
+@pytest.mark.parametrize(
+    "user_id, kwargs, expected",
+    [
+        (
+            "111",
+            dict(pin=True, aliases={"111": "alice"}, prefix="tg_", peer_name="eri"),
+            "eri (pinned)",
+        ),
+        ("111", dict(pin=True, aliases={}, prefix="", peer_name=""), "111"),
+        (
+            "111",
+            dict(pin=False, aliases={"111": "alice"}, prefix="tg_", peer_name="eri"),
+            "alice",
+        ),
+        (
+            "111",
+            dict(pin=False, aliases={}, prefix="tg_", peer_name="eri"),
+            "tg_111 (prefixed)",
+        ),
+        (
+            "@you:matrix.org",
+            dict(pin=False, aliases={}, prefix="", peer_name=""),
+            "-you-matrix-org",
+        ),
+        (
+            "device-777",
+            dict(
+                pin=False,
+                aliases={"uuid-abc": "eri"},
+                prefix="",
+                peer_name="",
+                user_id_alt="uuid-abc",
+            ),
+            "eri",
+        ),
+        (
+            "111",
+            dict(
+                pin=False,
+                aliases={"111": "alice", "uuid-abc": "bob"},
+                prefix="",
+                peer_name="",
+                user_id_alt="uuid-abc",
+            ),
+            "alice",
+        ),
+    ],
+    ids=[
+        "pin-wins",
+        "pin-without-peer-name",
+        "alias",
+        "prefix",
+        "raw-sanitized",
+        "alt-id-alias",
+        "primary-alias-over-alt",
+    ],
+)
 def test_preview_peer_resolution(user_id, kwargs, expected):
     assert _preview_peer_resolution(user_id, **kwargs) == expected
 
 
-@pytest.mark.parametrize("user_id, peer_name", [("a:b", "eri"), ("111", "tg_111")],
-                         ids=["sanitizing-changed-the-id", "collides-with-peer-name"])
+@pytest.mark.parametrize(
+    "user_id, peer_name",
+    [("a:b", "eri"), ("111", "tg_111")],
+    ids=["sanitizing-changed-the-id", "collides-with-peer-name"],
+)
 def test_prefixed_preview_matches_runtime_hash_suffix(user_id, peer_name):
     """The runtime appends a hash when sanitizing changed the id or it collides with an explicit peer."""
     from hermes_plugin_honcho.client import HonchoClientConfig
     from hermes_plugin_honcho.session import HonchoSessionManager
 
     manager = HonchoSessionManager(
-        config=HonchoClientConfig(peer_name=peer_name, runtime_peer_prefix="tg_"), runtime_user_peer_name=user_id,
+        config=HonchoClientConfig(peer_name=peer_name, runtime_peer_prefix="tg_"),
+        runtime_user_peer_name=user_id,
     )
     runtime = manager._resolve_user_peer_id("telegram:dm:1")
     assert runtime.startswith(sanitize_peer_id(f"tg_{user_id}") + "-")
-    assert _preview_peer_resolution(user_id, pin=False, aliases={}, prefix="tg_", peer_name=peer_name) == f"{runtime} (prefixed)"
+    assert (
+        _preview_peer_resolution(
+            user_id, pin=False, aliases={}, prefix="tg_", peer_name=peer_name
+        )
+        == f"{runtime} (prefixed)"
+    )
 
 
-def _run_map(monkeypatch, tmp_path, *, answers, cfg, db_rows=(), ws_peers=None, workspaces=None):
+def _run_map(
+    monkeypatch, tmp_path, *, answers, cfg, db_rows=(), ws_peers=None, workspaces=None
+):
     """Drive cmd_peers_map with scripted answers; returns what _write_config received."""
     db = tmp_path / "state.db"
     if db_rows:
@@ -103,7 +189,10 @@ def _run_map(monkeypatch, tmp_path, *, answers, cfg, db_rows=(), ws_peers=None, 
     written = {}
     answer_iter = iter(answers)
     # One profile per host block: "hermes" is default, "hermes.<name>" is profile <name>.
-    profiles = [("default" if k == "hermes" else k.removeprefix("hermes."), k, v) for k, v in cfg["hosts"].items()]
+    profiles = [
+        ("default" if k == "hermes" else k.removeprefix("hermes."), k, v)
+        for k, v in cfg["hosts"].items()
+    ]
     # API seams are offline unless ws_peers is given, then a sentinel client stands in.
     client = object() if ws_peers is not None else None
     for name, value in {
@@ -114,11 +203,20 @@ def _run_map(monkeypatch, tmp_path, *, answers, cfg, db_rows=(), ws_peers=None, 
         "_config_path": lambda: tmp_path / "honcho.json",
         "_write_config": lambda c, path=None: written.update({"cfg": c}),
         "_all_profile_host_configs": lambda: profiles,
-        "_peers_map_client": lambda workspace=None: (client, SimpleNamespace(workspace_id="hermes") if client else None),
-        "_api_workspace_peers": lambda c: list(ws_peers) if c is not None and ws_peers is not None else None,
-        "_api_workspaces": lambda c: list(workspaces) if workspaces is not None else None,
+        "_peers_map_client": lambda workspace=None: (
+            client,
+            SimpleNamespace(workspace_id="hermes") if client else None,
+        ),
+        "_api_workspace_peers": lambda c: (
+            list(ws_peers) if c is not None and ws_peers is not None else None
+        ),
+        "_api_workspaces": lambda c: (
+            list(workspaces) if workspaces is not None else None
+        ),
         "_api_peer_detail": lambda c, pid: f"(card of {pid})",
-        "_prompt": lambda label, default=None, secret=False: next(answer_iter, default or ""),
+        "_prompt": lambda label, default=None, secret=False: next(
+            answer_iter, default or ""
+        ),
     }.items():
         monkeypatch.setattr(honcho_cli, name, value)
     honcho_cli.cmd_peers_map(SimpleNamespace())
@@ -126,49 +224,141 @@ def _run_map(monkeypatch, tmp_path, *, answers, cfg, db_rows=(), ws_peers=None, 
 
 
 class TestCmdPeersMap:
-    @pytest.mark.parametrize("cfg, answers, kwargs", [
-        (_cfg(peerName="eri"), ["1", "eri", ""], dict(db_rows=[_row("111")])),
-        (_cfg(), ["111", "eri", ""], {}),
-        (_cfg(peerName="eri"), ["1", "p1", ""], dict(db_rows=[_row("111")], ws_peers=["eri", "hermes"])),
-        (_cfg(pinUserPeer=True, peerName="eri"), ["y", "111", "eri", ""], {}),
-    ], ids=["account-number", "typed-runtime-id", "picked-from-peers-table", "pinned-but-accepted"])
-    def test_writes_alias_to_host_block(self, monkeypatch, tmp_path, cfg, answers, kwargs):
+    @pytest.mark.parametrize(
+        "cfg, answers, kwargs",
+        [
+            (_cfg(peerName="eri"), ["1", "eri", ""], dict(db_rows=[_row("111")])),
+            (_cfg(), ["111", "eri", ""], {}),
+            (
+                _cfg(peerName="eri"),
+                ["1", "p1", ""],
+                dict(db_rows=[_row("111")], ws_peers=["eri", "hermes"]),
+            ),
+            (_cfg(pinUserPeer=True, peerName="eri"), ["y", "111", "eri", ""], {}),
+        ],
+        ids=[
+            "account-number",
+            "typed-runtime-id",
+            "picked-from-peers-table",
+            "pinned-but-accepted",
+        ],
+    )
+    def test_writes_alias_to_host_block(
+        self, monkeypatch, tmp_path, cfg, answers, kwargs
+    ):
         written = _run_map(monkeypatch, tmp_path, answers=answers, cfg=cfg, **kwargs)
         assert written["cfg"]["hosts"]["hermes"]["userPeerAliases"] == {"111": "eri"}
 
-    @pytest.mark.parametrize("aliases, expected_host", [
-        ({"111": "eri", "222": "tek"}, {"userPeerAliases": {"222": "tek"}}),
-        ({"111": "eri"}, {"userPeerAliases": {}}),
-    ], ids=["one-of-two", "last-alias-keeps-empty-map"])
+    @pytest.mark.parametrize(
+        "aliases, expected_host",
+        [
+            ({"111": "eri", "222": "tek"}, {"userPeerAliases": {"222": "tek"}}),
+            ({"111": "eri"}, {"userPeerAliases": {}}),
+        ],
+        ids=["one-of-two", "last-alias-keeps-empty-map"],
+    )
     def test_dash_clears_alias(self, monkeypatch, tmp_path, aliases, expected_host):
-        written = _run_map(monkeypatch, tmp_path, answers=["111", "-", ""], cfg=_cfg(userPeerAliases=aliases))
+        written = _run_map(
+            monkeypatch,
+            tmp_path,
+            answers=["111", "-", ""],
+            cfg=_cfg(userPeerAliases=aliases),
+        )
         assert written["cfg"]["hosts"]["hermes"] == expected_host
 
-    @pytest.mark.parametrize("cfg, answers, kwargs", [
-        (_cfg(), [""], {}),
-        (_cfg(userPeerAliases={"111": "eri"}), ["111", "eri", ""], {}),
-        (_cfg(pinUserPeer=True, peerName="eri"), ["n"], {}),
-        (_cfg(peerName="eri"), ["w", "2", "n", ""], dict(ws_peers=["eri"], workspaces=["hermes", "cosmania-dex"])),
-    ], ids=["nothing-entered", "kept-current-value", "pinned-declined", "workspace-switch-declined"])
-    def test_nothing_changed_writes_nothing(self, monkeypatch, tmp_path, cfg, answers, kwargs):
+    @pytest.mark.parametrize(
+        "cfg, answers, kwargs",
+        [
+            (_cfg(), [""], {}),
+            (_cfg(userPeerAliases={"111": "eri"}), ["111", "eri", ""], {}),
+            (_cfg(pinUserPeer=True, peerName="eri"), ["n"], {}),
+            (
+                _cfg(peerName="eri"),
+                ["w", "2", "n", ""],
+                dict(ws_peers=["eri"], workspaces=["hermes", "cosmania-dex"]),
+            ),
+        ],
+        ids=[
+            "nothing-entered",
+            "kept-current-value",
+            "pinned-declined",
+            "workspace-switch-declined",
+        ],
+    )
+    def test_nothing_changed_writes_nothing(
+        self, monkeypatch, tmp_path, cfg, answers, kwargs
+    ):
         assert _run_map(monkeypatch, tmp_path, answers=answers, cfg=cfg, **kwargs) == {}
 
-    @pytest.mark.parametrize("cfg, answers, kwargs, expected", [
-        (_cfg(peerName="eri"), ["1", "fresh-name", ""], dict(db_rows=[_row("111", name="bob")], ws_peers=["eri", "111"]),
-         ["'fresh-name' is a new peer", "peer '111' keeps its existing history"]),
-        (_cfg(peerName="eri"), [""], dict(db_rows=[_row("111"), _row("222", "discord", "b", 50.0)], ws_peers=["eri", "111"]),
-         ["111 ✓", "222 ○ new"]),
-        (_cfg(), ["7654321", "eri", ""], {}, ["peers unavailable"]),
-        (_cfg(peerName="eri"), ["p2", ""], dict(ws_peers=["eri", "meow"]), ["(card of meow)"]),
-        (_cfg(peerName="eri"), [""], dict(ws_peers=[]), ["No peers here yet", "Wrong workspace?"]),
-        (_cfg(peerName="eri"), [""], dict(ws_peers=["stranger1", "stranger2"]),
-         ["None of these match your configured identity"]),
-        ({"apiKey": "***", "hosts": {"hermes": {"peerName": "eri", "userPeerAliases": {"111": "eri"}},
-                                     "hermes.dreamer": {"peerName": "eri", "userPeerAliases": {"111": "bob"}}}},
-         [""], dict(db_rows=[_row("111", name="x")]), ["≠ dreamer→bob"]),
-    ], ids=["new-peer-and-history-consequences", "exists-markers", "offline-typed-targets", "inspect-peer-card",
-            "empty-workspace-hint", "unrecognized-workspace-hint", "sibling-divergence-marked"])
-    def test_view_and_consequence_messages(self, monkeypatch, tmp_path, capsys, cfg, answers, kwargs, expected):
+    @pytest.mark.parametrize(
+        "cfg, answers, kwargs, expected",
+        [
+            (
+                _cfg(peerName="eri"),
+                ["1", "fresh-name", ""],
+                dict(db_rows=[_row("111", name="bob")], ws_peers=["eri", "111"]),
+                ["'fresh-name' is a new peer", "peer '111' keeps its existing history"],
+            ),
+            (
+                _cfg(peerName="eri"),
+                [""],
+                dict(
+                    db_rows=[_row("111"), _row("222", "discord", "b", 50.0)],
+                    ws_peers=["eri", "111"],
+                ),
+                ["111 ✓", "222 ○ new"],
+            ),
+            (_cfg(), ["7654321", "eri", ""], {}, ["peers unavailable"]),
+            (
+                _cfg(peerName="eri"),
+                ["p2", ""],
+                dict(ws_peers=["eri", "meow"]),
+                ["(card of meow)"],
+            ),
+            (
+                _cfg(peerName="eri"),
+                [""],
+                dict(ws_peers=[]),
+                ["No peers here yet", "Wrong workspace?"],
+            ),
+            (
+                _cfg(peerName="eri"),
+                [""],
+                dict(ws_peers=["stranger1", "stranger2"]),
+                ["None of these match your configured identity"],
+            ),
+            (
+                {
+                    "apiKey": "***",
+                    "hosts": {
+                        "hermes": {
+                            "peerName": "eri",
+                            "userPeerAliases": {"111": "eri"},
+                        },
+                        "hermes.dreamer": {
+                            "peerName": "eri",
+                            "userPeerAliases": {"111": "bob"},
+                        },
+                    },
+                },
+                [""],
+                dict(db_rows=[_row("111", name="x")]),
+                ["≠ dreamer→bob"],
+            ),
+        ],
+        ids=[
+            "new-peer-and-history-consequences",
+            "exists-markers",
+            "offline-typed-targets",
+            "inspect-peer-card",
+            "empty-workspace-hint",
+            "unrecognized-workspace-hint",
+            "sibling-divergence-marked",
+        ],
+    )
+    def test_view_and_consequence_messages(
+        self, monkeypatch, tmp_path, capsys, cfg, answers, kwargs, expected
+    ):
         _run_map(monkeypatch, tmp_path, answers=answers, cfg=cfg, **kwargs)
         out = capsys.readouterr().out
         for text in expected:
@@ -176,7 +366,9 @@ class TestCmdPeersMap:
 
     def test_peers_dispatches_map_action(self, monkeypatch):
         called = {}
-        monkeypatch.setattr(honcho_cli, "cmd_peers_map", lambda a: called.update({"map": True}))
+        monkeypatch.setattr(
+            honcho_cli, "cmd_peers_map", lambda a: called.update({"map": True})
+        )
         honcho_cli.cmd_peers(SimpleNamespace(peers_action="map"))
         assert called == {"map": True}
 
@@ -184,8 +376,12 @@ class TestCmdPeersMap:
 class TestWorkspaceSwitch:
     def test_browse_and_confirmed_switch_writes_workspace(self, monkeypatch, tmp_path):
         written = _run_map(
-            monkeypatch, tmp_path, answers=["w", "2", "y", ""],
-            cfg=_cfg(peerName="eri"), ws_peers=["eri"], workspaces=["hermes", "cosmania-dex"],
+            monkeypatch,
+            tmp_path,
+            answers=["w", "2", "y", ""],
+            cfg=_cfg(peerName="eri"),
+            ws_peers=["eri"],
+            workspaces=["hermes", "cosmania-dex"],
         )
         assert written["cfg"]["hosts"]["hermes"]["workspace"] == "cosmania-dex"
 
@@ -194,10 +390,17 @@ class TestWorkspaceSwitch:
         import hermes_plugin_honcho.client as client_mod
 
         seen = []
-        base = client_mod.HonchoClientConfig(host="hermes", workspace_id="hermes", api_key="k")
-        monkeypatch.setattr(client_mod.HonchoClientConfig, "from_global_config",
-                            classmethod(lambda cls, host=None, config_path=None: base))
-        monkeypatch.setattr(client_mod, "get_honcho_client", lambda cfg: seen.append(cfg) or object())
+        base = client_mod.HonchoClientConfig(
+            host="hermes", workspace_id="hermes", api_key="k"
+        )
+        monkeypatch.setattr(
+            client_mod.HonchoClientConfig,
+            "from_global_config",
+            classmethod(lambda cls, host=None, config_path=None: base),
+        )
+        monkeypatch.setattr(
+            client_mod, "get_honcho_client", lambda cfg: seen.append(cfg) or object()
+        )
         monkeypatch.setattr(honcho_cli, "_host_key", lambda: "hermes")
 
         _, own = honcho_cli._peers_map_client()
@@ -216,7 +419,7 @@ class _Page:
         self.items = [SimpleNamespace(id=p) for p in pages[index]]
 
     def __iter__(self):
-        for page in self._pages[self._index:]:
+        for page in self._pages[self._index :]:
             yield from (SimpleNamespace(id=p) for p in page)
 
     def has_next_page(self):
@@ -255,8 +458,22 @@ def test_classify_workspace_peers_labels_from_local_config(monkeypatch):
     cfg = {"peerName": "eri", "hosts": {"claude_code": {"aiPeer": "clawd"}}}
     accounts = [{"platform": "telegram", "user_id": "7654321", "user_id_alt": ""}]
     labels = honcho_cli._classify_workspace_peers(
-        ["eri", "hermetika", "dreamer-ai", "clawd", "7654321", "tg_7654321", "friend", "user-default-root", "meow"],
-        cfg, accounts, {"999": "friend"}, "tg_", rows,
+        [
+            "eri",
+            "hermetika",
+            "dreamer-ai",
+            "clawd",
+            "7654321",
+            "tg_7654321",
+            "friend",
+            "user-default-root",
+            "meow",
+        ],
+        cfg,
+        accounts,
+        {"999": "friend"},
+        "tg_",
+        rows,
     )
     assert labels == {
         "eri": "your peer (peerName)",

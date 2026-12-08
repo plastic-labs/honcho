@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { v01Reader } from './legacy/v01.js'
-import { updateConfigFile, type OAuthTokens } from './oauth.js'
+import { type OAuthTokens, updateConfigFile } from './oauth.js'
 
 /** Environment map shape; structurally identical to `process.env`, without depending on `@types/node` in consumers. */
 export type Env = Record<string, string | undefined>
@@ -76,17 +76,37 @@ export function normalizeBaseUrl(input: string): string {
  */
 export function resolveConfig(
   file: unknown,
-  opts: { host: string; env?: Env; defaults?: { workspace?: string; aiPeer?: string }; legacy?: LegacyReader }
+  opts: {
+    host: string
+    env?: Env
+    defaults?: { workspace?: string; aiPeer?: string }
+    legacy?: LegacyReader
+  }
 ): ResolvedConfig {
   const env = opts.env ?? process.env
   const { host } = opts
   const block = effectiveBlock(file, host, opts.legacy)
   return {
     host,
-    peerName: str(env.HONCHO_PEER_NAME) ?? str(block.peerName) ?? str(env.USER) ?? str(env.USERNAME) ?? 'user',
-    workspace: str(env.HONCHO_WORKSPACE) ?? str(block.workspace) ?? opts.defaults?.workspace ?? host,
-    aiPeer: str(env.HONCHO_AI_PEER) ?? str(block.aiPeer) ?? opts.defaults?.aiPeer ?? host,
-    baseUrl: normalizeBaseUrl(str(env.HONCHO_BASE_URL) ?? str(block.baseUrl) ?? DEFAULT_BASE_URL),
+    peerName:
+      str(env.HONCHO_PEER_NAME) ??
+      str(block.peerName) ??
+      str(env.USER) ??
+      str(env.USERNAME) ??
+      'user',
+    workspace:
+      str(env.HONCHO_WORKSPACE) ??
+      str(block.workspace) ??
+      opts.defaults?.workspace ??
+      host,
+    aiPeer:
+      str(env.HONCHO_AI_PEER) ??
+      str(block.aiPeer) ??
+      opts.defaults?.aiPeer ??
+      host,
+    baseUrl: normalizeBaseUrl(
+      str(env.HONCHO_BASE_URL) ?? str(block.baseUrl) ?? DEFAULT_BASE_URL
+    ),
     warnings: checkConfig(file).map((i) => i.message),
   }
 }
@@ -99,7 +119,11 @@ export function resolveConfig(
 export function suggestPeerName(file: unknown, env: Env = process.env): string {
   const f = isObj(file) ? file : {}
   const hosts = isObj(f.hosts) ? f.hosts : {}
-  const names = new Set(Object.values(hosts).map((b) => (isObj(b) ? str(b.peerName) : undefined)).filter(Boolean))
+  const names = new Set(
+    Object.values(hosts)
+      .map((b) => (isObj(b) ? str(b.peerName) : undefined))
+      .filter(Boolean)
+  )
   if (names.size === 1) return [...names][0] as string
   return str(f.peerName) ?? str(env.USER) ?? str(env.USERNAME) ?? 'user'
 }
@@ -140,14 +164,19 @@ export function loadConfig(opts: {
 }
 
 /** What a plugin used before schema 2. `migrateHost` writes exactly this into its block, once. */
-export type LegacySettings = Partial<Pick<HostConfig, 'apiKey' | 'peerName' | 'workspace' | 'aiPeer' | 'baseUrl'>>
+export type LegacySettings = Partial<
+  Pick<HostConfig, 'apiKey' | 'peerName' | 'workspace' | 'aiPeer' | 'baseUrl'>
+>
 
 /**
  * A plugin's pre-schema-2 reader: from the whole file, what its last release
  * would have used. One per plugin release line, in `src/legacy/`: `v01Reader` for
  * plugins that read the file through 0.1.x of this package, and the plugins' own.
  */
-export type LegacyReader = (file: Record<string, any>, host: string) => LegacySettings
+export type LegacyReader = (
+  file: Record<string, any>,
+  host: string
+) => LegacySettings
 
 /**
  * Merge `patch` into `hosts.<host>` under the config lock; `undefined` removes a
@@ -155,11 +184,24 @@ export type LegacyReader = (file: Record<string, any>, host: string) => LegacySe
  * the server it was saved for, so a patch that moves the block to another server
  * drops the key unless it sets one. Touches nothing else in the file.
  */
-export async function saveHost(path: string, host: string, patch: Partial<HostConfig>, legacy?: LegacyReader): Promise<void> {
+export async function saveHost(
+  path: string,
+  host: string,
+  patch: Partial<HostConfig>,
+  legacy?: LegacyReader
+): Promise<void> {
   await updateConfigFile(path, (file) => {
-    if (isNewer(file)) throw new Error(`${path} was written by a newer Honcho plugin; update this one.`)
+    if (isNewer(file))
+      throw new Error(
+        `${path} was written by a newer Honcho plugin; update this one.`
+      )
     const block = writeBlock(file, host, hostMigration(file, host, [], legacy))
-    if ('baseUrl' in patch && !('apiKey' in patch) && !sameServer(patch.baseUrl, str(block.baseUrl))) delete block.apiKey
+    if (
+      'baseUrl' in patch &&
+      !('apiKey' in patch) &&
+      !sameServer(patch.baseUrl, str(block.baseUrl))
+    )
+      delete block.apiKey
     for (const [k, v] of Object.entries(patch)) {
       if (v === undefined) delete block[k]
       else block[k] = v
@@ -176,21 +218,38 @@ export interface ConfigIssue {
   message: string
 }
 
-const MOVABLE = ['apiKey', 'peerName', 'workspace', 'aiPeer', 'baseUrl'] as const
+const MOVABLE = [
+  'apiKey',
+  'peerName',
+  'workspace',
+  'aiPeer',
+  'baseUrl',
+] as const
 
 /** The file was written by a newer version of this package; leave it alone. */
 function isNewer(file: unknown): boolean {
-  return isObj(file) && typeof file.schemaVersion === 'number' && file.schemaVersion > CONFIG_SCHEMA_VERSION
+  return (
+    isObj(file) &&
+    typeof file.schemaVersion === 'number' &&
+    file.schemaVersion > CONFIG_SCHEMA_VERSION
+  )
 }
 
 /** A host whose plugin reads only its own block. */
 function isMigrated(block: unknown): boolean {
-  return isObj(block) && typeof block.schemaVersion === 'number' && block.schemaVersion >= CONFIG_SCHEMA_VERSION
+  return (
+    isObj(block) &&
+    typeof block.schemaVersion === 'number' &&
+    block.schemaVersion >= CONFIG_SCHEMA_VERSION
+  )
 }
 
 /** Two URLs name the same server; missing means Honcho cloud. */
 function sameServer(a: string | undefined, b: string | undefined): boolean {
-  return normalizeBaseUrl(a ?? DEFAULT_BASE_URL) === normalizeBaseUrl(b ?? DEFAULT_BASE_URL)
+  return (
+    normalizeBaseUrl(a ?? DEFAULT_BASE_URL) ===
+    normalizeBaseUrl(b ?? DEFAULT_BASE_URL)
+  )
 }
 
 /** Old spellings inside a host block. */
@@ -202,8 +261,12 @@ function isGrant(v: unknown): boolean {
 }
 
 /** A grant stored under the old `auth.oauth`, when the block has none under `oauth`. */
-function legacyGrantOf(b: Record<string, any>): Record<string, any> | undefined {
-  return !isGrant(b.oauth) && isObj(b.auth) && isObj(b.auth.oauth) ? b.auth.oauth : undefined
+function legacyGrantOf(
+  b: Record<string, any>
+): Record<string, any> | undefined {
+  return !isGrant(b.oauth) && isObj(b.auth) && isObj(b.auth.oauth)
+    ? b.auth.oauth
+    : undefined
 }
 
 /**
@@ -214,7 +277,12 @@ function legacyGrantOf(b: Record<string, any>): Record<string, any> | undefined 
 export function checkConfig(file: unknown): ConfigIssue[] {
   if (!isObj(file)) return []
   if (isNewer(file)) {
-    return [{ path: 'schemaVersion', message: `This file is schema version ${file.schemaVersion}, newer than this plugin understands; update the plugin.` }]
+    return [
+      {
+        path: 'schemaVersion',
+        message: `This file is schema version ${file.schemaVersion}, newer than this plugin understands; update the plugin.`,
+      },
+    ]
   }
   const issues: ConfigIssue[] = []
   const hosts: Record<string, any> = isObj(file.hosts) ? file.hosts : {}
@@ -233,8 +301,13 @@ export function checkConfig(file: unknown): ConfigIssue[] {
   }
   for (const [ws, peers] of byWorkspace) {
     if (peers.size < 2) continue
-    const list = [...peers].map(([p, hs]) => `${hs.join(', ')}: "${p}"`).join('; ')
-    issues.push({ path: 'hosts', message: `Hosts in workspace "${ws}" use different peerNames (${list}), so the user is split across peers.` })
+    const list = [...peers]
+      .map(([p, hs]) => `${hs.join(', ')}: "${p}"`)
+      .join('; ')
+    issues.push({
+      path: 'hosts',
+      message: `Hosts in workspace "${ws}" use different peerNames (${list}), so the user is split across peers.`,
+    })
   }
   return issues
 }
@@ -264,32 +337,53 @@ export function hostMigration(
   if (!isMigrated(block)) {
     const old = { ...legacy(f, host) }
     const signedIn = isGrant(block.oauth) || grant !== undefined
-    if (old.baseUrl && sameServer(old.baseUrl, undefined)) old.baseUrl = undefined
+    if (old.baseUrl && sameServer(old.baseUrl, undefined))
+      old.baseUrl = undefined
     for (const key of MOVABLE) {
       if (signedIn && (key === 'apiKey' || key === 'baseUrl')) continue
       if (old[key] !== undefined && block[key] !== old[key]) set[key] = old[key]
-      else if (old[key] === undefined && block[key] !== undefined) drop.push(key)
+      else if (old[key] === undefined && block[key] !== undefined)
+        drop.push(key)
     }
     set.schemaVersion = CONFIG_SCHEMA_VERSION
   }
-  const remove = [...drop, ...LEGACY_HOST_KEYS, ...deadKeys].filter((k) => k in block && !(k in set))
+  const remove = [...drop, ...LEGACY_HOST_KEYS, ...deadKeys].filter(
+    (k) => k in block && !(k in set)
+  )
   return { set: set as Partial<HostConfig>, remove }
 }
 
 /** `hosts.<host>` as its plugin reads it: as stored once marked, else as `hostMigration` will leave it. */
-export function effectiveBlock(file: unknown, host: string, legacy?: LegacyReader): Record<string, any> {
-  return writeBlock(structuredClone(isObj(file) ? file : {}), host, hostMigration(file, host, [], legacy))
+export function effectiveBlock(
+  file: unknown,
+  host: string,
+  legacy?: LegacyReader
+): Record<string, any> {
+  return writeBlock(
+    structuredClone(isObj(file) ? file : {}),
+    host,
+    hostMigration(file, host, [], legacy)
+  )
 }
 
 /** Apply a migration to `file`, creating the block if needed, and return the block. */
 /** `hosts.<host>` in `file`, created if missing. Refuses names that would reach `Object.prototype`. */
-export function hostBlock(file: Record<string, any>, host: string): Record<string, any> {
-  if (host === '__proto__' || host === 'constructor' || host === 'prototype') throw new Error(`invalid host name: ${host}`)
+export function hostBlock(
+  file: Record<string, any>,
+  host: string
+): Record<string, any> {
+  if (host === '__proto__' || host === 'constructor' || host === 'prototype')
+    throw new Error(`invalid host name: ${host}`)
   if (!isObj(file.hosts)) file.hosts = {}
-  return isObj(file.hosts[host]) ? file.hosts[host] : (file.hosts[host] = {})
+  if (!isObj(file.hosts[host])) file.hosts[host] = {}
+  return file.hosts[host]
 }
 
-function writeBlock(file: Record<string, any>, host: string, { set, remove }: { set: Partial<HostConfig>; remove: string[] }): Record<string, any> {
+function writeBlock(
+  file: Record<string, any>,
+  host: string,
+  { set, remove }: { set: Partial<HostConfig>; remove: string[] }
+): Record<string, any> {
   const block = hostBlock(file, host)
   Object.assign(block, set)
   for (const k of remove) delete block[k]
@@ -302,14 +396,27 @@ function writeBlock(file: Record<string, any>, host: string, { set, remove }: { 
  * last release did not read the file through 0.1.x of this package. Returns the
  * settings it moved or removed (not the mark); empty when there were none.
  */
-export async function migrateHost(path: string, host: string, deadKeys: readonly string[] = [], legacy?: LegacyReader): Promise<string[]> {
+export async function migrateHost(
+  path: string,
+  host: string,
+  deadKeys: readonly string[] = [],
+  legacy?: LegacyReader
+): Promise<string[]> {
   // Cheap check first, so a current block never takes the lock or writes.
-  const peek = hostMigration(readConfigFile({ HONCHO_CONFIG_PATH: path }), host, deadKeys, legacy)
+  const peek = hostMigration(
+    readConfigFile({ HONCHO_CONFIG_PATH: path }),
+    host,
+    deadKeys,
+    legacy
+  )
   if (!Object.keys(peek.set).length && !peek.remove.length) return []
   let changed: string[] = []
   await updateConfigFile(path, (file) => {
     const m = hostMigration(file, host, deadKeys, legacy)
-    changed = [...Object.keys(m.set).filter((k) => k !== 'schemaVersion'), ...m.remove.map((k) => `-${k}`)]
+    changed = [
+      ...Object.keys(m.set).filter((k) => k !== 'schemaVersion'),
+      ...m.remove.map((k) => `-${k}`),
+    ]
     if (Object.keys(m.set).length || m.remove.length) writeBlock(file, host, m)
   })
   return changed

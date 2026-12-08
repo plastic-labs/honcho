@@ -34,7 +34,9 @@ os.environ["HERMES_TEST_ISOLATION"] = _SESSION_HERMES_HOME
 # targets the code under test rather than Hermes' bundled copy at `plugins.memory.honcho`.
 _PLUGIN_DIR = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location(
-    "hermes_plugin_honcho", _PLUGIN_DIR / "__init__.py", submodule_search_locations=[str(_PLUGIN_DIR)]
+    "hermes_plugin_honcho",
+    _PLUGIN_DIR / "__init__.py",
+    submodule_search_locations=[str(_PLUGIN_DIR)],
 )
 _plugin = importlib.util.module_from_spec(_spec)
 sys.modules["hermes_plugin_honcho"] = _plugin
@@ -64,7 +66,9 @@ def _hermetic_environment(tmp_path, monkeypatch):
     real workspace.
     """
     for name in list(os.environ):
-        if name.startswith(("HONCHO_", "HERMES_")) or name.endswith(_CREDENTIAL_SUFFIXES):
+        if name.startswith(("HONCHO_", "HERMES_")) or name.endswith(
+            _CREDENTIAL_SUFFIXES
+        ):
             monkeypatch.delenv(name, raising=False)
 
     home = tmp_path / "home"
@@ -131,7 +135,8 @@ def _no_leaked_writer_threads():
     """Every async manager must be shut down by the test that created it."""
     yield
     leaked = [
-        t for t in threading.enumerate()
+        t
+        for t in threading.enumerate()
         if t.name == "honcho-async-writer" and t.is_alive()
     ]
     assert not leaked, (

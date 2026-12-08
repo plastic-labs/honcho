@@ -97,9 +97,7 @@ def test_pin_latest_to_matching_digest(monkeypatch):
 
 
 def test_seed_config_toml_writes_once(cfg_dir, monkeypatch):
-    profile = LocalProfile(
-        name="local", image="ghcr.io/plastic-labs/honcho@sha256:abc"
-    )
+    profile = LocalProfile(name="local", image="ghcr.io/plastic-labs/honcho@sha256:abc")
     monkeypatch.setattr(
         "honcho_cli.local.docker._copy_from_image",
         lambda image, paths: "[deriver]\nWORKERS = 2\n",

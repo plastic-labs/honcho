@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel
@@ -36,10 +36,13 @@ def set_json_mode(enabled: bool) -> None:
     _force_json = enabled
 
 
-
 def use_json() -> bool:
     """Should we output JSON?"""
-    return _force_json or os.environ.get("HONCHO_JSON", "").lower() in ("1", "true") or not is_tty()
+    return (
+        _force_json
+        or os.environ.get("HONCHO_JSON", "").lower() in ("1", "true")
+        or not is_tty()
+    )
 
 
 def _json_default(obj: Any) -> Any:
@@ -58,7 +61,9 @@ def print_json(data: Any) -> None:
     print(json.dumps(data, indent=2, default=_json_default))
 
 
-def print_table(columns: list[str], rows: list[list[str]], title: str | None = None) -> None:
+def print_table(
+    columns: list[str], rows: list[list[str]], title: str | None = None
+) -> None:
     """Print a rich table to stdout."""
     table = Table(title=title, show_header=True, header_style="bold")
     for col in columns:
@@ -68,7 +73,9 @@ def print_table(columns: list[str], rows: list[list[str]], title: str | None = N
     stdout_console.print(table)
 
 
-def print_result(data: Any, columns: list[str] | None = None, title: str | None = None) -> None:
+def print_result(
+    data: Any, columns: list[str] | None = None, title: str | None = None
+) -> None:
     """Print data as JSON or table depending on mode.
 
     For lists, uses JSON arrays in JSON mode or tables in TTY mode.
@@ -80,7 +87,10 @@ def print_result(data: Any, columns: list[str] | None = None, title: str | None 
         if isinstance(data, list) and columns:
             rows = []
             for item in data:
-                row = [str(item.get(col, "")) if isinstance(item, dict) else str(item) for col in columns]
+                row = [
+                    str(item.get(col, "")) if isinstance(item, dict) else str(item)
+                    for col in columns
+                ]
                 rows.append(row)
             print_table(columns, rows, title=title)
         elif isinstance(data, dict):
@@ -88,7 +98,11 @@ def print_result(data: Any, columns: list[str] | None = None, title: str | None 
             table.add_column("Field", style="bold")
             table.add_column("Value")
             for k, v in data.items():
-                val = json.dumps(v, default=_json_default) if isinstance(v, (dict, list)) else str(v)
+                val = (
+                    json.dumps(v, default=_json_default)
+                    if isinstance(v, (dict, list))
+                    else str(v)
+                )
                 table.add_row(k, val)
             stdout_console.print(table)
         else:
@@ -171,7 +185,7 @@ def _format_timestamp(value: Any) -> str:
         except ValueError:
             return str(value).strip()
     if parsed.tzinfo is not None:
-        parsed = parsed.astimezone(timezone.utc)
+        parsed = parsed.astimezone(UTC)
     return f"{parsed:%Y-%m-%dT%H:%M:%S}.{parsed.microsecond // 1000:03d}Z"
 
 

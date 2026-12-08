@@ -72,5 +72,7 @@ def load(point: EntryPoint) -> IngestSource:
     if not isinstance(getattr(source, "help", None), str) or not callable(
         getattr(source, "main", None)
     ):
-        raise SourceError(f"{point.value} doesn't provide `help` and `main(argv, sink)`")
+        raise SourceError(
+            f"{point.value} doesn't provide `help` and `main(argv, sink)`"
+        )
     return source  # pyright: ignore[reportReturnType]

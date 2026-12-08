@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-
 from hermes_plugin_honcho import HonchoMemoryProvider
 from hermes_plugin_honcho import session as session_module
 from hermes_plugin_honcho.client import (
@@ -40,8 +39,12 @@ class TestThreadRegistry:
     def test_join_covers_only_the_given_owners(self):
         mine, theirs = _Owner(), _Owner()
         release = threading.Event()
-        own = spawn_context_thread(lambda: release.wait(timeout=2), name="own", owner=mine)
-        other = spawn_context_thread(lambda: release.wait(timeout=2), name="other", owner=theirs)
+        own = spawn_context_thread(
+            lambda: release.wait(timeout=2), name="own", owner=mine
+        )
+        other = spawn_context_thread(
+            lambda: release.wait(timeout=2), name="other", owner=theirs
+        )
         own.start()
         other.start()
         try:
@@ -68,7 +71,9 @@ class TestProviderShutdown:
     def _shutdown_blocks_until(self, provider, release):
         """shutdown() off-thread must still be running until ``release`` is set, then finish."""
         done = threading.Event()
-        threading.Thread(target=lambda: (provider.shutdown(), done.set()), daemon=True).start()
+        threading.Thread(
+            target=lambda: (provider.shutdown(), done.set()), daemon=True
+        ).start()
         try:
             assert not done.wait(timeout=0.05)
             release.set()
@@ -76,7 +81,9 @@ class TestProviderShutdown:
         finally:
             release.set()
 
-    def test_shutdown_joins_a_stalled_init_thread_within_the_budget(self, monkeypatch, caplog):
+    def test_shutdown_joins_a_stalled_init_thread_within_the_budget(
+        self, monkeypatch, caplog
+    ):
         monkeypatch.setattr(HonchoMemoryProvider, "_SHUTDOWN_JOIN_FLOOR", 0.2)
         cfg = HonchoClientConfig(api_key="test-key", enabled=True, timeout=0.1)
         release = threading.Event()
@@ -94,9 +101,16 @@ class TestProviderShutdown:
             def migrate_memory_files(self, *a, **k):
                 pass
 
-        monkeypatch.setattr("hermes_plugin_honcho.client.HonchoClientConfig.from_global_config", lambda: cfg)
-        monkeypatch.setattr("hermes_plugin_honcho.client.get_honcho_client", lambda cfg: object())
-        monkeypatch.setattr("hermes_plugin_honcho.session.HonchoSessionManager", StalledManager)
+        monkeypatch.setattr(
+            "hermes_plugin_honcho.client.HonchoClientConfig.from_global_config",
+            lambda: cfg,
+        )
+        monkeypatch.setattr(
+            "hermes_plugin_honcho.client.get_honcho_client", lambda cfg: object()
+        )
+        monkeypatch.setattr(
+            "hermes_plugin_honcho.session.HonchoSessionManager", StalledManager
+        )
         provider = HonchoMemoryProvider()
         provider.initialize("session-1", platform="cli")
         try:
@@ -114,12 +128,21 @@ class TestProviderShutdown:
     def test_shutdown_joins_the_prewarm_dialectic_thread(self, async_manager):
         provider = self._provider(async_manager)
         release = threading.Event()
-        async_manager.dialectic_query = lambda *a, **k: release.wait(timeout=2) and "answer"
-        provider._spawn_dialectic("who?", thread_name="honcho-prewarm-dialectic", fired_at=0, log_label="prewarm")
+        async_manager.dialectic_query = lambda *a, **k: (
+            release.wait(timeout=2) and "answer"
+        )
+        provider._spawn_dialectic(
+            "who?",
+            thread_name="honcho-prewarm-dialectic",
+            fired_at=0,
+            log_label="prewarm",
+        )
         self._shutdown_blocks_until(provider, release)
         assert not provider._prefetch_thread.is_alive()
 
-    def test_shutdown_skips_a_flush_whose_lock_an_upload_holds_past_the_budget(self, async_manager, monkeypatch, caplog):
+    def test_shutdown_skips_a_flush_whose_lock_an_upload_holds_past_the_budget(
+        self, async_manager, monkeypatch, caplog
+    ):
         provider = self._provider(async_manager)
         monkeypatch.setattr(provider, "_shutdown_join_budget", lambda: 0.2)
         session = HonchoSession("test-session", "user", "assistant", "sid")

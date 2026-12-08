@@ -4,7 +4,6 @@ into its agent-cache key, read from honcho.json without touching the network."""
 import json
 
 import pytest
-
 from hermes_plugin_honcho import HonchoMemoryProvider
 
 
@@ -21,8 +20,15 @@ def honcho_json(tmp_path, monkeypatch):
 
 
 def test_signature_uses_neutral_keys(honcho_json):
-    honcho_json(workspace="team", peerName="eri", aiPeer="hermes", pinUserPeer=True, runtimePeerPrefix="tg_",
-                userPeerAliases={"222": "bob", "111": "alice"}, a2aSessions=False)
+    honcho_json(
+        workspace="team",
+        peerName="eri",
+        aiPeer="hermes",
+        pinUserPeer=True,
+        runtimePeerPrefix="tg_",
+        userPeerAliases={"222": "bob", "111": "alice"},
+        a2aSessions=False,
+    )
 
     sig = HonchoMemoryProvider().identity_signature()
 
