@@ -426,7 +426,7 @@ export function register(server: McpServer, ctx: ToolContext) {
     async ({ workspace_id, peer_id, session_id }) => {
       try {
         const honcho = ctx.clientFor(workspace_id)
-        let metadata
+        let metadata: Record<string, unknown>
         if (session_id) {
           const session = await honcho.session(session_id)
           metadata = await session.getMetadata()

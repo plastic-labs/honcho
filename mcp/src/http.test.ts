@@ -233,7 +233,9 @@ test('a successful write overlapping a rejected read keeps its 200', async () =>
   // The insertion is accepted before the token dies. Its 201 is held until
   // the read has been refused, so the rejection lands while it is in flight.
   let release!: () => void
-  const held = new Promise<void>((resolve) => (release = resolve))
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
   const json = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), {
       status,

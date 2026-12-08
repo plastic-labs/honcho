@@ -93,7 +93,7 @@ export default Sentry.withSentry(sentryOptions, {
       )
     }
 
-    let config
+    let config: ReturnType<typeof parseConfig>
     try {
       config = parseConfig(request, env)
     } catch (e) {
