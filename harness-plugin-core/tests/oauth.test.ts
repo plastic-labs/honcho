@@ -347,13 +347,17 @@ describe('withConfigLock', () => {
     const lock = `${path}.lock`
     let entered!: () => void
     let release!: () => void
-    const inside = new Promise<void>((r) => (entered = r))
+    const inside = new Promise<void>((r) => {
+      entered = r
+    })
     let second!: Promise<void>
     await withConfigLock(path, async () => {
       utimesSync(lock, new Date(0), new Date(0)) // looks stale, as after a laptop sleep
       second = withConfigLock(path, () => {
         entered()
-        return new Promise<void>((r) => (release = r))
+        return new Promise<void>((r) => {
+          release = r
+        })
       })
       await inside
     })

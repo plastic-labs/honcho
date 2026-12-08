@@ -375,7 +375,8 @@ export function hostBlock(
   if (host === '__proto__' || host === 'constructor' || host === 'prototype')
     throw new Error(`invalid host name: ${host}`)
   if (!isObj(file.hosts)) file.hosts = {}
-  return isObj(file.hosts[host]) ? file.hosts[host] : (file.hosts[host] = {})
+  if (!isObj(file.hosts[host])) file.hosts[host] = {}
+  return file.hosts[host]
 }
 
 function writeBlock(
