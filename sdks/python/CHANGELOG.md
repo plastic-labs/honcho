@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Added
 
 - Ingest (experimental): `ingest_decisions(record_id=...)` lists the decisions about the account that wrote one record, by the `record_id` an ingest result gave it, and `IngestDecision.action` can be `promoted` or `dropped`. Sync and async
+- Ingest (experimental): `Peer.merged_into` (and `PeerResponse.merged_into`) is the ID of the peer a link merged this one into, else `None`, and `peers(exclude_merged=True)` leaves those peers out. Sync and async. `None` on servers that predate it
 
 ## [2.11.0] - 2026-12-04
 

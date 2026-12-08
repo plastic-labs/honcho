@@ -14,6 +14,7 @@ import tiktoken
 from pydantic import (
     AfterValidator,
     AliasChoices,
+    AliasPath,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -355,6 +356,13 @@ class PeerGet(PeerBase):
             "(scope peers are excluded). 'scope': scope peers only. 'all': every peer."
         ),
     )
+    exclude_merged: bool = Field(
+        default=False,
+        description=(
+            "Leave out peers that were linked into another peer (those whose "
+            "`merged_into` is set). By default they are listed."
+        ),
+    )
 
 
 class PeerUpdate(PeerBase):
@@ -377,10 +385,26 @@ class Peer(PeerBase):
         default_factory=dict, serialization_alias="metadata"
     )
     configuration: dict[str, Any] = Field(default_factory=dict)
+    merged_into: str | None = Field(
+        default=None,
+        validation_alias=AliasPath("internal_metadata", "ingest", "merged_into"),
+        description=(
+            "In an auto workspace, the ID of the peer this peer was linked into "
+            "as the same person: its imported records and session memberships "
+            "moved there, and ingest refuses records sent to this peer's ID. "
+            "Null for every other peer."
+        ),
+    )
 
     model_config = ConfigDict(  # pyright: ignore
         from_attributes=True, populate_by_name=True
     )
+
+    @field_validator("merged_into", mode="before")
+    @classmethod
+    def _merged_into_name(cls, value: Any) -> str | None:
+        """Read only a peer name; anything else in the marker reads as unmerged."""
+        return value if isinstance(value, str) else None
 
 
 class PeerRepresentationGet(BaseModel):

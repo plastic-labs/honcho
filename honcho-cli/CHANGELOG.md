@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Added
 
 - `honcho ingest decisions --record ID` lists the decisions about the account that wrote one record, which say why it is on its person. An ID that isn't in the workspace is a `RECORD_NOT_FOUND` error The log shows `promoted` and `dropped` entries, and a dropped link shows the person its accounts went back to
+- `honcho peer list` shows each peer's `merged_into`, the peer an ingest link merged it into (a table column only when some peer was merged), and `honcho peer inspect` shows it too
 
 ## [0.7.0] - 2026-12-04
 

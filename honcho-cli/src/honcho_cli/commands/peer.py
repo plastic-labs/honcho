@@ -55,11 +55,16 @@ def list_peers(
                 "id": p.id,
                 "metadata": p.metadata,
                 "configuration": _config_to_dict(p.configuration) if p.configuration else None,
+                # Read leniently so SDKs that predate the field still work.
+                "merged_into": getattr(p, "merged_into", None),
                 "created_at": str(p.created_at),
             }
             for p in raw_peers
         ]
-        print_result(items, columns=["id", "metadata", "created_at"], title="Peers")
+        # The column appears only when some peer was linked into another.
+        merged = any(item["merged_into"] for item in items)
+        columns = ["id", "metadata", "merged_into", "created_at"] if merged else ["id", "metadata", "created_at"]
+        print_result(items, columns=columns, title="Peers")
     except Exception as e:
         _handle_error(e, "peer", "list")
 
@@ -91,6 +96,8 @@ def inspect(
 
         result = {
             "id": pid,
+            # Read leniently so SDKs that predate the field still work.
+            "merged_into": getattr(p, "merged_into", None),
             "card": card,
             "configuration": _config_to_dict(peer_config) if peer_config else None,
             "session_count": session_page.total,

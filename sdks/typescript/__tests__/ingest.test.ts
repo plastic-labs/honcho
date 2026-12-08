@@ -214,6 +214,45 @@ describe('ingest', () => {
     )
   })
 
+  test('a linked-away peer shows mergedInto and can be left out of the list', async () => {
+    const client = sdk(generateWorkspaceId('ingest-merged'), true)
+    await client.ingest(records(8), { derive: 'later' })
+    const people = await (await client.ingestPeople()).toArray()
+    const [keep, merge] = people.map((p) => p.peerId)
+    const account = people[1].accounts[0]
+    const mergedInto = async (options?: { excludeMerged?: boolean }) =>
+      new Map(
+        (await (await client.peers({ size: 1, ...options })).toArray()).map(
+          (p) => [p.id, p.mergedInto]
+        )
+      )
+    expect([...(await mergedInto()).values()]).not.toContain(keep)
+
+    await client.ingestLink([keep, merge])
+
+    const listed = await mergedInto()
+    expect(listed.get(merge)).toBe(keep)
+    expect(listed.get(keep)).toBeUndefined()
+    // Every page of the list keeps the option.
+    const unmerged = await mergedInto({ excludeMerged: true })
+    expect(unmerged.has(merge)).toBe(false)
+    expect(unmerged.has(keep)).toBe(true)
+    const peer = await client.peer(merge)
+    expect(peer.mergedInto).toBe(keep)
+
+    await client.ingestUnlink({
+      peer: keep,
+      account: {
+        source: account.source,
+        sourceInstance: account.sourceInstance,
+        id: account.id ?? '',
+      },
+    })
+    await peer.refresh()
+    expect(peer.mergedInto).toBeUndefined()
+    expect((await mergedInto({ excludeMerged: true })).has(merge)).toBe(true)
+  })
+
   test('reset shows in status at once', async () => {
     const client = sdk(generateWorkspaceId('ingest-reset'), true)
     await client.ingest(records(8), { derive: 'later' })

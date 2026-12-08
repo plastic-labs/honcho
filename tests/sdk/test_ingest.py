@@ -15,6 +15,7 @@ from sdks.python.src.honcho.api_types import IngestRecord, PeerConfig
 from sdks.python.src.honcho.client import Honcho
 from sdks.python.src.honcho.http import AsyncHonchoHTTPClient
 from sdks.python.src.honcho.http.exceptions import ConflictError, NotFoundError
+from sdks.python.src.honcho.peer import Peer
 from src import crud
 from src.crud.ingest_dry_run import end_dry_run
 from src.organizer.run import refresh_suggestions
@@ -324,6 +325,63 @@ def test_link_and_unlink_move_stored_records_in_the_dry_run(
         "unlinked",
         "linked",
     ]
+
+
+def test_a_linked_away_peer_shows_merged_into_and_can_be_left_out(
+    client: TestClient,
+) -> None:
+    sdk = _sdk(client, _name(), auto=True)
+    sdk.ingest(_two_accounts(), derive="later")
+    people = {p.display_name: p.peer_id for p in sdk.ingest_people()}
+    alex, alexdev = people["Alex"], people["alexdev"]
+    sdk.ingest_link([alex, alexdev])
+
+    listed = {p.id: p.merged_into for p in sdk.peers()}
+    assert listed[alexdev] == alex
+    assert listed[alex] is None
+    assert alexdev not in {p.id for p in sdk.peers(exclude_merged=True)}
+    # Every page of the list keeps the option.
+    assert alexdev not in {p.id for p in sdk.peers(size=1, exclude_merged=True)}
+    assert sdk.peer(alexdev).merged_into == alex
+    peer = Peer(alexdev, sdk)
+    assert peer.merged_into is None  # not fetched yet
+    peer.refresh()
+    assert peer.merged_into == alex
+
+    sdk.ingest_unlink(alex, source="github", source_instance="acme", account_id="g1")
+
+    peer.refresh()
+    assert peer.merged_into is None
+    assert alexdev in {p.id for p in sdk.peers(exclude_merged=True)}
+
+
+@pytest.mark.asyncio
+async def test_async_merged_into_and_exclude_merged(client: TestClient) -> None:
+    sdk = _sdk(client, _name(), auto=True)
+    sdk.ingest(_two_accounts(), derive="later")
+    people = {p.display_name: p.peer_id for p in sdk.ingest_people()}
+    alex, alexdev = people["Alex"], people["alexdev"]
+    sdk.ingest_link([alex, alexdev])
+    async_client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=client.app),
+        base_url=str(client.base_url),
+        headers=client.headers,
+    )
+    sdk._async_http = AsyncHonchoHTTPClient(  # pyright: ignore[reportPrivateUsage]
+        base_url=str(client.base_url), api_key=None, http_client=async_client
+    )
+    try:
+        listed = {p.id: p.merged_into for p in (await sdk.aio.peers()).items}
+        unmerged = {p.id for p in (await sdk.aio.peers(exclude_merged=True)).items}
+        peer = await sdk.aio.peer(alexdev)
+    finally:
+        await async_client.aclose()
+
+    assert listed[alexdev] == alex
+    assert listed[alex] is None
+    assert alexdev not in unmerged
+    assert alex in unmerged
+    assert peer.merged_into == alex
 
 
 @pytest.mark.asyncio

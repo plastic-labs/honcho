@@ -400,7 +400,7 @@ class Session(SessionBase, MetadataConfigMixin):
 
         peers_data: list[Any] = data.get("items", [])
         return [
-            Peer(p.id, self._honcho, uid=p.uid)
+            Peer(p.id, self._honcho, uid=p.uid, merged_into=p.merged_into)
             for p in (PeerResponse.model_validate(peer) for peer in peers_data)
         ]
 

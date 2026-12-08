@@ -203,6 +203,25 @@ console.log(linked.movedRecords);
 
 After the dry run a link never moves what was already imported: it is refused while the people being merged have imported messages, so you reset, link, and import again, and it is refused once anything has been derived about them. A link in the dry run is refused too when a person being merged has messages that aren't stored records, such as ones written through the messages API. A reset deletes the imported sessions in the background, with their messages; people, their exclusions and links stay, and a session's own settings go with it.
 
+A person merged away by a link stays as a peer, emptied, so the link can be undone; ingest refuses records sent to its ID with a 409. Peer responses carry `merged_into`: the ID of the peer it was linked into, or null for every other peer, and null again once an unlink or undo takes it back. The peer list includes merged peers unless you pass `exclude_merged`. `honcho peer list` adds a `merged_into` column when any peer was merged away, and `honcho peer inspect` shows it.
+
+<CodeGroup>
+```python Python
+for peer in honcho.peers():
+    print(peer.id, peer.merged_into)  # alexdev-41c0b2d7e1 alex-018a0fc9e0
+people = honcho.peers(exclude_merged=True)  # leaves alexdev out
+```
+
+```typescript TypeScript
+for (const peer of await (await honcho.peers()).toArray()) {
+  console.log(peer.id, peer.mergedInto);
+}
+const people = await honcho.peers({ excludeMerged: true });
+```
+</CodeGroup>
+
+Over HTTP, `merged_into` is a field of every peer response, and `POST /v3/workspaces/{workspace_id}/peers/list` takes `{"exclude_merged": true}` in its body, alongside `filters` and `kind`.
+
 ### Suggested links
 
 Honcho can suggest which accounts are one person, with the evidence: the same email, an account that gives its handle on another source as its own ("I'm alexdev on GitHub"), names only those two accounts share, or someone linking their own pull requests right after opening them. A refresh reads the imported records and remakes the suggestions. It runs on its own once ingest goes quiet: when records were added, edited or deleted and no batch has come for 5 minutes, or at least once an hour while a followed source keeps sending (the server sets these with `ORGANIZER_REFRESH_QUIET_SECONDS` and `ORGANIZER_REFRESH_MAX_WAIT_SECONDS`, and turns it off with `ORGANIZER_AUTO_REFRESH=false`). `ingest_refresh_suggestions()` queues one now. `ingest_suggestions()` lists them, strongest first. Each has a `stage`, what made it, and a `confidence`; together they name a group, such as `rules:high`. `rules:high` ones have evidence to accept at a glance, `rules:low` ones need a closer look.

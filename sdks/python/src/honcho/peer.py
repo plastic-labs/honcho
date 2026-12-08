@@ -115,6 +115,7 @@ class Peer(PeerBase, MetadataConfigMixin):
     _configuration: PeerConfig | None = PrivateAttr(default=None)
     _created_at: datetime.datetime | None = PrivateAttr(default=None)
     _uid: str | None = PrivateAttr(default=None)
+    _merged_into: str | None = PrivateAttr(default=None)
     _honcho: "Honcho" = PrivateAttr()
 
     @property
@@ -140,6 +141,15 @@ class Peer(PeerBase, MetadataConfigMixin):
         Only available if fetched from the API, and ``None`` on older servers.
         """
         return self._uid
+
+    @property
+    def merged_into(self) -> str | None:
+        """The ID of the peer this peer was linked into, in an auto workspace.
+
+        Set when ingest linked this peer's account into another peer as the same
+        person; ``None`` otherwise. Only available if fetched from the API.
+        """
+        return self._merged_into
 
     # MetadataConfigMixin implementation
     def _get_http_client(self):
@@ -167,6 +177,7 @@ class Peer(PeerBase, MetadataConfigMixin):
         self._configuration = peer.configuration
         self._created_at = peer.created_at
         self._uid = peer.uid
+        self._merged_into = peer.merged_into
 
     def get_metadata(self) -> dict[str, object]:
         """Get metadata from the server and update the cache."""
@@ -267,6 +278,10 @@ class Peer(PeerBase, MetadataConfigMixin):
             None,
             description="Immutable server-assigned identifier for this peer.",
         ),
+        merged_into: str | None = Field(
+            None,
+            description="The ID of the peer this peer was linked into, if any.",
+        ),
     ) -> None:
         """
         Initialize a new Peer.
@@ -291,6 +306,7 @@ class Peer(PeerBase, MetadataConfigMixin):
         self._configuration = configuration  # pyright: ignore[reportIncompatibleVariableOverride]
         self._created_at = created_at
         self._uid = uid
+        self._merged_into = merged_into
 
     @overload
     def chat(

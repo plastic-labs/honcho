@@ -230,6 +230,9 @@ class PeerResponse(BaseModel):
     created_at: datetime.datetime
     metadata: dict[str, Any] = Field(default_factory=dict)
     configuration: PeerConfig = Field(default_factory=PeerConfig)
+    merged_into: str | None = None
+    """In an auto workspace, the ID of the peer this peer was linked into as the
+    same person; ``None`` for every other peer and on servers that predate it."""
 
 
 class PeerCreateParams(BaseModel):
