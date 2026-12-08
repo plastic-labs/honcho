@@ -137,10 +137,7 @@ def list_conclusions(
         filters["source_message_ids"] = {"contains": cites}
 
     try:
-        if observed:
-            scope = p.conclusions_of(observed)
-        else:
-            scope = p.conclusions
+        scope = p.conclusions_of(observed) if observed else p.conclusions
 
         conclusions = scope.list(size=limit, filters=filters or None).items
         items = [_format_conclusion(c, config.workspace_id) for c in conclusions]
@@ -180,10 +177,7 @@ def search(
     p = client.peer(observer)
 
     try:
-        if observed:
-            scope = p.conclusions_of(observed)
-        else:
-            scope = p.conclusions
+        scope = p.conclusions_of(observed) if observed else p.conclusions
 
         results = scope.query(
             query, top_k=top_k, filters={"level": level} if level else None
@@ -306,10 +300,7 @@ def create(
     p = client.peer(observer)
 
     try:
-        if observed:
-            scope = p.conclusions_of(observed)
-        else:
-            scope = p.conclusions
+        scope = p.conclusions_of(observed) if observed else p.conclusions
 
         params: dict[str, object] = {"content": content}
         if config.session_id:
@@ -376,10 +367,7 @@ def delete(
         typer.confirm(f"Delete conclusion '{conclusion_id}'?", abort=True)
 
     try:
-        if observed:
-            scope = p.conclusions_of(observed)
-        else:
-            scope = p.conclusions
+        scope = p.conclusions_of(observed) if observed else p.conclusions
 
         scope.delete(conclusion_id)
         status(f"Conclusion '{conclusion_id}' deleted")

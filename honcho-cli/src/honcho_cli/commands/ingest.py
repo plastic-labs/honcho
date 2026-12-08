@@ -1921,7 +1921,7 @@ def list_decisions(
                 + " the import returned.",
                 {"record": record, "workspace": wid},
             )
-            raise typer.Exit(1)
+            raise typer.Exit(1) from None
         _ingest_error(e, wid)
     if use_json():
         print_json([d.model_dump(mode="json") for d in found])

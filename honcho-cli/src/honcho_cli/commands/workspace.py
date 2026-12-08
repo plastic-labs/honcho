@@ -116,7 +116,7 @@ def create_workspace(
             parsed_metadata = json.loads(metadata)
         except json.JSONDecodeError as e:
             print_error("INVALID_JSON", f"--metadata must be valid JSON: {e}", {})
-            raise typer.Exit(1)
+            raise typer.Exit(1) from None
 
     try:
         # Trigger get-or-create via the workspace ensure mechanism
@@ -135,7 +135,7 @@ def create_workspace(
             + " workspace can be made auto: pick another name.",
             {"workspace": wid},
         )
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
     except Exception as e:
         _handle_error(e, "workspace", wid)
 

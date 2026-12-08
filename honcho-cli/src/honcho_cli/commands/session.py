@@ -127,7 +127,7 @@ def create_session(
             parsed_metadata = json.loads(metadata)
         except json.JSONDecodeError as e:
             print_error("INVALID_JSON", f"--metadata must be valid JSON: {e}", {})
-            raise typer.Exit(1)
+            raise typer.Exit(1) from None
 
     peer_ids = [p.strip() for p in peers.split(",") if p.strip()] if peers else []
     for pid in peer_ids:
@@ -769,7 +769,7 @@ def set_metadata(
         parsed = json.loads(metadata)
     except json.JSONDecodeError as e:
         print_error("INVALID_JSON", f"metadata must be valid JSON: {e}", {})
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     sess = client.session(sid)
 

@@ -193,12 +193,14 @@ def test_env_api_key_skips_refresh(cfg_path, monkeypatch):
 
 def test_refresh_failure_exits(cfg_path):
     config = _cfg(time.time() - 100)
-    with patch(
-        "honcho_cli.oauth.refresh_access_token",
-        side_effect=OAuthFlowError("invalid_grant"),
+    with (
+        patch(
+            "honcho_cli.oauth.refresh_access_token",
+            side_effect=OAuthFlowError("invalid_grant"),
+        ),
+        pytest.raises(typer.Exit),
     ):
-        with pytest.raises(typer.Exit):
-            common.maybe_refresh_token(config)
+        common.maybe_refresh_token(config)
 
 
 def test_refresh_failure_falls_back_to_api_key(cfg_path):

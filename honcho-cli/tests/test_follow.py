@@ -1,5 +1,9 @@
 """`honcho ingest from <source> --follow`: the follow sink, and the command around it."""
 
+# `cfg` and `runner` are pytest fixtures imported from test_ingest; naming them
+# as test parameters is how pytest injects them, not a redefinition.
+# ruff: noqa: F811
+
 from __future__ import annotations
 
 import datetime
