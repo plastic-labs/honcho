@@ -29,7 +29,9 @@ beforeAll(() => {
       const url = new URL(req.url)
       const text = req.method === 'GET' ? '' : await req.text()
       const headers: Record<string, string> = {}
-      req.headers.forEach((v, k) => (headers[k] = v))
+      req.headers.forEach((v, k) => {
+        headers[k] = v
+      })
       seen.push({
         method: req.method,
         path: url.pathname,
