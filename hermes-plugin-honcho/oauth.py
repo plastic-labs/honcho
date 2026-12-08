@@ -114,7 +114,7 @@ def _config_refresh_lock(path: Path):
                 ):
                     lock.unlink()
             if time.monotonic() > deadline:
-                raise TimeoutError(f"timed out waiting for {lock}")
+                raise TimeoutError(f"timed out waiting for {lock}") from None
             time.sleep(0.05 + secrets.randbelow(50) / 1000)
         except OSError:
             logger.debug(

@@ -283,7 +283,7 @@ def test_the_recall_settings_carry_over_and_the_migration_says_what_it_dropped()
         for key, want in (("notice", notices), ("info", infos)):
             got = migration.get(key, [])
             assert len(got) == len(want) and all(
-                n.startswith(p) for n, p in zip(got, want)
+                n.startswith(p) for n, p in zip(got, want, strict=True)
             ), (name, key, got)
         assert json.loads(Path(migration["backup"]).read_text())["hosts"]["hermes"] == {
             "apiKey": "k",

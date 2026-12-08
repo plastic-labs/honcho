@@ -700,11 +700,11 @@ def _build_client(config: HonchoClientConfig) -> Honcho:
         pass  # dependencies come from pyproject.toml (installed by Hermes on install/enable/update)
     try:
         from honcho import Honcho
-    except ImportError:
+    except ImportError as err:
         raise ImportError(
             "honcho-ai is required for Honcho integration. Install it with: pip install honcho-ai  "
             "(or run `hermes honcho setup` to configure)."
-        )
+        ) from err
 
     # config.yaml honcho.base_url / timeout fill whatever honcho.json left unset.
     base_url, timeout = config.base_url, config.timeout

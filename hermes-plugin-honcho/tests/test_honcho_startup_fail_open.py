@@ -1,5 +1,9 @@
 """Regression tests for Honcho startup fail-open behavior."""
 
+# Each loop iteration defines fakes that close over that iteration's lists and
+# uses them before the next one starts, which is what these tests intend.
+# ruff: noqa: B023
+
 from __future__ import annotations
 
 import json

@@ -88,7 +88,16 @@ class SessionMigrationMixin:
                 f"</context>\n\n{content}\n</prior_memory_file>\n"
             )
 
-            def _upload() -> None:
+            # Bind this iteration's values: _upload runs inside the loop
+            # today, but a closure over loop variables would see the last
+            # file's values if the call were ever deferred.
+            def _upload(
+                upload_name=upload_name,
+                wrapped=wrapped,
+                target_peer_id=target_peer_id,
+                filename=filename,
+                target_kind=target_kind,
+            ) -> None:
                 self._sdk_session(session.honcho_session_id).upload_file(
                     file=(upload_name, wrapped.encode("utf-8"), "text/plain"),
                     peer=self._get_or_create_peer(target_peer_id),
