@@ -3,25 +3,38 @@
 from __future__ import annotations
 
 import json
-from typing import Optional
 
 import typer
 
+from honcho_cli._help import HonchoTyperGroup
 from honcho_cli.commands.workspace import _handle_error
+from honcho_cli.common import (
+    add_common_options,
+    get_client,
+    get_resolved_config,
+    handle_cmd_flags,
+)
 from honcho_cli.output import print_error, print_result, status, use_json
 from honcho_cli.validation import validate_resource_id
 
-from honcho_cli._help import HonchoTyperGroup
-from honcho_cli.common import add_common_options, get_client, get_resolved_config, handle_cmd_flags
-
-app = typer.Typer(cls=HonchoTyperGroup, help="List, search, create, and delete peer conclusions (Honcho's memory atoms).")
+app = typer.Typer(
+    cls=HonchoTyperGroup,
+    help="List, search, create, and delete peer conclusions (Honcho's memory atoms).",
+)
 add_common_options(app)
 
 
 _LEVELS = ("explicit", "deductive", "inductive", "contradiction")
 
 #: Columns carrying a conclusion's attribution, shown alongside the content.
-_ATTRIBUTION_COLUMNS = ["id", "level", "source_ids", "source_message_ids", "times_derived", "content"]
+_ATTRIBUTION_COLUMNS = [
+    "id",
+    "level",
+    "source_ids",
+    "source_message_ids",
+    "times_derived",
+    "content",
+]
 
 
 def _format_conclusion(c, workspace_id: str | None) -> dict:
@@ -72,33 +85,38 @@ def _require_observer(observer: str | None) -> str:
                 "No peer or workspace scoped. Pass --peer/-p and --workspace/-w, or set HONCHO_PEER_ID and HONCHO_WORKSPACE_ID.",
             )
         else:
-            print_error("NO_PEER", "Peer required. Pass --peer/-p: honcho conclusion <cmd> -p <peer>")
+            print_error(
+                "NO_PEER",
+                "Peer required. Pass --peer/-p: honcho conclusion <cmd> -p <peer>",
+            )
         raise typer.Exit(1)
     return obs
 
 
 @app.command("list")
 def list_conclusions(
-    observer: Optional[str] = typer.Option(None, "--observer", help="Observer peer ID"),
-    observed: Optional[str] = typer.Option(None, "--observed", help="Observed peer ID"),
+    observer: str | None = typer.Option(None, "--observer", help="Observer peer ID"),
+    observed: str | None = typer.Option(None, "--observed", help="Observed peer ID"),
     limit: int = typer.Option(10, "--limit", help="Max results"),
-    level: Optional[str] = typer.Option(
+    level: str | None = typer.Option(
         None,
         "--level",
         help="Only this reasoning level: explicit, deductive, inductive, contradiction",
     ),
-    derived_from: Optional[str] = typer.Option(
+    derived_from: str | None = typer.Option(
         None,
         "--derived-from",
         help="Only conclusions derived from this conclusion ID",
     ),
-    cites: Optional[str] = typer.Option(
+    cites: str | None = typer.Option(
         None,
         "--cites",
         help="Only explicit conclusions that cite this message ID as evidence",
     ),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
-    peer: Optional[str] = typer.Option(None, "--peer", "-p", help="Override peer ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    peer: str | None = typer.Option(None, "--peer", "-p", help="Override peer ID"),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """List conclusions."""
@@ -126,7 +144,11 @@ def list_conclusions(
 
         conclusions = scope.list(size=limit, filters=filters or None).items
         items = [_format_conclusion(c, config.workspace_id) for c in conclusions]
-        print_result(items, columns=_ATTRIBUTION_COLUMNS + ["observed_id", "created_at"], title="Conclusions")
+        print_result(
+            items,
+            columns=_ATTRIBUTION_COLUMNS + ["observed_id", "created_at"],
+            title="Conclusions",
+        )
     except Exception as e:
         _handle_error(e, "conclusion", "list")
 
@@ -134,16 +156,18 @@ def list_conclusions(
 @app.command()
 def search(
     query: str = typer.Argument(help="Search query"),
-    observer: Optional[str] = typer.Option(None, "--observer", help="Observer peer ID"),
-    observed: Optional[str] = typer.Option(None, "--observed", help="Observed peer ID"),
+    observer: str | None = typer.Option(None, "--observer", help="Observer peer ID"),
+    observed: str | None = typer.Option(None, "--observed", help="Observed peer ID"),
     top_k: int = typer.Option(10, help="Max results"),
-    level: Optional[str] = typer.Option(
+    level: str | None = typer.Option(
         None,
         "--level",
         help="Only this reasoning level: explicit, deductive, inductive, contradiction",
     ),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
-    peer: Optional[str] = typer.Option(None, "--peer", "-p", help="Override peer ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    peer: str | None = typer.Option(None, "--peer", "-p", help="Override peer ID"),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Semantic search over conclusions."""
@@ -161,9 +185,15 @@ def search(
         else:
             scope = p.conclusions
 
-        results = scope.query(query, top_k=top_k, filters={"level": level} if level else None)
+        results = scope.query(
+            query, top_k=top_k, filters={"level": level} if level else None
+        )
         items = [_format_conclusion(c, config.workspace_id) for c in results]
-        print_result(items, columns=_ATTRIBUTION_COLUMNS + ["created_at"], title=f"Conclusion search: {query}")
+        print_result(
+            items,
+            columns=_ATTRIBUTION_COLUMNS + ["created_at"],
+            title=f"Conclusion search: {query}",
+        )
     except Exception as e:
         _handle_error(e, "conclusion", "search")
 
@@ -171,7 +201,9 @@ def search(
 @app.command()
 def get(
     conclusion_ids: list[str] = typer.Argument(help="Conclusion IDs to fetch"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Fetch conclusions by ID, from anywhere in the workspace.
@@ -193,7 +225,11 @@ def get(
         missing = [cid for cid in conclusion_ids if cid not in found]
 
         items = [_format_conclusion(c, config.workspace_id) for c in conclusions]
-        print_result(items, columns=_ATTRIBUTION_COLUMNS + ["observed_id", "created_at"], title="Conclusions")
+        print_result(
+            items,
+            columns=_ATTRIBUTION_COLUMNS + ["observed_id", "created_at"],
+            title="Conclusions",
+        )
         if missing:
             print_error(
                 "MISSING_CONCLUSIONS",
@@ -207,7 +243,9 @@ def get(
 def derived(
     conclusion_id: str = typer.Argument(help="The premise conclusion ID"),
     limit: int = typer.Option(10, "--limit", help="Max results"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """List the conclusions derived FROM a conclusion.
@@ -238,16 +276,22 @@ def derived(
 @app.command()
 def create(
     content: str = typer.Argument(help="Conclusion content or JSON payload"),
-    observer: Optional[str] = typer.Option(None, "--observer", help="Observer peer ID"),
-    observed: Optional[str] = typer.Option(None, "--observed", help="Observed peer ID"),
-    session_id: Optional[str] = typer.Option(None, "--session", "-s", help="Session context"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
-    peer: Optional[str] = typer.Option(None, "--peer", "-p", help="Override peer ID"),
+    observer: str | None = typer.Option(None, "--observer", help="Observer peer ID"),
+    observed: str | None = typer.Option(None, "--observed", help="Observed peer ID"),
+    session_id: str | None = typer.Option(
+        None, "--session", "-s", help="Session context"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    peer: str | None = typer.Option(None, "--peer", "-p", help="Override peer ID"),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Create a conclusion."""
 
-    handle_cmd_flags(json_output=json_output, workspace=workspace, peer=peer, session=session_id)
+    handle_cmd_flags(
+        json_output=json_output, workspace=workspace, peer=peer, session=session_id
+    )
     observer = _require_observer(observer)
     client, config = get_client()
 
@@ -275,15 +319,17 @@ def create(
         if result is None:
             print_error("CREATE_FAILED", "Conclusion create returned no results")
             raise typer.Exit(1)
-        print_result({
-            "id": result.id,
-            "content": result.content,
-            "workspace_id": config.workspace_id,
-            "observer_id": result.observer_id,
-            "observed_id": result.observed_id,
-            "session_id": result.session_id,
-            "created_at": str(result.created_at),
-        })
+        print_result(
+            {
+                "id": result.id,
+                "content": result.content,
+                "workspace_id": config.workspace_id,
+                "observer_id": result.observer_id,
+                "observed_id": result.observed_id,
+                "session_id": result.session_id,
+                "created_at": str(result.created_at),
+            }
+        )
     except Exception as e:
         _handle_error(e, "conclusion", "create")
 
@@ -291,11 +337,13 @@ def create(
 @app.command()
 def delete(
     conclusion_id: str = typer.Argument(help="Conclusion ID to delete"),
-    observer: Optional[str] = typer.Option(None, "--observer", help="Observer peer ID"),
-    observed: Optional[str] = typer.Option(None, "--observed", help="Observed peer ID"),
+    observer: str | None = typer.Option(None, "--observer", help="Observer peer ID"),
+    observed: str | None = typer.Option(None, "--observed", help="Observed peer ID"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
-    peer: Optional[str] = typer.Option(None, "--peer", "-p", help="Override peer ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    peer: str | None = typer.Option(None, "--peer", "-p", help="Override peer ID"),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Delete a conclusion."""
@@ -307,7 +355,10 @@ def delete(
     if not observer:
         observer = config.peer_id
     if not observer:
-        print_error("NO_PEER", "Peer required. Pass --peer/-p: honcho conclusion <cmd> -p <peer>")
+        print_error(
+            "NO_PEER",
+            "Peer required. Pass --peer/-p: honcho conclusion <cmd> -p <peer>",
+        )
         raise typer.Exit(1)
 
     p = client.peer(observer)

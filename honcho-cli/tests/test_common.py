@@ -53,7 +53,9 @@ def test_expired_token_refreshes_despite_manual_key(cfg_path):
     rotated = TokenResponse(
         access_token="new-at", refresh_token="new-rt", expires_in=3600, scope="write"
     )
-    with patch("honcho_cli.oauth.refresh_access_token", return_value=rotated) as refresh:
+    with patch(
+        "honcho_cli.oauth.refresh_access_token", return_value=rotated
+    ) as refresh:
         common.maybe_refresh_token(config)
     refresh.assert_called_once()
     assert config.resolved_api_key() == "new-at"
@@ -78,7 +80,9 @@ def test_expired_token_refreshes_and_persists(cfg_path):
         expires_in=3600,
         scope="write",
     )
-    with patch("honcho_cli.oauth.refresh_access_token", return_value=rotated) as refresh:
+    with patch(
+        "honcho_cli.oauth.refresh_access_token", return_value=rotated
+    ) as refresh:
         common.maybe_refresh_token(config)
 
     # used the stored refresh token + client_id
@@ -143,15 +147,19 @@ def test_refresh_does_not_persist_env_overrides(cfg_path, monkeypatch):
 
 def test_env_api_key_beats_live_oauth_grant(cfg_path, monkeypatch):
     """HONCHO_API_KEY is an explicit per-run choice, so it outranks the saved grant."""
-    cfg_path.write_text(json.dumps({
-        "environmentUrl": "http://localhost:8000",
-        "oauth": {
-            "accessToken": "oauth-at",
-            "refreshToken": "oauth-rt",
-            "accessExpiresAt": time.time() + 3600,
-            "host": "http://localhost:8000",
-        },
-    }))
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "environmentUrl": "http://localhost:8000",
+                "oauth": {
+                    "accessToken": "oauth-at",
+                    "refreshToken": "oauth-rt",
+                    "accessExpiresAt": time.time() + 3600,
+                    "host": "http://localhost:8000",
+                },
+            }
+        )
+    )
     monkeypatch.setenv("HONCHO_API_KEY", "other-org-key")
     client = MagicMock()
     client.workspaces.return_value = ["ws-a"]
@@ -163,9 +171,17 @@ def test_env_api_key_beats_live_oauth_grant(cfg_path, monkeypatch):
 
 def test_env_api_key_skips_refresh(cfg_path, monkeypatch):
     """The env key wins, so an expired grant it won't use is neither refreshed nor saved."""
-    cfg_path.write_text(json.dumps(
-        {"oauth": {"accessToken": "old-at", "refreshToken": "old-rt", "accessExpiresAt": 0}}
-    ))
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "oauth": {
+                    "accessToken": "old-at",
+                    "refreshToken": "old-rt",
+                    "accessExpiresAt": 0,
+                }
+            }
+        )
+    )
     before = cfg_path.read_text()
     monkeypatch.setenv("HONCHO_API_KEY", "other-org-key")
     config = CLIConfig.load()
@@ -177,7 +193,10 @@ def test_env_api_key_skips_refresh(cfg_path, monkeypatch):
 
 def test_refresh_failure_exits(cfg_path):
     config = _cfg(time.time() - 100)
-    with patch("honcho_cli.oauth.refresh_access_token", side_effect=OAuthFlowError("invalid_grant")):
+    with patch(
+        "honcho_cli.oauth.refresh_access_token",
+        side_effect=OAuthFlowError("invalid_grant"),
+    ):
         with pytest.raises(typer.Exit):
             common.maybe_refresh_token(config)
 
@@ -186,7 +205,10 @@ def test_refresh_failure_falls_back_to_api_key(cfg_path):
     """A dead grant degrades to the saved apiKey instead of aborting."""
     config = _cfg(time.time() - 100)
     config.api_key = "manual"
-    with patch("honcho_cli.oauth.refresh_access_token", side_effect=OAuthFlowError("invalid_grant")):
+    with patch(
+        "honcho_cli.oauth.refresh_access_token",
+        side_effect=OAuthFlowError("invalid_grant"),
+    ):
         common.maybe_refresh_token(config)  # must not raise
     assert config.resolved_api_key() == "manual"
 

@@ -238,7 +238,9 @@ def start(
         render_stack(profile, extra=extra, drop=drop)
         ok(f"Profile '{profile.name}'")
 
-        step("Starting containers" if not already_running else "Recreating api + deriver")
+        step(
+            "Starting containers" if not already_running else "Recreating api + deriver"
+        )
         compose_up(
             profile,
             recreate=("api", "deriver") if already_running else (),

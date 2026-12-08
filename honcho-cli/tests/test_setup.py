@@ -77,18 +77,19 @@ def test_leaving_openai_compatible_drops_proxy_urls():
 def test_chat_default_comes_from_image_toml(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text(
-        "[deriver.model_config]\n"
-        'transport = "openai"\n'
-        'model = "gpt-from-image"\n'
+        '[deriver.model_config]\ntransport = "openai"\nmodel = "gpt-from-image"\n'
     )
     defaults = load_toml_setup_defaults(path)
     assert defaults.chat_model == "gpt-from-image"
     assert chat_model_default("openai", {}, defaults) == "gpt-from-image"
     assert chat_model_default("openai-compatible", {}, defaults) == "gpt-from-image"
     assert chat_model_default("anthropic", {}, defaults) == ""
-    assert chat_model_default(
-        "openai",
-        {"DERIVER_MODEL_CONFIG__MODEL": "gpt-from-env"},
-        defaults,
-        inferred="openai",
-    ) == "gpt-from-env"
+    assert (
+        chat_model_default(
+            "openai",
+            {"DERIVER_MODEL_CONFIG__MODEL": "gpt-from-env"},
+            defaults,
+            inferred="openai",
+        )
+        == "gpt-from-env"
+    )

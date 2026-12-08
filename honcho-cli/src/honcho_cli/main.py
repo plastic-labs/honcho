@@ -17,7 +17,6 @@ from honcho_cli.branding import BANNER
 from honcho_cli.output import set_json_mode
 from honcho_cli.update_check import maybe_print_update_nag
 
-
 app = typer.Typer(
     name="honcho",
     cls=HonchoTyperGroup,
@@ -53,7 +52,14 @@ def version_callback(value: bool) -> None:
 def main(
     ctx: typer.Context,
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
-    version: bool = typer.Option(False, "--version", "-V", callback=version_callback, is_eager=True, help="Show version"),
+    version: bool = typer.Option(
+        False,
+        "--version",
+        "-V",
+        callback=version_callback,
+        is_eager=True,
+        help="Show version",
+    ),
 ) -> None:
     """Honcho CLI — admin & debugging tool for Honcho workspaces."""
     set_json_mode(json_output)
@@ -85,8 +91,8 @@ def help_cmd(ctx: typer.Context) -> None:
 
 
 # Register command groups
-from honcho_cli.commands.config_cmd import app as config_app
 from honcho_cli.commands.conclusion import app as conclusion_app
+from honcho_cli.commands.config_cmd import app as config_app
 from honcho_cli.commands.dream import app as dream_app
 from honcho_cli.commands.ingest import app as ingest_app
 from honcho_cli.commands.message import app as message_app
@@ -95,15 +101,15 @@ from honcho_cli.commands.scope import app as scope_app
 from honcho_cli.commands.session import app as session_app
 from honcho_cli.commands.workspace import app as workspace_app
 
-app.add_typer(peer_app,       name="peer")
-app.add_typer(session_app,    name="session")
-app.add_typer(scope_app,      name="scope")
-app.add_typer(message_app,    name="message")
+app.add_typer(peer_app, name="peer")
+app.add_typer(session_app, name="session")
+app.add_typer(scope_app, name="scope")
+app.add_typer(message_app, name="message")
 app.add_typer(conclusion_app, name="conclusion")
-app.add_typer(dream_app,      name="dream")
-app.add_typer(ingest_app,     name="ingest")
-app.add_typer(workspace_app,  name="workspace")
-app.add_typer(config_app,     name="config")
+app.add_typer(dream_app, name="dream")
+app.add_typer(ingest_app, name="ingest")
+app.add_typer(workspace_app, name="workspace")
+app.add_typer(config_app, name="config")
 
 
 if __name__ == "__main__":

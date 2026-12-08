@@ -51,6 +51,7 @@ DEVICE = DeviceCode(
 # --------------------------------------------------------------------------- #
 # resolve_endpoints
 
+
 class TestResolveEndpoints:
     def test_derives_urls_from_base_url(self):
         ep = oauth.resolve_endpoints("https://api.honcho.dev")
@@ -67,9 +68,12 @@ class TestResolveEndpoints:
 # --------------------------------------------------------------------------- #
 # supports_device_login
 
+
 class TestSupportsDeviceLogin:
     def test_true_when_device_grant_advertised(self):
-        body = {"grant_types_supported": ["authorization_code", oauth.DEVICE_GRANT_TYPE]}
+        body = {
+            "grant_types_supported": ["authorization_code", oauth.DEVICE_GRANT_TYPE]
+        }
         with patch("honcho_cli.oauth.httpx.get", return_value=FakeResponse(200, body)):
             assert oauth.supports_device_login("https://api.honcho.dev") is True
 
@@ -84,16 +88,21 @@ class TestSupportsDeviceLogin:
             assert oauth.supports_device_login("http://localhost:8000") is False
 
     def test_false_on_connection_error(self):
-        with patch("honcho_cli.oauth.httpx.get", side_effect=httpx.ConnectError("no route")):
+        with patch(
+            "honcho_cli.oauth.httpx.get", side_effect=httpx.ConnectError("no route")
+        ):
             assert oauth.supports_device_login("http://localhost:8000") is False
 
     def test_false_on_unparseable_body(self):
-        with patch("honcho_cli.oauth.httpx.get", return_value=FakeResponse(200, ValueError())):
+        with patch(
+            "honcho_cli.oauth.httpx.get", return_value=FakeResponse(200, ValueError())
+        ):
             assert oauth.supports_device_login("https://api.honcho.dev") is False
 
 
 # --------------------------------------------------------------------------- #
 # request_device_code
+
 
 class TestRequestDeviceCode:
     def test_success(self):
@@ -105,7 +114,9 @@ class TestRequestDeviceCode:
             "expires_in": 600,
             "interval": 5,
         }
-        with patch("honcho_cli.oauth.httpx.post", return_value=FakeResponse(200, body)) as post:
+        with patch(
+            "honcho_cli.oauth.httpx.post", return_value=FakeResponse(200, body)
+        ) as post:
             dc = oauth.request_device_code(_endpoints())
         assert dc.device_code == "dev-abc"
         assert dc.user_code == "WXYZ-1234"
@@ -120,7 +131,9 @@ class TestRequestDeviceCode:
         assert exc.value.error == "invalid_client"
 
     def test_transport_failure_wrapped(self):
-        with patch("honcho_cli.oauth.httpx.post", side_effect=httpx.ConnectError("no route")):
+        with patch(
+            "honcho_cli.oauth.httpx.post", side_effect=httpx.ConnectError("no route")
+        ):
             with pytest.raises(OAuthFlowError) as exc:
                 oauth.request_device_code(_endpoints())
         assert exc.value.error == "connection_error"
@@ -128,6 +141,7 @@ class TestRequestDeviceCode:
 
 # --------------------------------------------------------------------------- #
 # poll_for_token
+
 
 class TestPollForToken:
     def _run(self, responses, monotonic_vals=None):
@@ -202,6 +216,7 @@ class TestPollForToken:
 # --------------------------------------------------------------------------- #
 # refresh_access_token
 
+
 class TestRefresh:
     def test_success_returns_rotated_pair(self):
         body = {
@@ -210,7 +225,9 @@ class TestRefresh:
             "expires_in": 3600,
             "scope": "write",
         }
-        with patch("honcho_cli.oauth.httpx.post", return_value=FakeResponse(200, body)) as post:
+        with patch(
+            "honcho_cli.oauth.httpx.post", return_value=FakeResponse(200, body)
+        ) as post:
             token = oauth.refresh_access_token(_endpoints(), "hch-rt-1")
         assert token.access_token == "hch-at-2"
         assert token.refresh_token == "hch-rt-2"
@@ -226,7 +243,9 @@ class TestRefresh:
         assert exc.value.error == "invalid_grant"
 
     def test_transport_failure_wrapped(self):
-        with patch("honcho_cli.oauth.httpx.post", side_effect=httpx.ConnectError("no route")):
+        with patch(
+            "honcho_cli.oauth.httpx.post", side_effect=httpx.ConnectError("no route")
+        ):
             with pytest.raises(OAuthFlowError) as exc:
                 oauth.refresh_access_token(_endpoints(), "hch-rt-1")
         assert exc.value.error == "connection_error"

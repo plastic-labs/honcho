@@ -10,7 +10,7 @@ server sets a retention window. Needs a workspace or admin key.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any
 
 import typer
 from rich.console import Group
@@ -44,6 +44,7 @@ _STATUS_STYLE = {
     "failed": "red",
     "interrupted": "yellow",
 }
+
 
 def _short_time(value: datetime | None) -> str:
     """``YYYY-MM-DD HH:MM`` UTC — a dream takes minutes, not milliseconds."""
@@ -84,15 +85,17 @@ def _print_runs(runs: list, title: str) -> None:
 
 @app.command("list")
 def list_dreams(
-    observer: Optional[str] = typer.Option(
+    observer: str | None = typer.Option(
         None,
         "--observer",
         help="Only dreams from this observer's perspective (with -p: one representation)",
     ),
     limit: int = typer.Option(20, "--limit", help="Dreams per page"),
     page: int = typer.Option(1, "--page", help="Page number, newest dreams first"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
-    peer: Optional[str] = typer.Option(
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    peer: str | None = typer.Option(
         None, "--peer", "-p", help="Only dreams about this peer (the observed peer)"
     ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
@@ -114,7 +117,10 @@ def list_dreams(
     try:
         # An unset peer is "" in config; "" would filter to no peer at all.
         result = client.dreams(
-            observed=config.peer_id or None, observer=observer or None, page=page, size=limit
+            observed=config.peer_id or None,
+            observer=observer or None,
+            page=page,
+            size=limit,
         )
         if use_json():
             print_json([run.model_dump(mode="json") for run in result.items])
@@ -157,7 +163,9 @@ def _source_line(source: Any, run_id: str) -> Text:
     elif source.status == "removed":
         line.append("✕ ", style="red")
         line.append(source.content or "", style="strike dim")
-        line.append(f"  {_removed_note(source.removed_in_run, run_id)}", style="dim red")
+        line.append(
+            f"  {_removed_note(source.removed_in_run, run_id)}", style="dim red"
+        )
     else:
         line.append("? ", style="dim")
         line.append(
@@ -168,7 +176,9 @@ def _source_line(source: Any, run_id: str) -> Text:
 
 
 def _header(detail: Any) -> Panel:
-    status_text = Text(detail.status, style=f"bold {_STATUS_STYLE.get(detail.status, '')}")
+    status_text = Text(
+        detail.status, style=f"bold {_STATUS_STYLE.get(detail.status, '')}"
+    )
     grid = Table.grid(padding=(0, 2))
     grid.add_column(style="bold")
     grid.add_column()
@@ -201,7 +211,12 @@ def _header(detail: Any) -> Panel:
             "  ",
             (f"-{detail.removed_count} removed", "red"),
             "  ",
-            ("peer card updated" if detail.peer_card_updated else "peer card unchanged", "dim"),
+            (
+                "peer card updated"
+                if detail.peer_card_updated
+                else "peer card unchanged",
+                "dim",
+            ),
         ),
     )
     return Panel(grid, title=f"dream {detail.id}", title_align="left")
@@ -228,7 +243,8 @@ def _created_table(detail: Any) -> Table:
         elif conclusion.status == "removed":
             body.append(conclusion.content or "", style="strike")
             body.append(
-                f"  ({_removed_note(conclusion.removed_in_run, detail.id)})", style="dim red"
+                f"  ({_removed_note(conclusion.removed_in_run, detail.id)})",
+                style="dim red",
             )
         else:
             body.append(f"{conclusion.id} (unavailable)", style="dim")
@@ -282,7 +298,9 @@ def _peer_card_panel(detail: Any) -> Panel:
 @app.command()
 def inspect(
     run_id: str = typer.Argument(help="Dream run ID, from `honcho dream list`"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Show what one dream changed.
