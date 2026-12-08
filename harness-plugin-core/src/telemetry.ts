@@ -34,7 +34,9 @@ function token(name: unknown, ver: unknown): string | undefined {
 }
 
 /** `X-Honcho-Host` value: `harness/2.1.3 (darwin)`. Undefined when the host is unknown. */
-export function hostHeaderValue(id: TelemetryIdentity = {}): string | undefined {
+export function hostHeaderValue(
+  id: TelemetryIdentity = {}
+): string | undefined {
   const host = token(id.host, id.hostVersion)
   if (!host) return undefined
   const platform = token(id.platform ?? process.platform, undefined)
@@ -42,7 +44,9 @@ export function hostHeaderValue(id: TelemetryIdentity = {}): string | undefined 
 }
 
 /** `X-Honcho-Plugin` value: `harness-honcho/0.2.11`. Undefined when the plugin is unknown. */
-export function pluginHeaderValue(id: TelemetryIdentity = {}): string | undefined {
+export function pluginHeaderValue(
+  id: TelemetryIdentity = {}
+): string | undefined {
   return token(id.plugin, id.pluginVersion)
 }
 
