@@ -40,3 +40,20 @@ def test_a_workspace_sets_its_hold_window(monkeypatch: pytest.MonkeyPatch) -> No
 def test_a_negative_hold_window_is_refused() -> None:
     with pytest.raises(ValidationError):
         WorkspaceConfiguration.model_validate({"organizer": {"hold_minutes": -1}})
+
+
+def test_holding_is_off_by_default_when_auto_refresh_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Only a refresh releases a held account, so with none coming on its own
+    # the server's default doesn't hold; a workspace can still ask to.
+    monkeypatch.setattr(settings.ORGANIZER, "AUTO_REFRESH", False)
+    assert holds_new_accounts({}) is False
+    assert holds_new_accounts({"organizer": {"hold_new_accounts": True}}) is True
+
+
+def test_a_huge_hold_window_is_capped_not_an_overflow() -> None:
+    window = hold_window({"organizer": {"hold_minutes": 10**12}})
+    held_at = datetime.datetime(2026, 12, 8, tzinfo=datetime.UTC)
+    assert window <= datetime.timedelta(days=366 * 100)
+    assert (held_at + window).year < 9999

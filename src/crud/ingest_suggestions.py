@@ -1112,6 +1112,44 @@ def _kept_order(
     return list(dict.fromkeys(peers[a["subject"]] for a in ordered))
 
 
+async def unlinkable_held(
+    db: AsyncSession,
+    workspace_name: str,
+    rows: Sequence[models.IngestSuggestion],
+) -> set[str]:
+    """The IDs of the same-person suggestions nobody can apply to a held person.
+
+    A held account an import matched by name only (no ID in its source) can't be
+    merged away, so it ranks first, and a link that keeps it would merge away a
+    person who isn't held: the organizer refuses that, and so does a person's
+    accept. Such a suggestion can never place the held person, so it doesn't
+    keep it waiting out its hold window.
+    """
+    pending = [row for row in rows if row.kind == "same_person"]
+    peers = await current_peers(
+        db, workspace_name, {a["subject"] for row in pending for a in row.accounts}
+    )
+    pending = [
+        row
+        for row in pending
+        if all(a["subject"] in peers for a in row.accounts)
+        and len({peers[a["subject"]] for a in row.accounts}) > 1
+    ]
+    if not pending:
+        return set()
+    facts = await _peer_facts(
+        db,
+        workspace_name,
+        {peers[a["subject"]] for row in pending for a in row.accounts},
+    )
+    stuck: set[str] = set()
+    for row in pending:
+        order = _kept_order(row, peers, facts)
+        if order[0] in facts.held and not set(order[1:]) <= facts.held:
+            stuck.add(row.id)
+    return stuck
+
+
 async def kept_peers(
     db: AsyncSession,
     workspace_name: str,

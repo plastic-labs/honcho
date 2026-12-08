@@ -35,6 +35,9 @@ from src.telemetry.events import MessageCreatedEvent, emit
 logger = logging.getLogger(__name__)
 
 
+_MAX_HOLD_MINUTES = 100 * 366 * 24 * 60
+
+
 def _organizer(configuration: dict[str, Any] | None) -> dict[str, object]:
     organizer = (configuration or {}).get("organizer")
     return cast(dict[str, object], organizer) if isinstance(organizer, dict) else {}
@@ -42,9 +45,13 @@ def _organizer(configuration: dict[str, Any] | None) -> dict[str, object]:
 
 def holds_new_accounts(configuration: dict[str, Any] | None) -> bool:
     """The workspace's `organizer.hold_new_accounts` if set, else the server's
-    `ORGANIZER_HOLD_NEW_ACCOUNTS`."""
+    `ORGANIZER_HOLD_NEW_ACCOUNTS` (off when `ORGANIZER_AUTO_REFRESH` is)."""
     value = _organizer(configuration).get("hold_new_accounts")
-    return value if isinstance(value, bool) else settings.ORGANIZER.HOLD_NEW_ACCOUNTS
+    if isinstance(value, bool):
+        return value
+    # Only a refresh releases a held account, and with auto refresh off none
+    # comes on its own: holding by default would keep records out for good.
+    return settings.ORGANIZER.HOLD_NEW_ACCOUNTS and settings.ORGANIZER.AUTO_REFRESH
 
 
 def hold_window(configuration: dict[str, Any] | None) -> datetime.timedelta:
@@ -57,7 +64,8 @@ def hold_window(configuration: dict[str, Any] | None) -> datetime.timedelta:
         if isinstance(value, int) and not isinstance(value, bool) and value >= 0
         else settings.ORGANIZER.HOLD_MINUTES
     )
-    return datetime.timedelta(minutes=minutes)
+    # Capped at 100 years, so a huge number meaning "never" can't overflow a date.
+    return datetime.timedelta(minutes=min(minutes, _MAX_HOLD_MINUTES))
 
 
 @dataclass

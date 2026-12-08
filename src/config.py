@@ -1579,7 +1579,9 @@ class OrganizerSettings(HonchoSettings):
     # the messages table until it's linked, released or discarded. The
     # workspace's `organizer.hold_new_accounts` wins. A held account no
     # suggestion names is released as a new person once it has waited
-    # HOLD_MINUTES (the workspace's `organizer.hold_minutes` wins).
+    # HOLD_MINUTES (the workspace's `organizer.hold_minutes` wins). A refresh
+    # does the releasing, so with AUTO_REFRESH off a workspace holds only when
+    # its own `organizer.hold_new_accounts` is true.
     HOLD_NEW_ACCOUNTS: bool = True
     HOLD_MINUTES: Annotated[int, Field(default=60, ge=0)] = 60
 

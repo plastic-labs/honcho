@@ -56,6 +56,7 @@ from src.crud.ingest_suggestions import (
     open_model_pairs,
     sample_posts,
     save_suggestions,
+    unlinkable_held,
 )
 from src.crud.peer import peer_cache_key
 from src.crud.session import session_cache_key
@@ -169,8 +170,8 @@ async def settle_held(
 ) -> int:
     """Release the held people no suggestion names, once their window has passed.
 
-    A person held for review whose accounts no open or applied `same_person`
-    suggestion names, and who has waited the workspace's hold window, matches
+    A person held for review whose accounts no open `same_person` suggestion
+    names (one nobody can apply to it names no one), and who has waited the workspace's hold window, matches
     no one: it's released as a new person, each in a transaction of its own,
     and logged as the organizer's. Only when this refresh's `assessed` the
     workspace in full (the model is off or unreachable, or its call ran): after
@@ -195,17 +196,25 @@ async def settle_held(
             .astimezone(datetime.UTC)
         )
         held = await held_accounts(db, workspace_name)
-        named = {
-            str(account.get("subject"))
-            for accounts in await db.scalars(
-                select(suggestion.accounts).where(
+        # An applied suggestion names nobody: its link released what it could,
+        # and two people it left held (both new) still wait out their window.
+        # Neither does an open one no one can apply to a held person.
+        open_rows = (
+            await db.scalars(
+                select(suggestion).where(
                     suggestion.tenant_id == models.scoped_tenant_id(),
                     suggestion.workspace_name == workspace_name,
                     suggestion.kind == "same_person",
-                    suggestion.status.in_(("open", "applied")),
+                    suggestion.status == "open",
                 )
             )
-            for account in accounts
+        ).all()
+        stuck = await unlinkable_held(db, workspace_name, open_rows)
+        named = {
+            str(account.get("subject"))
+            for row in open_rows
+            if row.id not in stuck
+            for account in row.accounts
         }
     people: dict[str, list[tuple[bool, datetime.datetime]]] = {}
     unread: set[str] = set()
