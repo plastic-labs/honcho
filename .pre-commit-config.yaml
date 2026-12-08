@@ -44,13 +44,15 @@ repos:
   # Local hooks using your uv environment
   - repo: local
     hooks:
-      # TypeScript linting with biome
+      # JS/TS linting and formatting with biome, on every package. The root
+      # biome.json decides what is checked (docs/ and build output are not);
+      # keep the version in step with sdks/typescript's @biomejs/biome.
       - id: biome-check
         name: biome check and format
-        entry: bash -c 'cd sdks/typescript && bun run lint:fix'
+        entry: bunx @biomejs/biome@2.3.8 check --write --no-errors-on-unmatched --files-ignore-unknown=true
         language: system
-        files: ^sdks/typescript/.*\.(js|ts|jsx|tsx|json|jsonc)$
-        pass_filenames: false
+        files: \.(js|mjs|cjs|ts|jsx|tsx)$
+        pass_filenames: true
 
       # Type checking with basedpyright - only on main Python code
       - id: basedpyright
