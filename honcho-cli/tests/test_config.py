@@ -7,7 +7,13 @@ from pathlib import Path
 
 import pytest
 from honcho_cli import __version__
-from honcho_cli.config import CLIConfig, OAuthTokens, _config_dir, get_client_kwargs
+from honcho_cli.config import (
+    CLIConfig,
+    ConfigFileError,
+    OAuthTokens,
+    _config_dir,
+    get_client_kwargs,
+)
 from honcho_cli.oauth import TokenResponse
 
 
@@ -89,6 +95,34 @@ class TestLoad:
 
 
 class TestSave:
+    @pytest.mark.parametrize(
+        "content",
+        ['{"hosts": {"claude_code": {"apiKey": "k"}},', "[1, 2]", "\"text\"", "\xff\xfe"],
+        ids=["truncated-json", "array", "string", "not-utf8"],
+    )
+    def test_refuses_to_overwrite_an_unparsable_file(self, cfg_path, content):
+        """Other tools' settings live in this file; a bad parse must not erase them."""
+        raw = content.encode("latin-1")
+        cfg_path.write_bytes(raw)
+        with pytest.raises(ConfigFileError, match=str(cfg_path)):
+            CLIConfig(api_key="new-key").save()
+        assert cfg_path.read_bytes() == raw
+
+    def test_refuses_oauth_only_save_too(self, cfg_path):
+        cfg_path.write_text("not-json{{{")
+        cfg = CLIConfig(
+            oauth=OAuthTokens(access_token="at", refresh_token="rt", access_expires_at=1.0)
+        )
+        with pytest.raises(ConfigFileError):
+            cfg.save(oauth_only=True)
+        assert cfg_path.read_text() == "not-json{{{"
+
+    def test_creates_missing_file_owner_only(self, cfg_path):
+        CLIConfig(api_key="k").save()
+        assert json.loads(cfg_path.read_text())["apiKey"] == "k"
+        assert (cfg_path.stat().st_mode & 0o777) == 0o600
+        assert [p.name for p in cfg_path.parent.iterdir()] == ["config.json"]
+
     def test_writes_only_cli_owned_keys(self, cfg_path):
         """apiKey + environmentUrl are written; workspace/peer/session are not."""
         CLIConfig(

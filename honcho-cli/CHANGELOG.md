@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 - `honcho ingest decisions --record ID` lists the decisions about the account that wrote one record, which say why it is on its person. An ID that isn't in the workspace is a `RECORD_NOT_FOUND` error The log shows `promoted` and `dropped` entries, and a dropped link shows the person its accounts went back to
 
+### Fixed
+
+- `honcho init`, `honcho install` and a token refresh no longer overwrite `~/.honcho/config.json` when it isn't valid JSON. The file also holds every Honcho plugin's settings and credentials (`hosts.*`), and the CLI used to read a broken file as empty and write its own keys over it, which erased them. `init` and `install` now exit 1 with a `config_unreadable` error naming the line and column, and change nothing. A token refresh warns and keeps the new token for the current command only. The CLI also writes the file through a temp file and a rename, so a crash can't leave it half-written
+
 ## [0.7.0] - 2026-12-04
 
 ### Added

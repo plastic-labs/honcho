@@ -21,7 +21,14 @@ import typer
 from honcho import Honcho
 
 from honcho_cli import oauth
-from honcho_cli.config import ENV_MAP, CLIConfig, OAuthTokens, get_client_kwargs, identity_headers
+from honcho_cli.config import (
+    ENV_MAP,
+    CLIConfig,
+    ConfigFileError,
+    OAuthTokens,
+    get_client_kwargs,
+    identity_headers,
+)
 from honcho_cli.output import print_error, set_json_mode
 from honcho_cli.validation import validate_resource_id
 
@@ -51,6 +58,15 @@ def get_resolved_config():
         config.session_id = validate_resource_id(_global_overrides["session"], "session")
 
     return config
+
+
+def save_config(config: CLIConfig) -> None:
+    """Save ``config``, or exit 1 with an error when config.json can't be parsed."""
+    try:
+        config.save()
+    except ConfigFileError as e:
+        print_error("config_unreadable", str(e))
+        raise typer.Exit(1) from e
 
 
 def get_flag_overrides() -> dict[str, str | None]:
@@ -99,7 +115,12 @@ def maybe_refresh_token(config: CLIConfig) -> None:
                 refresh_fallback=tokens.refresh_token,
                 host=config.base_url,
             )
-            config.save(oauth_only=True)
+            try:
+                config.save(oauth_only=True)
+            except ConfigFileError as e:
+                # The refreshed token still works for this command; it just
+                # isn't persisted until the file is repaired.
+                typer.echo(f"Warning: {e}", err=True)
             return
 
     if config.api_key:

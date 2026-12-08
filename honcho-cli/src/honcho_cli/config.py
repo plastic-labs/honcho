@@ -26,13 +26,14 @@ pass ``-w`` / ``-p`` / ``-s`` flags or set ``HONCHO_WORKSPACE_ID`` /
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
 import time
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 from honcho_cli import __version__
 
@@ -49,6 +50,61 @@ CONFIG_DIR = _config_dir()
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
 DEFAULT_BASE_URL = "https://api.honcho.dev"
+
+
+class ConfigFileError(Exception):
+    """config.json exists but can't be read as a JSON object, so it isn't written.
+
+    The file also holds every Honcho plugin's settings and credentials
+    (``hosts.*``). Writing over it would erase them, so the user repairs it.
+    """
+
+
+def _read_for_update() -> dict[str, Any]:
+    """The config file's contents to merge into: ``{}`` when it doesn't exist.
+
+    Raises ``ConfigFileError`` when it exists but isn't a readable JSON object.
+    """
+    try:
+        raw = CONFIG_FILE.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError) as e:
+        raise ConfigFileError(
+            f"Couldn't read {CONFIG_FILE} ({e}), so nothing was saved."
+        ) from e
+    try:
+        loaded = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise ConfigFileError(
+            f"{CONFIG_FILE} isn't valid JSON (line {e.lineno}, column {e.colno}: "
+            f"{e.msg}). Nothing was saved, so the settings other Honcho tools keep "
+            "there are intact. Fix the file or move it aside, then run this again."
+        ) from e
+    if not isinstance(loaded, dict):
+        raise ConfigFileError(
+            f"{CONFIG_FILE} holds a JSON {type(loaded).__name__}, not an object. "
+            "Nothing was saved. Fix the file or move it aside, then run this again."
+        )
+    return cast(dict[str, Any], loaded)
+
+
+def write_config_atomic(data: dict[str, Any]) -> None:
+    """Write config.json through a temp file and a rename, mode 0600.
+
+    A crash mid-write then leaves the old file, never a truncated one. The
+    file holds API keys in plaintext, so only the owner can read it.
+    """
+    tmp = CONFIG_DIR / f".config.json.{os.getpid()}.{time.time_ns()}.tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, indent=2) + "\n")
+        os.replace(tmp, CONFIG_FILE)
+    finally:
+        tmp.unlink(missing_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(CONFIG_FILE, 0o600)
 
 
 def _redact_token(token: str) -> str:
@@ -235,18 +291,13 @@ class CLIConfig:
         ``load()`` carries env overrides (``HONCHO_API_KEY``,
         ``HONCHO_BASE_URL``), and a token refresh must not copy them into the
         shared file, where sibling tools would pick them up.
+
+        Raises ``ConfigFileError``, and writes nothing, when the file exists
+        but isn't a JSON object: overwriting it would erase other tools' blocks.
         """
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
 
-        data: dict = {}
-        if CONFIG_FILE.exists():
-            try:
-                with open(CONFIG_FILE, encoding="utf-8") as f:
-                    loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    data = loaded
-            except (json.JSONDecodeError, OSError):
-                data = {}
+        data = _read_for_update()
 
         if not oauth_only:
             data["environmentUrl"] = self.base_url
@@ -265,12 +316,7 @@ class CLIConfig:
         else:
             data.pop("oauth", None)
 
-        CONFIG_FILE.write_text(json.dumps(data, indent=2) + "\n")
-        # API key in plaintext — restrict to the owner on multi-user hosts.
-        try:
-            os.chmod(CONFIG_FILE, 0o600)
-        except OSError:
-            pass
+        write_config_atomic(data)
 
     def redacted(self) -> dict[str, str]:
         """Return config dict with api_key redacted.

@@ -204,3 +204,27 @@ def test_missing_refresh_token_falls_back_to_api_key(cfg_path):
     config.api_key = "manual"
     common.maybe_refresh_token(config)  # must not raise
     assert config.resolved_api_key() == "manual"
+
+
+def test_refresh_against_unparsable_file_warns_and_keeps_the_new_token(cfg_path, capsys):
+    """The refreshed token serves this command; the broken file is left alone."""
+    cfg_path.write_text("not-json{{{")
+    config = _cfg(time.time() - 100)
+    rotated = TokenResponse(
+        access_token="new-at", refresh_token="new-rt", expires_in=3600, scope="write"
+    )
+    with patch("honcho_cli.oauth.refresh_access_token", return_value=rotated):
+        common.maybe_refresh_token(config)
+    assert config.resolved_api_key() == "new-at"
+    assert cfg_path.read_text() == "not-json{{{"
+    assert "isn't valid JSON" in capsys.readouterr().err
+
+
+def test_init_with_unparsable_file_exits_without_writing(cfg_path):
+    cfg_path.write_text('{"hosts": {"opencode": {"apiKey": "k"}},')
+    result = CliRunner().invoke(
+        app, ["init", "--json", "--api-key", "hch-new", "--base-url", "http://localhost:8000"]
+    )
+    assert result.exit_code == 1
+    assert "config_unreadable" in result.output
+    assert cfg_path.read_text() == '{"hosts": {"opencode": {"apiKey": "k"}},'
