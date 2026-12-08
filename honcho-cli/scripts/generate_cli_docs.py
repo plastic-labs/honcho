@@ -60,7 +60,7 @@ def _attr(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', "'")
 
 
-def _long_opt(param: click.Option) -> str | None:
+def _long_opt(param: click.Parameter) -> str | None:
     return next((o for o in param.opts if o.startswith("--")), None)
 
 
@@ -164,7 +164,7 @@ def _params_of(cmd: click.Command, *, strip_globals: bool) -> list[click.Paramet
         and not p.hidden
         and not (strip_globals and _is_global(p))
     ]
-    return args + opts
+    return [*args, *opts]
 
 
 def _invocation_line(cmd: click.Command, path: list[str]) -> str:

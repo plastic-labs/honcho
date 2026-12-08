@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any, NoReturn
 
 from honcho_cli.local import STACK_SERVICES
 from honcho_cli.local.profile import LocalProfile
@@ -32,13 +33,13 @@ _CRED_HELPER_MARKERS = ("error getting credentials", "docker-credential-desktop"
 class DockerError(Exception):
     """Docker is missing, the daemon is down, or a Compose command failed."""
 
-    def __init__(self, code: str, message: str, details: dict | None = None):
+    def __init__(self, code: str, message: str, details: dict[str, Any] | None = None):
         super().__init__(message)
         self.code = code
         self.message = message
         self.details = details or {}
 
-    def exit(self) -> None:
+    def exit(self) -> NoReturn:
         print_error(self.code, self.message, self.details or None)
         raise SystemExit(1)
 
@@ -196,7 +197,7 @@ def compose_down(profile: LocalProfile, *, wipe: bool = False) -> None:
     _run_compose(profile, args, capture=False)
 
 
-def compose_ps(profile: LocalProfile) -> list[dict]:
+def compose_ps(profile: LocalProfile) -> list[dict[str, Any]]:
     """Parsed ``docker compose ps --format json`` (array or NDJSON)."""
     proc = _run_compose(profile, ["ps", "--format", "json"], capture=True, check=False)
     if proc.returncode != 0:
@@ -204,7 +205,7 @@ def compose_ps(profile: LocalProfile) -> list[dict]:
     return _parse_ps(proc.stdout or "")
 
 
-def services_running(ps: list[dict]) -> dict[str, str]:
+def services_running(ps: list[dict[str, Any]]) -> dict[str, str]:
     """Map service name → state for the four stack services.
 
     State is ``running``, ``healthy``, ``exited``, etc. Prefer Docker's
@@ -237,7 +238,7 @@ def services_running(ps: list[dict]) -> dict[str, str]:
     return out
 
 
-def stack_containers_up(ps: list[dict]) -> bool:
+def stack_containers_up(ps: list[dict[str, Any]]) -> bool:
     """True when all four services are running (deriver has no healthcheck)."""
     states = services_running(ps)
     if any(name not in states for name in STACK_SERVICES):
@@ -412,7 +413,7 @@ def _copy_from_image(image: str, paths: tuple[str, ...]) -> str | None:
     return None
 
 
-def _parse_ps(stdout: str) -> list[dict]:
+def _parse_ps(stdout: str) -> list[dict[str, Any]]:
     text = stdout.strip()
     if not text:
         return []
@@ -422,7 +423,7 @@ def _parse_ps(stdout: str) -> list[dict]:
         except json.JSONDecodeError:
             return []
         return data if isinstance(data, list) else []
-    rows: list[dict] = []
+    rows: list[dict[str, Any]] = []
     for line in text.splitlines():
         line = line.strip()
         if not line:

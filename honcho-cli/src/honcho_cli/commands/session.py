@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shlex
+from typing import Any
 
 import typer
 from honcho import HonchoError, Session
@@ -35,12 +36,12 @@ app = typer.Typer(
 add_common_options(app)
 
 
-def _summary_to_dict(summary) -> dict | None:
+def _summary_to_dict(summary) -> dict[str, Any] | None:
     """Serialize an SDK ``Summary`` model, which ``json.dumps`` would otherwise stringify."""
     return summary.model_dump(mode="json") if summary is not None else None
 
 
-def _message_to_dict(m) -> dict:
+def _message_to_dict(m) -> dict[str, Any]:
     """Serialize an SDK ``Message`` to the CLI's message shape."""
     return {
         "id": m.id,
@@ -136,7 +137,7 @@ def create_session(
     try:
         sess = client.session(sid, metadata=parsed_metadata)
         if peer_ids:
-            sess.add_peers(peer_ids)
+            sess.add_peers(list(peer_ids))
         result: dict[str, object] = {"session_id": sess.id}
         if parsed_metadata is not None:
             result["metadata"] = parsed_metadata
@@ -195,8 +196,8 @@ DEFAULT_PAGE_SIZE = 50
 
 
 def _fetch_recent_messages(
-    sess, filters: dict | None, last: int
-) -> tuple[list, int | None]:
+    sess, filters: dict[str, Any] | None, last: int
+) -> tuple[list[Any], int | None]:
     """Fetch the ``last`` most recent messages, newest first.
 
     Walks as many newest-first server pages as it takes to fill the window.
@@ -255,7 +256,9 @@ def _next_page_command(
     return shlex.join(parts)
 
 
-def _fetch_all_messages(sess, filters: dict | None) -> tuple[list, int | None]:
+def _fetch_all_messages(
+    sess, filters: dict[str, Any] | None
+) -> tuple[list[Any], int | None]:
     """Fetch every message in the session, oldest first."""
     page = sess.messages(filters=filters, reverse=False, size=MAX_PAGE_SIZE)
     total = page.total
@@ -370,11 +373,13 @@ def view(
     sess = Session(sid, client)
 
     try:
-        filters = {"peer_id": config.peer_id} if config.peer_id else None
+        filters: dict[str, object] | None = (
+            {"peer_id": config.peer_id} if config.peer_id else None
+        )
         page_meta: int | None = None
         pages_meta: int | None = None
 
-        if mode == "page":
+        if page_number is not None:
             # Page in the order the caller asked for.
             result_page = sess.messages(
                 filters=filters,
@@ -596,7 +601,7 @@ def add_peers(
     sess = client.session(sid)
 
     try:
-        sess.add_peers(peer_ids)
+        sess.add_peers(list(peer_ids))
         print_result({"session_id": sid, "added_peers": peer_ids})
     except Exception as e:
         _handle_error(e, "session", sid)
@@ -619,7 +624,7 @@ def remove_peers(
     sess = client.session(sid)
 
     try:
-        sess.remove_peers(peer_ids)
+        sess.remove_peers(list(peer_ids))
         print_result({"session_id": sid, "removed_peers": peer_ids})
     except Exception as e:
         _handle_error(e, "session", sid)

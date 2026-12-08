@@ -13,6 +13,8 @@ start a backfill into it.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
+from typing import Any, cast
 
 import typer
 from honcho import Honcho, NotFoundError, Scope
@@ -31,12 +33,21 @@ app = typer.Typer(
 add_common_options(app)
 
 
-def _scope_dict(scope: Scope) -> dict:
+def _scope_dict(scope: Scope) -> dict[str, Any]:
     return {
         "id": scope.id,
         "metadata": scope.metadata,
         "created_at": str(scope.created_at),
     }
+
+
+def _scopes(client: Honcho) -> Iterable[Scope]:
+    """``client.scopes()`` as the Scope objects it yields.
+
+    The SDK's page type declares its items as raw response or SDK object; with a
+    transform, as here, it always yields the SDK object.
+    """
+    return cast("Iterable[Scope]", client.scopes())
 
 
 def _find_scope(client: Honcho, name: str) -> Scope:
@@ -45,7 +56,7 @@ def _find_scope(client: Honcho, name: str) -> Scope:
     Walks ``client.scopes()`` rather than calling ``client.scope(name)`` because
     the latter creates the scope when it is missing.
     """
-    for scope in client.scopes():
+    for scope in _scopes(client):
         if scope.id == name:
             return scope
     print_error(
@@ -76,7 +87,7 @@ def _handle_scope_error(e: Exception, name: str) -> None:
     _handle_error(e, "scope", name)
 
 
-def _backfill_summary(status: dict) -> dict:
+def _backfill_summary(status: dict[str, Any]) -> dict[str, Any]:
     counts = {"pending": 0, "completed": 0, "failed": 0}
     for job in status.values():
         counts[job.state] = counts.get(job.state, 0) + 1
@@ -95,7 +106,7 @@ def list_scopes(
     client, config = get_client()
 
     try:
-        items = [_scope_dict(s) for s in client.scopes()]
+        items = [_scope_dict(s) for s in _scopes(client)]
         print_result(items, columns=["id", "metadata", "created_at"], title="Scopes")
     except Exception as e:
         _handle_error(e, "scope", "list")
@@ -223,7 +234,7 @@ def add_sessions(
 
     try:
         scope = _find_scope(client, name)
-        scope.add_sessions(ids)
+        scope.add_sessions(ids or [])
         print_result({"scope": name, "added_sessions": ids})
     except Exception as e:
         _handle_scope_error(e, name)

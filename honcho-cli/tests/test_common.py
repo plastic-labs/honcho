@@ -39,6 +39,11 @@ def _cfg(expires_at: float) -> CLIConfig:
     )
 
 
+def _tokens(config: CLIConfig) -> OAuthTokens:
+    assert config.oauth is not None
+    return config.oauth
+
+
 def test_valid_token_is_not_refreshed(cfg_path):
     config = _cfg(time.time() + 3600)
     with patch("honcho_cli.oauth.refresh_access_token") as refresh:
@@ -64,7 +69,7 @@ def test_expired_token_refreshes_despite_manual_key(cfg_path):
 def test_host_mismatch_skips_refresh(cfg_path):
     """A grant minted for another host is ignored — no refresh, apiKey covers this one."""
     config = _cfg(time.time() - 100)
-    config.oauth.host = "https://staging.example.com"
+    _tokens(config).host = "https://staging.example.com"
     config.api_key = "manual"
     with patch("honcho_cli.oauth.refresh_access_token") as refresh:
         common.maybe_refresh_token(config)
@@ -91,9 +96,9 @@ def test_expired_token_refreshes_and_persists(cfg_path):
     assert _endpoints.client_id == "honcho-cli"
 
     # in-memory config updated with the rotated pair
-    assert config.oauth.access_token == "new-at"
-    assert config.oauth.refresh_token == "new-rt"
-    assert config.oauth.access_valid()
+    assert _tokens(config).access_token == "new-at"
+    assert _tokens(config).refresh_token == "new-rt"
+    assert _tokens(config).access_valid()
 
     # rotation persisted to disk before reuse
     on_disk = json.loads(cfg_path.read_text())["oauth"]
@@ -217,14 +222,14 @@ def test_refresh_failure_falls_back_to_api_key(cfg_path):
 
 def test_missing_refresh_token_exits(cfg_path):
     config = _cfg(time.time() - 100)
-    config.oauth.refresh_token = ""
+    _tokens(config).refresh_token = ""
     with pytest.raises(typer.Exit):
         common.maybe_refresh_token(config)
 
 
 def test_missing_refresh_token_falls_back_to_api_key(cfg_path):
     config = _cfg(time.time() - 100)
-    config.oauth.refresh_token = ""
+    _tokens(config).refresh_token = ""
     config.api_key = "manual"
     common.maybe_refresh_token(config)  # must not raise
     assert config.resolved_api_key() == "manual"
