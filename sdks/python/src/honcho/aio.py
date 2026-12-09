@@ -37,6 +37,7 @@ from .api_types import (
     ExperimentalFeature,
     IngestDecision,
     IngestDeriveResponse,
+    IngestHoldResult,
     IngestLinkResponse,
     IngestSuggestion,
     IngestSuggestionAccepted,
@@ -845,6 +846,32 @@ class HonchoAio(AsyncMetadataConfigMixin):
         return IngestLinkResponse.model_validate(
             await self._honcho._async_http_client.post(
                 routes.workspace_ingest_link(self._honcho.workspace_id),
+                body={"peers": [resolve_id(p) for p in peers]},
+            )
+        )
+
+    async def ingest_release(self, peers: Sequence[str | PeerBase]) -> IngestHoldResult:
+        """Release people whose accounts were held for review, asynchronously.
+        See `Honcho.ingest_release`.
+
+        Experimental: ingest may change or stop working without notice.
+        """
+        return IngestHoldResult.model_validate(
+            await self._honcho._async_http_client.post(
+                routes.workspace_ingest_release(self._honcho.workspace_id),
+                body={"peers": [resolve_id(p) for p in peers]},
+            )
+        )
+
+    async def ingest_discard(self, peers: Sequence[str | PeerBase]) -> IngestHoldResult:
+        """Discard people whose accounts were held for review, asynchronously.
+        See `Honcho.ingest_discard`.
+
+        Experimental: ingest may change or stop working without notice.
+        """
+        return IngestHoldResult.model_validate(
+            await self._honcho._async_http_client.post(
+                routes.workspace_ingest_discard(self._honcho.workspace_id),
                 body={"peers": [resolve_id(p) for p in peers]},
             )
         )

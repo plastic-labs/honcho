@@ -180,6 +180,24 @@ def _people(workspace_name: str) -> Any:
         .group_by(message.peer_name)
         .subquery("written")
     )
+    # Records held for review have no message yet: counted by their account.
+    held = (
+        select(binding.peer_name, func.count(record.id).label("held"))
+        .join(
+            binding,
+            (binding.tenant_id == record.tenant_id)
+            & (binding.id == record.author_binding_id),
+        )
+        .where(
+            record.tenant_id == tenant_id,
+            record.workspace_name == workspace_name,
+            binding.tenant_id == tenant_id,
+            record.derivation == "held",
+            _in_active_session(record),
+        )
+        .group_by(binding.peer_name)
+        .subquery("held")
+    )
     peer_name = func.coalesce(accounts.c.peer_name, written.c.peer_name)
     return (
         select(
@@ -189,6 +207,7 @@ def _people(workspace_name: str) -> Any:
             .label("display_name"),
             func.coalesce(accounts.c.accounts, literal([], JSONB)).label("accounts"),
             func.coalesce(written.c.messages, 0).label("messages"),
+            func.coalesce(held.c.held, 0).label("held"),
             func.coalesce(peer.configuration["observe_me"].as_boolean(), True).label(
                 "modeled"
             ),
@@ -198,6 +217,7 @@ def _people(workspace_name: str) -> Any:
                 written, written.c.peer_name == accounts.c.peer_name, full=True
             )
         )
+        .outerjoin(held, held.c.peer_name == peer_name)
         .join(
             peer,
             (peer.tenant_id == tenant_id)
@@ -353,12 +373,23 @@ async def get_ingest_status(
             _in_active_session(record),
         )
     )
+    held_tokens = await db.scalar(
+        select(
+            func.coalesce(func.sum(record.held_message["token_count"].as_integer()), 0)
+        ).where(
+            record.tenant_id == tenant_id,
+            record.workspace_name == workspace_name,
+            record.derivation == "held",
+            _in_active_session(record),
+        )
+    )
     people = _people(workspace_name)
-    people_total, people_off = (
+    people_total, people_off, people_held = (
         await db.execute(
             select(
                 func.count(),
                 func.count().filter(people.c.modeled.is_(False)),
+                func.count().filter(people.c.held > 0),
             ).select_from(people)
         )
     ).one()
@@ -377,6 +408,8 @@ async def get_ingest_status(
             deferred=by_state.get("deferred", 0),
             pending=by_state.get("pending", 0),
             queued=by_state.get("queued", 0),
+            held=by_state.get("held", 0),
+            discarded=by_state.get("discarded", 0),
             # Every tombstone, with or without a session: a reset keeps them.
             deleted=int(
                 await db.scalar(
@@ -390,7 +423,9 @@ async def get_ingest_status(
             ),
         ),
         deferred_tokens=int(deferred_tokens or 0),
+        held_tokens=int(held_tokens or 0),
         people=people_total,
+        people_held=people_held,
         people_not_modeled=people_off,
         sessions=len(sessions),
         sessions_not_modeled=sum(1 for s in sessions if not s.modeled),
