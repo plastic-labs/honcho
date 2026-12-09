@@ -38,7 +38,6 @@ from sqlalchemy import (
     true,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 from src import models
 from src.utils.config_helpers import get_configuration
@@ -96,10 +95,6 @@ def _json_bool(value: Any) -> ColumnElement[Any]:
     )
 
 
-def _names(names: list[str]) -> Any:
-    return any_(literal(names, ARRAY(TEXT)))
-
-
 async def modeled_session_names(
     db: AsyncSession, workspace: models.Workspace
 ) -> list[str]:
@@ -144,7 +139,7 @@ def _records(workspace_name: str, session_names: list[str]) -> Select[Any]:
     session_peer = models.session_peers_table.c
     reasoning = func.coalesce(
         _json_bool(record.configuration["reasoning"]["enabled"]),
-        record.session_name == _names(session_names),
+        session_in(record.session_name, session_names),
     )
     observe_me = func.coalesce(
         _json_bool(session_peer.configuration["observe_me"]),
@@ -202,29 +197,43 @@ def _source_filter(source: str | None, source_instance: str | None) -> list[Any]
     ]
 
 
-def source_sessions(
+async def source_sessions(
+    db: AsyncSession,
     workspace_name: str,
     source: str,
     source_instance: str | None = None,
     created_before: datetime.datetime | None = None,
-) -> Select[Any]:
-    """Sessions holding a record of the source (not deleted), as a subquery.
+) -> list[str]:
+    """Sessions holding a record of the source (not deleted), by name.
 
     Deriving one source releases these sessions' deferred records whole, other
     sources' records included: releasing part of a session would leave gaps its
     summaries never cover. A record of the source already released still holds
     its session, so a session released across several derive calls stays
-    selected until none of its records wait.
+    selected until none of its records wait. Read first, then matched with
+    `session_in`: as a subquery, the planner probes it once per record.
     """
-    record = aliased(models.IngestRecord)
-    return select(record.session_name).where(
-        record.tenant_id == models.scoped_tenant_id(),
-        record.workspace_name == workspace_name,
-        record.derivation != "deleted",
-        record.source == source,
-        *([record.source_instance == source_instance] if source_instance else []),
-        *([record.created_at < created_before] if created_before else []),
+    record = models.IngestRecord
+    names = await db.scalars(
+        select(record.session_name)
+        .where(
+            record.tenant_id == models.scoped_tenant_id(),
+            record.workspace_name == workspace_name,
+            record.derivation != "deleted",
+            record.session_name.is_not(None),
+            record.source == source,
+            *([record.source_instance == source_instance] if source_instance else []),
+            *([record.created_at < created_before] if created_before else []),
+        )
+        .distinct()
+        .order_by(record.session_name)
     )
+    return [name for name in names if name is not None]
+
+
+def session_in(column: Any, names: list[str]) -> ColumnElement[bool]:
+    """`column` is one of `names`, bound as one array parameter."""
+    return column == any_(literal(names, ARRAY(TEXT)))
 
 
 async def first_import(
@@ -244,11 +253,10 @@ async def first_import(
     rows = _records(workspace.name, await modeled_session_names(db, workspace))
     rows = rows.where(record.derivation == "deferred", record.created_at < as_of)
     if source is not None:
-        rows = rows.where(
-            record.session_name.in_(
-                source_sessions(workspace.name, source, source_instance, as_of)
-            )
+        sessions = await source_sessions(
+            db, workspace.name, source, source_instance, as_of
         )
+        rows = rows.where(session_in(record.session_name, sessions))
     modeled = rows.subquery("modeled")
     counted = await db.execute(
         select(

@@ -40,7 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src import models, schemas
 from src.cache.client import safe_cache_delete
 from src.crud.ingest_dry_run import end_dry_run
-from src.crud.ingest_estimate import source_sessions
+from src.crud.ingest_estimate import session_in, source_sessions
 from src.crud.ingest_fence import take_session_fences, take_workspace_fence
 from src.crud.ingest_refresh import mark_refresh_due
 from src.crud.message import add_pending_embeddings, insert_messages_locked
@@ -1904,7 +1904,8 @@ class Released:
     sessions: list[str]
 
 
-def _deferred(
+async def _deferred(
+    db: AsyncSession,
     workspace_name: str,
     *,
     source: str | None = None,
@@ -1930,11 +1931,10 @@ def _deferred(
     if created_before is not None:
         clauses.append(record.created_at < created_before)
     if source is not None:
-        clauses.append(
-            record.session_name.in_(
-                source_sessions(workspace_name, source, source_instance, created_before)
-            )
+        sessions = await source_sessions(
+            db, workspace_name, source, source_instance, created_before
         )
+        clauses.append(session_in(record.session_name, sessions))
     return clauses
 
 
@@ -1988,7 +1988,8 @@ async def release_deferred(
     # message first: summaries cover sequence windows, and the summarizer skips a
     # message once a later summary exists, so a gap filled later is never
     # summarized. A record whose message is gone sorts last; the enqueuer drops it.
-    taken = _deferred(
+    taken = await _deferred(
+        db,
         workspace_name,
         source=source,
         source_instance=source_instance,
@@ -2113,7 +2114,8 @@ async def count_deferred(
         select(func.count())
         .select_from(models.IngestRecord)
         .where(
-            *_deferred(
+            *await _deferred(
+                db,
                 workspace_name,
                 source=source,
                 source_instance=source_instance,
