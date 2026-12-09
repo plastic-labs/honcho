@@ -819,6 +819,21 @@ class TenantApiSettings(HonchoSettings):
     # endregion
     SECRET: str | None = None
 
+    # region ai
+    # A tenant deletion (DELETE /v3/tenants/{id}) runs in the deriver's reconciler.
+    # A batch is one short transaction on one table, so a large tenant's purge
+    # never holds a lock or an open transaction for long. The fence TTL bounds how
+    # long an API process may keep serving a tenant after its purge was requested
+    # (it refreshes its set of purging tenants that often). The purge is not
+    # marked complete until the settle window has passed since the request, so a
+    # write that slipped past a stale fence, or a work unit already in flight,
+    # lands before the final count; unset, it is the fence TTL plus the
+    # stale-claim timeout.
+    # endregion
+    PURGE_BATCH_SIZE: Annotated[int, Field(default=5000, gt=0, le=100_000)] = 5000
+    PURGE_FENCE_TTL_SECONDS: Annotated[int, Field(default=10, gt=0, le=600)] = 10
+    PURGE_SETTLE_SECONDS: Annotated[int | None, Field(default=None, gt=0)] = None
+
 
 class SentrySettings(HonchoSettings):
     model_config = SettingsConfigDict(env_prefix="SENTRY_", extra="ignore")  # pyright: ignore

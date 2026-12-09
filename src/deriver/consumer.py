@@ -22,6 +22,7 @@ from src.organizer.run import refresh_suggestions
 from src.reconciler.backfill import resolve_backfill, run_backfill_cycle
 from src.reconciler.queue_cleanup import cleanup_queue_items, cleanup_write_receipts
 from src.reconciler.sync_vectors import run_vector_reconciliation_cycle
+from src.reconciler.tenant_purge import run_tenant_purge_cycle
 from src.schemas import ReconcilerType, ResolvedConfiguration
 from src.telemetry.events import (
     BackfillCompletedEvent,
@@ -420,6 +421,7 @@ async def process_reconciler(payload: ReconcilerPayload) -> None:
     - prune_dream_history: Marks stale Representation History runs
       interrupted and, when a retention window is set, prunes runs past it.
     - enqueue_ingest: Queues ingest records left `pending`.
+    - tenant_purge: Advances every unfinished tenant purge.
     - backfill (and legacy per-backfill types): Runs one cycle of a
       registered backfill.
 
@@ -500,6 +502,18 @@ async def process_reconciler(payload: ReconcilerPayload) -> None:
                 due.workspaces,
                 due.queued,
                 due.failed,
+            )
+    elif reconciler_type == ReconcilerType.TENANT_PURGE:
+        purged = await run_tenant_purge_cycle()
+        if purged.rows_deleted or purged.namespaces_deleted or purged.tenants_completed:
+            logger.info(
+                "Tenant purge: %d tenants, %d rows and %d namespaces deleted, "
+                + "%d completed%s",
+                purged.tenants_seen,
+                purged.rows_deleted,
+                purged.namespaces_deleted,
+                purged.tenants_completed,
+                " (time budget reached)" if purged.timed_out else "",
             )
     elif (
         backfill := resolve_backfill(reconciler_type, payload.backfill_name)
