@@ -208,7 +208,9 @@ class _HostLookup:
 def _coerce_string_list(value: Any) -> list[str]:
     if not isinstance(value, list):
         if value is not None:
-            logger.warning("Honcho config: expected a list of strings for observationOptOutPhrases")
+            logger.warning(
+                "Honcho config: expected a list of strings for observationOptOutPhrases"
+            )
         return []
     return [item.strip() for item in value if isinstance(item, str) and item.strip()]
 
@@ -273,7 +275,9 @@ def _connection_fields(look: _HostLookup, host: str) -> dict[str, Any]:
 def _behavior_fields(look: _HostLookup) -> dict[str, Any]:
     """Resolve the user peer and the gateway identity settings (host block -> defaults)."""
     return {
-        "observation_opt_out_phrases": _coerce_string_list(look.present("observationOptOutPhrases")),
+        "observation_opt_out_phrases": _coerce_string_list(
+            look.present("observationOptOutPhrases")
+        ),
         "peer_name": look.pick("peerName"),
         # pinUserPeer is the clearer name; the original pinPeerName stays accepted.
         "pin_peer_name": look.flag("pinUserPeer", "pinPeerName", default=False),

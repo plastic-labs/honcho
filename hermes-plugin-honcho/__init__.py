@@ -1225,9 +1225,19 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
 
         def _sync():
             session = self._manager.get_or_create(session_key, **session_kwargs)
-            for chunk in self._chunk_message(clean_user_content, msg_limit) if clean_user_content else ():
-                session.add_message("user", chunk, author_peer_id=author_peer_id, no_observe=no_observe)
-            for chunk in self._chunk_message(clean_assistant_content, msg_limit) if clean_assistant_content else ():
+            for chunk in (
+                self._chunk_message(clean_user_content, msg_limit)
+                if clean_user_content
+                else ()
+            ):
+                session.add_message(
+                    "user", chunk, author_peer_id=author_peer_id, no_observe=no_observe
+                )
+            for chunk in (
+                self._chunk_message(clean_assistant_content, msg_limit)
+                if clean_assistant_content
+                else ()
+            ):
                 session.add_message("assistant", chunk, no_observe=no_observe)
             # save() queues the batch for the background writer.
             self._manager.save(session)
@@ -1239,8 +1249,19 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         )
 
     def _matches_observation_opt_out(self, user_content: str) -> bool:
-        phrases = getattr(self._config, "observation_opt_out_phrases", []) if self._config else []
-        return bool(user_content and any(phrase.casefold() in user_content.casefold() for phrase in phrases if phrase))
+        phrases = (
+            getattr(self._config, "observation_opt_out_phrases", [])
+            if self._config
+            else []
+        )
+        return bool(
+            user_content
+            and any(
+                phrase.casefold() in user_content.casefold()
+                for phrase in phrases
+                if phrase
+            )
+        )
 
     def _a2a_session_key(self, author: dict[str, Any]) -> str:
         """Honcho session for one sender bot's turns into this agent, named from core's ``a2a_key``.

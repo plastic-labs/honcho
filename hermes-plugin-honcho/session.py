@@ -468,11 +468,18 @@ class HonchoSessionManager(
                     peer = assistant_peer
                 else:
                     author_peer_id = m.get("author_peer_id")
-                    peer = (self._author_peer_for_session(honcho_session, session.honcho_session_id, author_peer_id)
-                            if author_peer_id else user_peer)
+                    peer = (
+                        self._author_peer_for_session(
+                            honcho_session, session.honcho_session_id, author_peer_id
+                        )
+                        if author_peer_id
+                        else user_peer
+                    )
                 configuration = self._message_configuration_for(m)
                 if configuration is not None:
-                    honcho_messages.append(peer.message(m["content"], configuration=configuration))
+                    honcho_messages.append(
+                        peer.message(m["content"], configuration=configuration)
+                    )
                 else:
                     honcho_messages.append(peer.message(m["content"]))
             honcho_session.add_messages(honcho_messages)
