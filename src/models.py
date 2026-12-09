@@ -242,6 +242,14 @@ class Tenant(Base):
     derivation_paused: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
     )
+    # region ai
+    # The deletion fence, set by DELETE /v3/tenants/{id} and never cleared:
+    # derivation stays paused (crud.tenant.update_tenant refuses to resume it),
+    # and the purge reconciler deletes the tenant's data and finally this row.
+    # endregion
+    purge_requested_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -254,6 +262,12 @@ class Tenant(Base):
             "tenant_id",
             postgresql_where=text("derivation_paused"),
         ),
+        # ai: the purge reconciler scans only the purging subset.
+        Index(
+            "ix_tenants_purge_requested",
+            "tenant_id",
+            postgresql_where=text("purge_requested_at IS NOT NULL"),
+        ),
         # ai: the key names the tenant's vector-store namespaces, so two tenants
         # holding one would share them; NULL (not yet set) is exempt.
         Index(
@@ -262,6 +276,34 @@ class Tenant(Base):
             unique=True,
             postgresql_where=text("vector_correlation_id IS NOT NULL"),
         ),
+    )
+
+
+@final
+class TenantPurgeNamespace(Base):
+    """A vector namespace a purging tenant owns, recorded before the rows that
+    name it are deleted, and marked ``deleted_at`` once the namespace is gone."""
+
+    # region ai
+    # A service table above tenant scope, like tenants itself: no RLS, not
+    # partitioned, read and written only on service sessions by the purge
+    # reconciler. The FK cascades because these rows
+    # are the purge's own bookkeeping: the reconciler deletes the tenant row
+    # only once every namespace here is marked deleted, so the cascade only
+    # ever removes finished records.
+    # endregion
+    __tablename__: str = "tenant_purge_namespaces"
+    tenant_id: Mapped[str] = mapped_column(
+        TEXT,
+        ForeignKey("tenants.tenant_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    namespace: Mapped[str] = mapped_column(TEXT, primary_key=True)
+    deleted_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
     )
 
 

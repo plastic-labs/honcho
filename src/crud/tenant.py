@@ -4,11 +4,13 @@ Callers hold a service session (``service_db``): the registry sits above
 row-level security by design, and ``tracked_db`` would fail closed because no
 tenant is bound while the tenant is being created.
 
-Create never mutates (same id + different fields is a conflict); the only
-mutation door is ``update_tenant``, and what it may touch is the allowlist on
-``schemas.TenantUpdate``.
+Create never mutates (same id + different fields is a conflict); the
+mutation doors are ``update_tenant``, whose reach is the allowlist on
+``schemas.TenantUpdate``, and ``delete_tenant``, which only ever sets the
+deletion fence and the derivation pause.
 """
 
+import datetime
 import logging
 
 from sqlalchemy import select
@@ -18,7 +20,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src import models
 from src.exceptions import ConflictException, ResourceNotFoundException
 from src.utils.types import GetOrCreateResult
-from src.vector_store.tenant_namespace import evict_prefix
 
 logger = logging.getLogger(__name__)
 
@@ -57,10 +58,21 @@ async def get_or_create_tenant(
 
     A retry with identical fields returns the existing row; the same
     tenant_id with different fields is a conflict — this API never mutates
-    an existing tenant (changing a tenant's fields is out of scope here).
+    an existing tenant (changing a tenant's fields is out of scope here). A
+    tenant whose deletion is pending is a conflict too, whatever the fields.
     """
 
     def _matching_or_conflict(existing: models.Tenant) -> models.Tenant:
+        # region ai
+        # A tenant whose deletion was requested is fenced, paused and about to
+        # be purged. Returning it as an idempotent create would tell a
+        # re-provisioning caller it holds a live tenant; refuse until the
+        # purge finishes and the id reads as 404.
+        # endregion
+        if existing.purge_requested_at is not None:
+            raise ConflictException(
+                f"Tenant {tenant_id} is being deleted; retry once it is gone"
+            )
         if existing.vector_correlation_id == vector_correlation_id:
             return existing
         raise ConflictException(
@@ -145,6 +157,20 @@ async def update_tenant(
     # endregion
     tenant = await get_tenant(db, tenant_id, for_update=True)
     needs_update = False
+    # region ai
+    # A tenant being deleted is frozen except for re-asserting the pause. The pause
+    # must hold until the tenant is gone: a control plane that re-syncs its own
+    # pause bit onto a purging tenant would otherwise let billable work claim
+    # rows mid-purge. And a vector key set mid-purge would name namespaces the
+    # purge recorded nothing for.
+    # endregion
+    if tenant.purge_requested_at is not None and (
+        derivation_paused is False or vector_correlation_id is not None
+    ):
+        raise ConflictException(
+            f"Tenant {tenant_id} is being deleted; only derivation_paused=true "
+            + "may be set"
+        )
     if derivation_paused is not None and tenant.derivation_paused != derivation_paused:
         logger.info(
             "Tenant %s derivation_paused %s -> %s",
@@ -179,26 +205,23 @@ async def update_tenant(
     return tenant
 
 
-async def delete_tenant(db: AsyncSession, tenant_id: str) -> None:
-    """Delete an EMPTY tenant (the provisioning-rollback primitive)."""
+async def delete_tenant(db: AsyncSession, tenant_id: str) -> models.Tenant:
+    """Request the tenant's deletion; 404 if unknown. Idempotent.
+
+    Asynchronous: this sets the one-way deletion fence and pauses derivation,
+    and the purge reconciler then deletes the tenant's data and, last, its
+    tenants row. The tenant reads as 404 once it is gone.
+    """
     # region ai
-    # Not eviction: every tenant-scoped table FKs tenants.tenant_id with no
-    # ON DELETE action, so Postgres refuses the delete while dependent rows
-    # exist and we surface that as a 409. Cascading the delete of a tenant
-    # that still owns data is deliberately out of scope for this endpoint;
-    # removing a populated tenant is an operational action performed through
-    # other tooling, never this API.
+    # The fence is purge_requested_at: once set it is never cleared. A repeat
+    # keeps the first timestamp and re-asserts the pause. The row lock makes a
+    # concurrent PATCH serialize behind this and then see the fence, which it
+    # refuses to undo (update_tenant).
     # endregion
-    tenant = await get_tenant(db, tenant_id)
-    await db.delete(tenant)
-    try:
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        raise ConflictException(
-            f"Tenant {tenant_id} is not empty; only tenants without data can "
-            + "be deleted here"
-        ) from exc
-    # ai: the id may be registered again with another key; see tenant_namespace.
-    evict_prefix(tenant_id)
-    logger.info("Deleted tenant %s", tenant_id)
+    tenant = await get_tenant(db, tenant_id, for_update=True)
+    if tenant.purge_requested_at is None:
+        tenant.purge_requested_at = datetime.datetime.now(datetime.UTC)
+        logger.info("Tenant %s deletion requested", tenant_id)
+    tenant.derivation_paused = True
+    await db.commit()
+    return tenant

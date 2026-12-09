@@ -120,6 +120,8 @@ async def prefix_for_tenant(
 
     # The key read is cross-tenant by nature, so it runs on the service role.
     # ai: deferred for the same reason as above — keep src.vector_store cheap to import
+    from sqlalchemy import select
+
     from src import models
     from src.dependencies import service_db
 
@@ -130,9 +132,15 @@ async def prefix_for_tenant(
     # callers apply, taking every co-batched tenant down with it.
     # endregion
     async def read(session: "AsyncSession") -> tuple[bool, str | None]:
-        tenant = await session.get(models.Tenant, tenant_id)
-        # ai: read inside the block — service_db's teardown rolls back (expiring the instance) and closes it, so an attribute read after exit raises DetachedInstanceError
-        return tenant is not None, tenant.vector_correlation_id if tenant else None
+        # ai: the one column, not the entity: this is every vector operation's hot path, and a whole-row load would break it whenever new code runs before a migration adding a tenants column
+        row = (
+            await session.execute(
+                select(models.Tenant.vector_correlation_id).where(
+                    models.Tenant.tenant_id == tenant_id
+                )
+            )
+        ).first()
+        return row is not None, row[0] if row is not None else None
 
     if db is not None:
         # ai: begin_nested() flushes the caller's pending changes unconditionally; flush here, outside the try, so a failed flush surfaces as itself rather than as a retryable key-read failure
