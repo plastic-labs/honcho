@@ -243,17 +243,11 @@ class Tenant(Base):
         Boolean, nullable=False, server_default=text("false")
     )
     # region ai
-    # The purge pair. purge_requested_at is the durable fence: once set it is
-    # never cleared, derivation stays paused (crud.tenant.update_tenant refuses
-    # to resume it), and the purge reconciler deletes the tenant's data.
-    # purge_completed_at is set by the reconciler after its last step (an
-    # external vector store and the cache, which no row count shows), so
-    # "every table is empty" alone never reads as done. See crud.tenant.
+    # The deletion fence, set by DELETE /v3/tenants/{id} and never cleared:
+    # derivation stays paused (crud.tenant.update_tenant refuses to resume it),
+    # and the purge reconciler deletes the tenant's data and finally this row.
     # endregion
     purge_requested_at: Mapped[datetime.datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    purge_completed_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime.datetime] = mapped_column(
@@ -292,11 +286,11 @@ class TenantPurgeNamespace(Base):
 
     # region ai
     # A service table above tenant scope, like tenants itself: no RLS, not
-    # partitioned, read and written only on service sessions: the purge
-    # reconciler writes it, the purge-status read counts it. The FK cascades because these rows
-    # are the purge's own bookkeeping: crud.tenant.delete_tenant refuses a
-    # purging tenant until every namespace here is marked deleted, so the
-    # cascade only ever removes finished records.
+    # partitioned, read and written only on service sessions by the purge
+    # reconciler. The FK cascades because these rows
+    # are the purge's own bookkeeping: the reconciler deletes the tenant row
+    # only once every namespace here is marked deleted, so the cascade only
+    # ever removes finished records.
     # endregion
     __tablename__: str = "tenant_purge_namespaces"
     tenant_id: Mapped[str] = mapped_column(

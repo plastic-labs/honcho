@@ -4,19 +4,17 @@ Revision ID: ed4b1eb79741
 Revises: d39099b26c52
 Create Date: 2026-12-09
 
-What the tenant registry needs to purge a tenant's data:
+What the tenant registry needs to delete a tenant and everything it owns:
 
-- `tenants.purge_requested_at`: the durable, one-way purge fence. Once set,
-  derivation stays paused, the purge reconciler deletes the tenant's data, and
-  the final tenant delete waits for it.
-- `tenants.purge_completed_at`: set by the reconciler after its last step, so
-  "done" covers vectors and cache, which no row count shows.
+- `tenants.purge_requested_at`: the durable, one-way deletion fence. Once set,
+  derivation stays paused and the purge reconciler deletes the tenant's data,
+  then its tenants row.
 - `ix_tenants_purge_requested`: a partial index on the purging subset, for the
   purge reconciler's scan.
 - `tenant_purge_namespaces`: the vector namespaces a purging tenant owns,
   recorded before the rows that name them are deleted.
 
-Expand-only. Both columns are nullable with no default, so adding them is a
+Expand-only. The column is nullable with no default, so adding them is a
 catalog-only change; nothing is backfilled, and an upgraded deployment behaves
 as before until a purge is requested. Every step is guarded, so a run that
 dies part way completes on the next one.
@@ -42,13 +40,12 @@ NAMESPACES = "tenant_purge_namespaces"
 
 
 def upgrade() -> None:
-    for column in ("purge_requested_at", "purge_completed_at"):
-        if not column_exists("tenants", column):
-            op.add_column(
-                "tenants",
-                sa.Column(column, sa.DateTime(timezone=True), nullable=True),
-                schema=schema,
-            )
+    if not column_exists("tenants", "purge_requested_at"):
+        op.add_column(
+            "tenants",
+            sa.Column("purge_requested_at", sa.DateTime(timezone=True), nullable=True),
+            schema=schema,
+        )
     if not index_exists("tenants", INDEX_NAME):
         op.create_index(
             INDEX_NAME,
@@ -85,6 +82,5 @@ def downgrade() -> None:
         op.drop_table(NAMESPACES, schema=schema)
     if index_exists("tenants", INDEX_NAME):
         op.drop_index(INDEX_NAME, table_name="tenants", schema=schema)
-    for column in ("purge_completed_at", "purge_requested_at"):
-        if column_exists("tenants", column):
-            op.drop_column("tenants", column, schema=schema)
+    if column_exists("tenants", "purge_requested_at"):
+        op.drop_column("tenants", "purge_requested_at", schema=schema)

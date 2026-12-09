@@ -195,7 +195,7 @@ class TenantUpdate(BaseModel):
     # region ai
     # The allowlist's two entries mutate differently. derivation_paused is
     # mutable and idempotent: any value may follow any value, except that a
-    # tenant with a purge requested accepts only true (409; crud.tenant).
+    # tenant being deleted accepts only true (409; crud.tenant).
     # vector_correlation_id is set-once: a NULL row accepts a value, an equal
     # value is a no-op, and a row that already holds a different value is a
     # 409 (src/crud/tenant.py, under a row lock). Set-once is what makes the
@@ -225,29 +225,11 @@ class Tenant(BaseModel):
     tenant_id: str
     vector_correlation_id: str | None = None
     derivation_paused: bool
+    # ai: set when the tenant's deletion was requested; the tenant 404s once it is gone.
     purge_requested_at: datetime.datetime | None = None
     created_at: datetime.datetime
 
     model_config = ConfigDict(from_attributes=True)  # pyright: ignore
-
-
-class TenantPurgeStatus(BaseModel):
-    """What is left of a tenant's data, read by the control plane while it
-    waits for a purge to finish.
-
-    ``rows_remaining`` names only tables that still hold rows for the tenant,
-    and each count stops at ``crud.tenant.PURGE_STATUS_COUNT_CAP``: a value at
-    the cap means "at least this many". ``done`` is true only once a purge was
-    requested, the reconciler has finished, and nothing remains; the final
-    ``DELETE /v3/tenants/{id}`` is refused until then.
-    """
-
-    tenant_id: str
-    requested_at: datetime.datetime | None
-    completed_at: datetime.datetime | None
-    rows_remaining: dict[str, int]
-    namespaces_remaining: int
-    done: bool
 
 
 # ---------------------------------------------------------------------------

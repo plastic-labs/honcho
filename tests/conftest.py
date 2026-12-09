@@ -497,13 +497,13 @@ async def _clear_all_tables(engine: AsyncEngine) -> None:
         # The preserved tenants rows still carry per-test mutable state: a pause
         # one test set must not exclude that tenant from another test's claim,
         # and a vector_correlation_id one test set must not collide, under the
-        # key's unique index, with the same literal key in a later test. A purge
-        # one test requested must not leave another test seeing a pending purge.
+        # key's unique index, with the same literal key in a later test. A deletion
+        # one test requested must not leave another test seeing it pending.
         # endregion
         statement += (
             f"; UPDATE {tenants_name} "
             + "SET derivation_paused = false, vector_correlation_id = NULL, "
-            + "purge_requested_at = NULL, purge_completed_at = NULL"
+            + "purge_requested_at = NULL"
         )
     async with engine.begin() as conn:
         await conn.exec_driver_sql(statement)

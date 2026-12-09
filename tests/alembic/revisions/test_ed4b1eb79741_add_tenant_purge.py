@@ -9,7 +9,7 @@ from tests.alembic.verifier import MigrationVerifier
 
 INDEX_NAME = "ix_tenants_purge_requested"
 NAMESPACES = "tenant_purge_namespaces"
-# Seeded before the upgrade: an existing tenant must come out with no purge
+# Seeded before the upgrade: an existing tenant must come out with no deletion
 # requested, or the upgrade itself would fence a live tenant.
 EXISTING_TENANT = "t-existing-before-purge"
 
@@ -17,7 +17,6 @@ EXISTING_TENANT = "t-existing-before-purge"
 @register_before_upgrade("ed4b1eb79741")
 def prepare_add_tenant_purge(verifier: MigrationVerifier) -> None:
     verifier.assert_column_exists("tenants", "purge_requested_at", exists=False)
-    verifier.assert_column_exists("tenants", "purge_completed_at", exists=False)
     verifier.assert_table_exists(NAMESPACES, exists=False)
     verifier.conn.execute(
         text(f'INSERT INTO "{verifier.schema}"."tenants" ("tenant_id") VALUES (:tid)'),
@@ -28,19 +27,18 @@ def prepare_add_tenant_purge(verifier: MigrationVerifier) -> None:
 @register_after_upgrade("ed4b1eb79741")
 def verify_add_tenant_purge(verifier: MigrationVerifier) -> None:
     verifier.assert_column_exists("tenants", "purge_requested_at", nullable=True)
-    verifier.assert_column_exists("tenants", "purge_completed_at", nullable=True)
     verifier.assert_indexes_exist([("tenants", INDEX_NAME)])
     verifier.assert_table_exists(NAMESPACES)
 
-    requested, completed = verifier.conn.execute(
+    requested = verifier.conn.execute(
         text(
-            'SELECT "purge_requested_at", "purge_completed_at" '
+            'SELECT "purge_requested_at" '
             + f'FROM "{verifier.schema}"."tenants" WHERE tenant_id = :tid'
         ),
         {"tid": EXISTING_TENANT},
-    ).one()
-    assert requested is None and completed is None, (
-        "an existing tenant must not come out of the upgrade purging"
+    ).scalar_one()
+    assert requested is None, (
+        "an existing tenant must not come out of the upgrade being deleted"
     )
 
     # The namespace records are the purge's own bookkeeping and go with the

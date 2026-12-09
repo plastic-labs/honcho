@@ -3,8 +3,8 @@
 The operator's provisioning system (a control plane in a hosted deployment)
 creates a tenant here before any tenant-scoped credential or write can
 exist, flips the few per-tenant facts honcho mirrors for it (``PATCH``,
-allowlisted in ``schemas.TenantUpdate``), and purges it (``POST /{id}/purge``)
-before its final ``DELETE``. Authentication is a service secret,
+allowlisted in ``schemas.TenantUpdate``), and deletes it with everything it
+owns (``DELETE``, asynchronous). Authentication is a service secret,
 not a JWT — see ``require_tenant_api``.
 """
 
@@ -113,7 +113,7 @@ async def update_tenant(tenant_id: Annotated[str, Path()], body: schemas.TenantU
     """Set an allowlisted mutable field: 200 (idempotent), 404 unknown tenant,
     409 changing an already-set vector_correlation_id or setting one another
     tenant holds, 409 anything but derivation_paused=true on a tenant being
-    purged, 422 for any field outside the allowlist, an empty body, or a null
+    deleted, 422 for any field outside the allowlist, an empty body, or a null
     value."""
     # ai: exclude_none too — `{"derivation_paused": null}` names the field but sets nothing.
     if not body.model_dump(exclude_unset=True, exclude_none=True):
@@ -137,32 +137,14 @@ def _refuse_default_tenant(tenant_id: str, action: str) -> None:
         )
 
 
-@router.post(
-    "/{tenant_id}/purge", response_model=schemas.TenantPurgeStatus, status_code=202
-)
-async def request_tenant_purge(tenant_id: Annotated[str, Path()]):
-    """Request a purge of everything the tenant owns: 202 with the purge
-    status (idempotent), 404 unknown tenant, 422 for the default tenant. Sets a
-    one-way purge fence and pauses derivation, which PATCH can no longer
-    resume; the purge reconciler deletes the data. Poll ``GET`` on this path
-    until ``done``, then ``DELETE`` the tenant."""
-    _refuse_default_tenant(tenant_id, "purged")
-    async with service_db("tenants.purge") as db:
-        return await tenant_crud.request_tenant_purge(db, tenant_id)
-
-
-@router.get("/{tenant_id}/purge", response_model=schemas.TenantPurgeStatus)
-async def get_tenant_purge_status(tenant_id: Annotated[str, Path()]):
-    """Report what is left of a tenant's data: 200, 404 unknown tenant."""
-    async with service_db("tenants.purge_status", read_only=True) as db:
-        return await tenant_crud.get_tenant_purge_status(db, tenant_id)
-
-
-@router.delete("/{tenant_id}", status_code=204)
-async def delete_tenant(tenant_id: Annotated[str, Path()]) -> None:
-    """Delete an empty tenant: 409 if it still has data, or if a purge was
-    requested and is not done. This is both the provisioning rollback and
-    the purge's last step."""
+@router.delete("/{tenant_id}", response_model=schemas.Tenant, status_code=202)
+async def delete_tenant(tenant_id: Annotated[str, Path()]):
+    """Delete a tenant and everything it owns: 202 (idempotent), 404 unknown
+    tenant, 422 for the default tenant. Asynchronous: from here on the
+    tenant's requests and work are refused, and its data is deleted in the
+    background; ``GET`` on the tenant returns 404 once it is gone."""
     _refuse_default_tenant(tenant_id, "deleted")
     async with service_db("tenants.delete") as db:
-        await tenant_crud.delete_tenant(db, tenant_id)
+        return schemas.Tenant.model_validate(
+            await tenant_crud.delete_tenant(db, tenant_id)
+        )
