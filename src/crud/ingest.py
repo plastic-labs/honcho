@@ -33,9 +33,10 @@ from dataclasses import dataclass, field
 from logging import getLogger
 from typing import Any, Literal, NamedTuple, cast
 
-from sqlalchemy import and_, delete, func, or_, select, tuple_, update
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from src import models, schemas
 from src.cache.client import safe_cache_delete
@@ -1903,10 +1904,69 @@ class Released:
     sessions: list[str]
 
 
+def _deferred(
+    workspace_name: str,
+    *,
+    source: str | None = None,
+    source_instance: str | None = None,
+    created_before: datetime.datetime | None = None,
+) -> list[ColumnElement[bool]]:
+    """Which deferred records a derive call takes.
+
+    With `source` (and `source_instance`), every deferred record in a session
+    holding a deferred record of that source: a session is released whole, since
+    releasing part of it would leave gaps its summaries never cover. With
+    `created_before`, only records stored before then, so a confirmed estimate
+    doesn't release what arrived after it was read.
+    """
+    tenant_id = models.scoped_tenant_id()
+    record = models.IngestRecord
+    clauses: list[ColumnElement[bool]] = [
+        record.tenant_id == tenant_id,
+        record.workspace_name == workspace_name,
+        record.derivation == "deferred",
+    ]
+    if created_before is not None:
+        clauses.append(record.created_at < created_before)
+    if source is not None:
+        of_source = aliased(record)
+        clauses.append(
+            record.session_name.in_(
+                select(of_source.session_name).where(
+                    of_source.tenant_id == tenant_id,
+                    of_source.workspace_name == workspace_name,
+                    of_source.derivation == "deferred",
+                    of_source.source == source,
+                    *(
+                        [of_source.source_instance == source_instance]
+                        if source_instance is not None
+                        else []
+                    ),
+                    *(
+                        [of_source.created_at < created_before]
+                        if created_before is not None
+                        else []
+                    ),
+                )
+            )
+        )
+    return clauses
+
+
 async def release_deferred(
-    db: AsyncSession, workspace_name: str, *, limit: int | None = None
+    db: AsyncSession,
+    workspace_name: str,
+    *,
+    limit: int | None = None,
+    source: str | None = None,
+    source_instance: str | None = None,
+    created_before: datetime.datetime | None = None,
 ) -> Released:
     """Make up to `limit` (default DERIVE_BATCH) deferred records `pending`, and commit.
+
+    `source`, `source_instance` and `created_before` narrow what is taken, as
+    `_deferred` describes. Any release ends the workspace's dry run, for every
+    source.
 
     Records are taken a session at a time, in session name order, and in
     message order within a session. The fence comes first, as for an ingest
@@ -1943,14 +2003,18 @@ async def release_deferred(
     # message first: summaries cover sequence windows, and the summarizer skips a
     # message once a later summary exists, so a gap filled later is never
     # summarized. A record whose message is gone sorts last; the enqueuer drops it.
+    taken = _deferred(
+        workspace_name,
+        source=source,
+        source_instance=source_instance,
+        created_before=created_before,
+    )
     picked: list[tuple[str, str]] = []
     session_name: str | None = None
     while len(picked) < limit:
         session_name = await db.scalar(
             select(func.min(record.session_name)).where(
-                record.tenant_id == tenant_id,
-                record.workspace_name == workspace_name,
-                record.derivation == "deferred",
+                *taken,
                 *([record.session_name > session_name] if session_name else []),
             )
         )
@@ -1965,12 +2029,7 @@ async def release_deferred(
                     (message.tenant_id == record.tenant_id)
                     & (message.public_id == record.message_public_id),
                 )
-                .where(
-                    record.tenant_id == tenant_id,
-                    record.workspace_name == workspace_name,
-                    record.session_name == session_name,
-                    record.derivation == "deferred",
-                )
+                .where(*taken, record.session_name == session_name)
                 .order_by(message.seq_in_session.nulls_last(), record.id)
                 .limit(limit - len(picked))
             )
@@ -2053,16 +2112,28 @@ async def release_deferred(
     )
 
 
-async def count_deferred(db: AsyncSession, workspace_name: str) -> int:
-    """How many of the workspace's records are still `deferred`."""
-    record = models.IngestRecord
+async def count_deferred(
+    db: AsyncSession,
+    workspace_name: str,
+    *,
+    source: str | None = None,
+    source_instance: str | None = None,
+    created_before: datetime.datetime | None = None,
+) -> int:
+    """How many of the workspace's records are still `deferred`.
+
+    The filters narrow the count as they narrow `release_deferred`.
+    """
     count = await db.scalar(
         select(func.count())
-        .select_from(record)
+        .select_from(models.IngestRecord)
         .where(
-            record.tenant_id == models.scoped_tenant_id(),
-            record.workspace_name == workspace_name,
-            record.derivation == "deferred",
+            *_deferred(
+                workspace_name,
+                source=source,
+                source_instance=source_instance,
+                created_before=created_before,
+            )
         )
     )
     return int(count or 0)
