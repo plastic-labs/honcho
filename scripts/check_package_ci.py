@@ -3,9 +3,12 @@
 A package is a directory with a pyproject.toml or package.json (the repo root
 is the server, covered by unittest.yml). It has tests when it holds a
 ``tests/`` or ``__tests__/`` directory, or any ``test_*.py`` / ``*.test.ts``
-file. It is covered when some workflow under .github/workflows names a path
-glob ``<dir>/**`` for it or a parent directory: the per-package workflows
-filter on that glob and run the package's suite.
+file. It is covered when one workflow under .github/workflows both filters on a
+path glob ``<dir>/**`` for it (or a parent directory) and runs in it: a
+``working-directory`` or matrix ``dir`` equal to the package or inside it. A
+glob alone doesn't count, since a workflow can list another package's path just
+to re-run its own suite when that package changes (``sdks/python/**`` in the
+connector workflows). Comment lines are ignored.
 
 Standard library only, so CI runs it without installing the project.
 
@@ -24,6 +27,13 @@ SKIP_DIRS = {"node_modules", ".venv", ".git", "dist", "build"}
 
 # A package whose tests run somewhere this check can't see, with the reason.
 EXEMPT: dict[str, str] = {}
+
+# `working-directory: <path>` or a matrix `dir: <path>`. A value built from an
+# expression (`${{ matrix.example.dir }}`) is skipped; the matrix entry it
+# reads is matched on its own line.
+RUN_DIR = re.compile(
+    r"""(?:working-directory|\bdir):\s*['"]?([A-Za-z0-9_.][^'"\s$]*)"""
+)
 
 # '<path>/**' in a workflow, quoted or not. A glob starting with '*' matches
 # by extension, not by package, so it doesn't count.
@@ -57,29 +67,43 @@ def _has_tests(package: Path) -> bool:
     return False
 
 
-def _covered_globs() -> set[str]:
-    globs: set[str] = set()
-    for wf in WORKFLOWS.glob("*.y*ml"):
-        globs.update(PATH_GLOB.findall(wf.read_text()))
-    return globs
+def _workflows() -> list[tuple[set[str], set[str]]]:
+    """Each workflow's (path globs, run directories), comment lines left out."""
+    out: list[tuple[set[str], set[str]]] = []
+    for wf in sorted(WORKFLOWS.glob("*.y*ml")):
+        text = "\n".join(
+            line
+            for line in wf.read_text().splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        out.append((set(PATH_GLOB.findall(text)), set(RUN_DIR.findall(text))))
+    return out
+
+
+def _covered(rel: str, workflows: list[tuple[set[str], set[str]]]) -> bool:
+    return any(
+        any(rel == g or rel.startswith(g + "/") for g in globs)
+        and any(d == rel or d.startswith(rel + "/") for d in dirs)
+        for globs, dirs in workflows
+    )
 
 
 def main() -> int:
-    globs = _covered_globs()
+    workflows = _workflows()
     missing: list[str] = []
     for package in _packages():
         rel = package.relative_to(ROOT).as_posix()
         if rel in EXEMPT or not _has_tests(package):
             continue
-        if not any(rel == g or rel.startswith(g + "/") for g in globs):
+        if not _covered(rel, workflows):
             missing.append(rel)
     if missing:
         print("Packages with tests that no workflow under .github/workflows runs:")
         for rel in sorted(missing):
             print(f"  {rel}")
         print(
-            "Add a workflow that runs the package's tests and typecheck, "
-            + "filtered on '<dir>/**' (see mcp.yml for a template)."
+            "Add a workflow that runs the package's tests and typecheck in its "
+            + "directory, filtered on '<dir>/**' (see mcp.yml for a template)."
         )
         return 1
     print("Every package with tests has a CI workflow.")
