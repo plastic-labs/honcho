@@ -12,7 +12,7 @@ from src.config import settings
 from src.db import tenant_context
 from src.utils.formatting import utc_now_iso
 
-from .exceptions import AuthenticationException
+from .exceptions import AuthenticationException, ResourceNotFoundException
 
 logger = logging.getLogger(__name__)
 
@@ -266,6 +266,20 @@ def require_auth(
             scope_name=request.path_params.get(scope_name) if scope_name else None,
             authorize_body=authorize_body,
         )
+        # region ai
+        # The purge fence: once a tenant's purge is requested its JWTs, which
+        # are stateless and cannot be revoked, must stop working. Answered as if
+        # the tenant no longer exists.
+        # Imported here: the fence reads crud, and crud's schemas import this module.
+        # endregion
+        from src.utils.tenant_fence import is_tenant_fenced
+
+        if (
+            settings.MULTI_TENANT
+            and jwt_params.tn
+            and await is_tenant_fenced(jwt_params.tn)
+        ):
+            raise ResourceNotFoundException("Tenant not found")
         # region ai
         # Bind the resolved tenant for the whole request. This is a
         # yield-dependency, so FastAPI runs the teardown AFTER the response — meaning

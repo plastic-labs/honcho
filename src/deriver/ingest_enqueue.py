@@ -40,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src import models
 from src.config import settings
 from src.crud.ingest_fence import take_session_fences, take_workspace_fence
+from src.crud.tenant import not_purging_clause
 from src.dependencies import service_db, tracked_db
 from src.deriver.enqueue import (
     generate_queue_records,
@@ -311,6 +312,7 @@ def sweep_due_clause() -> ColumnElement[bool]:
     record = models.IngestRecord
     return and_(
         record.derivation == "pending",
+        not_purging_clause(record.tenant_id),
         record.derivation_changed_at < now - SWEEP_MIN_AGE,
         record.derivation_changed_at >= now - SWEEP_WAKE_WINDOW,
     )
@@ -347,7 +349,11 @@ async def sweep_pending_ingest() -> SweepResult:
     key = (record.tenant_id, record.workspace_name, record.session_name)
     statement = (
         select(*key)
-        .where(record.derivation == "pending", record.derivation_changed_at < cutoff)
+        .where(
+            record.derivation == "pending",
+            record.derivation_changed_at < cutoff,
+            not_purging_clause(record.tenant_id),
+        )
         .group_by(*key)
         .order_by(*key)
         .limit(_SWEEP_SESSIONS)

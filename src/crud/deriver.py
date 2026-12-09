@@ -23,6 +23,7 @@ from sqlalchemy.orm.util import AliasedClass
 
 from src import models, schemas
 from src.config import settings
+from src.crud.tenant import not_purging_clause
 from src.db import tenant_context
 
 logger = getLogger(__name__)
@@ -104,9 +105,20 @@ def not_paused_clause(
         )
         .exists()
     )
+    # region ai
+    # A purge requested for the tenant stops all of its work, exempt types
+    # included: deletion, webhook and scope tasks write rows and vectors the
+    # purge is deleting. The purge itself runs in the tenant-less lane, which
+    # matches no tenants row and so is never fenced.
+    # endregion
+    not_purging = not_purging_clause(tenant_id)
     if isinstance(task_type, str):
-        return None if task_type in PAUSE_EXEMPT_TASK_TYPES else ~paused_tenant
-    return or_(task_type.in_(PAUSE_EXEMPT_TASK_TYPES), ~paused_tenant)
+        if task_type in PAUSE_EXEMPT_TASK_TYPES:
+            return not_purging
+        return and_(not_purging, ~paused_tenant)
+    return and_(
+        not_purging, or_(task_type.in_(PAUSE_EXEMPT_TASK_TYPES), ~paused_tenant)
+    )
 
 
 def unclaimed_work_unit_clause(
