@@ -250,6 +250,18 @@ honcho ingest derive
   With --source: only this instance of it.
 </ParamField>
 </Accordion>
+<Accordion title="discard">
+Experimental: Discard people whose new accounts were held for review.
+
+Their held records are dropped, and so is every later record from those
+accounts: nothing about them is written or derived.
+
+```bash
+honcho ingest discard <refs>
+```
+
+<ParamField path="refs" type="string" required />
+</Accordion>
 <Accordion title="estimate">
 Experimental: The tokens deriving will use, per source.
 
@@ -271,18 +283,6 @@ honcho ingest estimate
 <ParamField path="--source-instance" type="string">
   With --source: only this instance of it.
 </ParamField>
-</Accordion>
-<Accordion title="discard">
-Experimental: Discard people whose new accounts were held for review.
-
-Their held records are dropped, and so is every later record from those
-accounts: nothing about them is written or derived.
-
-```bash
-honcho ingest discard <refs>
-```
-
-<ParamField path="refs" type="string" required />
 </Accordion>
 <Accordion title="from">
 Experimental: import straight from an installed connector, such as `github`.
