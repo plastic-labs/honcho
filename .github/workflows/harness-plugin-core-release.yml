@@ -105,8 +105,13 @@ jobs:
             exit 1
           fi
           if [ "$DIST_TAG" = "latest" ] && [ -n "$CURRENT" ] && [ "$CURRENT" != "$VERSION" ]; then
-            HIGHEST="$(printf '%s\n%s\n' "$CURRENT" "$VERSION" | sort -V | tail -n1)"
-            if [ "$HIGHEST" != "$VERSION" ]; then
+            # Compare release cores: sort -V ranks 1.0.0-rc.1 above 1.0.0, but
+            # a stable version outranks its own prereleases, which can hold
+            # latest (npm points it at a package's first publish, whatever
+            # its tag).
+            CURRENT_CORE="${CURRENT%%-*}"
+            HIGHEST="$(printf '%s\n%s\n' "$CURRENT_CORE" "$VERSION" | sort -V | tail -n1)"
+            if [ "$CURRENT_CORE" != "$VERSION" ] && [ "$HIGHEST" != "$VERSION" ]; then
               echo "::error::$VERSION is lower than the published latest ($CURRENT)"
               exit 1
             fi
