@@ -584,11 +584,6 @@ async def test_a_tenant_that_failed_goes_behind_the_others_and_is_counted(
         )
         == (failures or 0) + 2
     )
-    age = REGISTRY.get_sample_value(
-        "tenant_purge_oldest_pending_age_seconds",
-        {"namespace": str(settings.METRICS.NAMESPACE)},
-    )
-    assert age is not None and age >= 60
 
 
 async def _oldest_deleting() -> list[str]:
@@ -632,3 +627,35 @@ def test_a_settle_window_shorter_than_the_fence_ttl_is_refused():
     with pytest.raises(ValidationError):
         TenantApiSettings(PURGE_FENCE_TTL_SECONDS=10, PURGE_SETTLE_SECONDS=5)
     assert TenantApiSettings(PURGE_FENCE_TTL_SECONDS=10, PURGE_SETTLE_SECONDS=10)
+
+
+@pytest.mark.asyncio
+async def test_the_purge_age_gauge_tracks_the_oldest_pending_deletion(
+    db_session: AsyncSession,
+    tenants: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Refreshed on every scheduler tick, not from the cycle, so it drops back
+    to 0 once nothing is pending rather than keeping the last age it saw."""
+    monkeypatch.setattr(settings.METRICS, "ENABLED", True)
+    purged, _kept = tenants
+    await _seed_tenant(db_session, purged, purge=True)
+
+    def age() -> float | None:
+        return REGISTRY.get_sample_value(
+            "tenant_purge_oldest_pending_age_seconds",
+            {"namespace": str(settings.METRICS.NAMESPACE)},
+        )
+
+    await tenant_purge.record_tenant_purge_pending()
+    pending_age = age()
+    assert pending_age is not None and pending_age >= 60
+
+    await db_session.execute(
+        update(models.Tenant)
+        .where(models.Tenant.tenant_id == purged)
+        .values(purge_requested_at=None)
+    )
+    await db_session.commit()
+    await tenant_purge.record_tenant_purge_pending()
+    assert age() == 0.0

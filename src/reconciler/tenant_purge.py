@@ -78,6 +78,37 @@ def purge_delete_order() -> tuple[Table, ...]:
     return queue_first + rest
 
 
+async def record_tenant_purge_pending() -> None:
+    """Set ``tenant_purge_oldest_pending_age_seconds`` (0 when none is pending)."""
+    # region ai
+    # Called on every scheduler tick in every deriver (like backfill_pending),
+    # not from the purge cycle: a cycle runs in one process and stops being
+    # scheduled once nothing is pending, so a gauge set there would keep the
+    # last age it saw, in that process, after the deletion finished, and an
+    # alert on it would fire for a deletion that is long done. One MIN over the
+    # partial index ix_tenants_purge_requested.
+    # endregion
+    if not settings.METRICS.ENABLED:
+        return
+    try:
+        async with service_db("tenant_purge_pending", read_only=True) as db:
+            oldest = await db.scalar(
+                select(func.min(models.Tenant.purge_requested_at)).where(
+                    models.Tenant.purge_requested_at.is_not(None)
+                )
+            )
+        age = (
+            0.0
+            if oldest is None
+            else max(
+                0.0, (datetime.datetime.now(datetime.UTC) - oldest).total_seconds()
+            )
+        )
+        prometheus_metrics.set_tenant_purge_oldest_pending_age(seconds=age)
+    except Exception:
+        logger.warning("Failed to record tenant purge age", exc_info=True)
+
+
 async def has_pending_purge(db: AsyncSession) -> bool:
     """Whether any tenant's deletion is requested (its row still exists)."""
     return bool(
@@ -394,18 +425,6 @@ async def run_tenant_purge_cycle() -> TenantPurgeCycleResult:
         deleting = await tenant_crud.list_deleting_tenants(
             db, TENANT_PURGE_TENANTS_PER_CYCLE
         )
-    if deleting:
-        oldest_requested_at = min(requested_at for _, requested_at in deleting)
-        prometheus_metrics.set_tenant_purge_oldest_pending_age(
-            seconds=max(
-                0.0,
-                (
-                    datetime.datetime.now(datetime.UTC) - oldest_requested_at
-                ).total_seconds(),
-            )
-        )
-    else:
-        prometheus_metrics.set_tenant_purge_oldest_pending_age(seconds=0.0)
     # ai: stable sort, so each group stays oldest request first. One tenant that fails every cycle must not hold the front of the line.
     deleting.sort(key=lambda row: row[0] in _failed_last_cycle)
     failed_this_cycle: set[str] = set()

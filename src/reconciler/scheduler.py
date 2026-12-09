@@ -32,6 +32,7 @@ from src.reconciler.tenant_purge import (
     TENANT_PURGE_INTERVAL_SECONDS,
     TENANT_PURGE_WORK_UNIT_KEY,
     has_pending_purge,
+    record_tenant_purge_pending,
 )
 from src.schemas import ReconcilerType
 
@@ -222,6 +223,7 @@ class ReconcilerScheduler:
                 now = datetime.now(UTC)
 
                 await record_backfill_pending()
+                await record_tenant_purge_pending()
 
                 # Check each task and enqueue if due
                 for task_name, task in RECONCILER_TASKS.items():

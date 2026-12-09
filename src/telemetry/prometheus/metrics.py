@@ -359,8 +359,8 @@ deriver_queue_work_units_excluded_by_tenant_gauge = NamespacedGauge(
 tenant_purge_oldest_pending_age_seconds_gauge = NamespacedGauge(
     "tenant_purge_oldest_pending_age_seconds",
     "Seconds since the oldest still-pending tenant deletion was requested "
-    + "(0 when none is pending), set by each purge reconciler cycle. Alert on "
-    + "this before a deletion deadline is missed",
+    + "(0 when none is pending), refreshed by every deriver's reconciler "
+    + "scheduler. Alert on this before a deletion deadline is missed",
     ["namespace"],
 )
 
