@@ -200,19 +200,97 @@ async def test_the_api_fence_lags_by_at_most_its_ttl(
     monkeypatch.setattr(settings.TENANT_API, "PURGE_FENCE_TTL_SECONDS", 3600)
     tenant_fence.reset_tenant_fence()
     tenant_id = await _register(db_session, purging=False)
-    assert await tenant_fence.is_tenant_fenced(tenant_id) is False
+    assert await tenant_fence.is_tenant_refused(tenant_id) is False
 
     tenant = await db_session.get(models.Tenant, tenant_id)
     assert tenant is not None
     tenant.purge_requested_at = func.now()
     await db_session.commit()
 
-    assert await tenant_fence.is_tenant_fenced(tenant_id) is False
+    assert await tenant_fence.is_tenant_refused(tenant_id) is False
     monkeypatch.setattr(settings.TENANT_API, "PURGE_FENCE_TTL_SECONDS", 0)
-    assert await tenant_fence.is_tenant_fenced(tenant_id) is True
+    assert await tenant_fence.is_tenant_refused(tenant_id) is True
     tenant_fence.reset_tenant_fence()
 
 
 @pytest.mark.asyncio
 async def test_the_api_fence_is_inert_flag_off() -> None:
-    assert await tenant_fence.is_tenant_fenced("anything") is False
+    assert await tenant_fence.is_tenant_refused("anything") is False
+
+
+# ---------------------------------------------------------------------------
+# The API: unregistered tenants, including ones already deleted
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_unregistered_tenants_token_is_refused(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tenant whose deletion finished (no row) answers 404, not the 409s and
+    empty 200s its foreign-key refusals would otherwise produce."""
+    monkeypatch.setattr(settings, "MULTI_TENANT", True)
+    tenant_fence.reset_tenant_fence()
+    _as_tenant_admin(client, monkeypatch, f"t-gone-{generate_nanoid(size=8)}")
+
+    for method, path, body in [
+        ("POST", "/v3/workspaces", {"id": "ws"}),
+        ("POST", "/v3/workspaces/ws/peers/list", {}),
+        ("POST", "/v3/workspaces/ws/search", {"query": "q"}),
+    ]:
+        response = client.request(method, path, json=body)
+        assert response.status_code == 404, (path, response.text)
+
+
+@pytest.mark.asyncio
+async def test_a_tenant_registered_after_a_miss_is_served_at_once(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Misses are not cached, so a stale process never refuses a new tenant."""
+    monkeypatch.setattr(settings, "MULTI_TENANT", True)
+    tenant_fence.reset_tenant_fence()
+    tenant_id = f"t-new-{generate_nanoid(size=8)}"
+    assert await tenant_fence.is_tenant_refused(tenant_id) is True
+
+    db_session.add(models.Tenant(tenant_id=tenant_id))
+    await db_session.commit()
+
+    assert await tenant_fence.is_tenant_refused(tenant_id) is False
+
+
+@pytest.mark.asyncio
+async def test_the_registered_memo_is_bounded(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "MULTI_TENANT", True)
+    monkeypatch.setattr(tenant_fence, "REGISTERED_MEMO_MAX", 2)
+    tenant_fence.reset_tenant_fence()
+    tenant_ids = [await _register(db_session, purging=False) for _ in range(3)]
+
+    for tenant_id in tenant_ids:
+        assert await tenant_fence.is_tenant_refused(tenant_id) is False
+
+    # The oldest was evicted; the two most recent remain.
+    assert list(tenant_fence._registered) == tenant_ids[1:]  # pyright: ignore[reportPrivateUsage]
+    tenant_fence.reset_tenant_fence()
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_tenant_is_refused_once_its_memo_entry_expires(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bounded staleness the memo allows after a tenant's row is removed."""
+    monkeypatch.setattr(settings, "MULTI_TENANT", True)
+    tenant_fence.reset_tenant_fence()
+    tenant_id = await _register(db_session, purging=False)
+    assert await tenant_fence.is_tenant_refused(tenant_id) is False
+
+    tenant = await db_session.get(models.Tenant, tenant_id)
+    assert tenant is not None
+    await db_session.delete(tenant)
+    await db_session.commit()
+
+    assert await tenant_fence.is_tenant_refused(tenant_id) is False  # memoized
+    monkeypatch.setattr(tenant_fence, "REGISTERED_MEMO_TTL_SECONDS", 0)
+    assert await tenant_fence.is_tenant_refused(tenant_id) is True
+    tenant_fence.reset_tenant_fence()

@@ -267,17 +267,18 @@ def require_auth(
             authorize_body=authorize_body,
         )
         # region ai
-        # The purge fence: once a tenant's purge is requested its JWTs, which
-        # are stateless and cannot be revoked, must stop working. Answered as if
-        # the tenant no longer exists.
+        # The tenant fence: JWTs are stateless and cannot be revoked, so a token
+        # must stop working once its tenant is being deleted, and must not reach
+        # the database at all for a tenant that is not registered (one already
+        # deleted, say). Both are answered as if the tenant does not exist.
         # Imported here: the fence reads crud, and crud's schemas import this module.
         # endregion
-        from src.utils.tenant_fence import is_tenant_fenced
+        from src.utils.tenant_fence import is_tenant_refused
 
         if (
             settings.MULTI_TENANT
             and jwt_params.tn
-            and await is_tenant_fenced(jwt_params.tn)
+            and await is_tenant_refused(jwt_params.tn)
         ):
             raise ResourceNotFoundException("Tenant not found")
         # region ai
