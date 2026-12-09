@@ -9474,7 +9474,7 @@
               }
             ],
             "title": "Source",
-            "description": "Release every session holding a deferred record of this source, whole: its other sources' records in those sessions too"
+            "description": "Release the deferred records of every session holding a record of this source, whole: its other sources' records in those sessions too"
           },
           "source_instance": {
             "anyOf": [

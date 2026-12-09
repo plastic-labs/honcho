@@ -36,11 +36,11 @@ from typing import Any, Literal, NamedTuple, cast
 from sqlalchemy import ColumnElement, and_, delete, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 from src import models, schemas
 from src.cache.client import safe_cache_delete
 from src.crud.ingest_dry_run import end_dry_run
+from src.crud.ingest_estimate import source_sessions
 from src.crud.ingest_fence import take_session_fences, take_workspace_fence
 from src.crud.ingest_refresh import mark_refresh_due
 from src.crud.message import add_pending_embeddings, insert_messages_locked
@@ -1914,8 +1914,9 @@ def _deferred(
     """Which deferred records a derive call takes.
 
     With `source` (and `source_instance`), every deferred record in a session
-    holding a deferred record of that source: a session is released whole, since
-    releasing part of it would leave gaps its summaries never cover. With
+    holding a record of that source (`ingest_estimate.source_sessions`): a
+    session is released whole, since releasing part of it would leave gaps its
+    summaries never cover. With
     `created_before`, only records stored before then, so a confirmed estimate
     doesn't release what arrived after it was read.
     """
@@ -1929,25 +1930,9 @@ def _deferred(
     if created_before is not None:
         clauses.append(record.created_at < created_before)
     if source is not None:
-        of_source = aliased(record)
         clauses.append(
             record.session_name.in_(
-                select(of_source.session_name).where(
-                    of_source.tenant_id == tenant_id,
-                    of_source.workspace_name == workspace_name,
-                    of_source.derivation == "deferred",
-                    of_source.source == source,
-                    *(
-                        [of_source.source_instance == source_instance]
-                        if source_instance is not None
-                        else []
-                    ),
-                    *(
-                        [of_source.created_at < created_before]
-                        if created_before is not None
-                        else []
-                    ),
-                )
+                source_sessions(workspace_name, source, source_instance, created_before)
             )
         )
     return clauses

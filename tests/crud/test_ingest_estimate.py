@@ -3,6 +3,7 @@
 import datetime
 from typing import Any, cast
 
+import pytest
 from fastapi.testclient import TestClient
 from nanoid import generate as generate_nanoid
 from sqlalchemy import CursorResult, func, select, update
@@ -12,9 +13,9 @@ from src import models
 from src.crud import ingest as ingest_crud
 from src.crud.ingest_estimate import (
     SourceKey,
+    Totals,
     first_import,
     pace,
-    sessions_with_deferred,
 )
 
 NOW = datetime.datetime(2026, 12, 1, tzinfo=datetime.UTC)
@@ -269,8 +270,23 @@ async def test_record_reasoning_overrides_the_session_both_ways(
     assert counted[DISCORD].records == 2
 
 
-async def test_malformed_observe_me_is_treated_as_unset(
-    client: TestClient, db_session: AsyncSession
+@pytest.mark.parametrize(
+    ("observe_me", "counted"),
+    [
+        ("no", 0),
+        ("0", 0),
+        (0, 0),
+        ("OFF", 0),
+        ("yes", 1),
+        (1, 1),
+        # Values the deriver can't parse count as unset: observed.
+        ("maybe", 1),
+        (2, 1),
+        (" no", 1),
+    ],
+)
+async def test_observe_me_is_read_as_the_deriver_reads_it(
+    client: TestClient, db_session: AsyncSession, observe_me: Any, counted: int
 ) -> None:
     workspace = _workspace(client)
     _ingest(client, workspace, _record(DISCORD))
@@ -278,14 +294,14 @@ async def test_malformed_observe_me_is_treated_as_unset(
     await db_session.execute(
         update(models.Peer)
         .where(models.Peer.workspace_name == workspace, models.Peer.name == jess)
-        .values(configuration={"observe_me": "no"})
+        .values(configuration={"observe_me": observe_me})
     )
     await db_session.commit()
     ws = await _ws(db_session, workspace)
 
-    counted = await first_import(db_session, ws, as_of=await _as_of(db_session))
+    counted_now = await first_import(db_session, ws, as_of=await _as_of(db_session))
 
-    assert counted[DISCORD].records == 1
+    assert counted_now.get(DISCORD, Totals(0, 0)).records == counted
 
 
 async def test_records_stored_after_as_of_are_not_counted(
@@ -316,9 +332,6 @@ async def test_source_filter_counts_whole_sessions_holding_that_source(
     )
     ws = await _ws(db_session, workspace)
 
-    assert await sessions_with_deferred(db_session, workspace, "github", None) == [
-        "shared"
-    ]
     counted = await first_import(
         db_session, ws, as_of=await _as_of(db_session), source="github"
     )

@@ -215,7 +215,7 @@ await honcho.ingestDerive({ createdBefore: estimate.asOf });
 ```
 </CodeGroup>
 
-`ingest_derive(source="linear")` releases one source: every session holding a deferred record of it, whole. Any derive ends the dry run for the whole workspace, not only for that source: followers using `derive: "auto"` start deriving every source's new records as they arrive, and records still waiting can no longer be edited or deleted (`estimate.dry_run` says whether it is still on). So review every source first, derive one to check its cost against the estimate, then derive the rest.
+`ingest_derive(source="linear")` releases one source: the waiting records of every session holding a record of it, whole. Any derive ends the dry run for the whole workspace, not only for that source: followers using `derive: "auto"` start deriving every source's new records as they arrive, and records still waiting can no longer be edited or deleted (`estimate.dry_run` says whether it is still on). So review every source first, derive one to check its cost against the estimate, then derive the rest.
 
 ## One person, several accounts
 

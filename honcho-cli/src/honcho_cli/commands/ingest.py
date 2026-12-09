@@ -1080,7 +1080,9 @@ def derive_records(
     except Exception as e:
         _ingest_error(e, wid)
     if nothing:
-        if use_json():
+        if watch:
+            _watch(client, 0)
+        elif use_json():
             print_json({"pending": 0, "remaining": 0})
         else:
             stdout_console.print("Nothing to derive.")

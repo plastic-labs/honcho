@@ -1275,8 +1275,8 @@ class IngestDeriveRequest(BaseModel):
 
     source: str | None = Field(
         default=None,
-        description="Release every session holding a deferred record of this"
-        + " source, whole: its other sources' records in those sessions too",
+        description="Release the deferred records of every session holding a record"
+        + " of this source, whole: its other sources' records in those sessions too",
     )
     source_instance: str | None = Field(
         default=None, description="With `source`: only this instance of it"

@@ -30,6 +30,7 @@ from sqlalchemy import (
     Select,
     any_,
     case,
+    false,
     func,
     literal,
     null,
@@ -37,6 +38,7 @@ from sqlalchemy import (
     true,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from src import models
 from src.utils.config_helpers import get_configuration
@@ -74,10 +76,23 @@ class Pace:
     tokens_per_month: int
 
 
+# The strings and numbers Pydantic reads as booleans, as the deriver parses a
+# stored configuration (`_parse_config_leniently` in `src/deriver/enqueue.py`).
+_FALSE_STRINGS = ("0", "off", "f", "false", "n", "no")
+_TRUE_STRINGS = ("1", "on", "t", "true", "y", "yes")
+
+
 def _json_bool(value: Any) -> ColumnElement[Any]:
-    """A JSONB value as a boolean when it is one, else NULL."""
+    """A JSONB value as the boolean Pydantic reads it, else NULL (unset)."""
+    kind = func.jsonb_typeof(value)
+    text = value.astext
     return case(
-        (func.jsonb_typeof(value) == "boolean", value.as_boolean()), else_=null()
+        (kind == "boolean", value.as_boolean()),
+        ((kind == "number") & text.in_(("0", "0.0")), false()),
+        ((kind == "number") & text.in_(("1", "1.0")), true()),
+        ((kind == "string") & func.lower(text).in_(_FALSE_STRINGS), false()),
+        ((kind == "string") & func.lower(text).in_(_TRUE_STRINGS), true()),
+        else_=null(),
     )
 
 
@@ -187,32 +202,29 @@ def _source_filter(source: str | None, source_instance: str | None) -> list[Any]
     ]
 
 
-async def sessions_with_deferred(
-    db: AsyncSession,
+def source_sessions(
     workspace_name: str,
     source: str,
-    source_instance: str | None,
-) -> list[str]:
-    """Sessions holding a deferred record of the source, by name.
+    source_instance: str | None = None,
+    created_before: datetime.datetime | None = None,
+) -> Select[Any]:
+    """Sessions holding a record of the source (not deleted), as a subquery.
 
-    Deriving one source releases these sessions whole, other sources' records
-    included: releasing part of a session would leave gaps its summaries never
-    cover.
+    Deriving one source releases these sessions' deferred records whole, other
+    sources' records included: releasing part of a session would leave gaps its
+    summaries never cover. A record of the source already released still holds
+    its session, so a session released across several derive calls stays
+    selected until none of its records wait.
     """
-    record = models.IngestRecord
-    names = await db.scalars(
-        select(record.session_name)
-        .where(
-            record.tenant_id == models.scoped_tenant_id(),
-            record.workspace_name == workspace_name,
-            record.derivation == "deferred",
-            record.session_name.is_not(None),
-            *_source_filter(source, source_instance),
-        )
-        .distinct()
-        .order_by(record.session_name)
+    record = aliased(models.IngestRecord)
+    return select(record.session_name).where(
+        record.tenant_id == models.scoped_tenant_id(),
+        record.workspace_name == workspace_name,
+        record.derivation != "deleted",
+        record.source == source,
+        *([record.source_instance == source_instance] if source_instance else []),
+        *([record.created_at < created_before] if created_before else []),
     )
-    return [name for name in names if name is not None]
 
 
 async def first_import(
@@ -225,17 +237,18 @@ async def first_import(
 ) -> dict[SourceKey, Totals]:
     """Deferred records stored before `as_of` that will be modeled, per source instance.
 
-    With `source`, the records of every session holding a deferred record of it,
+    With `source`, the records of every session holding a record of it,
     which is what deriving that source releases.
     """
     record = models.IngestRecord
     rows = _records(workspace.name, await modeled_session_names(db, workspace))
     rows = rows.where(record.derivation == "deferred", record.created_at < as_of)
     if source is not None:
-        sessions = await sessions_with_deferred(
-            db, workspace.name, source, source_instance
+        rows = rows.where(
+            record.session_name.in_(
+                source_sessions(workspace.name, source, source_instance, as_of)
+            )
         )
-        rows = rows.where(record.session_name == _names(sessions))
     modeled = rows.subquery("modeled")
     counted = await db.execute(
         select(

@@ -499,3 +499,30 @@ async def test_source_filtered_release_still_ends_the_dry_run(
         )
     )
     assert derived_at is not None
+
+
+async def test_a_mixed_session_stays_selected_across_release_batches(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client)
+    _ingest(
+        client,
+        workspace,
+        _github(session_id="shared", created_at="2026-11-04T10:00:00Z"),
+        _record(session_id="shared", created_at="2026-11-04T10:01:00Z"),
+        _record(session_id="shared", created_at="2026-11-04T10:02:00Z"),
+        derive="later",
+    )
+
+    first = await ingest_crud.release_deferred(
+        db_session, workspace, limit=2, source="github"
+    )
+    # The github record is released, and the session still has a deferred one.
+    assert first.pending == 2
+    assert await ingest_crud.count_deferred(db_session, workspace, source="github") == 1
+    second = await ingest_crud.release_deferred(
+        db_session, workspace, limit=2, source="github"
+    )
+
+    assert second.pending == 1
+    assert await _deferred_by_source(db_session, workspace) == {}

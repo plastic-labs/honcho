@@ -1176,8 +1176,8 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         for every source.
 
         Args:
-            source: Release only the sessions holding a deferred record of this
-                source, whole (their other sources' records too).
+            source: Release only the sessions holding a record of this source,
+                whole (their other sources' deferred records too).
             source_instance: With ``source``, only this instance of it.
             created_before: Release only records stored before this time, such
                 as ``ingest_estimate().as_of``.

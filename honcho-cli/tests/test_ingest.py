@@ -778,6 +778,41 @@ def test_derive_with_nothing_deferred_does_not_ask(cfg, runner, monkeypatch):
     client.ingest_derive.assert_not_called()
 
 
+def test_derive_watch_with_nothing_deferred_still_watches(cfg, runner):
+    empty = ESTIMATE.model_copy(
+        update={
+            "total": IngestEstimateTotal(
+                first_import=IngestEstimateTotals(records=0, tokens=0), pace=[]
+            )
+        }
+    )
+    done = STATUS.model_copy(
+        update={"records": IngestRecordCounts(deferred=0, pending=0, queued=58)}
+    )
+    client = _derive_client(
+        ingest_estimate=MagicMock(return_value=empty),
+        ingest_status=MagicMock(return_value=done),
+        queue_status=MagicMock(
+            return_value=QueueStatusResponse(
+                total_work_units=1,
+                completed_work_units=1,
+                in_progress_work_units=0,
+                pending_work_units=0,
+            )
+        ),
+    )
+
+    with patch("honcho_cli.commands.ingest.time.sleep"):
+        result = _run(
+            runner, ["ingest", "derive", "--watch", "--yes", "-w", "ws1"], client
+        )
+
+    assert result.exit_code == 0, result.stderr
+    assert json.loads(result.stdout) == {"released": 0, "finished": True}
+    client.queue_status.assert_called()
+    client.ingest_derive.assert_not_called()
+
+
 def test_status_shows_the_first_import_line(cfg, runner, monkeypatch):
     monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
     client = _review_client(ingest_estimate=MagicMock(return_value=ESTIMATE))

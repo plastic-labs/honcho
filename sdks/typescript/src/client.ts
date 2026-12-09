@@ -1601,8 +1601,8 @@ export class Honcho {
    *
    * Any derive ends the workspace's dry run, for every source.
    *
-   * @param options.source - Release only the sessions holding a deferred
-   *   record of this source, whole (their other sources' records too)
+   * @param options.source - Release only the sessions holding a record of
+   *   this source, whole (their other sources' deferred records too)
    * @param options.sourceInstance - With `source`, only this instance of it
    * @param options.createdBefore - Release only records stored before this
    *   time, such as `(await ingestEstimate()).asOf`
