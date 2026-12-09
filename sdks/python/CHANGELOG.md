@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `requires-python` is now `>=3.11`, which is what the SDK already needed: it imports `typing.Self` (3.11+) and its pydantic models use `X | None` annotations (3.10+). Earlier releases claimed `>=3.8` and failed at import on 3.8 to 3.10. Classifiers now list 3.11 to 3.14
+
 ### Added
 
 - Ingest (experimental): `ingest_decisions(record_id=...)` lists the decisions about the account that wrote one record, by the `record_id` an ingest result gave it, and `IngestDecision.action` can be `promoted` or `dropped`. Sync and async

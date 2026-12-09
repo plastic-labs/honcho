@@ -13,7 +13,7 @@ Each check is replaced `NOT VALID` and then validated in a transaction of its
 own, so the lock that replacing it took isn't held for the scan.
 
 Revision ID: 192cbdb1cbc1
-Revises: d39099b26c52
+Revises: ed4b1eb79741
 Create Date: 2026-12-04
 """
 
@@ -35,7 +35,7 @@ from migrations.utils import (
 
 # revision identifiers, used by Alembic.
 revision: str = "192cbdb1cbc1"
-down_revision: str | None = "d39099b26c52"
+down_revision: str | None = "ed4b1eb79741"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

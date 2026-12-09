@@ -109,16 +109,12 @@ def print_result(
             stdout_console.print(data)
 
 
-def print_error(code: str, message: str, details: dict | None = None) -> None:
+def print_error(code: str, message: str, details: dict[str, Any] | None = None) -> None:
     """Print structured error."""
-    err = {
-        "error": {
-            "code": code,
-            "message": message,
-        }
-    }
+    error: dict[str, Any] = {"code": code, "message": message}
     if details:
-        err["error"]["details"] = details
+        error["details"] = details
+    err = {"error": error}
 
     if use_json():
         print(json.dumps(err, default=str), file=sys.stderr)

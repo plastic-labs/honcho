@@ -33,7 +33,7 @@ import sys
 import time
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from honcho_cli import __version__
 
@@ -241,7 +241,7 @@ class CLIConfig:
         """
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
 
-        data: dict = {}
+        data: dict[str, Any] = {}
         if CONFIG_FILE.exists():
             try:
                 with open(CONFIG_FILE, encoding="utf-8") as f:
@@ -305,9 +305,9 @@ def identity_headers() -> dict[str, str]:
     return {"X-Honcho-Host": f"honcho-cli/{__version__} ({sys.platform})"}
 
 
-def get_client_kwargs(config: CLIConfig) -> dict:
+def get_client_kwargs(config: CLIConfig) -> dict[str, Any]:
     """Build kwargs for Honcho client from config."""
-    kwargs: dict = {"default_headers": identity_headers()}
+    kwargs: dict[str, Any] = {"default_headers": identity_headers()}
     if config.base_url:
         kwargs["base_url"] = config.base_url
     api_key = config.resolved_api_key()

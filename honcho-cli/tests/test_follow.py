@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime
 import json
+from typing import Any
 from unittest.mock import MagicMock
 
 import click
@@ -31,7 +32,7 @@ T0 = datetime.datetime(2026, 11, 20, 10, 0, tzinfo=datetime.UTC)
 BOT = {"id": "b1", "name": "ci", "bot": True}
 
 
-def _rec(n: int, minute: int, *, bot: bool = False, **extra) -> dict:
+def _rec(n: int, minute: int, *, bot: bool = False, **extra) -> dict[str, Any]:
     return {
         "source": "discord",
         "source_instance": "g1",
@@ -44,7 +45,7 @@ def _rec(n: int, minute: int, *, bot: bool = False, **extra) -> dict:
     }
 
 
-def _delete(n: int) -> dict:
+def _delete(n: int) -> dict[str, Any]:
     return {
         "op": "delete",
         "source": "discord",
@@ -238,11 +239,11 @@ def test_a_first_save_has_no_revision_and_a_race_is_a_conflict():
     assert save.call_args.kwargs["revision"] is None
 
 
-def _at(revision: str, position: dict) -> IngestSyncState:
+def _at(revision: str, position: dict[str, Any]) -> IngestSyncState:
     return _state(revision).model_copy(update={"position": position})
 
 
-def _sent_position(save: MagicMock, n: int = -1) -> dict:
+def _sent_position(save: MagicMock, n: int = -1) -> dict[str, Any]:
     return save.call_args_list[n].args[2]
 
 
@@ -293,7 +294,7 @@ def test_a_read_position_has_no_save_tag():
     assert sink.position("g1") == {"messages": {"c1": "5"}}
 
 
-def _calls(effects: list):
+def _calls(effects: list[Any]):
     """A side_effect list where a callable is called for its value."""
     it = iter(effects)
 
@@ -319,9 +320,11 @@ def test_a_save_that_may_work_later_says_so():
 class _FollowingSource(_FakeSource):
     follows = True
 
-    def __init__(self, records: list[dict], *, save_error: Exception | None = None):
+    def __init__(
+        self, records: list[dict[str, Any]], *, save_error: Exception | None = None
+    ):
         super().__init__({"#dev": records})
-        self.position: dict | None = None
+        self.position: dict[str, Any] | None = None
         self.save_error = save_error
 
     def main(self, argv, sink):

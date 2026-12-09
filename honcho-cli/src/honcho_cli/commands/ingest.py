@@ -30,10 +30,17 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
-from typing import Any, NoReturn, TypeVar
+from typing import Any, NoReturn, TypeVar, cast
 
 import typer
-from honcho import ConflictError, Honcho, NotFoundError, Peer, filter_bot_records
+from honcho import (
+    ConflictError,
+    Honcho,
+    NotFoundError,
+    Peer,
+    Session,
+    filter_bot_records,
+)
 from honcho.api_types import (
     IngestRecord,
     IngestRecordDelete,
@@ -1082,7 +1089,11 @@ def set_session_modeled(ref: str, modeled: bool) -> None:
         # The listing just found the workspace, so neither the read nor the
         # update may create it.
         with read_only(client):
-            session = next(iter(client.sessions(filters={"id": session_id})), None)
+            # The page yields Session objects (see the SDK's sessions transform).
+            sessions = cast(
+                "Iterable[Session]", client.sessions(filters={"id": session_id})
+            )
+            session = next(iter(sessions), None)
             if session is None:
                 print_error(
                     "SESSION_NOT_FOUND",

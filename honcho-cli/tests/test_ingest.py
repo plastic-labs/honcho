@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import click
 import pytest
+from click.testing import Result
 from honcho import ConflictError, NotFoundError
 from honcho.api_types import (
     IngestAccount,
@@ -52,7 +54,7 @@ def runner():
     return CliRunner()
 
 
-def _record(n: int) -> dict:
+def _record(n: int) -> dict[str, Any]:
     return {
         "source": "discord",
         "source_instance": "g1",
@@ -64,7 +66,7 @@ def _record(n: int) -> dict:
     }
 
 
-def _jsonl(tmp_path: Path, records: list[dict], *, extra: str = "") -> Path:
+def _jsonl(tmp_path: Path, records: list[dict[str, Any]], *, extra: str = "") -> Path:
     path = tmp_path / "records.jsonl"
     path.write_text("".join(json.dumps(r) + "\n" for r in records) + extra)
     return path
@@ -135,7 +137,7 @@ def test_import_sends_the_file_deferred_and_summarizes(cfg, runner, tmp_path):
     }
 
 
-def _bot_thread() -> list[dict]:
+def _bot_thread() -> list[dict[str, Any]]:
     bot = {"id": "b1", "name": "ci", "bot": True}
     return [
         _record(0),
@@ -307,7 +309,7 @@ def _review_client(**extra) -> MagicMock:
     )
 
 
-def _status(runner, client) -> object:
+def _status(runner: CliRunner, client: MagicMock) -> Result:
     with patch(
         "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
     ):
@@ -332,7 +334,7 @@ def test_status_lists_people_and_sessions(cfg, runner):
 def _exclude(
     runner, command: list[str], client: MagicMock, peer_cls=None, session_cls=None
 ):
-    patches = [
+    patches: list[Any] = [
         patch("honcho_cli.commands.ingest.get_client", return_value=(client, _config()))
     ]
     if peer_cls is not None:
@@ -1006,7 +1008,9 @@ def test_import_check_takes_deletes_and_reports_lines_that_arent_objects(
 class _FakeSource:
     help = "A fake chat"
 
-    def __init__(self, containers: dict[str, list[dict]], code: int = 0) -> None:
+    def __init__(
+        self, containers: dict[str, list[dict[str, Any]]], code: int = 0
+    ) -> None:
         self.containers = containers
         self.code = code
         self.argv: list[str] | None = None
@@ -1271,7 +1275,7 @@ def _suggestion(n: int, confidence: str = "high", **changes) -> IngestSuggestion
 SUGGESTIONS = [_suggestion(1), _suggestion(2, "low")]
 
 
-class _Page(list):
+class _Page(list[Any]):
     total = len(SUGGESTIONS)
 
 

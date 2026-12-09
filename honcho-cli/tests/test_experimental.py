@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -34,7 +35,7 @@ def runner():
     return CliRunner()
 
 
-def _doctor(cfg, runner, client: MagicMock) -> dict:
+def _doctor(cfg, runner, client: MagicMock) -> dict[str, Any]:
     cfg.write_text(
         json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
     )

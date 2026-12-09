@@ -6,6 +6,7 @@ import json
 import os
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import patch
 
 import honcho
@@ -29,7 +30,7 @@ def _message(i: int, peer_id: str = "alice", *, day: int = 0) -> SimpleNamespace
     )
 
 
-class FakePage(list):
+class FakePage(list[Any]):
     """The slice of the SDK's ``SyncPage`` that replay reads."""
 
     def __init__(self, items, total: int | None = None) -> None:
@@ -40,6 +41,11 @@ class FakePage(list):
 
     def get_next_page(self) -> None:
         return None
+
+
+def _replayer(source: FakeHoncho, dest: FakeHoncho) -> replay_lib.Replayer:
+    """A Replayer over fakes, which stand in for the slice of Honcho it reads."""
+    return replay_lib.Replayer(cast(Any, source), cast(Any, dest))
 
 
 class FakeSession:
@@ -53,14 +59,14 @@ class FakeSession:
         self.metadata = attrs.get("metadata", {})
         self.configuration = attrs.get("configuration")
         self.scopes = attrs.get("scopes")
-        self.calls: list[tuple] = []
+        self.calls: list[tuple[Any, ...]] = []
 
     def messages(self, *, size: int = 50, reverse: bool = False) -> FakePage:
         ordered = self.stored[::-1] if reverse else self.stored
         return FakePage(ordered[:size] if reverse else ordered, total=len(self.stored))
 
     def get_peer_configuration(self, peer_id: str) -> SessionPeerConfig:
-        return SessionPeerConfig(observe_others=peer_id == "alice")
+        return SessionPeerConfig(observe_me=None, observe_others=peer_id == "alice")
 
     def add_messages(self, batch) -> None:
         self.calls.append(("add_messages", len(batch)))
@@ -91,7 +97,7 @@ class FakeHoncho:
         self.base_url = f"http://{workspace_id}.test"
         self.by_id = {s.id: s for s in sessions}
         self.peer_list = list(peers)
-        self.writes: list[tuple] = []
+        self.writes: list[tuple[Any, ...]] = []
         self._http = SimpleNamespace(get=self._get)
         self._exists = bool(self.by_id or self.peer_list)
         self._workspace_ensured = False
@@ -107,11 +113,11 @@ class FakeHoncho:
         self._ensure()
         return self.by_id.get(sid) or FakeSession(sid)
 
-    def get_metadata(self) -> dict:
+    def get_metadata(self) -> dict[str, Any]:
         self._ensure()
         return {}
 
-    def _get(self, path: str, query=None) -> dict:
+    def _get(self, path: str, query=None) -> dict[str, Any]:
         session = self.by_id[path.split("/sessions/")[1].split("/")[0]]
         return {"items": [{"id": peer_id} for peer_id in session.members], "pages": 1}
 
@@ -166,7 +172,7 @@ def _read_only_session():
         yield
 
 
-def _writes(fake: FakeHoncho, kind: str) -> list[tuple]:
+def _writes(fake: FakeHoncho, kind: str) -> list[tuple[Any, ...]]:
     return [w for w in fake.writes if w[0] == kind]
 
 
@@ -218,7 +224,7 @@ class TestReplaySession:
         )
         dest = FakeHoncho("dst")
 
-        result = replay_lib.Replayer(source, dest).replay_session(source.by_id["s1"])
+        result = _replayer(source, dest).replay_session(source.by_id["s1"])
 
         sent = dest.by_id["s1"]
         assert [c for c in sent.calls if c[0] == "add_messages"] == [
@@ -235,8 +241,8 @@ class TestReplaySession:
         kind, sid, kwargs = dest.writes[-1]
         assert (kind, sid, kwargs["metadata"]) == ("session", "s1", {"topic": "x"})
         assert kwargs["peers"] == [
-            ("alice", SessionPeerConfig(observe_others=True)),
-            ("bot", SessionPeerConfig(observe_others=False)),
+            ("alice", SessionPeerConfig(observe_me=None, observe_others=True)),
+            ("bot", SessionPeerConfig(observe_me=None, observe_others=False)),
         ]
 
     def test_departed_author_is_created_then_removed_again(self):
@@ -245,7 +251,7 @@ class TestReplaySession:
         source = FakeHoncho("src", [FakeSession("s1", messages, members=["alice"])])
         dest = FakeHoncho("dst")
 
-        replay_lib.Replayer(source, dest).replay_session(source.by_id["s1"])
+        _replayer(source, dest).replay_session(source.by_id["s1"])
 
         assert ("peer", "carol", {}) in dest.writes
         assert dest.by_id["s1"].calls[-1] == ("remove_peers", ["carol"])
@@ -267,7 +273,7 @@ class TestReplaySession:
         dest_session.add_messages = fail_on_second_batch
 
         with pytest.raises(RuntimeError, match="connection reset"):
-            replay_lib.Replayer(source, dest).replay_session(source.by_id["s1"])
+            _replayer(source, dest).replay_session(source.by_id["s1"])
 
         assert dest_session.calls == [("add_messages", 1), ("remove_peers", ["carol"])]
 
@@ -276,7 +282,7 @@ class TestReplaySession:
         source = FakeHoncho("src", [FakeSession("s1", messages)])
         dest = FakeHoncho("dst", [FakeSession("s1", messages[:3])])
 
-        result = replay_lib.Replayer(source, dest).replay_session(source.by_id["s1"])
+        result = _replayer(source, dest).replay_session(source.by_id["s1"])
 
         assert (result.messages_created, result.messages_skipped) == (2, 3)
         assert [m.content for m in dest.by_id["s1"].stored] == [
@@ -291,7 +297,7 @@ class TestReplaySession:
         with pytest.raises(
             replay_lib.ReplayMismatch, match="first difference at message 1"
         ):
-            replay_lib.Replayer(source, dest).replay_session(source.by_id["s1"])
+            _replayer(source, dest).replay_session(source.by_id["s1"])
 
         assert dest.writes == []
         assert unrelated.calls == []
@@ -317,7 +323,7 @@ class TestCheckSessions:
         )
         plans = _plans(*sessions)
 
-        replay_lib.Replayer(source, dest).check_sessions(plans)
+        _replayer(source, dest).check_sessions(plans)
 
         assert [
             (p.session.id, p.action, p.messages_in_destination, p.messages_to_send)
@@ -337,7 +343,7 @@ class TestCheckSessions:
             "src", [s1], [SimpleNamespace(id="alice", metadata={}, configuration=None)]
         )
         dest = FakeHoncho("dst")
-        replayer = replay_lib.Replayer(source, dest)
+        replayer = _replayer(source, dest)
         plans = _plans(s1)
 
         replayer.check_sessions(plans)
@@ -357,7 +363,7 @@ class TestReplay:
     def _run(self, source, dest, plans, *, all_peers):
         metadata, configuration = replay_lib.read_workspace(source)
         return replay_lib.replay(
-            replay_lib.Replayer(source, dest),
+            _replayer(source, dest),
             plans,
             workspace_metadata=metadata,
             workspace_configuration=configuration,
@@ -454,7 +460,7 @@ class TestReplay:
         lines: list[str] = []
 
         replay_lib.replay(
-            replay_lib.Replayer(source, dest),
+            _replayer(source, dest),
             _plans(*sessions),
             workspace_metadata={},
             workspace_configuration=None,
@@ -549,7 +555,7 @@ class TestReplayCommand:
     ):
         monkeypatch.setenv("HONCHO_TO_API_KEY", "dest-key")
         source = FakeHoncho("src", [FakeSession("s1", [_message(0)])])
-        asked: list[dict] = []
+        asked: list[dict[str, Any]] = []
         clients = iter([source, FakeHoncho("dst")])
 
         def endpoint(**kwargs):
@@ -765,7 +771,7 @@ class ReadOnlyServer:
         self.writes.append(f"{request.method} {path}")
         return httpx.Response(405, json={"message": "this server is read-only"})
 
-    def _workspace(self) -> dict:
+    def _workspace(self) -> dict[str, Any]:
         return {
             "id": self.workspace_id,
             "metadata": {},
@@ -773,7 +779,7 @@ class ReadOnlyServer:
             "created_at": T0.isoformat(),
         }
 
-    def _messages(self, session_id: str) -> list[dict]:
+    def _messages(self, session_id: str) -> list[dict[str, Any]]:
         return [
             {
                 "id": f"{session_id}-{i}",
@@ -788,7 +794,7 @@ class ReadOnlyServer:
             for i, (peer_id, content) in enumerate(self.sessions[session_id])
         ]
 
-    def _peers(self, session_ids) -> list[dict]:
+    def _peers(self, session_ids) -> list[dict[str, Any]]:
         names = dict.fromkeys(
             peer_id for sid in session_ids for peer_id, _ in self.sessions[sid]
         )
@@ -803,7 +809,7 @@ class ReadOnlyServer:
             for name in names
         ]
 
-    def _read(self, request: httpx.Request) -> dict:
+    def _read(self, request: httpx.Request) -> dict[str, Any]:
         parts = request.url.path.removeprefix("/v3/workspaces/").split("/")
         body = json.loads(request.content or b"{}") or {}
         if parts == ["list"]:
