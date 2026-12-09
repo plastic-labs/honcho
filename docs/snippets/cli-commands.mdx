@@ -227,8 +227,11 @@ honcho ingest decisions
 <Accordion title="derive">
 Experimental: Derive the records imported with `--derive later`.
 
-Releases every deferred record for derivation. Exclusions made before this
-apply; changes made after it only affect records released later.
+Shows the estimate and asks before releasing anything; `--yes` skips the
+question, and is needed without a terminal. Releases only what the estimate
+counted: records arriving while you read it wait for the next derive. Any
+derive ends the workspace's dry run, for every source. Exclusions made before
+this apply; changes made after it only affect records released later.
 
 ```bash
 honcho ingest derive
@@ -236,6 +239,37 @@ honcho ingest derive
 
 <ParamField path="--watch" type="boolean">
   Follow the queue until derivation finishes.
+</ParamField>
+<ParamField path="--yes" type="boolean">
+  Don't ask for confirmation. Short alias: `-y`.
+</ParamField>
+<ParamField path="--source" type="string">
+  Derive only the sessions holding this source's records, whole.
+</ParamField>
+<ParamField path="--source-instance" type="string">
+  With --source: only this instance of it.
+</ParamField>
+</Accordion>
+<Accordion title="estimate">
+Experimental: The tokens deriving will use, per source.
+
+The first import: records waiting to be derived and their tokens. Going
+forward: tokens per month at the pace of the last 7 and 30 days, by the
+messages' own times, so you can see what keeping each source current costs
+as its traffic changes. Only what will be modeled is counted.
+
+```bash
+honcho ingest estimate
+```
+
+<ParamField path="--days" type="number">
+  A pace window in days (repeatable; default 7 and 30).
+</ParamField>
+<ParamField path="--source" type="string">
+  Only this source.
+</ParamField>
+<ParamField path="--source-instance" type="string">
+  With --source: only this instance of it.
 </ParamField>
 </Accordion>
 <Accordion title="from">

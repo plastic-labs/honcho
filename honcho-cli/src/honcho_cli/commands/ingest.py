@@ -42,6 +42,7 @@ from honcho import (
     filter_bot_records,
 )
 from honcho.api_types import (
+    IngestEstimateResponse,
     IngestRecord,
     IngestRecordDelete,
     IngestStatusResponse,
@@ -778,7 +779,10 @@ def _open_suggestions(st: IngestStatusResponse) -> str:
 
 
 def _print_status(
-    st: IngestStatusResponse, people: list[Any], sessions: list[Any]
+    st: IngestStatusResponse,
+    people: list[Any],
+    sessions: list[Any],
+    first_import_tokens: int | None = None,
 ) -> None:
     r = st.records
     stdout_console.print(
@@ -786,7 +790,14 @@ def _print_status(
         + (f" · {r.deleted:,} deleted" if r.deleted else "")
     )
     if r.deferred:
-        stdout_console.print(f"{st.deferred_tokens:,} tokens waiting to be derived")
+        if first_import_tokens is None:
+            # A server without the estimate: every deferred token, modeled or not.
+            stdout_console.print(f"{st.deferred_tokens:,} tokens waiting to be derived")
+        else:
+            stdout_console.print(
+                f"First import: {first_import_tokens:,} tokens to derive. Run"
+                + " `honcho ingest estimate` for the breakdown"
+            )
     if st.sessions_being_deleted:
         stdout_console.print(
             f"{st.sessions_being_deleted:,} sessions still being deleted by a reset"
@@ -917,11 +928,109 @@ def ingest_status(
             }
         )
         return
-    _print_status(st, people, sessions)
+    first_import_tokens: int | None = None
+    if st.records.deferred:
+        try:
+            first_import_tokens = client.ingest_estimate(
+                days=[7]
+            ).total.first_import.tokens
+        except Exception:
+            first_import_tokens = None
+    _print_status(st, people, sessions, first_import_tokens)
 
 
 # How long `derive --watch` waits without progress before explaining why.
 STALL_SECONDS = 90
+
+
+DRY_RUN_WARNING = (
+    "This ends the dry run for the whole workspace. Followers set to --derive"
+    + " auto will start deriving new records from every source, and waiting"
+    + " records can no longer be edited."
+)
+
+
+def _print_estimate(estimate: IngestEstimateResponse) -> None:
+    """The estimate as a table: a row per source instance, then the total."""
+    windows = [p.days for p in estimate.total.pace]
+    table = Table(show_edge=False, pad_edge=False)
+    table.add_column("Source")
+    table.add_column("Records", justify="right")
+    table.add_column("Tokens", justify="right")
+    for days in windows:
+        table.add_column(f"Per month ({days}d)", justify="right")
+    partial = False
+    for source in estimate.sources:
+        paces: list[str] = []
+        for pace in source.pace:
+            partial = partial or pace.partial
+            paces.append(f"{pace.tokens_per_month:,}" + ("*" if pace.partial else ""))
+        table.add_row(
+            f"{source.source} · {source.source_instance}",
+            f"{source.first_import.records:,}",
+            f"{source.first_import.tokens:,}",
+            *paces,
+        )
+    total = estimate.total
+    table.add_row(
+        Text("Total", style="bold"),
+        f"{total.first_import.records:,}",
+        f"{total.first_import.tokens:,}",
+        *(f"{p.tokens_per_month:,}" for p in total.pace),
+    )
+    stdout_console.print(table)
+    stdout_console.print(
+        "Records and tokens: the first import, waiting to be derived. Only what"
+        + " will be modeled is counted."
+    )
+    stdout_console.print(
+        "Per month (Nd): tokens a month at the pace of the source's last N days"
+        + " of messages."
+    )
+    if partial:
+        stdout_console.print(
+            "* Less history than the window: the pace is over the days it covers."
+        )
+
+
+@app.command("estimate")
+@experimental
+def estimate_cost(
+    days: list[int] | None = typer.Option(
+        None, "--days", help="A pace window in days (repeatable; default 7 and 30)"
+    ),
+    source: str | None = typer.Option(None, "--source", help="Only this source"),
+    source_instance: str | None = typer.Option(
+        None, "--source-instance", help="With --source: only this instance of it"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
+) -> None:
+    """The tokens deriving will use, per source.
+
+    The first import: records waiting to be derived and their tokens. Going
+    forward: tokens per month at the pace of the last 7 and 30 days, by the
+    messages' own times, so you can see what keeping each source current costs
+    as its traffic changes. Only what will be modeled is counted.
+    """
+    handle_cmd_flags(json_output=json_output, workspace=workspace)
+    if source_instance is not None and source is None:
+        print_error("INVALID_ARGUMENT", "--source-instance needs --source")
+        raise typer.Exit(1)
+    client, config = get_client()
+    wid = config.workspace_id
+    try:
+        estimate = client.ingest_estimate(
+            days=days or None, source=source, source_instance=source_instance
+        )
+    except Exception as e:
+        _ingest_error(e, wid)
+    if use_json():
+        print_json(estimate.model_dump(mode="json"))
+        return
+    _print_estimate(estimate)
 
 
 @app.command("derive")
@@ -930,6 +1039,15 @@ def derive_records(
     watch: bool = typer.Option(
         False, "--watch", help="Follow the queue until derivation finishes"
     ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask for confirmation"),
+    source: str | None = typer.Option(
+        None,
+        "--source",
+        help="Derive only the sessions holding this source's records, whole",
+    ),
+    source_instance: str | None = typer.Option(
+        None, "--source-instance", help="With --source: only this instance of it"
+    ),
     workspace: str | None = typer.Option(
         None, "--workspace", "-w", help="Override workspace ID"
     ),
@@ -937,14 +1055,49 @@ def derive_records(
 ) -> None:
     """Derive the records imported with `--derive later`.
 
-    Releases every deferred record for derivation. Exclusions made before this
-    apply; changes made after it only affect records released later.
+    Shows the estimate and asks before releasing anything; `--yes` skips the
+    question, and is needed without a terminal. Releases only what the estimate
+    counted: records arriving while you read it wait for the next derive. Any
+    derive ends the workspace's dry run, for every source. Exclusions made before
+    this apply; changes made after it only affect records released later.
     """
     handle_cmd_flags(json_output=json_output, workspace=workspace)
+    if source_instance is not None and source is None:
+        print_error("INVALID_ARGUMENT", "--source-instance needs --source")
+        raise typer.Exit(1)
+    if not yes and use_json():
+        print_error("CONFIRMATION_REQUIRED", "Pass --yes to derive without a prompt.")
+        raise typer.Exit(1)
     client, config = get_client()
     wid = config.workspace_id
     try:
-        released = client.ingest_derive()
+        estimate = client.ingest_estimate(
+            source=source, source_instance=source_instance
+        )
+        first = estimate.total.first_import
+        # Nothing will be modeled, but unmodeled records may still wait.
+        nothing = first.records == 0 and client.ingest_status().records.deferred == 0
+    except Exception as e:
+        _ingest_error(e, wid)
+    if nothing:
+        if use_json():
+            print_json({"pending": 0, "remaining": 0})
+        else:
+            stdout_console.print("Nothing to derive.")
+        return
+    if not yes:
+        _print_estimate(estimate)
+        if estimate.dry_run:
+            stdout_console.print(DRY_RUN_WARNING)
+        typer.confirm(
+            f"Derive {first.records:,} records ({first.tokens:,} tokens)?", abort=True
+        )
+    try:
+        released = client.ingest_derive(
+            source=source,
+            source_instance=source_instance,
+            created_before=estimate.as_of,
+        )
     except Exception as e:
         _ingest_error(e, wid)
     if not watch:
