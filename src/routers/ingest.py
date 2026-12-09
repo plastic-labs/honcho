@@ -26,6 +26,7 @@ from fastapi import (
     Query,
 )
 from fastapi_pagination.bases import AbstractParams
+from sqlalchemy import func, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,6 +42,7 @@ from src.crud.ingest import (
 )
 from src.crud.ingest_decisions import decisions_query, record_account
 from src.crud.ingest_decisions import to_schema as decision_schema
+from src.crud.ingest_estimate import first_import, pace
 from src.crud.ingest_link import link_directly, reset_import, unlink_account
 from src.crud.ingest_refresh import queue_refresh
 from src.crud.ingest_status import (
@@ -72,7 +74,7 @@ from src.crud.session import session_cache_key
 from src.dependencies import db, read_db
 from src.deriver.ingest_enqueue import enqueue_session
 from src.dreamer.dream_scheduler import get_dream_scheduler
-from src.exceptions import ResourceNotFoundException
+from src.exceptions import ResourceNotFoundException, ValidationException
 from src.reconciler.embed_now import embed_task_gate
 from src.security import require_auth
 from src.telemetry import prometheus_metrics
@@ -286,23 +288,27 @@ async def ingest(
 )
 async def derive(
     workspace_id: str = Path(..., description="ID of the workspace"),
+    body: schemas.IngestDeriveRequest | None = Body(default=None),
     db: AsyncSession = db,
 ) -> schemas.IngestDeriveResponse:
     """Derive records that were ingested with `derive: "later"`.
 
     Each call releases up to 1,000 deferred records, a session at a time, and
-    queues their derivation. Call again until `remaining` is 0. Configuration
-    and observers are resolved when a record is queued, not when it was
-    ingested. Only workspace and admin keys may call it.
+    queues their derivation. Call again until `remaining` is 0. The body, when
+    given, narrows what is released and counted: one source's sessions, whole,
+    and records stored before a time. Any derive ends the workspace's dry run,
+    for every source. Configuration and observers are resolved when a record is
+    queued, not when it was ingested. Only workspace and admin keys may call it.
 
     Experimental: ingest may change or stop working without notice.
     """
     require_auto_workspaces_enabled()
+    filters = (body or schemas.IngestDeriveRequest()).model_dump()
     released = await _with_retries(
-        db, workspace_id, lambda: release_deferred(db, workspace_id)
+        db, workspace_id, lambda: release_deferred(db, workspace_id, **filters)
     )
     await _enqueue(db, workspace_id, released.sessions)
-    remaining = await count_deferred(db, workspace_id)
+    remaining = await count_deferred(db, workspace_id, **filters)
     await db.commit()
     return schemas.IngestDeriveResponse(pending=released.pending, remaining=remaining)
 
@@ -330,6 +336,101 @@ async def status(
     """
     workspace = await require_auto_workspace(db, workspace_id)
     return await get_ingest_status(db, workspace)
+
+
+@router.get(
+    "/estimate",
+    response_model=schemas.IngestEstimate,
+    dependencies=[Depends(require_auth(workspace_name="workspace_id"))],
+    responses={
+        404: {"model": schemas.ErrorResponse, "description": "Workspace not found"},
+        409: {"model": schemas.ErrorResponse, "description": "Not an auto workspace"},
+    },
+)
+async def estimate(
+    workspace_id: str = Path(..., description="ID of the workspace"),
+    days: list[int] = Query(
+        default=[7, 30],
+        description="Pace windows in days, 1 to 365, at most 4",
+    ),
+    source: str | None = Query(
+        default=None,
+        description="Only this source: its pace, and the first import of the"
+        + " sessions deriving it would release",
+    ),
+    source_instance: str | None = Query(
+        default=None, description="With `source`: only this instance of it"
+    ),
+    db: AsyncSession = read_db,
+) -> schemas.IngestEstimate:
+    """The tokens the workspace's imports will derive, per source instance.
+
+    `first_import`: the deferred records that will be derived. `pace`: tokens
+    per month at the pace of each window, by the messages' own times; a window
+    ends at the source's newest message. Only what the deriver will model is
+    counted, and these are the tokens hosted Honcho bills for ingestion. Only
+    workspace and admin keys may call it.
+
+    Experimental: ingest may change or stop working without notice.
+    """
+    windows = sorted(set(days))
+    if not windows or len(windows) > 4 or not all(1 <= d <= 365 for d in windows):
+        raise ValidationException("days takes 1 to 4 windows, each 1 to 365")
+    if source_instance is not None and source is None:
+        raise ValidationException("source_instance needs source")
+    workspace = await require_auto_workspace(db, workspace_id)
+    as_of = await db.scalar(select(func.statement_timestamp()))
+    assert as_of is not None
+    first = await first_import(
+        db, workspace, as_of=as_of, source=source, source_instance=source_instance
+    )
+    paced = await pace(
+        db, workspace, days=windows, source=source, source_instance=source_instance
+    )
+    sources: list[schemas.IngestEstimateSource] = []
+    for key in sorted({*first, *paced}, key=lambda k: (k.source, k.source_instance)):
+        totals = first.get(key)
+        sources.append(
+            schemas.IngestEstimateSource(
+                source=key.source,
+                source_instance=key.source_instance,
+                first_import=schemas.IngestEstimateTotals(
+                    records=totals.records if totals else 0,
+                    tokens=totals.tokens if totals else 0,
+                ),
+                pace=[schemas.IngestEstimatePace(**vars(p)) for p in paced.get(key, [])]
+                or [
+                    schemas.IngestEstimatePace(
+                        days=d,
+                        window_end=None,
+                        covered_days=0.0,
+                        partial=True,
+                        records=0,
+                        tokens=0,
+                        tokens_per_month=0,
+                    )
+                    for d in windows
+                ],
+            )
+        )
+    return schemas.IngestEstimate(
+        sources=sources,
+        total=schemas.IngestEstimateTotal(
+            first_import=schemas.IngestEstimateTotals(
+                records=sum(s.first_import.records for s in sources),
+                tokens=sum(s.first_import.tokens for s in sources),
+            ),
+            pace=[
+                schemas.IngestEstimateTotalPace(
+                    days=d,
+                    tokens_per_month=sum(s.pace[i].tokens_per_month for s in sources),
+                )
+                for i, d in enumerate(windows)
+            ],
+        ),
+        as_of=as_of,
+        dry_run=workspace.ingest_derived_at is None,
+    )
 
 
 @router.get(

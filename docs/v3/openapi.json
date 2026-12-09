@@ -4023,7 +4023,7 @@
           "ingest"
         ],
         "summary": "Derive",
-        "description": "Derive records that were ingested with `derive: \"later\"`.\n\nEach call releases up to 1,000 deferred records, a session at a time, and\nqueues their derivation. Call again until `remaining` is 0. Configuration\nand observers are resolved when a record is queued, not when it was\ningested. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Derive records that were ingested with `derive: \"later\"`.\n\nEach call releases up to 1,000 deferred records, a session at a time, and\nqueues their derivation. Call again until `remaining` is 0. The body, when\ngiven, narrows what is released and counted: one source's sessions, whole,\nand records stored before a time. Any derive ends the workspace's dry run,\nfor every source. Configuration and observers are resolved when a record is\nqueued, not when it was ingested. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "derive_v3_workspaces__workspace_id__ingest_derive_post",
         "security": [
           {
@@ -4043,6 +4043,23 @@
             "description": "ID of the workspace"
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/IngestDeriveRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -4130,6 +4147,140 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/IngestStatus"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not an auto workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v3/workspaces/{workspace_id}/ingest/estimate": {
+      "get": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Estimate",
+        "description": "The tokens the workspace's imports will derive, per source instance.\n\n`first_import`: the deferred records that will be derived. `pace`: tokens\nper month at the pace of each window, by the messages' own times; a window\nends at the source's newest message. Only what the deriver will model is\ncounted, and these are the tokens hosted Honcho bills for ingestion. Only\nworkspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "operationId": "estimate_v3_workspaces__workspace_id__ingest_estimate_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "ID of the workspace",
+              "title": "Workspace Id"
+            },
+            "description": "ID of the workspace"
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              },
+              "description": "Pace windows in days, 1 to 365, at most 4",
+              "default": [
+                7,
+                30
+              ],
+              "title": "Days"
+            },
+            "description": "Pace windows in days, 1 to 365, at most 4"
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this source: its pace, and the first import of the sessions deriving it would release",
+              "title": "Source"
+            },
+            "description": "Only this source: its pace, and the first import of the sessions deriving it would release"
+          },
+          {
+            "name": "source_instance",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "With `source`: only this instance of it",
+              "title": "Source Instance"
+            },
+            "description": "With `source`: only this instance of it"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestEstimate"
                 }
               }
             }
@@ -9311,6 +9462,50 @@
         "title": "IngestDecision",
         "description": "One decision about who is who, from the workspace's decision log."
       },
+      "IngestDeriveRequest": {
+        "properties": {
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source",
+            "description": "Release every session holding a deferred record of this source, whole: its other sources' records in those sessions too"
+          },
+          "source_instance": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Instance",
+            "description": "With `source`: only this instance of it"
+          },
+          "created_before": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Before",
+            "description": "Only records stored before this time, such as an estimate's `as_of`, so a confirmed estimate covers what is released"
+          }
+        },
+        "type": "object",
+        "title": "IngestDeriveRequest",
+        "description": "Which deferred records a derive call releases; all of them when empty."
+      },
       "IngestDeriveResponse": {
         "properties": {
           "pending": {
@@ -9331,6 +9526,190 @@
         ],
         "title": "IngestDeriveResponse",
         "description": "What one derive call released. Call again until `remaining` is 0."
+      },
+      "IngestEstimate": {
+        "properties": {
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/IngestEstimateSource"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "total": {
+            "$ref": "#/components/schemas/IngestEstimateTotal"
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of",
+            "description": "When the estimate was read; pass it to derive as `created_before` to release only what it counted"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "description": "The workspace's dry run is still on. Any derive ends it for every source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sources",
+          "total",
+          "as_of",
+          "dry_run"
+        ],
+        "title": "IngestEstimate",
+        "description": "The tokens an import will derive, per source instance.\n\nOnly what the deriver will model is counted: records whose sender is modeled\n(`observe_me`) in a session, or with a record configuration, that has\nreasoning on. These are the tokens hosted Honcho bills for ingestion."
+      },
+      "IngestEstimatePace": {
+        "properties": {
+          "days": {
+            "type": "integer",
+            "title": "Days",
+            "description": "The window, in days"
+          },
+          "window_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Window End",
+            "description": "The source's newest message: the window ends there, so a stalled source still shows its pace"
+          },
+          "covered_days": {
+            "type": "number",
+            "title": "Covered Days",
+            "description": "Days the window covers: `days`, or the source's shorter history (at least 1)"
+          },
+          "partial": {
+            "type": "boolean",
+            "title": "Partial",
+            "description": "The source's history is shorter than the window"
+          },
+          "records": {
+            "type": "integer",
+            "title": "Records",
+            "description": "Modeled records in the window"
+          },
+          "tokens": {
+            "type": "integer",
+            "title": "Tokens",
+            "description": "Their tokens"
+          },
+          "tokens_per_month": {
+            "type": "integer",
+            "title": "Tokens Per Month",
+            "description": "`tokens / covered_days * 30`, rounded"
+          }
+        },
+        "type": "object",
+        "required": [
+          "days",
+          "window_end",
+          "covered_days",
+          "partial",
+          "records",
+          "tokens",
+          "tokens_per_month"
+        ],
+        "title": "IngestEstimatePace",
+        "description": "A source's going-forward pace over one window."
+      },
+      "IngestEstimateSource": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "source_instance": {
+            "type": "string",
+            "title": "Source Instance"
+          },
+          "first_import": {
+            "$ref": "#/components/schemas/IngestEstimateTotals",
+            "description": "Deferred records that will be derived"
+          },
+          "pace": {
+            "items": {
+              "$ref": "#/components/schemas/IngestEstimatePace"
+            },
+            "type": "array",
+            "title": "Pace"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "source_instance",
+          "first_import",
+          "pace"
+        ],
+        "title": "IngestEstimateSource",
+        "description": "One source instance's estimate."
+      },
+      "IngestEstimateTotal": {
+        "properties": {
+          "first_import": {
+            "$ref": "#/components/schemas/IngestEstimateTotals"
+          },
+          "pace": {
+            "items": {
+              "$ref": "#/components/schemas/IngestEstimateTotalPace"
+            },
+            "type": "array",
+            "title": "Pace"
+          }
+        },
+        "type": "object",
+        "required": [
+          "first_import",
+          "pace"
+        ],
+        "title": "IngestEstimateTotal"
+      },
+      "IngestEstimateTotalPace": {
+        "properties": {
+          "days": {
+            "type": "integer",
+            "title": "Days"
+          },
+          "tokens_per_month": {
+            "type": "integer",
+            "title": "Tokens Per Month",
+            "description": "The sources' sum"
+          }
+        },
+        "type": "object",
+        "required": [
+          "days",
+          "tokens_per_month"
+        ],
+        "title": "IngestEstimateTotalPace"
+      },
+      "IngestEstimateTotals": {
+        "properties": {
+          "records": {
+            "type": "integer",
+            "title": "Records"
+          },
+          "tokens": {
+            "type": "integer",
+            "title": "Tokens",
+            "description": "Their messages' stored token counts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "records",
+          "tokens"
+        ],
+        "title": "IngestEstimateTotals",
+        "description": "Records and their tokens."
       },
       "IngestLink": {
         "properties": {
@@ -9971,7 +10350,7 @@
           "deferred_tokens": {
             "type": "integer",
             "title": "Deferred Tokens",
-            "description": "Tokens in the messages of deferred records"
+            "description": "Tokens in the messages of deferred records, modeled or not. `GET /ingest/estimate` counts only what will be derived"
           },
           "people": {
             "type": "integer",

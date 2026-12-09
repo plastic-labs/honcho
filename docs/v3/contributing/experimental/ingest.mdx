@@ -185,6 +185,38 @@ await (await honcho.peer('usage-stats-9a1b2c3d4e')).setConfiguration({ observeMe
 
 Excluding a person (`observe_me` off) or a session (reasoning off) before `ingest_derive()` keeps it out of what is derived: configuration is read when records are released. After release, an exclusion only affects records released later; conclusions already derived stay.
 
+### What it will cost
+
+`ingest_estimate()` counts the tokens deriving will use, per source instance (one Discord server, one GitHub org). Only what the deriver will model is counted: a record whose sender is modeled (`observe_me`), in a session whose reasoning is on, or with its own configuration turning reasoning on. These are the tokens hosted Honcho bills for ingestion: the messages' own tokens, once each, whoever observes them.
+
+- `first_import`: the deferred records that will be derived, and their tokens.
+- `pace`: tokens per month at the pace of the last 7 and 30 days (`days` changes the windows), so you can see what keeping each source current costs as its traffic changes. A window is measured by the messages' own times and ends at the source's newest message, so a backfill imported today isn't mistaken for a month's traffic, and a source that stopped syncing still shows its pace. When a source's history is shorter than the window, `partial` is true and the pace divides by the days it covers (`covered_days`).
+
+<CodeGroup>
+```python Python
+estimate = honcho.ingest_estimate()
+for source in estimate.sources:
+    print(source.source, source.source_instance, source.first_import.tokens,
+          [(p.days, p.tokens_per_month) for p in source.pace])
+
+# Derive only what the estimate counted.
+honcho.ingest_derive(created_before=estimate.as_of)
+```
+
+```typescript TypeScript
+const estimate = await honcho.ingestEstimate();
+for (const source of estimate.sources) {
+  console.log(source.source, source.sourceInstance, source.firstImport.tokens,
+    source.pace.map((p) => [p.days, p.tokensPerMonth]));
+}
+
+// Derive only what the estimate counted.
+await honcho.ingestDerive({ createdBefore: estimate.asOf });
+```
+</CodeGroup>
+
+`ingest_derive(source="linear")` releases one source: every session holding a deferred record of it, whole. Any derive ends the dry run for the whole workspace, not only for that source: followers using `derive: "auto"` start deriving every source's new records as they arrive, and records still waiting can no longer be edited or deleted (`estimate.dry_run` says whether it is still on). So review every source first, derive one to check its cost against the estimate, then derive the rest.
+
 ## One person, several accounts
 
 The same person can show up as two accounts: Alex on Discord and alexdev on GitHub. Linking them makes every account of the other people map to the first. During the dry run, before anything is derived, a link also moves the records already stored for review to the first person, with their sessions; the result says how many (`moved_records`). `ingest_unlink()` takes one account back out the same way, with its records.

@@ -869,7 +869,9 @@ class IngestStatus(BaseModel):
 
     records: IngestRecordCounts
     deferred_tokens: int = Field(
-        ..., description="Tokens in the messages of deferred records"
+        ...,
+        description="Tokens in the messages of deferred records, modeled or not."
+        + " `GET /ingest/estimate` counts only what will be derived",
     )
     people: int = Field(..., description="Peers created for imported accounts")
     people_not_modeled: int = Field(
@@ -1266,6 +1268,104 @@ class IngestResetResponse(BaseModel):
     """The imported sessions whose deletion was started."""
 
     sessions: list[str]
+
+
+class IngestDeriveRequest(BaseModel):
+    """Which deferred records a derive call releases; all of them when empty."""
+
+    source: str | None = Field(
+        default=None,
+        description="Release every session holding a deferred record of this"
+        + " source, whole: its other sources' records in those sessions too",
+    )
+    source_instance: str | None = Field(
+        default=None, description="With `source`: only this instance of it"
+    )
+    created_before: datetime.datetime | None = Field(
+        default=None,
+        description="Only records stored before this time, such as an estimate's"
+        + " `as_of`, so a confirmed estimate covers what is released",
+    )
+
+    @model_validator(mode="after")
+    def _instance_needs_source(self) -> Self:
+        if self.source_instance is not None and self.source is None:
+            raise ValueError("source_instance needs source")
+        return self
+
+
+class IngestEstimateTotals(BaseModel):
+    """Records and their tokens."""
+
+    records: int
+    tokens: int = Field(..., description="Their messages' stored token counts")
+
+
+class IngestEstimatePace(BaseModel):
+    """A source's going-forward pace over one window."""
+
+    days: int = Field(..., description="The window, in days")
+    window_end: datetime.datetime | None = Field(
+        ...,
+        description="The source's newest message: the window ends there, so a"
+        + " stalled source still shows its pace",
+    )
+    covered_days: float = Field(
+        ...,
+        description="Days the window covers: `days`, or the source's shorter"
+        + " history (at least 1)",
+    )
+    partial: bool = Field(
+        ..., description="The source's history is shorter than the window"
+    )
+    records: int = Field(..., description="Modeled records in the window")
+    tokens: int = Field(..., description="Their tokens")
+    tokens_per_month: int = Field(
+        ..., description="`tokens / covered_days * 30`, rounded"
+    )
+
+
+class IngestEstimateSource(BaseModel):
+    """One source instance's estimate."""
+
+    source: str
+    source_instance: str
+    first_import: IngestEstimateTotals = Field(
+        ..., description="Deferred records that will be derived"
+    )
+    pace: list[IngestEstimatePace]
+
+
+class IngestEstimateTotalPace(BaseModel):
+    days: int
+    tokens_per_month: int = Field(..., description="The sources' sum")
+
+
+class IngestEstimateTotal(BaseModel):
+    first_import: IngestEstimateTotals
+    pace: list[IngestEstimateTotalPace]
+
+
+class IngestEstimate(BaseModel):
+    """The tokens an import will derive, per source instance.
+
+    Only what the deriver will model is counted: records whose sender is modeled
+    (`observe_me`) in a session, or with a record configuration, that has
+    reasoning on. These are the tokens hosted Honcho bills for ingestion.
+    """
+
+    sources: list[IngestEstimateSource]
+    total: IngestEstimateTotal
+    as_of: datetime.datetime = Field(
+        ...,
+        description="When the estimate was read; pass it to derive as"
+        + " `created_before` to release only what it counted",
+    )
+    dry_run: bool = Field(
+        ...,
+        description="The workspace's dry run is still on. Any derive ends it for"
+        + " every source",
+    )
 
 
 class IngestDeriveResponse(BaseModel):
