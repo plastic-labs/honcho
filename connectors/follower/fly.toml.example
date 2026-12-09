@@ -7,13 +7,14 @@ app = "my-honcho-follower"
 primary_region = "iad"
 
 [env]
-  HONCHO_BASE_URL = "https://api.honcho.dev"
+  # A Honcho server with ingest on (EXPERIMENTAL_AUTO_WORKSPACES_ENABLED=true).
+  HONCHO_BASE_URL = "https://honcho.example.com"
   HONCHO_WORKSPACE_ID = "my-team"
-  # Empty to idle while the first imports run; then the sources to follow.
+  # Sources that support --follow. Empty to idle.
   FOLLOW = "discord github linear"
   FOLLOW_DISCORD_ARGS = "--guild 123456789 --token-file /run/secrets/discord --channels-file /app/config/discord-channels.txt"
-  FOLLOW_GITHUB_ARGS = "--token-file /run/secrets/github --repo my-org/my-repo"
-  FOLLOW_LINEAR_ARGS = "--key-file /run/secrets/linear --team ENG"
+  FOLLOW_GITHUB_ARGS = "--token-file /run/secrets/github --repo my-org/my-repo --since 2026-09-01"
+  FOLLOW_LINEAR_ARGS = "--key-file /run/secrets/linear --team ENG --since 2026-09-01"
 
 # A list that isn't secret can be shipped as a file with the machine.
 [[files]]

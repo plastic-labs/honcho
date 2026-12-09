@@ -22,26 +22,36 @@ Everything comes from the environment:
 
 | Variable | What it does |
 |---|---|
-| `FOLLOW` | The sources to follow, such as `discord github linear slack`. Empty, the container idles, so the first imports can be run in it by hand. |
+| `FOLLOW` | The sources to follow, such as `discord github linear`. Each must support `--follow`: `honcho ingest from <source> --help` says. Empty, the container idles, for running commands in it by hand. |
 | `FOLLOW_<SOURCE>_ARGS` | That source's own options, split like a shell line: `FOLLOW_DISCORD_ARGS="--guild 123 --token-file /run/secrets/discord"`. `<SOURCE>` is the name upper-cased, `-` as `_`. `honcho ingest from <source> --help` lists them. |
 | `SECRET_FILE_<NAME>` | Written to `/run/secrets/<name>` (lower-cased, mode 600) at start, and left out of the followers' environment. For options that take a file, such as `--token-file`, on hosts that hand secrets over as environment variables. |
-| `HONCHO_BASE_URL`, `HONCHO_API_KEY`, `HONCHO_WORKSPACE_ID` | Where to write. The workspace must be an auto workspace, and the key must be allowed to write to it. |
+| `HONCHO_BASE_URL`, `HONCHO_API_KEY`, `HONCHO_WORKSPACE_ID` | Where to write: a Honcho server with ingest on (`EXPERIMENTAL_AUTO_WORKSPACES_ENABLED=true`), an auto workspace on it, and a key that can write to that workspace. |
 
 A follower that exits is started again after 5 seconds, doubling to at most 5
 minutes, and back to 5 seconds once a run has lasted 10 minutes. Its lines are
 prefixed with its source: `[github] ...`. SIGTERM stops them all.
 
-## First import, then follow
+## The first import is the followers' first run
 
-Start with `FOLLOW` empty. In the running container, import each source with
-`--derive later` (the default for `honcho ingest from`), review it with
-`honcho ingest status`, `honcho ingest suggestions` and `honcho ingest
-estimate`, and derive with `honcho ingest derive`. Then set `FOLLOW` and
-restart: each follower catches up from where its import ended.
+Start the followers during the workspace's dry run. A follower's first run
+reads the source's history (bounded by the options you give it, such as
+`--since`), then keeps up, and saves its position on the Honcho server as it
+goes. With `--follow` the CLI derives `auto`: later during the dry run, so
+nothing is derived until you say so. Review and derive in the container:
 
 ```bash
-fly ssh console -C "honcho ingest from github --token-file /run/secrets/github --org acme --since 2026-09-01"
+fly ssh console -C "honcho ingest status"
+fly ssh console -C "honcho ingest suggestions"
+fly ssh console -C "honcho ingest estimate"
+fly ssh console -C "honcho ingest derive --source linear --yes"
 ```
+
+Any derive ends the dry run for the whole workspace: from then on every
+follower derives new records as they arrive.
+
+Don't import with plain `honcho ingest from` first and then start following: a
+batch import saves no position, so the follower would read the history again,
+and anything outside the import's bounds would be derived without review.
 
 ## On Fly
 

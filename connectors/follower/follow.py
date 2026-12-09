@@ -43,6 +43,11 @@ MAX_DELAY = 300.0
 STABLE_SECONDS = 600.0
 # How long a follower gets to exit after SIGTERM before it is killed.
 STOP_GRACE_SECONDS = 10.0
+# Output: read in chunks; a longer line is printed cut to MAX_LINE_CHARS, and a
+# line still unfinished past MAX_PENDING_BYTES is printed as it stands.
+READ_CHUNK = 65536
+MAX_LINE_CHARS = 10_000
+MAX_PENDING_BYTES = 1 << 20
 
 
 class ConfigError(Exception):
@@ -104,9 +109,33 @@ def _say(source: str, line: str) -> None:
     print(f"[{source}] {line}", flush=True)
 
 
+def _text(line: bytes) -> str:
+    text = line.decode(errors="replace").rstrip("\r")
+    if len(text) <= MAX_LINE_CHARS:
+        return text
+    return f"{text[:MAX_LINE_CHARS]}… ({len(text) - MAX_LINE_CHARS:,} more characters)"
+
+
 async def _relay(source: str, stream: asyncio.StreamReader) -> None:
-    while line := await stream.readline():
-        _say(source, line.decode(errors="replace").rstrip("\n"))
+    """Print the follower's output line by line, prefixed with its source.
+
+    Read in chunks rather than with `readline()`, which raises on a line longer
+    than the reader's limit; one long line must not stop the supervisor.
+    """
+    pending = b""
+    try:
+        while chunk := await stream.read(READ_CHUNK):
+            pending += chunk
+            *lines, pending = pending.split(b"\n")
+            for line in lines:
+                _say(source, _text(line))
+            if len(pending) > MAX_PENDING_BYTES:
+                _say(source, _text(pending))
+                pending = b""
+        if pending:
+            _say(source, _text(pending))
+    except Exception as e:  # noqa: BLE001 -- the follower keeps running unrelayed
+        _say(source, f"output unreadable: {e!r}")
 
 
 async def _stop_process(process: asyncio.subprocess.Process) -> None:

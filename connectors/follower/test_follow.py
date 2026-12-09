@@ -121,3 +121,34 @@ def test_stop_terminates_a_running_follower() -> None:
         return loop.time() - start
 
     assert asyncio.run(scenario()) < 10
+
+
+def test_a_line_longer_than_the_reader_limit_does_not_stop_the_supervisor(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    starts = 0
+
+    async def scenario() -> None:
+        nonlocal starts
+        stop = asyncio.Event()
+
+        def started() -> None:
+            nonlocal starts
+            starts += 1
+            if starts == 2:
+                stop.set()
+
+        await follow.supervise(
+            follow.Follower("loud", _python("print('x' * 200_000); print('after')")),
+            dict(os.environ),
+            stop,
+            delays=lambda _prev, _ran: 0.01,
+            on_start=started,
+        )
+
+    asyncio.run(scenario())
+
+    assert starts == 2
+    out = capsys.readouterr().out
+    assert "[loud] after" in out
+    assert "[loud] xxxx" in out
