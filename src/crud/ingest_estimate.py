@@ -222,7 +222,11 @@ async def source_sessions(
             record.derivation != "deleted",
             record.session_name.is_not(None),
             record.source == source,
-            *([record.source_instance == source_instance] if source_instance else []),
+            *(
+                [record.source_instance == source_instance]
+                if source_instance is not None
+                else []
+            ),
             *([record.created_at < created_before] if created_before else []),
         )
         .distinct()

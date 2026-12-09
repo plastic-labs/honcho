@@ -778,6 +778,73 @@ def test_derive_with_nothing_deferred_does_not_ask(cfg, runner, monkeypatch):
     client.ingest_derive.assert_not_called()
 
 
+def test_derive_source_with_nothing_waiting_does_not_end_the_dry_run(
+    cfg, runner, monkeypatch
+):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    empty = ESTIMATE.model_copy(
+        update={
+            "total": IngestEstimateTotal(
+                first_import=IngestEstimateTotals(records=0, tokens=0), pace=[]
+            )
+        }
+    )
+    # Another source still has deferred records workspace-wide.
+    client = _derive_client(ingest_estimate=MagicMock(return_value=empty))
+
+    result = _run(
+        runner,
+        ["ingest", "derive", "-w", "ws1", "--yes", "--source", "github"],
+        client,
+    )
+
+    assert result.exit_code == 0, result.stderr
+    assert "Nothing to derive." in result.stdout
+    client.ingest_derive.assert_not_called()
+
+
+def test_derive_on_a_server_without_the_estimate_still_derives(cfg, runner):
+    client = _derive_client(
+        ingest_estimate=MagicMock(side_effect=NotFoundError("Not Found"))
+    )
+
+    result = _run(runner, ["ingest", "derive", "-w", "ws1", "--yes"], client)
+
+    assert result.exit_code == 0, result.stderr
+    client.ingest_derive.assert_called_once_with(
+        source=None, source_instance=None, created_before=None
+    )
+
+
+def test_derive_source_on_a_server_without_the_estimate_is_refused(cfg, runner):
+    client = _derive_client(
+        ingest_estimate=MagicMock(side_effect=NotFoundError("Not Found"))
+    )
+
+    result = _run(
+        runner,
+        ["ingest", "derive", "-w", "ws1", "--yes", "--source", "github"],
+        client,
+    )
+
+    assert result.exit_code == 1
+    assert json.loads(result.stderr)["error"]["code"] == "ESTIMATE_UNSUPPORTED"
+    client.ingest_derive.assert_not_called()
+
+
+def test_derive_in_a_missing_workspace_reports_it(cfg, runner):
+    client = _derive_client(
+        ingest_estimate=MagicMock(side_effect=NotFoundError("Not Found")),
+        ingest_status=MagicMock(side_effect=NotFoundError("Not Found")),
+    )
+
+    result = _run(runner, ["ingest", "derive", "-w", "ws1", "--yes"], client)
+
+    assert result.exit_code == 1
+    assert json.loads(result.stderr)["error"]["code"] == "WORKSPACE_NOT_FOUND"
+    client.ingest_derive.assert_not_called()
+
+
 def test_derive_watch_with_nothing_deferred_still_watches(cfg, runner):
     empty = ESTIMATE.model_copy(
         update={

@@ -1070,14 +1070,37 @@ def derive_records(
         raise typer.Exit(1)
     client, config = get_client()
     wid = config.workspace_id
+    estimate = None
+    deferred = 0
     try:
-        estimate = client.ingest_estimate(
-            source=source, source_instance=source_instance
-        )
-        first = estimate.total.first_import
-        # Nothing will be modeled, but unmodeled records may still wait.
-        nothing = first.records == 0 and client.ingest_status().records.deferred == 0
+        try:
+            estimate = client.ingest_estimate(
+                source=source, source_instance=source_instance
+            )
+        except NotFoundError:
+            # A missing workspace, or a server older than the estimate. Status
+            # tells them apart: it raises for the workspace, answers for the server.
+            deferred = client.ingest_status().records.deferred
+            if source is not None:
+                print_error(
+                    "ESTIMATE_UNSUPPORTED",
+                    "--source needs a server that has `ingest estimate`; derive"
+                    + " everything without it, or upgrade the server.",
+                )
+                raise typer.Exit(1) from None
+        if estimate is not None:
+            first = estimate.total.first_import
+            # Nothing will be modeled, but unmodeled records may still wait. With
+            # --source, the estimate is the whole scope: the status count covers
+            # every source, and a derive would end the dry run for all of them.
+            nothing = first.records == 0 and (
+                source is not None or client.ingest_status().records.deferred == 0
+            )
+        else:
+            nothing = deferred == 0
     except Exception as e:
+        if isinstance(e, typer.Exit):
+            raise
         _ingest_error(e, wid)
     if nothing:
         if watch:
@@ -1088,17 +1111,20 @@ def derive_records(
             stdout_console.print("Nothing to derive.")
         return
     if not yes:
-        _print_estimate(estimate)
-        if estimate.dry_run:
-            stdout_console.print(DRY_RUN_WARNING)
-        typer.confirm(
-            f"Derive {first.records:,} records ({first.tokens:,} tokens)?", abort=True
-        )
+        if estimate is not None:
+            _print_estimate(estimate)
+            if estimate.dry_run:
+                stdout_console.print(DRY_RUN_WARNING)
+            total = estimate.total.first_import
+            question = f"Derive {total.records:,} records ({total.tokens:,} tokens)?"
+        else:
+            question = f"Derive {deferred:,} deferred records?"
+        typer.confirm(question, abort=True)
     try:
         released = client.ingest_derive(
             source=source,
             source_instance=source_instance,
-            created_before=estimate.as_of,
+            created_before=estimate.as_of if estimate is not None else None,
         )
     except Exception as e:
         _ingest_error(e, wid)
