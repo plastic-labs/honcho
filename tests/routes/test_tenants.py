@@ -12,10 +12,13 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from nanoid import generate as generate_nanoid
+from sqlalchemy import delete as sa_delete
+from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models
 from src.config import settings
+from src.crud import tenant as tenant_crud
 from src.main import app
 from src.utils.work_unit import TASK_TYPES
 
@@ -668,3 +671,214 @@ def test_list_requires_the_service_secret(client: TestClient, enabled: str):
     del enabled
     response = client.get("/v3/tenants", params={"derivation_paused": "true"})
     assert response.status_code == 401, response.text
+
+
+# ---------------------------------------------------------------------------
+# Purge: the fence, the status read, and the final delete
+# ---------------------------------------------------------------------------
+
+
+def _purge(client: TestClient, enabled: str, tenant_id: str) -> httpx.Response:
+    return client.post(f"/v3/tenants/{tenant_id}/purge", headers={HEADER: enabled})
+
+
+def _purge_status(client: TestClient, enabled: str, tenant_id: str) -> dict[str, Any]:
+    response = client.get(f"/v3/tenants/{tenant_id}/purge", headers={HEADER: enabled})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def _finish_purge(db_session: AsyncSession, tenant_id: str) -> None:
+    """Stand in for the purge reconciler's last step."""
+    await db_session.execute(
+        update(models.Tenant)
+        .where(models.Tenant.tenant_id == tenant_id)
+        .values(purge_completed_at=func.now())
+    )
+    await db_session.execute(
+        update(models.TenantPurgeNamespace)
+        .where(models.TenantPurgeNamespace.tenant_id == tenant_id)
+        .values(deleted_at=func.now())
+    )
+    await db_session.commit()
+
+
+def test_purge_sets_the_fence_pauses_and_is_idempotent(
+    client: TestClient, enabled: str
+):
+    tenant_id = generate_nanoid()
+    _created(client, enabled, tenant_id)
+
+    first = _purge(client, enabled, tenant_id)
+    assert first.status_code == 202, first.text
+    status = first.json()
+    assert status["tenant_id"] == tenant_id
+    assert status["requested_at"] is not None
+    assert status["completed_at"] is None
+    # Nothing has been purged yet, but the reconciler hasn't finished either.
+    assert status["done"] is False
+
+    tenant = client.get(f"/v3/tenants/{tenant_id}", headers={HEADER: enabled}).json()
+    assert tenant["derivation_paused"] is True
+    assert tenant["purge_requested_at"] == status["requested_at"]
+
+    # A repeat keeps the first request time.
+    again = _purge(client, enabled, tenant_id)
+    assert again.status_code == 202, again.text
+    assert again.json()["requested_at"] == status["requested_at"]
+
+
+def test_purge_unknown_tenant_is_404(client: TestClient, enabled: str):
+    assert _purge(client, enabled, generate_nanoid()).status_code == 404
+    response = client.get(
+        f"/v3/tenants/{generate_nanoid()}/purge", headers={HEADER: enabled}
+    )
+    assert response.status_code == 404, response.text
+
+
+def test_purge_default_tenant_forbidden(client: TestClient, enabled: str):
+    response = _purge(client, enabled, models.DEFAULT_TENANT_ID)
+    assert response.status_code == 422, response.text
+
+
+def test_purge_requires_the_service_secret(client: TestClient, enabled: str):
+    tenant_id = generate_nanoid()
+    _created(client, enabled, tenant_id)
+    assert client.post(f"/v3/tenants/{tenant_id}/purge").status_code == 401
+    assert client.get(f"/v3/tenants/{tenant_id}/purge").status_code == 401
+
+
+def test_status_of_a_tenant_never_purged(client: TestClient, enabled: str):
+    tenant_id = generate_nanoid()
+    _created(client, enabled, tenant_id)
+
+    status = _purge_status(client, enabled, tenant_id)
+    assert status["requested_at"] is None
+    assert status["done"] is False
+
+
+@pytest.mark.asyncio
+async def test_status_counts_only_the_purged_tenants_rows(
+    client: TestClient, enabled: str, db_session: AsyncSession
+):
+    """Rows are counted per table, including tables with no FK to tenants, and
+    a second tenant with colliding names is never counted."""
+    purged, other = generate_nanoid(), generate_nanoid()
+    shared_name = generate_nanoid()
+    for tenant_id in (purged, other):
+        db_session.add(models.Tenant(tenant_id=tenant_id))
+        await db_session.flush()
+        db_session.add(models.Workspace(name=shared_name, tenant_id=tenant_id))
+        db_session.add(
+            models.ActiveQueueSession(
+                work_unit_key=f"{tenant_id}:{generate_nanoid()}", tenant_id=tenant_id
+            )
+        )
+    db_session.add(models.TenantPurgeNamespace(tenant_id=purged, namespace="ns-a"))
+    await db_session.commit()
+
+    assert _purge(client, enabled, purged).status_code == 202
+    status = _purge_status(client, enabled, purged)
+    assert status["rows_remaining"] == {"active_queue_sessions": 1, "workspaces": 1}
+    assert status["namespaces_remaining"] == 1
+
+
+@pytest.mark.asyncio
+async def test_status_counts_stop_at_the_cap(
+    client: TestClient,
+    enabled: str,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(tenant_crud, "PURGE_STATUS_COUNT_CAP", 2)
+    tenant_id = generate_nanoid()
+    db_session.add(models.Tenant(tenant_id=tenant_id))
+    await db_session.flush()
+    db_session.add_all(
+        models.ActiveQueueSession(
+            work_unit_key=f"{tenant_id}:{generate_nanoid()}", tenant_id=tenant_id
+        )
+        for _ in range(3)
+    )
+    await db_session.commit()
+
+    status = _purge_status(client, enabled, tenant_id)
+    assert status["rows_remaining"] == {"active_queue_sessions": 2}
+
+
+def test_patch_cannot_resume_derivation_of_a_purging_tenant(
+    client: TestClient, enabled: str
+):
+    tenant_id = generate_nanoid()
+    _created(client, enabled, tenant_id)
+    assert _purge(client, enabled, tenant_id).status_code == 202
+
+    resumed = _patch(client, enabled, tenant_id, {"derivation_paused": False})
+    assert resumed.status_code == 409, resumed.text
+    # Re-asserting the pause is still the idempotent 200.
+    paused = _patch(client, enabled, tenant_id, {"derivation_paused": True})
+    assert paused.status_code == 200, paused.text
+
+
+@pytest.mark.asyncio
+async def test_delete_waits_for_the_purge_to_finish(
+    client: TestClient, enabled: str, db_session: AsyncSession
+):
+    """The final delete is refused while anything remains, including rows in a
+    table with no FK to tenants, which the FK refusal alone would miss."""
+    tenant_id = generate_nanoid()
+    db_session.add(models.Tenant(tenant_id=tenant_id))
+    await db_session.flush()
+    session_key = f"{tenant_id}:{generate_nanoid()}"
+    db_session.add(
+        models.ActiveQueueSession(work_unit_key=session_key, tenant_id=tenant_id)
+    )
+    db_session.add(models.TenantPurgeNamespace(tenant_id=tenant_id, namespace="ns-a"))
+    await db_session.commit()
+    assert _purge(client, enabled, tenant_id).status_code == 202
+
+    def delete() -> httpx.Response:
+        return client.delete(f"/v3/tenants/{tenant_id}", headers={HEADER: enabled})
+
+    # Residue in a no-FK table.
+    assert delete().status_code == 409
+
+    # Rows gone, but the reconciler has not finished (vectors, cache).
+    await db_session.execute(
+        sa_delete(models.ActiveQueueSession).where(
+            models.ActiveQueueSession.work_unit_key == session_key
+        )
+    )
+    await db_session.commit()
+    assert _purge_status(client, enabled, tenant_id)["done"] is False
+    assert delete().status_code == 409
+
+    await _finish_purge(db_session, tenant_id)
+    status = _purge_status(client, enabled, tenant_id)
+    assert status == {
+        "tenant_id": tenant_id,
+        "requested_at": status["requested_at"],
+        "completed_at": status["completed_at"],
+        "rows_remaining": {},
+        "namespaces_remaining": 0,
+        "done": True,
+    }
+    assert delete().status_code == 204
+    gone = client.get(f"/v3/tenants/{tenant_id}/purge", headers={HEADER: enabled})
+    assert gone.status_code == 404, gone.text
+
+
+def test_status_tracks_every_table_with_a_tenant_id():
+    """Coverage, not a list: every table carrying tenant_id is counted, so a new
+    one holds up the final delete without being registered anywhere."""
+    from src.db import Base
+
+    tracked = {table.name for table in tenant_crud.purge_tracked_tables()}
+    expected = {
+        table.name
+        for table in Base.metadata.tables.values()
+        if "tenant_id" in table.columns
+    } - {"tenants", "tenant_purge_namespaces"}
+    assert tracked == expected
+    # The tables the FK refusal cannot see are the reason the status check exists.
+    assert {"queue", "active_queue_sessions", "queue_item_batches"} <= tracked

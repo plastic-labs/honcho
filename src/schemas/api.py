@@ -224,9 +224,29 @@ class Tenant(BaseModel):
     tenant_id: str
     vector_correlation_id: str | None = None
     derivation_paused: bool
+    purge_requested_at: datetime.datetime | None = None
     created_at: datetime.datetime
 
     model_config = ConfigDict(from_attributes=True)  # pyright: ignore
+
+
+class TenantPurgeStatus(BaseModel):
+    """What is left of a tenant's data, read by the control plane while it
+    waits for a purge to finish.
+
+    ``rows_remaining`` names only tables that still hold rows for the tenant,
+    and each count stops at ``crud.tenant.PURGE_STATUS_COUNT_CAP``: a value at
+    the cap means "at least this many". ``done`` is true only once a purge was
+    requested, the reconciler has finished, and nothing remains; the final
+    ``DELETE /v3/tenants/{id}`` is refused until then.
+    """
+
+    tenant_id: str
+    requested_at: datetime.datetime | None
+    completed_at: datetime.datetime | None
+    rows_remaining: dict[str, int]
+    namespaces_remaining: int
+    done: bool
 
 
 # ---------------------------------------------------------------------------

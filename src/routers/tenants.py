@@ -127,13 +127,40 @@ async def update_tenant(tenant_id: Annotated[str, Path()], body: schemas.TenantU
         )
 
 
-@router.delete("/{tenant_id}", status_code=204)
-async def delete_tenant(tenant_id: Annotated[str, Path()]) -> None:
-    """Delete an empty tenant (provisioning rollback): 409 if it has data."""
+def _refuse_default_tenant(tenant_id: str, action: str) -> None:
     if tenant_id == DEFAULT_TENANT_ID:
         raise ValidationException(
             f"The {DEFAULT_TENANT_ID!r} tenant is the single-tenant bootstrap "
-            + "row and cannot be deleted"
+            + f"row and cannot be {action}"
         )
+
+
+@router.post(
+    "/{tenant_id}/purge", response_model=schemas.TenantPurgeStatus, status_code=202
+)
+async def request_tenant_purge(tenant_id: Annotated[str, Path()]):
+    """Start purging every row, vector and cache entry the tenant owns: 202
+    with the purge status (idempotent), 404 unknown tenant. Writes for the
+    tenant are refused from here on, and the purge itself runs in the
+    background; poll ``GET`` on this path until ``done``, then ``DELETE`` the
+    tenant."""
+    _refuse_default_tenant(tenant_id, "purged")
+    async with service_db("tenants.purge") as db:
+        return await tenant_crud.request_tenant_purge(db, tenant_id)
+
+
+@router.get("/{tenant_id}/purge", response_model=schemas.TenantPurgeStatus)
+async def get_tenant_purge_status(tenant_id: Annotated[str, Path()]):
+    """Report what is left of a tenant's data: 200, 404 unknown tenant."""
+    async with service_db("tenants.purge_status", read_only=True) as db:
+        return await tenant_crud.get_tenant_purge_status(db, tenant_id)
+
+
+@router.delete("/{tenant_id}", status_code=204)
+async def delete_tenant(tenant_id: Annotated[str, Path()]) -> None:
+    """Delete an empty tenant: 409 if it still has data, or if a purge was
+    requested and is not done. This is both the provisioning rollback and
+    the purge's last step."""
+    _refuse_default_tenant(tenant_id, "deleted")
     async with service_db("tenants.delete") as db:
         await tenant_crud.delete_tenant(db, tenant_id)

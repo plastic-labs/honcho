@@ -53,6 +53,7 @@ from . import (
     test_e5fe7f8bcf62_add_tenant_id_primitive,
     test_e9b705f9adf9_add_server_defaults_to_timestamp_,
     test_ec8f94139b02_codify_workspace_name_and_message_id_in_,
+    test_ed4b1eb79741_add_tenant_purge,
     test_f1a2b3c4d5e6_add_reasoning_tree_columns,
     test_f56e3a1e49e8_log_ingest_decisions,
 )
@@ -112,4 +113,5 @@ __all__ = [
     "test_c4d9e1a7b2f6_ingest_live_sync",
     "test_f56e3a1e49e8_log_ingest_decisions",
     "test_d39099b26c52_refresh_suggestions_on_their_own",
+    "test_ed4b1eb79741_add_tenant_purge",
 ]

@@ -4,18 +4,22 @@ Callers hold a service session (``service_db``): the registry sits above
 row-level security by design, and ``tracked_db`` would fail closed because no
 tenant is bound while the tenant is being created.
 
-Create never mutates (same id + different fields is a conflict); the only
-mutation door is ``update_tenant``, and what it may touch is the allowlist on
-``schemas.TenantUpdate``.
+Create never mutates (same id + different fields is a conflict); the
+mutation doors are ``update_tenant``, whose reach is the allowlist on
+``schemas.TenantUpdate``, and ``request_tenant_purge``, which only ever sets
+the purge fence.
 """
 
+import datetime
+import functools
 import logging
 
-from sqlalchemy import select
+from sqlalchemy import Select, Table, func, literal, select, union_all
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src import models
+from src import models, schemas
+from src.db import Base
 from src.exceptions import ConflictException, ResourceNotFoundException
 from src.utils.types import GetOrCreateResult
 from src.vector_store.tenant_namespace import evict_prefix
@@ -23,6 +27,14 @@ from src.vector_store.tenant_namespace import evict_prefix
 logger = logging.getLogger(__name__)
 
 VECTOR_CORRELATION_ID_UNIQUE_INDEX = "uq_tenants_vector_correlation_id"
+
+# ai: the purge-status read stops counting each table here, so polling stays cheap
+# on a tenant with millions of rows; the control plane only needs "zero yet?".
+PURGE_STATUS_COUNT_CAP = 1000
+
+# ai: tables with a tenant_id that are not tenant data — the registry row itself
+# and the purge's own bookkeeping, which purge_status reports separately.
+_NOT_TENANT_DATA = frozenset({"tenants", "tenant_purge_namespaces"})
 
 
 def _is_vector_correlation_id_conflict(exc: IntegrityError) -> bool:
@@ -145,6 +157,15 @@ async def update_tenant(
     # endregion
     tenant = await get_tenant(db, tenant_id, for_update=True)
     needs_update = False
+    # region ai
+    # A purge pauses derivation and the pause must hold until the tenant is
+    # gone: a control plane that re-syncs its own pause bit onto a purging
+    # tenant would otherwise let billable work claim rows mid-purge.
+    # endregion
+    if derivation_paused is False and tenant.purge_requested_at is not None:
+        raise ConflictException(
+            f"Tenant {tenant_id} is being purged; derivation cannot be resumed"
+        )
     if derivation_paused is not None and tenant.derivation_paused != derivation_paused:
         logger.info(
             "Tenant %s derivation_paused %s -> %s",
@@ -190,6 +211,20 @@ async def delete_tenant(db: AsyncSession, tenant_id: str) -> None:
     # other tooling, never this API.
     # endregion
     tenant = await get_tenant(db, tenant_id)
+    # region ai
+    # The FK refusal below covers only tables that FK tenants. The queue
+    # tables (queue, active_queue_sessions, queue_item_batches) carry
+    # tenant_id as plain attribution with no FK, and vectors and cache are
+    # outside Postgres, so for a purged tenant the purge status is the
+    # completeness check. A tenant never purged (provisioning rollback) skips it.
+    # endregion
+    if tenant.purge_requested_at is not None:
+        status = await _purge_status(db, tenant)
+        if not status.done:
+            raise ConflictException(
+                f"Tenant {tenant_id} is still being purged; poll its purge "
+                + "status until done before deleting it"
+            )
     await db.delete(tenant)
     try:
         await db.commit()
@@ -202,3 +237,110 @@ async def delete_tenant(db: AsyncSession, tenant_id: str) -> None:
     # ai: the id may be registered again with another key; see tenant_namespace.
     evict_prefix(tenant_id)
     logger.info("Deleted tenant %s", tenant_id)
+
+
+@functools.cache
+def purge_tracked_tables() -> tuple[Table, ...]:
+    """Every table holding tenant data: each table with a ``tenant_id``
+    column, whether or not it has an FK to tenants, sorted by name."""
+    # ai: derived from the metadata, not listed, so a new tenant table is counted
+    # (and so holds up the final delete) without anyone remembering to add it.
+    return tuple(
+        sorted(
+            (
+                table
+                for table in Base.metadata.tables.values()
+                if "tenant_id" in table.columns and table.name not in _NOT_TENANT_DATA
+            ),
+            key=lambda table: table.name,
+        )
+    )
+
+
+async def _rows_remaining(db: AsyncSession, tenant_id: str) -> dict[str, int]:
+    """Rows left per table for the tenant, capped; tables with none are omitted."""
+    # region ai
+    # One round trip: a UNION ALL of capped counts. Each branch binds tenant_id,
+    # which leads the primary key of every partitioned table (and prunes it to
+    # one partition) and leads an index on queue and queue_item_batches.
+    # active_queue_sessions has no tenant_id index and is scanned, which is
+    # fine: it holds one row per work unit in flight.
+    # Runs on a service session, so RLS does not apply and the explicit
+    # predicate is the scope.
+    # endregion
+    branches: list[Select[tuple[str, int]]] = []
+    for table in purge_tracked_tables():
+        capped = (
+            select(literal(1))
+            .select_from(table)
+            .where(table.c.tenant_id == tenant_id)
+            .limit(PURGE_STATUS_COUNT_CAP)
+            .subquery()
+        )
+        branches.append(
+            select(
+                literal(table.name).label("table_name"),
+                select(func.count()).select_from(capped).scalar_subquery().label("n"),
+            )
+        )
+    result = await db.execute(union_all(*branches))
+    return {row.table_name: row.n for row in result if row.n}
+
+
+async def _purge_status(
+    db: AsyncSession, tenant: models.Tenant
+) -> schemas.TenantPurgeStatus:
+    rows_remaining = await _rows_remaining(db, tenant.tenant_id)
+    namespaces_remaining = (
+        await db.execute(
+            select(func.count())
+            .select_from(models.TenantPurgeNamespace)
+            .where(
+                models.TenantPurgeNamespace.tenant_id == tenant.tenant_id,
+                models.TenantPurgeNamespace.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one()
+    done = (
+        tenant.purge_requested_at is not None
+        and tenant.purge_completed_at is not None
+        and not rows_remaining
+        and namespaces_remaining == 0
+    )
+    return schemas.TenantPurgeStatus(
+        tenant_id=tenant.tenant_id,
+        requested_at=tenant.purge_requested_at,
+        completed_at=tenant.purge_completed_at,
+        rows_remaining=rows_remaining,
+        namespaces_remaining=namespaces_remaining,
+        done=done,
+    )
+
+
+async def get_tenant_purge_status(
+    db: AsyncSession, tenant_id: str
+) -> schemas.TenantPurgeStatus:
+    """The tenant's purge progress; 404 if unknown. A tenant with no purge
+    requested reports ``requested_at: null`` and ``done: false``."""
+    return await _purge_status(db, await get_tenant(db, tenant_id))
+
+
+async def request_tenant_purge(
+    db: AsyncSession, tenant_id: str
+) -> schemas.TenantPurgeStatus:
+    """Set the purge fence and pause derivation; 404 if unknown.
+
+    Idempotent: a repeat keeps the first ``purge_requested_at`` and re-asserts
+    the pause. The fence is one-way; nothing clears it, and the tenant leaves
+    only through ``delete_tenant`` once the purge is done.
+    """
+    # ai: row lock so a concurrent PATCH unpausing derivation serializes behind us
+    # and then sees the fence (update_tenant refuses it).
+    tenant = await get_tenant(db, tenant_id, for_update=True)
+    if tenant.purge_requested_at is None or not tenant.derivation_paused:
+        if tenant.purge_requested_at is None:
+            tenant.purge_requested_at = datetime.datetime.now(datetime.UTC)
+            logger.info("Tenant %s purge requested", tenant_id)
+        tenant.derivation_paused = True
+        await db.commit()
+    return await _purge_status(db, tenant)

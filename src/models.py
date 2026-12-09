@@ -242,6 +242,19 @@ class Tenant(Base):
     derivation_paused: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
     )
+    # region ai
+    # The purge pair. purge_requested_at is the durable fence: once set it is
+    # never cleared, nothing writes for the tenant again, and the purge
+    # reconciler deletes its data. purge_completed_at is set by the reconciler
+    # after its last step (vectors and cache, which no row count shows), so
+    # "every table is empty" alone never reads as done. See crud.tenant.
+    # endregion
+    purge_requested_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    purge_completed_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -254,6 +267,12 @@ class Tenant(Base):
             "tenant_id",
             postgresql_where=text("derivation_paused"),
         ),
+        # ai: the purge reconciler's scan and the fence read only the purging subset.
+        Index(
+            "ix_tenants_purge_requested",
+            "tenant_id",
+            postgresql_where=text("purge_requested_at IS NOT NULL"),
+        ),
         # ai: the key names the tenant's vector-store namespaces, so two tenants
         # holding one would share them; NULL (not yet set) is exempt.
         Index(
@@ -262,6 +281,34 @@ class Tenant(Base):
             unique=True,
             postgresql_where=text("vector_correlation_id IS NOT NULL"),
         ),
+    )
+
+
+@final
+class TenantPurgeNamespace(Base):
+    """A vector namespace a purging tenant owns, recorded before the rows that
+    name it are deleted, and marked ``deleted_at`` once the namespace is gone."""
+
+    # region ai
+    # A service table above tenant scope, like tenants itself: no RLS, not
+    # partitioned, read and written only on service sessions by the purge
+    # reconciler and the purge-status read. The FK cascades because these rows
+    # are the purge's own bookkeeping: crud.tenant.delete_tenant refuses a
+    # purging tenant until every namespace here is marked deleted, so the
+    # cascade only ever removes finished records.
+    # endregion
+    __tablename__: str = "tenant_purge_namespaces"
+    tenant_id: Mapped[str] = mapped_column(
+        TEXT,
+        ForeignKey("tenants.tenant_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    namespace: Mapped[str] = mapped_column(TEXT, primary_key=True)
+    deleted_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
     )
 
 

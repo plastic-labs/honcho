@@ -28,6 +28,8 @@ EXPECTED_TENANT_API_ROUTES = {
     ("GET", "/v3/tenants/{tenant_id}"),
     ("PATCH", "/v3/tenants/{tenant_id}"),
     ("DELETE", "/v3/tenants/{tenant_id}"),
+    ("POST", "/v3/tenants/{tenant_id}/purge"),
+    ("GET", "/v3/tenants/{tenant_id}/purge"),
 }
 
 # (method, path) pairs intentionally granting member peers read access. Adding a
