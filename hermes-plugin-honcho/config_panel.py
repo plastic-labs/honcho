@@ -25,7 +25,10 @@ def read_fields() -> dict[str, Any]:
         if field.key == "observationOptOutPhrases":
             values[field.key] = _coerce_string_list(block.get(field.key))
             continue
-        stored = next((block[k] for k in (field.key, *field.aliases) if block.get(k) is not None), None)
+        stored = next(
+            (block[k] for k in (field.key, *field.aliases) if block.get(k) is not None),
+            None,
+        )
         if stored is not None:
             values[field.key] = stored
     # Blank fields show the resolved host Honcho will actually use.

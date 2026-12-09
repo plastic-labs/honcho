@@ -122,9 +122,14 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             default="true",
             group="Identity",
         ),
-        _field("observationOptOutPhrases", "Observation opt-out phrases", KIND_JSON,
-               "User-message substrings suppress reasoning for that turn while retaining searchable messages.",
-               placeholder='["off the record"]', group="Observation"),
+        _field(
+            "observationOptOutPhrases",
+            "Observation opt-out phrases",
+            KIND_JSON,
+            "User-message substrings suppress reasoning for that turn while retaining searchable messages.",
+            placeholder='["off the record"]',
+            group="Observation",
+        ),
 
         # — Recall —
         _field(

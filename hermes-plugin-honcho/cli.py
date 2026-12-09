@@ -31,7 +31,12 @@ RULE = "─" * 40
 _RETRY_HINT = "  Re-run 'hermes honcho setup' to retry, or choose an API key instead.\n"
 
 # A cloned profile's block carries the operator's runtime-to-peer routing intent from the default block.
-_CLONE_KEYS = ("pinUserPeer", "userPeerAliases", "runtimePeerPrefix", "observationOptOutPhrases")
+_CLONE_KEYS = (
+    "pinUserPeer",
+    "userPeerAliases",
+    "runtimePeerPrefix",
+    "observationOptOutPhrases",
+)
 _IDENTITY_MAPPING_KEYS = (
     "pinPeerName",
     "pinUserPeer",
@@ -233,6 +238,7 @@ def _default_block() -> dict:
 def _explicit_block(path: Path, host: str) -> dict:
     """The host block before migration folds root settings into it."""
     from .host_config import _legacy_block, legacy_path
+
     source = legacy_path(path)
     return _legacy_block(_refuse_unparseable(source), host)[1] if source else {}
 
@@ -341,8 +347,10 @@ def _inherit_defaults(
 ) -> None:
     """Copy ``keys`` (and peerName) from the default host block into ``block`` where unset."""
     for key in keys:
-        if key not in block and key in default_block and (
-            default_block[key] is not None or key == "observationOptOutPhrases"
+        if (
+            key not in block
+            and key in default_block
+            and (default_block[key] is not None or key == "observationOptOutPhrases")
         ):
             block[key] = default_block[key]
     if (peer_name := _pref(default_block, cfg, "peerName")) and "peerName" not in block:
@@ -395,7 +403,10 @@ def clone_honcho_for_profile(profile_name: str, *, in_hook: bool = False) -> boo
         key = "observationOptOutPhrases"
         explicit = key in _legacy_block(_source(path, file), new_host)[1]
         block = migrated_block(file, new_host, path)
-        if explicit or (key not in _explicit_block(_get_default_hermes_home() / "honcho.json", HOST) and key in block):
+        if explicit or (
+            key not in _explicit_block(_get_default_hermes_home() / "honcho.json", HOST)
+            and key in block
+        ):
             new_block.pop(key, None)
         block.update(new_block)
         # The default host's apiKey is not inherited; the block stays unenabled until this profile signs in.

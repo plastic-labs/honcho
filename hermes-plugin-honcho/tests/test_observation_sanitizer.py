@@ -4,15 +4,22 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-
 from hermes_plugin_honcho import HonchoMemoryProvider
 
 
 @pytest.mark.parametrize(
     ("user_content", "stored_user", "no_observe"),
     [
-        ("<memory-context>off the record</memory-context>real question", "real question", False),
-        ("<memory-context>background</memory-context>off the record", "off the record", True),
+        (
+            "<memory-context>off the record</memory-context>real question",
+            "real question",
+            False,
+        ),
+        (
+            "<memory-context>background</memory-context>off the record",
+            "off the record",
+            True,
+        ),
     ],
 )
 def test_opt_out_matches_sanitized_user_content(user_content, stored_user, no_observe):
@@ -20,7 +27,9 @@ def test_opt_out_matches_sanitized_user_content(user_content, stored_user, no_ob
     provider._session_key = "telegram:group1"
     provider._session_initialized = True
     provider._manager = MagicMock()
-    provider._config = SimpleNamespace(message_max_chars=25000, observation_opt_out_phrases=["off the record"])
+    provider._config = SimpleNamespace(
+        message_max_chars=25000, observation_opt_out_phrases=["off the record"]
+    )
     session = provider._manager.get_or_create.return_value
 
     provider.sync_turn(user_content, "answer")
