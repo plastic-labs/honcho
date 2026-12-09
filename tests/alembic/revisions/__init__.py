@@ -10,6 +10,7 @@ from . import (
     test_4f9c2a7e8d31_index_tombstoned_parents,
     test_7c0d9a4e3b1f_add_unique_index_for_pending_dreams,
     test_7dbf160eb7c9_add_ingest_tables,
+    test_17ff5ef73df5_link_ingest_records_to_receipts,
     test_20f89a421aff_rename_metamessage_type_to_label,
     test_29ade7350c19_remove_document_level_valid_constraint,
     test_34f66b471abf_suggest_bots_and_noisy_sessions,
@@ -116,4 +117,5 @@ __all__ = [
     "test_d39099b26c52_refresh_suggestions_on_their_own",
     "test_192cbdb1cbc1_hold_new_accounts",
     "test_ed4b1eb79741_add_tenant_purge",
+    "test_17ff5ef73df5_link_ingest_records_to_receipts",
 ]

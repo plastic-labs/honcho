@@ -574,6 +574,8 @@ class SessionQueueStatus(BaseModel):
     session_id: str | None = None
     total_work_units: int
     completed_work_units: int
+    failed_work_units: int = 0
+    """Work units that ended in an error. 0 from a server that doesn't report it."""
     in_progress_work_units: int
     pending_work_units: int
 
@@ -593,6 +595,8 @@ class QueueStatusResponse(BaseModel):
 
     total_work_units: int
     completed_work_units: int
+    failed_work_units: int = 0
+    """Work units that ended in an error. 0 from a server that doesn't report it."""
     in_progress_work_units: int
     pending_work_units: int
     sessions: dict[str, SessionQueueStatus] | None = None

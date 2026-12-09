@@ -2,7 +2,9 @@
 
 A message write stages one receipt in its own transaction, with one entry per
 (observer, observed) representation and per summary tier its queue rows cover,
-and stamps the receipt id on those rows. Each entry starts ``pending`` and is
+and stamps the receipt id on those rows. Ingested messages get one per batch the
+ingest enqueuer queues (src/deriver/ingest_enqueue.py), in that batch's
+transaction. Each entry starts ``pending`` and is
 set once:
 
 - A summary tier is ``applied`` in the transaction that saves a summary
@@ -17,7 +19,6 @@ set once:
 A transient failure that will be retried marks nothing, so the entry stays
 ``pending``. An entry with ``erased_at`` set is never completed.
 
-Only the message routes stage receipts; ingest queues its work without one.
 Session and workspace deletion don't touch receipts: an entry whose work a
 deletion removed stays ``pending`` until retention deletes its receipt.
 
