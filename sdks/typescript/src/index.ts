@@ -72,6 +72,7 @@ export type {
   IngestDecision,
   IngestDecisionAction,
   IngestDeriveResult,
+  IngestHoldResult,
   IngestLinkResult,
   IngestPerson,
   IngestRecordResult,

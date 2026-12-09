@@ -30,9 +30,10 @@ TABLES = {
     ),
 }
 
-# Model columns a later revision adds, so this revision's table lacks them.
+# Model columns later revisions add, so this revision's tables lack them.
 LATER_COLUMNS = {
-    "ingest_records": {"receipt_id"},  # 17ff5ef73df5
+    "ingest_records": {"receipt_id", "held_message"},  # 17ff5ef73df5, 192cbdb1cbc1
+    "ingest_peer_bindings": {"held_at", "discarded_at"},  # 192cbdb1cbc1
 }
 
 

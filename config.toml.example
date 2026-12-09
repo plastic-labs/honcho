@@ -245,6 +245,8 @@ CONCURRENCY = 4  # a long roster's batches read at a time
 AUTO_REFRESH = true  # refresh suggestions on their own after ingest changes records
 REFRESH_QUIET_SECONDS = 300  # once no change has come for this long
 REFRESH_MAX_WAIT_SECONDS = 3600  # or after this long of changes that don't stop
+HOLD_NEW_ACCOUNTS = true  # after the dry run, hold new accounts' records for review
+HOLD_MINUTES = 60  # a held account that matches no one is released after this long
 
 [organizer.model_config]  # skipped while this transport has no API key
 transport = "anthropic"

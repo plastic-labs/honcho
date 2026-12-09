@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
-- `honcho ingest decisions --record ID` lists the decisions about the account that wrote one record, which say why it is on its person. An ID that isn't in the workspace is a `RECORD_NOT_FOUND` error The log shows `promoted` and `dropped` entries, and a dropped link shows the person its accounts went back to
+- `honcho ingest decisions --record ID` lists the decisions about the account that wrote one record, which say why it is on its person. An ID that isn't in the workspace is a `RECORD_NOT_FOUND` error. The log shows `promoted` and `dropped` entries, and a dropped link shows the person its accounts went back to
+- `honcho ingest release REF...` and `honcho ingest discard REF...`: after the dry run, a new account's records are held for review; release writes a held person's records, discard drops them now and later. `honcho ingest status` says how many records are held and adds a `held` column to the people table.
 - `honcho doctor`'s queue health line and `honcho ingest derive`'s progress line show failed work units, which the server no longer counts as done (#1702)
 
 ## [0.7.0] - 2026-12-04

@@ -238,6 +238,18 @@ honcho ingest derive
   Follow the queue until derivation finishes.
 </ParamField>
 </Accordion>
+<Accordion title="discard">
+Experimental: Discard people whose new accounts were held for review.
+
+Their held records are dropped, and so is every later record from those
+accounts: nothing about them is written or derived.
+
+```bash
+honcho ingest discard <refs>
+```
+
+<ParamField path="refs" type="string" required />
+</Accordion>
 <Accordion title="from">
 Experimental: import straight from an installed connector, such as `github`.
 
@@ -322,6 +334,21 @@ honcho ingest link <refs>
 <ParamField path="--yes" type="boolean">
   Don't ask before --reset. Short alias: `-y`.
 </ParamField>
+</Accordion>
+<Accordion title="release">
+Experimental: Release people whose new accounts were held for review.
+
+After the dry run, records from an account the workspace hadn't seen wait,
+unwritten, until someone decides who it is (`honcho ingest status` counts
+them). Releasing writes them as that person's messages and derives them. To
+put a held account on someone already in the workspace, `honcho ingest
+link` them instead.
+
+```bash
+honcho ingest release <refs>
+```
+
+<ParamField path="refs" type="string" required />
 </Accordion>
 <Accordion title="reset">
 Experimental: Delete the imported sessions, to import again after a link or a fix.

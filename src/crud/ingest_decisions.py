@@ -23,6 +23,8 @@ Action = Literal[
     "unlinked",
     "promoted",
     "dropped",
+    "released",
+    "discarded",
 ]
 Actor = Literal["organizer", "person"]
 
