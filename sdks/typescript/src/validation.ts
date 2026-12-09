@@ -162,6 +162,18 @@ export const OrganizerConfigSchema = z
      * `false` leaves every suggestion for a person.
      */
     apply: z.boolean().nullable().optional(),
+    /**
+     * Whether records from an account first seen after the dry run wait for
+     * review until it's linked, released or discarded. `false` writes them
+     * right away. Unset follows the server's setting, on by default.
+     */
+    holdNewAccounts: z.boolean().nullable().optional(),
+    /**
+     * How long, in minutes, a held account that matches no one waits before
+     * the organizer releases it as a new person. Unset follows the server's
+     * setting, 60 by default.
+     */
+    holdMinutes: z.number().int().min(0).nullable().optional(),
   })
   .strict()
 
@@ -995,6 +1007,8 @@ export type DialecticConfigApi = {
 export type OrganizerConfigApi = {
   model_enabled?: boolean | null
   apply?: boolean | null
+  hold_new_accounts?: boolean | null
+  hold_minutes?: number | null
 }
 
 /**
@@ -1186,7 +1200,12 @@ function organizerConfigToApi(
 ): OrganizerConfigApi | null | undefined {
   if (config === null) return null
   if (config === undefined) return undefined
-  return { model_enabled: config.modelEnabled, apply: config.apply }
+  return {
+    model_enabled: config.modelEnabled,
+    apply: config.apply,
+    hold_new_accounts: config.holdNewAccounts,
+    hold_minutes: config.holdMinutes,
+  }
 }
 
 /**
@@ -1197,7 +1216,12 @@ function organizerConfigFromApi(
 ): OrganizerConfig | null | undefined {
   if (config === null) return null
   if (config === undefined) return undefined
-  return { modelEnabled: config.model_enabled, apply: config.apply }
+  return {
+    modelEnabled: config.model_enabled,
+    apply: config.apply,
+    holdNewAccounts: config.hold_new_accounts,
+    holdMinutes: config.hold_minutes,
+  }
 }
 
 /**

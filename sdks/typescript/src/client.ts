@@ -25,6 +25,7 @@ import type {
   IngestDeriveResult,
   IngestEstimate,
   IngestEstimateResponse,
+  IngestHoldResult,
   IngestLinkResponse,
   IngestLinkResult,
   IngestPerson,
@@ -1666,6 +1667,38 @@ export class Honcho {
   }
 
   /**
+   * Release people whose accounts were held for review.
+   *
+   * After the dry run, records from an account the workspace hadn't seen wait,
+   * unwritten (`derivation` `'held'`), until someone decides who it is.
+   * Releasing writes them as messages by the person and queues their
+   * derivation. To put a held account on a person who already exists,
+   * `ingestLink()` them instead. `ConflictError` if a person has nothing held.
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  async ingestRelease(peers: Array<string | Peer>): Promise<IngestHoldResult> {
+    return await this._http.post<IngestHoldResult>(
+      `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/release`,
+      { body: { peers: peers.map((p) => resolveId(p)) } }
+    )
+  }
+
+  /**
+   * Discard people whose accounts were held for review: their held records
+   * are dropped, and so is every later record from those accounts.
+   * `ConflictError` if a person has nothing held.
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  async ingestDiscard(peers: Array<string | Peer>): Promise<IngestHoldResult> {
+    return await this._http.post<IngestHoldResult>(
+      `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/discard`,
+      { body: { peers: peers.map((p) => resolveId(p)) } }
+    )
+  }
+
+  /**
    * Take a linked account back out of `peer`.
    *
    * The account maps to the person it was linked from again. During the dry
@@ -1783,10 +1816,17 @@ export class Honcho {
       `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/status`
     )
     return {
-      records: { ...s.records, deleted: s.records.deleted ?? 0 },
+      records: {
+        ...s.records,
+        deleted: s.records.deleted ?? 0,
+        held: s.records.held ?? 0,
+        discarded: s.records.discarded ?? 0,
+      },
       deferredTokens: s.deferred_tokens,
+      heldTokens: s.held_tokens ?? 0,
       people: s.people,
       peopleNotModeled: s.people_not_modeled,
+      peopleHeld: s.people_held ?? 0,
       sessions: s.sessions,
       sessionsNotModeled: s.sessions_not_modeled,
       sessionsBeingDeleted: s.sessions_being_deleted ?? 0,
@@ -2111,6 +2151,7 @@ export class Honcho {
         displayName: p.display_name ?? undefined,
         accounts: p.accounts.map(ingestAccountFromApi),
         messages: p.messages,
+        held: p.held ?? 0,
         modeled: p.modeled,
       }),
       fetchPage,

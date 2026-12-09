@@ -44,6 +44,14 @@ def workspace_ingest_unlink(workspace_id: str) -> str:
     return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/unlink"
 
 
+def workspace_ingest_release(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/release"
+
+
+def workspace_ingest_discard(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/discard"
+
+
 def workspace_ingest_reset(workspace_id: str) -> str:
     return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/reset"
 

@@ -168,6 +168,38 @@ describe('ingest', () => {
     ])
   })
 
+  test('after the dry run, a new account is held until it is released or discarded', async () => {
+    const client = sdk(generateWorkspaceId('ingest-hold'), true)
+    const [first, ...rest] = records(3)
+    await client.ingest([first], { derive: 'now' })
+    const held = await client.ingest(rest, { derive: 'auto' })
+    expect(held.records.map((r) => r.derivation)).toEqual(['held', 'held'])
+
+    const status = await client.ingestStatus()
+    expect(status.records.held).toBe(2)
+    expect(status.peopleHeld).toBe(2)
+    const [keep, drop] = held.records.map((r) => r.peerId ?? '')
+
+    const released = await client.ingestRelease([keep])
+    const discarded = await client.ingestDiscard([drop])
+    expect(released).toEqual({ peers: [keep], records: 1 })
+    expect(discarded).toEqual({ peers: [drop], records: 1 })
+    const after = await client.ingestStatus()
+    expect([after.records.held, after.records.discarded]).toEqual([0, 1])
+  })
+
+  test('the hold settings round-trip through the workspace configuration', async () => {
+    const client = sdk(generateWorkspaceId('ingest-hold-config'), true)
+    await client.ingest(records(1), { derive: 'later' })
+    await client.setConfiguration({
+      organizer: { holdNewAccounts: false, holdMinutes: 15 },
+    })
+
+    const organizer = (await client.getConfiguration()).organizer
+    expect(organizer?.holdNewAccounts).toBe(false)
+    expect(organizer?.holdMinutes).toBe(15)
+  })
+
   test('in the dry run, link and unlink move stored records and are logged', async () => {
     const client = sdk(generateWorkspaceId('ingest-link'), true)
     const stored = await client.ingest(records(8), { derive: 'later' })
@@ -226,6 +258,8 @@ describe('ingest', () => {
       pending: 0,
       queued: 0,
       deleted: 0,
+      held: 0,
+      discarded: 0,
     })
     expect(status.sessions).toBe(0)
   })

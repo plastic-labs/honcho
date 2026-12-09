@@ -219,7 +219,7 @@ async def source_sessions(
         .where(
             record.tenant_id == models.scoped_tenant_id(),
             record.workspace_name == workspace_name,
-            record.derivation != "deleted",
+            record.derivation.notin_(("deleted", "discarded")),
             record.session_name.is_not(None),
             record.source == source,
             *(
@@ -288,14 +288,15 @@ async def pace(
 ) -> dict[SourceKey, list[Pace]]:
     """Each source instance's tokens per month at the pace of the last `days` days.
 
-    Records that aren't deleted count, derived or not; the tokens are the
+    Records that aren't deleted or discarded count, derived or not; the tokens are the
     modeled ones. Each window ends at the instance's newest message, and the
     history (newest to oldest message) is measured over all its records.
     """
     record = models.IngestRecord
     rows = _records(workspace.name, await modeled_session_names(db, workspace))
     rows = rows.where(
-        record.derivation != "deleted", *_source_filter(source, source_instance)
+        record.derivation.notin_(("deleted", "discarded")),
+        *_source_filter(source, source_instance),
     ).subquery("paced")
     # One pass over the records: each row carries its instance's newest and
     # oldest message by window functions, so the join isn't read twice.

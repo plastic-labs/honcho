@@ -763,7 +763,9 @@ class IngestBatch(BaseModel):
 
 
 IngestOutcome = Literal["created", "updated", "deleted", "duplicate", "rejected"]
-IngestDerivation = Literal["pending", "queued", "deferred", "deleted"]
+IngestDerivation = Literal[
+    "pending", "queued", "deferred", "deleted", "held", "discarded"
+]
 IngestRejectionReason = Literal[
     "stale_revision",
     # Never sent; in the type so clients that match on it still validate.
@@ -814,6 +816,14 @@ class IngestRecordCounts(BaseModel):
         default=0,
         description="Tombstones: records the source deleted, kept so they don't"
         + " come back",
+    )
+    held: int = Field(
+        default=0,
+        description="From accounts first seen after the dry run, waiting for review:"
+        + " written once the person is linked or released",
+    )
+    discarded: int = Field(
+        default=0, description="From accounts a person discarded: never written"
     )
 
 
@@ -873,7 +883,15 @@ class IngestStatus(BaseModel):
         description="Tokens in the messages of deferred records, modeled or not."
         + " `GET /ingest/estimate` counts only what will be derived",
     )
+    held_tokens: int = Field(
+        default=0, description="Tokens in the messages of held records"
+    )
     people: int = Field(..., description="Peers created for imported accounts")
+    people_held: int = Field(
+        default=0,
+        description="Of those, people with accounts held for review: link, release"
+        + " or discard them (POST /ingest/link, /ingest/release, /ingest/discard)",
+    )
     people_not_modeled: int = Field(
         ...,
         description="Of those, peers with `observe_me` off: nothing is derived"
@@ -922,6 +940,11 @@ class IngestPerson(BaseModel):
     )
     accounts: list[IngestAccount]
     messages: int = Field(..., description="Records its accounts wrote")
+    held: int = Field(
+        default=0,
+        description="Records its accounts wrote that are held for review, not"
+        + " written yet",
+    )
     modeled: bool = Field(
         ..., description="False when `observe_me` is off: nothing is derived about it"
     )
@@ -961,6 +984,26 @@ class IngestLink(BaseModel):
         max_length=20,
         description="Peer IDs. Every account of the others maps to the first from the"
         + " next import on",
+    )
+
+
+class IngestPeople(BaseModel):
+    """People whose held accounts to release or discard."""
+
+    peers: list[
+        Annotated[
+            str, Field(min_length=1, max_length=512, pattern=RESOURCE_NAME_PATTERN)
+        ]
+    ] = Field(..., min_length=1, max_length=100, description="Peer IDs")
+
+
+class IngestHoldResult(BaseModel):
+    """What a release or a discard did."""
+
+    peers: list[str] = Field(..., description="The people it applied to")
+    records: int = Field(
+        ...,
+        description="Held records written (a release) or dropped (a discard)",
     )
 
 
@@ -1174,11 +1217,16 @@ class IngestDecision(BaseModel):
         "unlinked",
         "promoted",
         "dropped",
+        "released",
+        "discarded",
     ] = Field(
         ...,
         description="What was decided. `promoted` and `dropped` are a refresh's:"
         + " a suggestion that rose to `high`, or one that fell back to `low`, was"
-        + " withdrawn, or (an applied link) was taken back",
+        + " withdrawn while `high`, or (an applied link) was taken back."
+        + " `released` and `discarded` are about a person whose accounts were"
+        + " held for review:"
+        + " their records were written, or dropped",
     )
     actor: Literal["organizer", "person"] = Field(
         ..., description="Who decided: the organizer, or a person through the API"

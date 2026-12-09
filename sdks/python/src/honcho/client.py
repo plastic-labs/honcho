@@ -21,6 +21,7 @@ from .api_types import (
     IngestDecision,
     IngestDeriveResponse,
     IngestEstimateResponse,
+    IngestHoldResult,
     IngestLinkResponse,
     IngestSuggestion,
     IngestSuggestionAccepted,
@@ -1215,6 +1216,42 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         return IngestLinkResponse.model_validate(
             self._http.post(
                 routes.workspace_ingest_link(self.workspace_id),
+                body={"peers": [resolve_id(p) for p in peers]},
+            )
+        )
+
+    def ingest_release(self, peers: Sequence[str | PeerBase]) -> IngestHoldResult:
+        """
+        Release people whose accounts were held for review.
+
+        Experimental: ingest may change or stop working without notice.
+
+        After the dry run, records from an account the workspace hadn't seen
+        wait, unwritten (``derivation`` ``"held"``), until someone decides who
+        it is. Releasing writes them as messages by the person and queues
+        their derivation. To put a held account on a person who already
+        exists, ``ingest_link()`` them instead. ``ConflictError`` if a person
+        has nothing held.
+        """
+        return IngestHoldResult.model_validate(
+            self._http.post(
+                routes.workspace_ingest_release(self.workspace_id),
+                body={"peers": [resolve_id(p) for p in peers]},
+            )
+        )
+
+    def ingest_discard(self, peers: Sequence[str | PeerBase]) -> IngestHoldResult:
+        """
+        Discard people whose accounts were held for review.
+
+        Experimental: ingest may change or stop working without notice.
+
+        Their held records are dropped, and so is every later record from
+        those accounts. ``ConflictError`` if a person has nothing held.
+        """
+        return IngestHoldResult.model_validate(
+            self._http.post(
+                routes.workspace_ingest_discard(self.workspace_id),
                 body={"peers": [resolve_id(p) for p in peers]},
             )
         )

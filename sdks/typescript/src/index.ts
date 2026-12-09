@@ -76,6 +76,7 @@ export type {
   IngestEstimatePace,
   IngestEstimateSource,
   IngestEstimateTotals,
+  IngestHoldResult,
   IngestLinkResult,
   IngestPerson,
   IngestRecordResult,

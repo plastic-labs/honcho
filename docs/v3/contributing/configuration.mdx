@@ -518,6 +518,8 @@ During a workspace's dry run, the organizer applies the `high` same-person sugge
 
 A refresh runs on its own once ingest has changed a workspace's records (created, edited or deleted one) and then gone quiet for `ORGANIZER_REFRESH_QUIET_SECONDS`, so an import of many batches is refreshed once, at its end. A source followed live may never go quiet: it gets a refresh after `ORGANIZER_REFRESH_MAX_WAIT_SECONDS` of changes. Each refresh with the model on makes a model call, so these two set how often a busy workspace pays for one. `ORGANIZER_AUTO_REFRESH=false` leaves refreshes to `POST /ingest/suggestions/refresh`.
 
+After the dry run, an account the workspace has never seen is held: its records wait outside memory (no message, no session membership, nothing derived) until the account is linked into a person, released, or discarded. At each refresh the organizer links a held account it is confident is someone already in the workspace (keeping that person) and releases it onto them, and releases a held account that matches no one as a new person once it has waited `ORGANIZER_HOLD_MINUTES`. A held account any other suggestion names waits for a person. `ORGANIZER_HOLD_NEW_ACCOUNTS=false` writes new accounts' records right away; a workspace sets its own with `{"organizer": {"hold_new_accounts": false}}` or `{"organizer": {"hold_minutes": 15}}`.
+
 The model's pairs go through the same check as the rules': accepting every `high` suggestion never joins two accounts of one source instance (those stay `low` for a person to decide), two accounts that talk to each other, or two that a person said are two people. With no API key for the model's transport (`LLM_ANTHROPIC_API_KEY` for the default) and no base URL, the organizer runs on the rules alone. On one team's real data (four sources, about 7M ingested tokens), the model costs about 8,600 tokens per million ingested, a few cents per refresh. A roster longer than `ORGANIZER_ROSTER_MAX_TOKENS` is read in overlapping batches, sorted by name.
 
 ```bash
@@ -530,6 +532,8 @@ ORGANIZER_CONCURRENCY=4  # a long roster's batches read at a time
 ORGANIZER_AUTO_REFRESH=true  # refresh on its own after ingest changes records
 ORGANIZER_REFRESH_QUIET_SECONDS=300  # once no change has come for this long
 ORGANIZER_REFRESH_MAX_WAIT_SECONDS=3600  # or after this long of changes that don't stop
+ORGANIZER_HOLD_NEW_ACCOUNTS=true  # after the dry run, hold new accounts' records for review
+ORGANIZER_HOLD_MINUTES=60  # a held account that matches no one is released after this long
 ```
 
 **Dream Processing:**

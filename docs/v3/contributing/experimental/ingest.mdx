@@ -233,7 +233,29 @@ console.log(linked.movedRecords);
 ```
 </CodeGroup>
 
-After the dry run a link never moves what was already imported: it is refused while the people being merged have imported messages, so you reset, link, and import again, and it is refused once anything has been derived about them. A link in the dry run is refused too when a person being merged has messages that aren't stored records, such as ones written through the messages API. A reset deletes the imported sessions in the background, with their messages; people, their exclusions and links stay, and a session's own settings go with it.
+After the dry run a link never moves what was already imported: it is refused while the people being merged have imported messages, so you reset, link, and import again, and it is refused once anything has been derived about them. A person held for review (below) has nothing imported yet: linked into someone, their held records are written onto that person. A link in the dry run is refused too when a person being merged has messages that aren't stored records, such as ones written through the messages API. A reset deletes the imported sessions in the background, with their messages; people, their exclusions and links stay, and a session's own settings go with it.
+
+### New accounts after the dry run
+
+Once the dry run has ended, a live source keeps bringing in accounts the workspace hasn't seen: a new teammate, or someone already known with a new GitHub account. An account first seen after the dry run is **held**: its records wait for review (`derivation: "held"`), written nowhere, so nothing reads or derives them and the account isn't added to any session, as an author or a participant. Its later records wait too. Explicit `peer_id` authors and accounts the source marks as bots are never held, nor are the accounts of the batch that ends the dry run.
+
+At each refresh the organizer reads held records like stored ones. It links a held account it is confident is someone already in the workspace (a `high` same-person suggestion), keeping that person and writing the held records onto them, unless the workspace sets `organizer.apply` to false. A held account no suggestion names is released as a new person once it has waited the workspace's hold window, one hour by default. A held account an uncertain suggestion names waits for a person, who can link it, release it, or discard it:
+
+<CodeGroup>
+```python Python
+honcho.ingest_link(["dana-0962ac0ab2", "dana-lee-444b9c3d80"])  # it's Dana: written as Dana's
+honcho.ingest_release(["sam-56b462a65b"])    # someone new: written as Sam's
+honcho.ingest_discard(["spam-4ae065949f"])   # never written, now or later
+```
+
+```typescript TypeScript
+await honcho.ingestLink(['dana-0962ac0ab2', 'dana-lee-444b9c3d80']);
+await honcho.ingestRelease(['sam-56b462a65b']);
+await honcho.ingestDiscard(['spam-4ae065949f']);
+```
+</CodeGroup>
+
+A release writes the records as messages by the person, at the end of their sessions with their source timestamps, adds the person to the sessions of the records it wrote or took part in, and queues their derivation. A held record takes edits and deletes at any time before then. `ingest_status()` counts held records, their tokens and the people they belong to, and `ingest_people()` gives each person's `held` records. Both decisions are logged as `released` and `discarded`. A workspace turns holding off with `{"organizer": {"hold_new_accounts": false}}` and sets its window with `{"organizer": {"hold_minutes": 15}}`; see [Configuration](/v3/contributing/configuration) for the server's defaults.
 
 ### Suggested links
 
@@ -269,7 +291,7 @@ for (const s of low.items) await honcho.ingestAcceptSuggestion(s.id);
 
 ### The decision log
 
-Every decision about who is who is logged: each link the organizer applied, each suggestion a person accepted, dismissed or undid, and each direct link and unlink. A refresh logs what it changes about a same-person suggestion too: `promoted` when one goes from `low` to `high`, `dropped` when one goes from `high` to `low`, is withdrawn, or is a link the organizer takes back. A decision keeps the accounts it was about, the person each mapped to then, the evidence and confidence as they were, who decided (`organizer` or `person`), and how many records moved. `ingest_decisions()` lists them newest first. `peer` narrows them to the decisions about one person, including people merged away since; `record_id`, the ID an ingest result gives each stored record, narrows them to the decisions about the account that wrote it, which answers why that record is on its person.
+Every decision about who is who is logged: each link the organizer applied, each suggestion a person accepted, dismissed or undid, and each direct link and unlink. A refresh logs what it changes about a same-person suggestion too: `promoted` when one goes from `low` to `high`, `dropped` when one goes from `high` to `low`, is withdrawn while `high`, or is a link the organizer takes back. A `low` suggestion that is withdrawn isn't logged, as a new one isn't. A decision keeps the accounts it was about, the person each mapped to then, the evidence and confidence as they were, who decided (`organizer` or `person`), and how many records moved. `ingest_decisions()` lists them newest first. `peer` narrows them to the decisions about one person, including people merged away since; `record_id`, the ID an ingest result gives each stored record, narrows them to the decisions about the account that wrote it, which answers why that record is on its person.
 
 <CodeGroup>
 ```python Python
@@ -339,6 +361,8 @@ honcho ingest suggestions accept rules:low -w acme   # every rules:low link
 honcho ingest suggestions --kind bot -w acme     # only the bots
 honcho ingest suggestions accept 3 -w acme       # a bot: stops modeling it
 honcho ingest link 1 2 -w acme                  # or link two people yourself
+honcho ingest release 7 -w acme                  # after the dry run: a held person is someone new
+honcho ingest discard 8 -w acme                  # or never write them
 honcho ingest decisions -w acme                  # who decided who is who, and why
 honcho ingest decisions --record RECORD_ID -w acme   # why one record is on its person
 honcho ingest status -w acme                     # numbers change after a link

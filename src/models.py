@@ -364,6 +364,11 @@ class Workspace(Base, TenantPartitioned):
     organize_changed_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # When the next held account's hold window ends (`crud.ingest_hold`), so a
+    # refresh comes due then; set by each refresh, cleared when one is queued.
+    organize_hold_due_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     sessions = relationship(
         "Session", back_populates="workspace", cascade="all, delete, delete-orphan"
@@ -389,6 +394,11 @@ class Workspace(Base, TenantPartitioned):
             "ix_workspaces_organize_pending",
             "organize_pending_since",
             postgresql_where=text("organize_pending_since IS NOT NULL"),
+        ),
+        Index(
+            "ix_workspaces_organize_hold_due",
+            "organize_hold_due_at",
+            postgresql_where=text("organize_hold_due_at IS NOT NULL"),
         ),
         {"postgresql_partition_by": "HASH (tenant_id)"},
     )
@@ -1711,6 +1721,10 @@ class IngestRecord(Base, TenantPartitioned):
     # names, so this is the only place that says what a record was posted under
     # at the time.
     source_context: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # A held record's message (`content`, `metadata`, `created_at`, `token_count`),
+    # kept here instead of in `messages` until the record is released
+    # (`crud.ingest_hold`). Null for every other state.
+    held_message: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -1768,7 +1782,8 @@ class IngestRecord(Base, TenantPartitioned):
             name="identity_kind_valid",
         ),
         CheckConstraint(
-            "derivation IN ('pending', 'queued', 'deferred', 'deleted')",
+            "derivation IN ('pending', 'queued', 'deferred', 'deleted', 'held',"
+            + " 'discarded')",
             name="derivation_valid",
         ),
         CheckConstraint(
@@ -1881,6 +1896,15 @@ class IngestPeerBinding(Base, TenantPartitioned):
     # move). Ingest then follows it as is, instead of treating a target it didn't
     # create as stale.
     confirmed_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # An account first seen after the dry run, whose records wait for review
+    # until it's released (`crud.ingest_hold`); and one a person discarded,
+    # whose records are never written.
+    held_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    discarded_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime.datetime] = mapped_column(
@@ -2060,7 +2084,7 @@ class IngestDecision(Base, TenantPartitioned):
         ),
         CheckConstraint(
             "action IN ('applied', 'accepted', 'dismissed', 'undone', 'linked',"
-            + " 'unlinked', 'promoted', 'dropped')",
+            + " 'unlinked', 'promoted', 'dropped', 'released', 'discarded')",
             name="action_valid",
         ),
         CheckConstraint("actor IN ('organizer', 'person')", name="actor_valid"),

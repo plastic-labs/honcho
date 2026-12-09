@@ -20,6 +20,7 @@ from . import (
     test_88b0fb10906f_add_webhooks_table,
     test_110bdf470272_rename_deriver_disabled_to_deriver_,
     test_119a52b73c60_support_external_embeddings,
+    test_192cbdb1cbc1_hold_new_accounts,
     test_556a16564f50_add_user_id_and_app_id_to_tables,
     test_564ba40505c5_add_session_name_column_to_documents,
     test_647b773f05ac_index_tenant_reads,
@@ -114,6 +115,7 @@ __all__ = [
     "test_c4d9e1a7b2f6_ingest_live_sync",
     "test_f56e3a1e49e8_log_ingest_decisions",
     "test_d39099b26c52_refresh_suggestions_on_their_own",
+    "test_192cbdb1cbc1_hold_new_accounts",
     "test_ed4b1eb79741_add_tenant_purge",
     "test_17ff5ef73df5_link_ingest_records_to_receipts",
 ]
