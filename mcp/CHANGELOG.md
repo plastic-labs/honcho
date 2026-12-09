@@ -9,6 +9,10 @@ This package versions independently of the Honcho API, `@honcho-ai/sdk`, and hos
 
 ## [Unreleased]
 
+### Changed
+
+- `get_queue_status` says that failed work units are counted apart from completed ones, and that processing has finished when pending and in-progress are both 0 (#1702)
+
 ## [3.4.0] - 2026-11-10
 
 ### Added

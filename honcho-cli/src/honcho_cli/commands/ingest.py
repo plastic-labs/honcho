@@ -983,7 +983,12 @@ def _watch(client: Honcho, released: int) -> None:
             if left != last_left:
                 last_left, last_change = left, time.monotonic()
                 if not use_json():
-                    status(f"{queue.completed_work_units:,} done · {left:,} to go")
+                    # honcho-ai before failed_work_units has no such field.
+                    failed_units: int = getattr(queue, "failed_work_units", 0)
+                    failed = f" · {failed_units:,} failed" if failed_units else ""
+                    status(
+                        f"{queue.completed_work_units:,} done{failed} · {left:,} to go"
+                    )
             elif not explained and time.monotonic() - last_change > STALL_SECONDS:
                 explained = True
                 status(

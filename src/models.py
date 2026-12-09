@@ -1693,6 +1693,11 @@ class IngestRecord(Base, TenantPartitioned):
         Boolean, nullable=False, server_default=text("false")
     )
     derivation: Mapped[str] = mapped_column(TEXT, nullable=False)
+    # The write receipt (WriteReceipt.id, same tenant) of the batch that last
+    # queued this record's message. No foreign key: receipts are deleted after
+    # DERIVER_RECEIPT_RETENTION_SECONDS and records are kept, so it can name a
+    # receipt that is gone. NULL until the record is queued.
+    receipt_id: Mapped[str | None] = mapped_column(TEXT, nullable=True)
     # The peer bindings of the record's author and participants, as received.
     # They say which external account wrote a message after people are linked,
     # so a link can be split again. Null author: an explicit `peer_id`.
