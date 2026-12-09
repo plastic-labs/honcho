@@ -30,6 +30,7 @@ from src.crud.deriver import queue_ids_locked_in_order
 from src.db import Base, tenant_context
 from src.dependencies import service_db, tracked_db
 from src.exceptions import VectorNamespaceUnresolved
+from src.telemetry import prometheus_metrics
 from src.vector_store import get_external_vector_store
 from src.vector_store.tenant_namespace import prefix_for_tenant
 
@@ -40,8 +41,11 @@ TENANT_PURGE_WORK_UNIT_KEY = "reconciler:tenant_purge"
 TENANT_PURGE_INTERVAL_SECONDS = 30
 # A cycle stops starting batches after this long; the next one resumes.
 TENANT_PURGE_TIME_BUDGET_SECONDS = 240.0
-# Tenants considered per cycle, oldest request first.
-TENANT_PURGE_TENANTS_PER_CYCLE = 10
+# Tenants considered per cycle, oldest request first, those that failed last
+# cycle behind the rest. The time budget, not this, is the real bound.
+TENANT_PURGE_TENANTS_PER_CYCLE = 100
+# ai: this process's memory only (any deriver may run a cycle), so it is a fairness hint, not state: a tenant that failed here goes behind the others.
+_failed_last_cycle: set[str] = set()
 
 # ai: trigger-maintained from queue (models.QueueItemBatch); deleting queue rows drains it.
 _TRIGGER_MAINTAINED = frozenset({"queue_item_batches"})
@@ -247,7 +251,8 @@ async def _delete_batch(
             page = select(*key).where(table.c.tenant_id == tenant_id)
             if after is not None:
                 page = page.where(tuple_(*key) > tuple_(*after))
-            page = page.order_by(*key).limit(batch_size)
+            # ai: FOR UPDATE makes the page lock its rows in primary-key order (CLAUDE.md, multi-row locking), so this delete cannot deadlock with a writer such as _apply_document_row_updates that locks overlapping rows in id order.
+            page = page.order_by(*key).limit(batch_size).with_for_update()
             # ai: tenant_id on the outer DELETE too: a Core statement gets no ORM tenant predicate, and without a bound value the planner locks every partition.
             statement = (
                 delete(table)
@@ -389,6 +394,35 @@ async def run_tenant_purge_cycle() -> TenantPurgeCycleResult:
         deleting = await tenant_crud.list_deleting_tenants(
             db, TENANT_PURGE_TENANTS_PER_CYCLE
         )
+    if deleting:
+        oldest_requested_at = min(requested_at for _, requested_at in deleting)
+        prometheus_metrics.set_tenant_purge_oldest_pending_age(
+            seconds=max(
+                0.0,
+                (
+                    datetime.datetime.now(datetime.UTC) - oldest_requested_at
+                ).total_seconds(),
+            )
+        )
+    else:
+        prometheus_metrics.set_tenant_purge_oldest_pending_age(seconds=0.0)
+    # ai: stable sort, so each group stays oldest request first. One tenant that fails every cycle must not hold the front of the line.
+    deleting.sort(key=lambda row: row[0] in _failed_last_cycle)
+    failed_this_cycle: set[str] = set()
+    try:
+        await _advance_tenants(deleting, deadline, result, failed_this_cycle)
+    finally:
+        _failed_last_cycle.clear()
+        _failed_last_cycle.update(failed_this_cycle)
+    return result
+
+
+async def _advance_tenants(
+    deleting: list[tuple[str, datetime.datetime]],
+    deadline: float,
+    result: TenantPurgeCycleResult,
+    failed_this_cycle: set[str],
+) -> None:
     for tenant_id, requested_at in deleting:
         if time.monotonic() >= deadline:
             result.timed_out = True
@@ -399,6 +433,8 @@ async def run_tenant_purge_cycle() -> TenantPurgeCycleResult:
         except Exception:
             # ai: one tenant's failure (a vector-store error, an FK race) must not hold up the others behind it.
             result.tenants_failed += 1
+            failed_this_cycle.add(tenant_id)
+            prometheus_metrics.record_tenant_purge_failure()
             logger.exception(
                 "Tenant %s purge failed; the next cycle retries it", tenant_id
             )
@@ -408,4 +444,3 @@ async def run_tenant_purge_cycle() -> TenantPurgeCycleResult:
             break
         if outcome:
             result.tenants_completed += 1
-    return result

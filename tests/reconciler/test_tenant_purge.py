@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 import pytest
 from nanoid import generate as generate_nanoid
+from prometheus_client import REGISTRY
 from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -541,6 +542,53 @@ async def test_one_failing_tenant_does_not_hold_up_the_others(
     other = kept if oldest == purged else purged
     assert (await _state(other)).gone
     assert not (await _state(oldest)).gone
+
+
+@pytest.mark.asyncio
+async def test_a_tenant_that_failed_goes_behind_the_others_and_is_counted(
+    db_session: AsyncSession,
+    tenants: tuple[str, str],
+    vectors: FakeVectorStore,  # pyright: ignore[reportUnusedParameter]
+    multi_tenant: None,  # pyright: ignore[reportUnusedParameter]
+    monkeypatch: pytest.MonkeyPatch,
+):
+    purged, kept = tenants
+    await _seed_tenant(db_session, purged, purge=True)
+    await _seed_tenant(db_session, kept, purge=True, member=PEER_B)
+    monkeypatch.setattr(tenant_purge, "_failed_last_cycle", set[str]())
+    oldest = (await _oldest_deleting())[0]
+    order: list[str] = []
+
+    async def always_fail_the_oldest(tenant_id: str, *_args: Any) -> Any:
+        order.append(tenant_id)
+        if tenant_id == oldest:
+            raise RuntimeError("vector store down")
+        return False
+
+    monkeypatch.setattr(tenant_purge, "_advance", always_fail_the_oldest)
+    failures = REGISTRY.get_sample_value(
+        "tenant_purge_failures_total", {"namespace": str(settings.METRICS.NAMESPACE)}
+    )
+    await tenant_purge.run_tenant_purge_cycle()
+    first = list(order)
+    order.clear()
+    await tenant_purge.run_tenant_purge_cycle()
+
+    assert first[0] == oldest
+    assert order[-1] == oldest
+    assert order[0] != oldest
+    assert (
+        REGISTRY.get_sample_value(
+            "tenant_purge_failures_total",
+            {"namespace": str(settings.METRICS.NAMESPACE)},
+        )
+        == (failures or 0) + 2
+    )
+    age = REGISTRY.get_sample_value(
+        "tenant_purge_oldest_pending_age_seconds",
+        {"namespace": str(settings.METRICS.NAMESPACE)},
+    )
+    assert age is not None and age >= 60
 
 
 async def _oldest_deleting() -> list[str]:
