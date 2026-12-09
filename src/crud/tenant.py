@@ -58,10 +58,21 @@ async def get_or_create_tenant(
 
     A retry with identical fields returns the existing row; the same
     tenant_id with different fields is a conflict — this API never mutates
-    an existing tenant (changing a tenant's fields is out of scope here).
+    an existing tenant (changing a tenant's fields is out of scope here). A
+    tenant whose deletion is pending is a conflict too, whatever the fields.
     """
 
     def _matching_or_conflict(existing: models.Tenant) -> models.Tenant:
+        # region ai
+        # A tenant whose deletion was requested is fenced, paused and about to
+        # be purged. Returning it as an idempotent create would tell a
+        # re-provisioning caller it holds a live tenant; refuse until the
+        # purge finishes and the id reads as 404.
+        # endregion
+        if existing.purge_requested_at is not None:
+            raise ConflictException(
+                f"Tenant {tenant_id} is being deleted; retry once it is gone"
+            )
         if existing.vector_correlation_id == vector_correlation_id:
             return existing
         raise ConflictException(

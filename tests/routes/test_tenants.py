@@ -688,6 +688,21 @@ def test_patch_cannot_resume_derivation_of_a_tenant_being_deleted(
     assert paused.status_code == 200, paused.text
 
 
+def test_create_tenant_conflicts_while_its_deletion_is_pending(
+    client: TestClient, enabled: str
+):
+    """A re-create must not hand back a fenced tenant that is about to be purged."""
+    tenant_id = generate_nanoid()
+    body = _create_body(tenant_id, tier="shared", vector_correlation_id="vec-pending")
+    first = client.post("/v3/tenants", json=body, headers={HEADER: enabled})
+    assert first.status_code == 201, first.text
+    deleted = client.delete(f"/v3/tenants/{tenant_id}", headers={HEADER: enabled})
+    assert deleted.status_code == 202, deleted.text
+
+    again = client.post("/v3/tenants", json=body, headers={HEADER: enabled})
+    assert again.status_code == 409, again.text
+
+
 def test_patch_cannot_set_a_vector_key_on_a_tenant_being_deleted(
     client: TestClient, enabled: str
 ):
