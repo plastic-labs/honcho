@@ -272,43 +272,30 @@ async def pace(
     rows = rows.where(
         record.derivation != "deleted", *_source_filter(source, source_instance)
     ).subquery("paced")
-    bounds = (
-        select(
-            rows.c.source,
-            rows.c.source_instance,
-            func.max(rows.c.sent_at).label("window_end"),
-            func.min(rows.c.sent_at).label("oldest"),
-        )
-        .group_by(rows.c.source, rows.c.source_instance)
-        .subquery("bounds")
-    )
+    # One pass over the records: each row carries its instance's newest and
+    # oldest message by window functions, so the join isn't read twice.
+    instance = (rows.c.source, rows.c.source_instance)
+    bounded = select(
+        rows,
+        func.max(rows.c.sent_at).over(partition_by=instance).label("window_end"),
+        func.min(rows.c.sent_at).over(partition_by=instance).label("oldest"),
+    ).subquery("bounded")
     windows: list[Any] = []
     for d in days:
-        inside = rows.c.modeled.is_(True) & (
-            rows.c.sent_at > bounds.c.window_end - literal(datetime.timedelta(days=d))
+        inside = bounded.c.modeled.is_(True) & (
+            bounded.c.sent_at
+            > bounded.c.window_end - literal(datetime.timedelta(days=d))
         )
         windows.append(func.count().filter(inside))
-        windows.append(func.coalesce(func.sum(rows.c.tokens).filter(inside), 0))
+        windows.append(func.coalesce(func.sum(bounded.c.tokens).filter(inside), 0))
     counted = await db.execute(
         select(
-            bounds.c.source,
-            bounds.c.source_instance,
-            bounds.c.window_end,
-            bounds.c.oldest,
+            bounded.c.source,
+            bounded.c.source_instance,
+            func.max(bounded.c.window_end),
+            func.min(bounded.c.oldest),
             *windows,
-        )
-        .select_from(rows)
-        .join(
-            bounds,
-            (bounds.c.source == rows.c.source)
-            & (bounds.c.source_instance == rows.c.source_instance),
-        )
-        .group_by(
-            bounds.c.source,
-            bounds.c.source_instance,
-            bounds.c.window_end,
-            bounds.c.oldest,
-        )
+        ).group_by(bounded.c.source, bounded.c.source_instance)
     )
     paced: dict[SourceKey, list[Pace]] = {}
     for row in counted.tuples():
