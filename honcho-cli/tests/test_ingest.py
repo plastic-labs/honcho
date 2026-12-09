@@ -1107,7 +1107,10 @@ def test_from_takes_the_sources_own_bots_default(cfg, runner):
     client, ingest = _sending_client()
 
     result = _from(
-        runner, ["fake", "-w", "ws1"], client, fake=_Notetaker({"#ci": _bot_thread()[1:]})
+        runner,
+        ["fake", "-w", "ws1"],
+        client,
+        fake=_Notetaker({"#ci": _bot_thread()[1:]}),
     )
 
     assert result.exit_code == 0, result.stderr
