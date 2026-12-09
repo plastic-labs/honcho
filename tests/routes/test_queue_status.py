@@ -187,6 +187,58 @@ class TestDeriverStatusEndpoint:
         )
         assert response.status_code == 200
 
+    async def test_errored_items_count_as_failed_not_completed(
+        self,
+        client: TestClient,
+        db_session: AsyncSession,
+        sample_data: tuple[models.Workspace, models.Peer],
+    ):
+        """An item marked errored is processed too; status counts it as failed."""
+        workspace, peer = sample_data
+        session = models.Session(workspace_name=workspace.name, name="failing")
+        db_session.add(session)
+        await db_session.commit()
+        await db_session.refresh(session)
+        payload = {
+            "observed": peer.name,
+            "observer": peer.name,
+            "task_type": "representation",
+            "workspace_name": workspace.name,
+            "session_name": session.name,
+        }
+        states = [(True, None), (True, "boom"), (True, "boom"), (False, None)]
+        db_session.add_all(
+            models.QueueItem(
+                session_id=session.id,
+                task_type="representation",
+                work_unit_key=construct_work_unit_key(workspace.name, payload),
+                payload=payload,
+                processed=processed,
+                error=error,
+                workspace_name=workspace.name,
+            )
+            for processed, error in states
+        )
+        await db_session.commit()
+
+        expected = {
+            "total_work_units": 4,
+            "completed_work_units": 1,
+            "failed_work_units": 2,
+            "in_progress_work_units": 0,
+            "pending_work_units": 1,
+        }
+        body = client.get(f"/v3/workspaces/{workspace.name}/queue/status").json()
+        assert {key: body[key] for key in expected} == expected
+        by_session = body["sessions"][session.id]
+        assert {key: by_session[key] for key in expected} == expected
+
+        body = client.get(
+            f"/v3/workspaces/{workspace.name}/queue/status",
+            params={"session_id": session.name},
+        ).json()
+        assert {key: body[key] for key in expected} == expected
+
     async def test_get_deriver_status_with_sessions_breakdown(
         self,
         client: TestClient,
@@ -413,6 +465,7 @@ class TestDeriverStatusEndpoint:
         assert response.json() == {
             "total_work_units": 10,
             "completed_work_units": 3,
+            "failed_work_units": 0,
             "in_progress_work_units": 1,
             "pending_work_units": 6,
             "sessions": {
@@ -420,6 +473,7 @@ class TestDeriverStatusEndpoint:
                     "session_id": s1.id,
                     "total_work_units": 6,
                     "completed_work_units": 2,
+                    "failed_work_units": 0,
                     "in_progress_work_units": 1,
                     "pending_work_units": 3,
                 },
@@ -427,6 +481,7 @@ class TestDeriverStatusEndpoint:
                     "session_id": s2.id,
                     "total_work_units": 3,
                     "completed_work_units": 1,
+                    "failed_work_units": 0,
                     "in_progress_work_units": 0,
                     "pending_work_units": 2,
                 },
@@ -441,6 +496,7 @@ class TestDeriverStatusEndpoint:
         assert response.json() == {
             "total_work_units": 6,
             "completed_work_units": 2,
+            "failed_work_units": 0,
             "in_progress_work_units": 1,
             "pending_work_units": 3,
             "sessions": None,

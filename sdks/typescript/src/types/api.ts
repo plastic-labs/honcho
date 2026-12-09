@@ -531,6 +531,8 @@ export interface SessionQueueStatusResponse {
   session_id: string | null
   total_work_units: number
   completed_work_units: number
+  /** Absent from servers that don't report it. */
+  failed_work_units?: number
   in_progress_work_units: number
   pending_work_units: number
 }
@@ -547,6 +549,8 @@ export interface ExperimentalFeature {
 export interface QueueStatusResponse {
   total_work_units: number
   completed_work_units: number
+  /** Absent from servers that don't report it. */
+  failed_work_units?: number
   in_progress_work_units: number
   pending_work_units: number
   sessions?: Record<string, SessionQueueStatusResponse>
@@ -565,6 +569,8 @@ export interface SessionQueueStatus {
   sessionId: string | null
   totalWorkUnits: number
   completedWorkUnits: number
+  /** Work units that ended in an error; 0 from a server that doesn't report it. */
+  failedWorkUnits: number
   inProgressWorkUnits: number
   pendingWorkUnits: number
 }
@@ -575,6 +581,8 @@ export interface SessionQueueStatus {
 export interface QueueStatus {
   totalWorkUnits: number
   completedWorkUnits: number
+  /** Work units that ended in an error; 0 from a server that doesn't report it. */
+  failedWorkUnits: number
   inProgressWorkUnits: number
   pendingWorkUnits: number
   sessions?: Record<string, SessionQueueStatus>

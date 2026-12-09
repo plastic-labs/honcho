@@ -845,8 +845,9 @@ class TestJsonContract:
             )
         )
         counts = {
-            "total_work_units": 2,
+            "total_work_units": 3,
             "completed_work_units": 1,
+            "failed_work_units": 1,
             "in_progress_work_units": 0,
             "pending_work_units": 1,
         }

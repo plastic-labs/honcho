@@ -135,6 +135,7 @@ class SessionCounts(BaseModel):
     """Counts for a specific session in queue processing."""
 
     completed: int
+    failed: int
     in_progress: int
     pending: int
 
@@ -144,6 +145,7 @@ class QueueCounts(BaseModel):
 
     total: int
     completed: int
+    failed: int
     in_progress: int
     pending: int
     sessions: dict[str, SessionCounts]
