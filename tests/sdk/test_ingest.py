@@ -1,5 +1,6 @@
 """The SDK's ingest surface: auto workspaces, batched ingest, and derive later."""
 
+import datetime
 import json
 from collections.abc import Iterator
 from typing import Any
@@ -447,3 +448,96 @@ def test_the_organizer_can_be_told_to_only_suggest_and_skip_the_model(
     organizer = sdk.get_configuration().organizer
     assert organizer is not None
     assert (organizer.apply, organizer.model_enabled) == (False, False)
+
+
+def test_ingest_estimate_returns_sources_and_total(client: TestClient) -> None:
+    sdk = _sdk(client, _name(), auto=True)
+    sdk.ingest(_records(12), derive="later")
+
+    estimate = sdk.ingest_estimate(days=[7])
+
+    (source,) = estimate.sources
+    assert (source.source, source.source_instance) == ("discord", "guild1")
+    assert source.first_import.records == 12
+    assert estimate.total.first_import.tokens == source.first_import.tokens > 0
+    assert [p.days for p in source.pace] == [7]
+    assert estimate.total.pace[0].tokens_per_month == source.pace[0].tokens_per_month
+    assert estimate.dry_run is True
+
+
+def test_ingest_derive_passes_filters_on_every_call() -> None:
+    bodies: list[Any] = []
+    steps = iter([(1000, 200), (200, 0)])
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content) if request.content else None)
+        pending, remaining = next(steps)
+        return httpx.Response(
+            200, content=json.dumps({"pending": pending, "remaining": remaining})
+        )
+
+    sdk = Honcho(
+        workspace_id="w",
+        base_url="http://honcho.test",
+        http_client=httpx.Client(
+            transport=httpx.MockTransport(handle), base_url="http://honcho.test"
+        ),
+    )
+
+    released = sdk.ingest_derive(
+        source="github",
+        source_instance="org1",
+        created_before=datetime.datetime(2026, 12, 1, tzinfo=datetime.UTC),
+    )
+
+    assert (released.pending, released.remaining) == (1200, 0)
+    expected = {
+        "source": "github",
+        "source_instance": "org1",
+        "created_before": "2026-12-01T00:00:00+00:00",
+    }
+    assert bodies == [expected, expected]
+
+
+def test_ingest_derive_sends_no_body_without_filters() -> None:
+    bodies: list[bytes] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        bodies.append(request.content)
+        return httpx.Response(200, content=json.dumps({"pending": 0, "remaining": 0}))
+
+    sdk = Honcho(
+        workspace_id="w",
+        base_url="http://honcho.test",
+        http_client=httpx.Client(
+            transport=httpx.MockTransport(handle), base_url="http://honcho.test"
+        ),
+    )
+
+    sdk.ingest_derive()
+
+    assert bodies == [b""]
+
+
+@pytest.mark.asyncio
+async def test_async_ingest_estimate_and_derive_one_source(client: TestClient) -> None:
+    sdk = _sdk(client, _name(), auto=True)
+    async_client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=client.app),
+        base_url=str(client.base_url),
+        headers=client.headers,
+    )
+    sdk._async_http = AsyncHonchoHTTPClient(  # pyright: ignore[reportPrivateUsage]
+        base_url=str(client.base_url), api_key=None, http_client=async_client
+    )
+    try:
+        await sdk.aio.ingest(_records(5), derive="later")
+        estimate = await sdk.aio.ingest_estimate(source="discord")
+        released = await sdk.aio.ingest_derive(
+            source="discord", created_before=estimate.as_of
+        )
+    finally:
+        await async_client.aclose()
+
+    assert estimate.total.first_import.records == 5
+    assert (released.pending, released.remaining) == (5, 0)

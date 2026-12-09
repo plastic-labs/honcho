@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Added
 
 - Ingest (experimental): `ingest_decisions(record_id=...)` lists the decisions about the account that wrote one record, by the `record_id` an ingest result gave it, and `IngestDecision.action` can be `promoted` or `dropped`. Sync and async
+- Ingest (experimental): `ingest_estimate(days=..., source=..., source_instance=...)` returns the tokens an import will derive, per source instance: the first import (`first_import`) and tokens per month at each window's pace (`pace`), with `as_of` and `dry_run`. `ingest_derive` takes `source`, `source_instance` and `created_before`, sent on every call of its loop; without them it releases everything, as before (sync and async)
 
 ## [2.11.0] - 2026-12-04
 

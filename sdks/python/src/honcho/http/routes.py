@@ -48,6 +48,10 @@ def workspace_ingest_reset(workspace_id: str) -> str:
     return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/reset"
 
 
+def workspace_ingest_estimate(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/estimate"
+
+
 def workspace_ingest_status(workspace_id: str) -> str:
     return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/status"
 

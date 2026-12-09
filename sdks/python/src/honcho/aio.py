@@ -37,6 +37,7 @@ from .api_types import (
     ExperimentalFeature,
     IngestDecision,
     IngestDeriveResponse,
+    IngestEstimateResponse,
     IngestLinkResponse,
     IngestSuggestion,
     IngestSuggestionAccepted,
@@ -79,7 +80,7 @@ from .conclusions import (
 )
 from .http import routes
 from .http.exceptions import NotFoundError
-from .ingest import ingest_batches, offset_results
+from .ingest import derive_body, estimate_query, ingest_batches, offset_results
 from .message import Message
 from .mixins import AsyncMetadataConfigMixin
 from .pagination import AsyncPage, cursor_query
@@ -819,18 +820,26 @@ class HonchoAio(AsyncMetadataConfigMixin):
             results.extend(offset_results(data, offset))
         return IngestResponse(records=results)
 
-    async def ingest_derive(self) -> IngestDeriveResponse:
+    async def ingest_derive(
+        self,
+        *,
+        source: str | None = None,
+        source_instance: str | None = None,
+        created_before: datetime | None = None,
+    ) -> IngestDeriveResponse:
         """Derive the records ingested with ``derive="later"`` asynchronously.
 
         Experimental: ingest may change or stop working without notice.
 
         See `Honcho.ingest_derive`.
         """
+        body = derive_body(source, source_instance, created_before)
         released = 0
         while True:
             step = IngestDeriveResponse.model_validate(
                 await self._honcho._async_http_client.post(
-                    routes.workspace_ingest_derive(self._honcho.workspace_id)
+                    routes.workspace_ingest_derive(self._honcho.workspace_id),
+                    body=body,
                 )
             )
             released += step.pending
@@ -883,6 +892,26 @@ class HonchoAio(AsyncMetadataConfigMixin):
         return IngestResetResponse.model_validate(
             await self._honcho._async_http_client.post(
                 routes.workspace_ingest_reset(self._honcho.workspace_id)
+            )
+        )
+
+    async def ingest_estimate(
+        self,
+        *,
+        days: Sequence[int] | None = None,
+        source: str | None = None,
+        source_instance: str | None = None,
+    ) -> IngestEstimateResponse:
+        """The tokens this workspace's imports will derive, asynchronously.
+
+        Experimental: ingest may change or stop working without notice.
+
+        See `Honcho.ingest_estimate`.
+        """
+        return IngestEstimateResponse.model_validate(
+            await self._honcho._async_http_client.get(
+                routes.workspace_ingest_estimate(self._honcho.workspace_id),
+                query=estimate_query(days, source, source_instance),
             )
         )
 

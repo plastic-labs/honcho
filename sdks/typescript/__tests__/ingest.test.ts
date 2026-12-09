@@ -322,3 +322,52 @@ describe('ingest', () => {
     expect(config.organizer?.modelEnabled).toBe(false)
   })
 })
+
+describe('ingest estimate', () => {
+  beforeAll(async () => {
+    await requireServer()
+  })
+
+  test('ingestEstimate returns sources and total', async () => {
+    const client = sdk(generateWorkspaceId('ingest-estimate'), true)
+    await client.ingest(records(12), { derive: 'later' })
+
+    const estimate = await client.ingestEstimate({ days: [7] })
+
+    expect(estimate.sources).toHaveLength(1)
+    const [source] = estimate.sources
+    expect([source.source, source.sourceInstance]).toEqual([
+      'discord',
+      'guild1',
+    ])
+    expect(source.firstImport.records).toBe(12)
+    expect(source.firstImport.tokens).toBeGreaterThan(0)
+    expect(estimate.total.firstImport.tokens).toBe(source.firstImport.tokens)
+    expect(source.pace.map((p) => p.days)).toEqual([7])
+    expect(source.pace[0].windowEnd).toBeInstanceOf(Date)
+    expect(estimate.total.pace[0].tokensPerMonth).toBe(
+      source.pace[0].tokensPerMonth
+    )
+    expect(estimate.asOf).toBeInstanceOf(Date)
+    expect(estimate.dryRun).toBe(true)
+  })
+
+  test('ingestDerive passes filters', async () => {
+    const client = sdk(generateWorkspaceId('ingest-estimate'), true)
+    await client.ingest(records(5), { derive: 'later' })
+    const estimate = await client.ingestEstimate({ source: 'discord' })
+
+    const released = await client.ingestDerive({
+      source: 'discord',
+      sourceInstance: 'guild1',
+      createdBefore: estimate.asOf,
+    })
+
+    expect(released).toEqual({ pending: 5, remaining: 0 })
+    expect(await client.ingestDerive({ source: 'github' })).toEqual({
+      pending: 0,
+      remaining: 0,
+    })
+    expect((await client.ingestEstimate()).dryRun).toBe(false)
+  })
+})
