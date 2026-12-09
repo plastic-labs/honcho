@@ -2,8 +2,9 @@
 
 The operator's provisioning system (a control plane in a hosted deployment)
 creates a tenant here before any tenant-scoped credential or write can
-exist, and flips the few per-tenant facts honcho mirrors for it (``PATCH``,
-allowlisted in ``schemas.TenantUpdate``). Authentication is a service secret,
+exist, flips the few per-tenant facts honcho mirrors for it (``PATCH``,
+allowlisted in ``schemas.TenantUpdate``), and purges it (``POST /{id}/purge``)
+before its final ``DELETE``. Authentication is a service secret,
 not a JWT — see ``require_tenant_api``.
 """
 
@@ -111,8 +112,9 @@ async def get_tenant(tenant_id: Annotated[str, Path()]):
 async def update_tenant(tenant_id: Annotated[str, Path()], body: schemas.TenantUpdate):
     """Set an allowlisted mutable field: 200 (idempotent), 404 unknown tenant,
     409 changing an already-set vector_correlation_id or setting one another
-    tenant holds, 422 for any field outside the allowlist, an empty body, or a
-    null value."""
+    tenant holds, 409 anything but derivation_paused=true on a tenant being
+    purged, 422 for any field outside the allowlist, an empty body, or a null
+    value."""
     # ai: exclude_none too — `{"derivation_paused": null}` names the field but sets nothing.
     if not body.model_dump(exclude_unset=True, exclude_none=True):
         raise ValidationException("PATCH body names no mutable field")
@@ -139,11 +141,11 @@ def _refuse_default_tenant(tenant_id: str, action: str) -> None:
     "/{tenant_id}/purge", response_model=schemas.TenantPurgeStatus, status_code=202
 )
 async def request_tenant_purge(tenant_id: Annotated[str, Path()]):
-    """Start purging every row, vector and cache entry the tenant owns: 202
-    with the purge status (idempotent), 404 unknown tenant. Writes for the
-    tenant are refused from here on, and the purge itself runs in the
-    background; poll ``GET`` on this path until ``done``, then ``DELETE`` the
-    tenant."""
+    """Request a purge of everything the tenant owns: 202 with the purge
+    status (idempotent), 404 unknown tenant, 422 for the default tenant. Sets a
+    one-way purge fence and pauses derivation, which PATCH can no longer
+    resume; the purge reconciler deletes the data. Poll ``GET`` on this path
+    until ``done``, then ``DELETE`` the tenant."""
     _refuse_default_tenant(tenant_id, "purged")
     async with service_db("tenants.purge") as db:
         return await tenant_crud.request_tenant_purge(db, tenant_id)

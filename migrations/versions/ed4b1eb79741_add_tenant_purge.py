@@ -6,12 +6,13 @@ Create Date: 2026-12-09
 
 What the tenant registry needs to purge a tenant's data:
 
-- `tenants.purge_requested_at`: the durable fence. Once set, nothing writes for
-  the tenant and the purge reconciler deletes its data.
+- `tenants.purge_requested_at`: the durable, one-way purge fence. Once set,
+  derivation stays paused, the purge reconciler deletes the tenant's data, and
+  the final tenant delete waits for it.
 - `tenants.purge_completed_at`: set by the reconciler after its last step, so
   "done" covers vectors and cache, which no row count shows.
-- `ix_tenants_purge_requested`: a partial index on the purging subset, read by
-  the reconciler's scan and the fence.
+- `ix_tenants_purge_requested`: a partial index on the purging subset, for the
+  purge reconciler's scan.
 - `tenant_purge_namespaces`: the vector namespaces a purging tenant owns,
   recorded before the rows that name them are deleted.
 

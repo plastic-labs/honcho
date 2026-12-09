@@ -244,9 +244,10 @@ class Tenant(Base):
     )
     # region ai
     # The purge pair. purge_requested_at is the durable fence: once set it is
-    # never cleared, nothing writes for the tenant again, and the purge
-    # reconciler deletes its data. purge_completed_at is set by the reconciler
-    # after its last step (vectors and cache, which no row count shows), so
+    # never cleared, derivation stays paused (crud.tenant.update_tenant refuses
+    # to resume it), and the purge reconciler deletes the tenant's data.
+    # purge_completed_at is set by the reconciler after its last step (an
+    # external vector store and the cache, which no row count shows), so
     # "every table is empty" alone never reads as done. See crud.tenant.
     # endregion
     purge_requested_at: Mapped[datetime.datetime | None] = mapped_column(
@@ -267,7 +268,7 @@ class Tenant(Base):
             "tenant_id",
             postgresql_where=text("derivation_paused"),
         ),
-        # ai: the purge reconciler's scan and the fence read only the purging subset.
+        # ai: the purge reconciler scans only the purging subset.
         Index(
             "ix_tenants_purge_requested",
             "tenant_id",
@@ -291,8 +292,8 @@ class TenantPurgeNamespace(Base):
 
     # region ai
     # A service table above tenant scope, like tenants itself: no RLS, not
-    # partitioned, read and written only on service sessions by the purge
-    # reconciler and the purge-status read. The FK cascades because these rows
+    # partitioned, read and written only on service sessions: the purge
+    # reconciler writes it, the purge-status read counts it. The FK cascades because these rows
     # are the purge's own bookkeeping: crud.tenant.delete_tenant refuses a
     # purging tenant until every namespace here is marked deleted, so the
     # cascade only ever removes finished records.

@@ -194,7 +194,8 @@ class TenantUpdate(BaseModel):
 
     # region ai
     # The allowlist's two entries mutate differently. derivation_paused is
-    # fully mutable and idempotent: any value may follow any value.
+    # mutable and idempotent: any value may follow any value, except that a
+    # tenant with a purge requested accepts only true (409; crud.tenant).
     # vector_correlation_id is set-once: a NULL row accepts a value, an equal
     # value is a no-op, and a row that already holds a different value is a
     # 409 (src/crud/tenant.py, under a row lock). Set-once is what makes the

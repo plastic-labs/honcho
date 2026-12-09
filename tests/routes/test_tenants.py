@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src import models
 from src.config import settings
 from src.crud import tenant as tenant_crud
+from src.db import Base
 from src.main import app
 from src.utils.work_unit import TASK_TYPES
 
@@ -703,6 +704,13 @@ async def _finish_purge(db_session: AsyncSession, tenant_id: str) -> None:
     await db_session.commit()
 
 
+async def _seed_active_session(db_session: AsyncSession, tenant_id: str) -> str:
+    """A claim row (a table with no FK to tenants) for the tenant; returns its key."""
+    key = f"{tenant_id}:{generate_nanoid()}"
+    db_session.add(models.ActiveQueueSession(work_unit_key=key, tenant_id=tenant_id))
+    return key
+
+
 def test_purge_sets_the_fence_pauses_and_is_idempotent(
     client: TestClient, enabled: str
 ):
@@ -769,11 +777,7 @@ async def test_status_counts_only_the_purged_tenants_rows(
         db_session.add(models.Tenant(tenant_id=tenant_id))
         await db_session.flush()
         db_session.add(models.Workspace(name=shared_name, tenant_id=tenant_id))
-        db_session.add(
-            models.ActiveQueueSession(
-                work_unit_key=f"{tenant_id}:{generate_nanoid()}", tenant_id=tenant_id
-            )
-        )
+        await _seed_active_session(db_session, tenant_id)
     db_session.add(models.TenantPurgeNamespace(tenant_id=purged, namespace="ns-a"))
     await db_session.commit()
 
@@ -794,12 +798,8 @@ async def test_status_counts_stop_at_the_cap(
     tenant_id = generate_nanoid()
     db_session.add(models.Tenant(tenant_id=tenant_id))
     await db_session.flush()
-    db_session.add_all(
-        models.ActiveQueueSession(
-            work_unit_key=f"{tenant_id}:{generate_nanoid()}", tenant_id=tenant_id
-        )
-        for _ in range(3)
-    )
+    for _ in range(3):
+        await _seed_active_session(db_session, tenant_id)
     await db_session.commit()
 
     status = _purge_status(client, enabled, tenant_id)
@@ -821,18 +821,16 @@ def test_patch_cannot_resume_derivation_of_a_purging_tenant(
 
 
 @pytest.mark.asyncio
-async def test_delete_waits_for_the_purge_to_finish(
+async def test_delete_waits_for_every_part_of_done(
     client: TestClient, enabled: str, db_session: AsyncSession
 ):
-    """The final delete is refused while anything remains, including rows in a
-    table with no FK to tenants, which the FK refusal alone would miss."""
+    """Each condition of done holds up the final delete on its own: the
+    reconciler's completion marker, a row in a table with no FK to tenants
+    (which the FK refusal alone would miss), and a namespace not yet deleted."""
     tenant_id = generate_nanoid()
     db_session.add(models.Tenant(tenant_id=tenant_id))
     await db_session.flush()
-    session_key = f"{tenant_id}:{generate_nanoid()}"
-    db_session.add(
-        models.ActiveQueueSession(work_unit_key=session_key, tenant_id=tenant_id)
-    )
+    session_key = await _seed_active_session(db_session, tenant_id)
     db_session.add(models.TenantPurgeNamespace(tenant_id=tenant_id, namespace="ns-a"))
     await db_session.commit()
     assert _purge(client, enabled, tenant_id).status_code == 202
@@ -840,19 +838,28 @@ async def test_delete_waits_for_the_purge_to_finish(
     def delete() -> httpx.Response:
         return client.delete(f"/v3/tenants/{tenant_id}", headers={HEADER: enabled})
 
-    # Residue in a no-FK table.
+    # 1. Not yet marked complete.
     assert delete().status_code == 409
 
-    # Rows gone, but the reconciler has not finished (vectors, cache).
+    # 2. Marked complete, namespaces deleted, but a no-FK row remains.
+    await _finish_purge(db_session, tenant_id)
+    assert _purge_status(client, enabled, tenant_id)["done"] is False
+    assert delete().status_code == 409
+
+    # 3. Rows gone, marked complete, but a namespace is not yet deleted.
     await db_session.execute(
         sa_delete(models.ActiveQueueSession).where(
             models.ActiveQueueSession.work_unit_key == session_key
         )
     )
+    db_session.add(models.TenantPurgeNamespace(tenant_id=tenant_id, namespace="ns-b"))
     await db_session.commit()
-    assert _purge_status(client, enabled, tenant_id)["done"] is False
+    status = _purge_status(client, enabled, tenant_id)
+    assert status["namespaces_remaining"] == 1
+    assert status["done"] is False
     assert delete().status_code == 409
 
+    # 4. Nothing left.
     await _finish_purge(db_session, tenant_id)
     status = _purge_status(client, enabled, tenant_id)
     assert status == {
@@ -868,17 +875,44 @@ async def test_delete_waits_for_the_purge_to_finish(
     assert gone.status_code == 404, gone.text
 
 
+@pytest.mark.asyncio
+async def test_a_tenant_never_purged_deletes_without_a_status_check(
+    client: TestClient, enabled: str
+):
+    tenant_id = generate_nanoid()
+    _created(client, enabled, tenant_id)
+    deleted = client.delete(f"/v3/tenants/{tenant_id}", headers={HEADER: enabled})
+    assert deleted.status_code == 204, deleted.text
+
+
+def test_patch_cannot_set_a_vector_key_on_a_purging_tenant(
+    client: TestClient, enabled: str
+):
+    """A key set mid-purge would name namespaces the purge recorded nothing for."""
+    tenant_id = generate_nanoid()
+    response = client.post(
+        "/v3/tenants",
+        json={"tenant_id": tenant_id, "vector_correlation_id": f"vec-{tenant_id}"},
+        headers={HEADER: enabled},
+    )
+    assert response.status_code == 201, response.text
+    assert _purge(client, enabled, tenant_id).status_code == 202
+
+    same_key = _patch(
+        client, enabled, tenant_id, {"vector_correlation_id": f"vec-{tenant_id}"}
+    )
+    assert same_key.status_code == 409, same_key.text
+
+
 def test_status_tracks_every_table_with_a_tenant_id():
     """Coverage, not a list: every table carrying tenant_id is counted, so a new
     one holds up the final delete without being registered anywhere."""
-    from src.db import Base
-
     tracked = {table.name for table in tenant_crud.purge_tracked_tables()}
     expected = {
         table.name
         for table in Base.metadata.tables.values()
         if "tenant_id" in table.columns
-    } - {"tenants", "tenant_purge_namespaces"}
+    } - tenant_crud._NOT_TENANT_DATA  # pyright: ignore[reportPrivateUsage]
     assert tracked == expected
     # The tables the FK refusal cannot see are the reason the status check exists.
     assert {"queue", "active_queue_sessions", "queue_item_batches"} <= tracked
