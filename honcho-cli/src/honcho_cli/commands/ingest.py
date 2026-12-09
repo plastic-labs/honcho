@@ -788,11 +788,11 @@ def _print_status(
     if r.deferred:
         stdout_console.print(f"{st.deferred_tokens:,} tokens waiting to be derived")
     if r.held:
-        people = (
+        who = (
             "1 new person" if st.people_held == 1 else f"{st.people_held:,} new people"
         )
         stdout_console.print(
-            f"{_n_records(r.held)} from {people} held for review"
+            f"{_n_records(r.held)} from {who} held for review"
             + f" ({st.held_tokens:,} tokens): `honcho ingest link`, `release` or"
             + " `discard` them"
         )
