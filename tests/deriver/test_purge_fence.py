@@ -2,7 +2,7 @@
 
 Four places hold it: the API (``require_auth`` via ``utils.tenant_fence``), the
 deriver's claim and in-unit fetches (``crud.deriver.not_paused_clause``), and the
-cross-tenant sweeps that find work by scanning rows (``crud.tenant.not_purging_clause``).
+cross-tenant sweeps that find work by scanning rows (``crud.tenant.live_tenant_clause``).
 """
 
 from collections.abc import Callable
@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src import models
 from src.config import settings
 from src.crud.ingest_refresh import refresh_due_clause
-from src.crud.tenant import not_purging_clause
+from src.crud.tenant import live_tenant_clause
 from src.deriver.ingest_enqueue import sweep_due_clause
 from src.deriver.queue_manager import QueueManager
 from src.dreamer import dream_due
@@ -80,16 +80,42 @@ async def test_a_purging_tenants_work_never_claims_even_exempt_work(
 
 
 @pytest.mark.asyncio
+async def test_work_for_a_tenant_with_no_row_never_claims(
+    db_session: AsyncSession,
+    seed_work_unit: SeedWorkUnit,
+    batch_gate_settings: Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A follow-up enqueued by a unit that outlived its tenant's deletion has
+    no tenants row behind it (queue's tenant_id has no FK), and must not run."""
+    monkeypatch.setattr(settings, "MULTI_TENANT", True)
+    batch_gate_settings(workers=10)
+    gone = f"t-gone-{generate_nanoid(size=8)}"
+    live = await _register(db_session, purging=False)
+    for tenant_id in (gone, live):
+        await seed_work_unit(
+            f"{tenant_id}:webhook:workspace",
+            task_type="webhook",
+            tenant_id=tenant_id,
+            with_messages=False,
+        )
+
+    claimed = await QueueManager().get_and_claim_work_units()
+
+    assert set(claimed) == {f"{live}:webhook:workspace"}
+
+
+@pytest.mark.asyncio
 async def test_tenant_less_rows_are_never_fenced(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The purge itself runs in the tenant-less lane."""
     monkeypatch.setattr(settings, "MULTI_TENANT", True)
-    assert (await db_session.execute(select(not_purging_clause(null())))).scalar()
+    assert (await db_session.execute(select(live_tenant_clause(null())))).scalar()
 
 
 def test_the_fence_is_inert_flag_off() -> None:
-    assert str(not_purging_clause(models.QueueItem.tenant_id)) == "true"
+    assert str(live_tenant_clause(models.QueueItem.tenant_id)) == "true"
 
 
 # ---------------------------------------------------------------------------

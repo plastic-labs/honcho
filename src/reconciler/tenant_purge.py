@@ -4,15 +4,18 @@ requested (``DELETE /v3/tenants/{id}``), in short batches, then the tenant row.
 Progress is the data itself, as with backfills: there is no cursor or state
 table. Each cycle walks every table holding the tenant's data in delete order
 and removes what it finds, so a crashed or timed-out cycle simply resumes on the
-next one. Then it deletes the tenant's vector namespaces and cache, and finally
-``crud.tenant.finish_tenant_deletion`` removes the tenant row once nothing is
-left and the settle window has passed; the tenant then reads as 404.
+next one. Once the settle window has passed it deletes the tenant's vector
+namespaces and cache, and ``crud.tenant.finish_tenant_deletion`` removes the
+tenant row if nothing is left; the tenant then reads as 404.
 """
 
+import datetime
 import functools
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import batched
 from typing import Any
 
 from sqlalchemy import Table, delete, func, select, tuple_
@@ -50,8 +53,8 @@ def purge_delete_order() -> tuple[Table, ...]:
     """The tables a purge deletes from, in the order it deletes them."""
     # region ai
     # The queue and its claims go first: they hold no FK but they are what keeps
-    # work running for the tenant, and the lock-order rule is queue before
-    # active_queue_sessions. Everything else follows the metadata's FK sort,
+    # work running for the tenant, and they go in the queue-then-claims order
+    # the lock rule uses. Everything else follows the metadata's FK sort,
     # reversed, so children precede parents (the cascade children such as
     # document_sources and message_embeddings come before the rows they cascade
     # from, so no batch fans out into per-row cascades). Derived rather than
@@ -88,81 +91,131 @@ async def has_pending_purge(db: AsyncSession) -> bool:
 
 @dataclass
 class TenantPurgeCycleResult:
-    tenants_seen: int = 0
+    tenants_processed: int = 0
     tenants_completed: int = 0
+    tenants_failed: int = 0
     rows_deleted: int = 0
     namespaces_deleted: int = 0
     timed_out: bool = False
 
 
-async def _snapshot_namespaces(tenant_id: str) -> None:
-    """Record the tenant's vector namespaces before the rows that name them go."""
+# ai: two bind parameters per row, well under the driver's 32767-parameter cap per statement.
+_NAMESPACE_INSERT_CHUNK = 2000
+# Namespaces deleted per deleted_at update.
+_NAMESPACE_MARK_CHUNK = 100
+# The columns of a deleted row that name a vector namespace.
+_NAMESPACE_COLUMNS = {
+    "workspaces": ("name",),
+    "collections": ("workspace_name", "observer", "observed"),
+}
+
+
+async def _namespace_prefix(tenant_id: str) -> str | None:
+    """The tenant's vector namespace prefix, or None if it has no namespaces to
+    delete (pgvector keeps vectors on the rows; a tenant without a vector key
+    never wrote any)."""
+    if get_external_vector_store() is None:
+        return None
+    try:
+        return await prefix_for_tenant(tenant_id)
+    except VectorNamespaceUnresolved:
+        return None
+
+
+async def _namespaces_named_by(
+    prefix: str, table_name: str, rows: Sequence[tuple[Any, ...]]
+) -> list[str]:
+    """The namespaces that ``workspaces`` or ``collections`` rows name."""
+    external = get_external_vector_store()
+    assert external is not None
+    if table_name == "workspaces":
+        return [
+            await external.get_vector_namespace("message", name, prefix=prefix)
+            for (name,) in rows
+        ]
+    return [
+        await external.get_vector_namespace(
+            "document", workspace_name, observer, observed, prefix=prefix
+        )
+        for workspace_name, observer, observed in rows
+    ]
+
+
+async def _record_namespaces(
+    db: AsyncSession, tenant_id: str, namespaces: Sequence[str]
+) -> None:
+    """Record namespaces as still to delete, in ``db``'s transaction."""
+    # ai: an upsert that clears deleted_at, so a namespace written to again after it was deleted is deleted again.
+    for chunk in batched(
+        dict.fromkeys(namespaces), _NAMESPACE_INSERT_CHUNK, strict=False
+    ):
+        insert = pg_insert(models.TenantPurgeNamespace).values(
+            [{"tenant_id": tenant_id, "namespace": namespace} for namespace in chunk]
+        )
+        await db.execute(
+            insert.on_conflict_do_update(
+                index_elements=["tenant_id", "namespace"],
+                set_={"deleted_at": None},
+            )
+        )
+
+
+async def _snapshot_namespaces(tenant_id: str, prefix: str | None) -> None:
+    """Record every namespace the tenant's current rows name."""
     # region ai
     # No vector backend can list namespaces, so the rows are the only record of
     # them: one message namespace per workspace, one document namespace per
     # collection (documents FK their collection, so collections cover them all).
-    # Runs at the start of every cycle while rows remain; the insert is
-    # idempotent, and any row a cycle deletes was present at a snapshot taken
-    # earlier in that cycle or a previous one. Read tenant-bound, written on a
+    # _delete_batch also records the namespaces a workspaces or collections
+    # batch names, in the batch's own transaction, so a row created after this
+    # snapshot is still recorded when it goes. Read tenant-bound, written on a
     # service session: tenant_purge_namespaces is above tenant scope.
     # endregion
-    external = get_external_vector_store()
-    if external is None:
-        return  # ai: pgvector keeps vectors on the rows themselves.
-    async with tracked_db("tenant_purge.snapshot", tenant_id=tenant_id) as db:
-        try:
-            prefix = await prefix_for_tenant(tenant_id, db)
-        except VectorNamespaceUnresolved:
-            return  # ai: a tenant without a vector key never wrote any vectors.
-        workspace_names = (
-            await db.execute(
+    if prefix is None:
+        return
+    async with tracked_db(
+        "tenant_purge.snapshot", read_only=True, tenant_id=tenant_id
+    ) as db:
+        workspaces = [
+            tuple(row)
+            for row in await db.execute(
                 select(models.Workspace.name).where(
                     models.Workspace.tenant_id == tenant_id
                 )
             )
-        ).scalars()
-        namespaces = [
-            await external.get_vector_namespace("message", name, prefix=prefix)
-            for name in workspace_names
         ]
-        collections = await db.execute(
-            select(
-                models.Collection.workspace_name,
-                models.Collection.observer,
-                models.Collection.observed,
-            ).where(models.Collection.tenant_id == tenant_id)
-        )
-        for workspace_name, observer, observed in collections:
-            namespaces.append(
-                await external.get_vector_namespace(
-                    "document", workspace_name, observer, observed, prefix=prefix
-                )
+        collections = [
+            tuple(row)
+            for row in await db.execute(
+                select(
+                    models.Collection.workspace_name,
+                    models.Collection.observer,
+                    models.Collection.observed,
+                ).where(models.Collection.tenant_id == tenant_id)
             )
+        ]
+    namespaces = await _namespaces_named_by(
+        prefix, "workspaces", workspaces
+    ) + await _namespaces_named_by(prefix, "collections", collections)
     if not namespaces:
         return
     async with service_db("tenant_purge.snapshot_write") as db:
-        await db.execute(
-            pg_insert(models.TenantPurgeNamespace)
-            .values(
-                [
-                    {"tenant_id": tenant_id, "namespace": namespace}
-                    for namespace in dict.fromkeys(namespaces)
-                ]
-            )
-            .on_conflict_do_nothing(index_elements=["tenant_id", "namespace"])
-        )
+        await _record_namespaces(db, tenant_id, namespaces)
         await db.commit()
 
 
 async def _delete_batch(
-    tenant_id: str, table: Table, after: tuple[Any, ...] | None
+    tenant_id: str,
+    table: Table,
+    after: tuple[Any, ...] | None,
+    prefix: str | None,
 ) -> tuple[int, tuple[Any, ...] | None]:
     """Delete up to one batch of the tenant's rows from ``table``, in primary-key
     order after ``after``; returns the count and the last key deleted."""
     batch_size = settings.TENANT_API.PURGE_BATCH_SIZE
     async with tracked_db("tenant_purge.delete", tenant_id=tenant_id) as db:
         if table.name == "queue":
-            # ai: id-ordered locks, the queue's lock policy (EXPECTED_QUEUE_WRITES).
+            # ai: id-ordered locks, the queue's lock policy (EXPECTED_QUEUE_WRITES in tests/deriver/test_queue_write_lock_policy.py).
             conditions = [models.QueueItem.tenant_id == tenant_id]
             if after is not None:
                 conditions.append(models.QueueItem.id > after[0])
@@ -175,6 +228,7 @@ async def _delete_batch(
                 )
                 .returning(models.QueueItem.id)
             )
+            deleted = [tuple(row) for row in (await db.execute(statement)).all()]
         elif table.name == "active_queue_sessions":
             # ai: no tenant_id index; one claim row per work unit in flight, so one statement.
             statement = (
@@ -182,31 +236,56 @@ async def _delete_batch(
                 .where(models.ActiveQueueSession.tenant_id == tenant_id)
                 .returning(models.ActiveQueueSession.id)
             )
+            await db.execute(statement)
+            await db.commit()
+            return 0, None
         else:
             key = tuple(table.primary_key.columns)
+            names = tuple(
+                table.c[column] for column in _NAMESPACE_COLUMNS.get(table.name, ())
+            )
             page = select(*key).where(table.c.tenant_id == tenant_id)
             if after is not None:
                 page = page.where(tuple_(*key) > tuple_(*after))
             page = page.order_by(*key).limit(batch_size)
-            statement = delete(table).where(tuple_(*key).in_(page)).returning(*key)
-        deleted = [tuple(row) for row in (await db.execute(statement)).all()]
+            # ai: tenant_id on the outer DELETE too: a Core statement gets no ORM tenant predicate, and without a bound value the planner locks every partition.
+            statement = (
+                delete(table)
+                .where(table.c.tenant_id == tenant_id, tuple_(*key).in_(page))
+                .returning(*key, *names)
+            )
+            rows = [tuple(row) for row in (await db.execute(statement)).all()]
+            deleted = [row[: len(key)] for row in rows]
+            if names and rows and prefix is not None:
+                await _record_namespaces(
+                    db,
+                    tenant_id,
+                    await _namespaces_named_by(
+                        prefix, table.name, [row[len(key) :] for row in rows]
+                    ),
+                )
         await db.commit()
-    if table.name == "active_queue_sessions":
-        return len(deleted), None
     return len(deleted), (max(deleted) if deleted else after)
 
 
 async def _purge_rows(
-    tenant_id: str, deadline: float, result: TenantPurgeCycleResult
+    tenant_id: str,
+    tables_with_rows: set[str],
+    prefix: str | None,
+    deadline: float,
+    result: TenantPurgeCycleResult,
 ) -> bool:
-    """Delete the tenant's rows table by table; False if the deadline cut it short."""
+    """Delete the tenant's rows from the tables that hold any, in delete order;
+    False if the deadline cut it short."""
     batch_size = settings.TENANT_API.PURGE_BATCH_SIZE
     for table in purge_delete_order():
+        if table.name not in tables_with_rows:
+            continue
         after: tuple[Any, ...] | None = None
         while True:
             if time.monotonic() >= deadline:
                 return False
-            count, after = await _delete_batch(tenant_id, table, after)
+            count, after = await _delete_batch(tenant_id, table, after, prefix)
             result.rows_deleted += count
             if count < batch_size or after is None:
                 break
@@ -219,7 +298,7 @@ async def _delete_namespaces(
     """Delete every recorded namespace not yet deleted; False if cut short."""
     external = get_external_vector_store()
     async with service_db("tenant_purge.namespaces", read_only=True) as db:
-        pending = (
+        pending = list(
             (
                 await db.execute(
                     select(models.TenantPurgeNamespace.namespace)
@@ -229,27 +308,33 @@ async def _delete_namespaces(
                     )
                     .order_by(models.TenantPurgeNamespace.namespace)
                 )
-            )
-            .scalars()
-            .all()
+            ).scalars()
         )
-    for namespace in pending:
-        if time.monotonic() >= deadline:
+    for chunk in batched(pending, _NAMESPACE_MARK_CHUNK, strict=False):
+        deleted: list[str] = []
+        try:
+            for namespace in chunk:
+                if time.monotonic() >= deadline:
+                    break
+                if external is not None:
+                    # ai: a missing namespace is a no-op in every backend; other errors raise and the next cycle retries.
+                    await external.delete_namespace(namespace)
+                deleted.append(namespace)
+        finally:
+            if deleted:
+                async with service_db("tenant_purge.namespaces_deleted") as db:
+                    await db.execute(
+                        models.TenantPurgeNamespace.__table__.update()
+                        .where(
+                            models.TenantPurgeNamespace.tenant_id == tenant_id,
+                            models.TenantPurgeNamespace.namespace.in_(deleted),
+                        )
+                        .values(deleted_at=func.now())
+                    )
+                    await db.commit()
+                result.namespaces_deleted += len(deleted)
+        if len(deleted) < len(chunk):
             return False
-        if external is not None:
-            # ai: a missing namespace is a no-op in every backend; other errors raise and the next cycle retries.
-            await external.delete_namespace(namespace)
-        async with service_db("tenant_purge.namespace_deleted") as db:
-            await db.execute(
-                models.TenantPurgeNamespace.__table__.update()
-                .where(
-                    models.TenantPurgeNamespace.tenant_id == tenant_id,
-                    models.TenantPurgeNamespace.namespace == namespace,
-                )
-                .values(deleted_at=func.now())
-            )
-            await db.commit()
-        result.namespaces_deleted += 1
     return True
 
 
@@ -263,25 +348,64 @@ async def _flush_cache(tenant_id: str) -> None:
         tenant_context.reset(token)
 
 
+async def _advance(
+    tenant_id: str,
+    requested_at: datetime.datetime,
+    deadline: float,
+    result: TenantPurgeCycleResult,
+) -> bool | None:
+    """Advance one tenant's deletion; True once its row is gone, False if it
+    is not finished yet, None if the deadline cut it short."""
+    async with service_db("tenant_purge.remaining", read_only=True) as db:
+        tables_with_rows = set(
+            await tenant_crud.tenant_data_remaining(db, tenant_id)
+        ) - {models.TenantPurgeNamespace.__tablename__}
+    prefix = await _namespace_prefix(tenant_id)
+    if tables_with_rows:
+        await _snapshot_namespaces(tenant_id, prefix)
+        if not await _purge_rows(tenant_id, tables_with_rows, prefix, deadline, result):
+            return None
+    # region ai
+    # Namespaces and cache only once the deletion has settled: before that, a
+    # work unit already in flight can still write vectors into a namespace
+    # deleted early, and nothing would delete them again. finish_tenant_deletion
+    # re-checks rows and namespaces under the tenant's row lock, so residue that
+    # landed after the pass above holds the row for the next cycle.
+    # endregion
+    if not tenant_crud.deletion_settled(requested_at):
+        return False
+    if not await _delete_namespaces(tenant_id, deadline, result):
+        return None
+    await _flush_cache(tenant_id)
+    async with service_db("tenant_purge.finish") as db:
+        return await tenant_crud.finish_tenant_deletion(db, tenant_id)
+
+
 async def run_tenant_purge_cycle() -> TenantPurgeCycleResult:
     """Advance every requested deletion as far as this cycle's time budget allows."""
     result = TenantPurgeCycleResult()
     deadline = time.monotonic() + TENANT_PURGE_TIME_BUDGET_SECONDS
     async with service_db("tenant_purge.list", read_only=True) as db:
-        tenant_ids = await tenant_crud.list_deleting_tenants(
+        deleting = await tenant_crud.list_deleting_tenants(
             db, TENANT_PURGE_TENANTS_PER_CYCLE
         )
-    for tenant_id in tenant_ids:
-        result.tenants_seen += 1
-        await _snapshot_namespaces(tenant_id)
-        if not await _purge_rows(tenant_id, deadline, result):
+    for tenant_id, requested_at in deleting:
+        if time.monotonic() >= deadline:
             result.timed_out = True
             break
-        if not await _delete_namespaces(tenant_id, deadline, result):
+        result.tenants_processed += 1
+        try:
+            outcome = await _advance(tenant_id, requested_at, deadline, result)
+        except Exception:
+            # ai: one tenant's failure (a vector-store error, an FK race) must not hold up the others behind it.
+            result.tenants_failed += 1
+            logger.exception(
+                "Tenant %s purge failed; the next cycle retries it", tenant_id
+            )
+            continue
+        if outcome is None:
             result.timed_out = True
             break
-        await _flush_cache(tenant_id)
-        async with service_db("tenant_purge.finish") as db:
-            if await tenant_crud.finish_tenant_deletion(db, tenant_id):
-                result.tenants_completed += 1
+        if outcome:
+            result.tenants_completed += 1
     return result

@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models
 from src.config import settings
-from src.crud.tenant import not_purging_clause
+from src.crud.tenant import live_tenant_clause
 from src.deriver.enqueue import insert_organize_task
 
 
@@ -93,7 +93,7 @@ def refresh_due_clause() -> ColumnElement[bool]:
         workspace.organize_pending_since.is_not(None),
         workspace.auto_enabled_at.is_not(None),
         workspace.deleted_at.is_(None),
-        not_purging_clause(workspace.tenant_id),
+        live_tenant_clause(workspace.tenant_id),
         or_(
             workspace.organize_changed_at <= now - quiet,
             workspace.organize_pending_since <= now - longest,

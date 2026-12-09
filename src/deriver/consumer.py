@@ -505,14 +505,20 @@ async def process_reconciler(payload: ReconcilerPayload) -> None:
             )
     elif reconciler_type == ReconcilerType.TENANT_PURGE:
         purged = await run_tenant_purge_cycle()
-        if purged.rows_deleted or purged.namespaces_deleted or purged.tenants_completed:
+        if (
+            purged.rows_deleted
+            or purged.namespaces_deleted
+            or purged.tenants_completed
+            or purged.tenants_failed
+        ):
             logger.info(
-                "Tenant purge: %d tenants, %d rows and %d namespaces deleted, "
-                + "%d completed%s",
-                purged.tenants_seen,
+                "Tenant purge: %d tenants processed; %d rows and %d namespaces "
+                + "deleted; %d tenants completed, %d failed%s",
+                purged.tenants_processed,
                 purged.rows_deleted,
                 purged.namespaces_deleted,
                 purged.tenants_completed,
+                purged.tenants_failed,
                 " (time budget reached)" if purged.timed_out else "",
             )
     elif (

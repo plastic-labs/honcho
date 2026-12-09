@@ -325,7 +325,7 @@ class TestRequireAuthSentryTenantTag:
 
     @pytest.fixture(autouse=True)
     def _tenant_is_served(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        # These pin the tag, not the fence (tests/deriver/test_purge_fence.py), and run without a database.
+        # ai: these pin the tag, not the fence (tests/deriver/test_purge_fence.py), and run without a database.
         monkeypatch.setattr(
             tenant_fence, "is_tenant_refused", AsyncMock(return_value=False)
         )

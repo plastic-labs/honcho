@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models
 from src.config import settings
-from src.crud.tenant import not_purging_clause
+from src.crud.tenant import live_tenant_clause
 from src.dreamer.dream_scheduler import WORK_LIST_BACKLOG_KEY
 from src.schemas import DreamType
 from src.utils.config_helpers import get_configuration
@@ -105,7 +105,7 @@ async def list_due_dreams(db: AsyncSession) -> list[DueDream]:
                     # Any documents that were selected but not used in the last dream
                     literal_column(models.DREAM_BACKLOG_SQL) > literal_column("0"),
                 ),
-                not_purging_clause(models.Collection.tenant_id),
+                live_tenant_clause(models.Collection.tenant_id),
             )
         )
     ).all()

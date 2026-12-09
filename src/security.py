@@ -268,10 +268,11 @@ def require_auth(
         )
         # region ai
         # The tenant fence: JWTs are stateless and cannot be revoked, so a token
-        # must stop working once its tenant is being deleted, and must not reach
-        # the database at all for a tenant that is not registered (one already
-        # deleted, say). Both are answered as if the tenant does not exist.
-        # Imported here: the fence reads crud, and crud's schemas import this module.
+        # must stop working once its tenant is being deleted, and a token whose
+        # tenant is not registered (one already deleted, say) must not run its
+        # request. Both are answered as if the tenant does not exist.
+        # Imported here: the fence imports crud, and crud imports utils.scopes,
+        # which imports this module.
         # endregion
         from src.utils.tenant_fence import is_tenant_refused
 

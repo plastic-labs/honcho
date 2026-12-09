@@ -23,7 +23,7 @@ from sqlalchemy.orm.util import AliasedClass
 
 from src import models, schemas
 from src.config import settings
-from src.crud.tenant import not_purging_clause
+from src.crud.tenant import live_tenant_clause
 from src.db import tenant_context
 
 logger = getLogger(__name__)
@@ -78,7 +78,8 @@ def not_paused_clause(
     tenant_id: SQLColumnExpression[str | None],
     task_type: SQLColumnExpression[str] | str,
 ) -> ColumnElement[bool] | None:
-    """Rows whose work may run despite tenant pauses, or None when nothing is excluded."""
+    """Rows whose work may run: the tenant is live, and not paused unless the
+    task type is exempt. None flag-off, where nothing is excluded."""
     # region ai
     # The pause seam, applied in SQL wherever the deriver takes work: the claim
     # (before ranking, so a paused whale contributes nothing to any round), the
@@ -106,19 +107,17 @@ def not_paused_clause(
         .exists()
     )
     # region ai
-    # A purge requested for the tenant stops all of its work, exempt types
-    # included: deletion, webhook and scope tasks write rows and vectors the
-    # purge is deleting. The purge itself runs in the tenant-less lane, which
-    # matches no tenants row and so is never fenced.
+    # A tenant being deleted, or already gone, gets no work at all, exempt
+    # types included: deletion, webhook and scope tasks write rows and vectors
+    # the purge is deleting (see live_tenant_clause). The purge itself runs in
+    # the tenant-less lane, which that clause always admits.
     # endregion
-    not_purging = not_purging_clause(tenant_id)
+    live = live_tenant_clause(tenant_id)
     if isinstance(task_type, str):
         if task_type in PAUSE_EXEMPT_TASK_TYPES:
-            return not_purging
-        return and_(not_purging, ~paused_tenant)
-    return and_(
-        not_purging, or_(task_type.in_(PAUSE_EXEMPT_TASK_TYPES), ~paused_tenant)
-    )
+            return live
+        return and_(live, ~paused_tenant)
+    return and_(live, or_(task_type.in_(PAUSE_EXEMPT_TASK_TYPES), ~paused_tenant))
 
 
 def unclaimed_work_unit_clause(

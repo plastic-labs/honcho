@@ -1,6 +1,7 @@
 """The API's tenant fence: refuses requests whose token names a tenant that is
 being deleted, or one that is not registered (including one already deleted)."""
 
+import asyncio
 import time
 from collections import OrderedDict
 
@@ -28,7 +29,8 @@ from src.dependencies import service_db
 #
 # Each API worker holds its own copies. Once a deleted tenant's row is gone, a
 # process that memoized it keeps answering "registered" for up to the memo TTL;
-# its token then reaches only foreign-key refusals and empty reads, as before.
+# its token then reaches only foreign-key refusals and empty reads until that
+# memo entry expires.
 # endregion
 REGISTERED_MEMO_TTL_SECONDS = 600
 REGISTERED_MEMO_MAX = 50_000
@@ -36,17 +38,36 @@ REGISTERED_MEMO_MAX = 50_000
 _fenced: frozenset[str] = frozenset()
 _fenced_loaded_at: float | None = None
 _registered: "OrderedDict[str, float]" = OrderedDict()
+_lock: asyncio.Lock | None = None
+_lock_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _fence_expired(now: float) -> bool:
+    return (
+        _fenced_loaded_at is None
+        or now - _fenced_loaded_at >= settings.TENANT_API.PURGE_FENCE_TTL_SECONDS
+    )
+
+
+def _refresh_lock() -> asyncio.Lock:
+    # ai: one lock per event loop (a lock is bound to the loop it first waits on, and tests run several).
+    global _lock, _lock_loop
+    loop = asyncio.get_running_loop()
+    if _lock is None or _lock_loop is not loop:
+        _lock, _lock_loop = asyncio.Lock(), loop
+    return _lock
 
 
 async def _is_deleting(tenant_id: str, now: float) -> bool:
     global _fenced, _fenced_loaded_at
-    if (
-        _fenced_loaded_at is None
-        or now - _fenced_loaded_at >= settings.TENANT_API.PURGE_FENCE_TTL_SECONDS
-    ):
-        async with service_db("tenant_fence.refresh", read_only=True) as db:
-            _fenced = frozenset(await list_fenced_tenant_ids(db))
-        _fenced_loaded_at = now
+    if _fence_expired(now):
+        # ai: single flight: the requests that find the copy expired wait for one refresh rather than each running it.
+        async with _refresh_lock():
+            if _fence_expired(time.monotonic()):
+                refreshed_at = time.monotonic()
+                async with service_db("tenant_fence.refresh", read_only=True) as db:
+                    _fenced = frozenset(await list_fenced_tenant_ids(db))
+                _fenced_loaded_at = refreshed_at
     return tenant_id in _fenced
 
 

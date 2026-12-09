@@ -273,7 +273,7 @@ async def test_purge_deletes_one_tenant_and_nothing_else(
 async def test_completion_waits_for_the_settle_window(
     db_session: AsyncSession,
     tenants: tuple[str, str],
-    vectors: FakeVectorStore,  # pyright: ignore[reportUnusedParameter]
+    vectors: FakeVectorStore,
     multi_tenant: None,  # pyright: ignore[reportUnusedParameter]
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -285,8 +285,11 @@ async def test_completion_waits_for_the_settle_window(
 
     state = await _state(purged)
     assert result.tenants_completed == 0
-    assert state.remaining == []
+    # Rows go at once; namespaces wait for the window, since a unit already in
+    # flight can still write vectors until then.
+    assert state.remaining == ["tenant_purge_namespaces"]
     assert not state.gone
+    assert vectors.deleted == []
     async with service_db("test.pending", read_only=True) as db:
         assert await tenant_purge.has_pending_purge(db) is True
 
@@ -314,8 +317,8 @@ async def test_an_interrupted_purge_resumes(
         return await real_delete_batch(*args, **kwargs)
 
     monkeypatch.setattr(tenant_purge, "_delete_batch", crash_after_a_few)
-    with pytest.raises(RuntimeError):
-        await tenant_purge.run_tenant_purge_cycle()
+    crashed = await tenant_purge.run_tenant_purge_cycle()
+    assert crashed.tenants_failed == 1
     assert (await _state(purged)).remaining  # part way
 
     monkeypatch.setattr(tenant_purge, "_delete_batch", real_delete_batch)
@@ -437,3 +440,147 @@ def test_every_table_with_a_tenant_id_is_purged():
     assert tracked == with_tenant_id - {"tenants", "tenant_purge_namespaces"}
     # The tables with no FK to tenants, which the row delete's FK check can't see.
     assert {"queue", "active_queue_sessions", "queue_item_batches"} <= tracked
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_written_again_after_deletion_is_deleted_again(
+    db_session: AsyncSession,  # pyright: ignore[reportUnusedParameter]  # ai: its teardown clears the tables
+    tenants: tuple[str, str],
+    multi_tenant: None,  # pyright: ignore[reportUnusedParameter]
+):
+    """Recording a namespace that is already marked deleted clears the mark, so
+    vectors a late writer put back are deleted too."""
+    purged, _kept = tenants
+    async with service_db("test.ns") as db:
+        db.add(models.Tenant(tenant_id=purged))
+        await db.flush()
+        db.add(
+            models.TenantPurgeNamespace(
+                tenant_id=purged, namespace="ns-a", deleted_at=func.now()
+            )
+        )
+        await db.commit()
+        await tenant_purge._record_namespaces(db, purged, ["ns-a"])  # pyright: ignore[reportPrivateUsage]
+        await db.commit()
+        row = await db.get(models.TenantPurgeNamespace, (purged, "ns-a"))
+        assert row is not None
+        await db.refresh(row)
+        assert row.deleted_at is None
+
+
+@pytest.mark.asyncio
+async def test_a_collection_created_after_the_snapshot_is_still_recorded(
+    db_session: AsyncSession,
+    tenants: tuple[str, str],
+    vectors: FakeVectorStore,
+    multi_tenant: None,  # pyright: ignore[reportUnusedParameter]
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Namespaces are recorded from the delete batches themselves, so a row the
+    snapshot never saw is still recorded as it goes."""
+    await _seed_both(db_session, tenants)
+    purged, _kept = tenants
+
+    async def snapshot_saw_nothing(*_args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tenant_purge, "_snapshot_namespaces", snapshot_saw_nothing)
+    result = await tenant_purge.run_tenant_purge_cycle()
+
+    assert result.tenants_completed == 1
+    assert sorted(vectors.deleted) == [
+        f"vec-{purged}.document.{WS}.{PEER_A}.{PEER_B}",
+        f"vec-{purged}.message.{WS}",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_recording_many_namespaces_stays_under_the_parameter_cap(
+    db_session: AsyncSession,  # pyright: ignore[reportUnusedParameter]  # ai: its teardown clears the tables
+    tenants: tuple[str, str],
+    multi_tenant: None,  # pyright: ignore[reportUnusedParameter]
+):
+    """40k namespaces is 80k parameters in one statement, past the protocol cap."""
+    purged, _kept = tenants
+    async with service_db("test.many") as db:
+        db.add(models.Tenant(tenant_id=purged))
+        await db.flush()
+        await tenant_purge._record_namespaces(  # pyright: ignore[reportPrivateUsage]
+            db, purged, [f"ns-{i}" for i in range(40_000)]
+        )
+        await db.commit()
+        recorded = await tenant_crud.tenant_data_remaining(db, purged)
+    assert recorded == ["tenant_purge_namespaces"]
+
+
+@pytest.mark.asyncio
+async def test_one_failing_tenant_does_not_hold_up_the_others(
+    db_session: AsyncSession,
+    tenants: tuple[str, str],
+    vectors: FakeVectorStore,  # pyright: ignore[reportUnusedParameter]
+    multi_tenant: None,  # pyright: ignore[reportUnusedParameter]
+    monkeypatch: pytest.MonkeyPatch,
+):
+    purged, kept = tenants
+    await _seed_tenant(db_session, purged, purge=True)
+    await _seed_tenant(db_session, kept, purge=True, member=PEER_B)
+    real_advance = tenant_purge._advance  # pyright: ignore[reportPrivateUsage]
+    # The older request fails every time.
+    oldest = (await _oldest_deleting())[0]
+
+    async def fail_the_oldest(tenant_id: str, *args: Any) -> Any:
+        if tenant_id == oldest:
+            raise RuntimeError("vector store down")
+        return await real_advance(tenant_id, *args)
+
+    monkeypatch.setattr(tenant_purge, "_advance", fail_the_oldest)
+    result = await tenant_purge.run_tenant_purge_cycle()
+
+    assert result.tenants_failed == 1
+    assert result.tenants_completed == 1
+    other = kept if oldest == purged else purged
+    assert (await _state(other)).gone
+    assert not (await _state(oldest)).gone
+
+
+async def _oldest_deleting() -> list[str]:
+    async with service_db("test.oldest", read_only=True) as db:
+        return [
+            tenant_id for tenant_id, _ in await tenant_crud.list_deleting_tenants(db, 1)
+        ]
+
+
+@pytest.mark.asyncio
+async def test_an_orphaned_batch_row_does_not_hold_the_tenant_row(
+    db_session: AsyncSession,  # pyright: ignore[reportUnusedParameter]  # ai: its teardown clears the tables
+    tenants: tuple[str, str],
+    multi_tenant: None,  # pyright: ignore[reportUnusedParameter]
+):
+    """queue_item_batches is trigger-maintained and never deleted from directly,
+    so a row left by trigger drift must not count as data remaining."""
+    purged, _kept = tenants
+    async with service_db("test.orphan") as db:
+        db.add(models.Tenant(tenant_id=purged))
+        await db.flush()
+        db.add(
+            models.QueueItemBatch(
+                work_unit_key=f"{purged}:summary:ws:s",
+                tenant_id=purged,
+                task_type="summary",
+                pending_count=1,
+                total_tokens=1,
+                oldest_created_at=func.now(),
+            )
+        )
+        await db.commit()
+        assert await tenant_crud.tenant_data_remaining(db, purged) == []
+
+
+def test_a_settle_window_shorter_than_the_fence_ttl_is_refused():
+    from pydantic import ValidationError
+
+    from src.config import TenantApiSettings
+
+    with pytest.raises(ValidationError):
+        TenantApiSettings(PURGE_FENCE_TTL_SECONDS=10, PURGE_SETTLE_SECONDS=5)
+    assert TenantApiSettings(PURGE_FENCE_TTL_SECONDS=10, PURGE_SETTLE_SECONDS=10)
