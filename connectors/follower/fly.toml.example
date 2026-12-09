@@ -1,0 +1,26 @@
+# A follower machine on Fly: one machine, no HTTP service.
+# Deploy from the repository root:
+#   fly deploy --config fly.toml --dockerfile connectors/follower/Dockerfile .
+# Secrets (tokens, the Honcho key) go in with `fly secrets set`, never here.
+
+app = "my-honcho-follower"
+primary_region = "iad"
+
+[env]
+  HONCHO_BASE_URL = "https://api.honcho.dev"
+  HONCHO_WORKSPACE_ID = "my-team"
+  # Empty to idle while the first imports run; then the sources to follow.
+  FOLLOW = "discord github linear"
+  FOLLOW_DISCORD_ARGS = "--guild 123456789 --token-file /run/secrets/discord --channels-file /app/config/discord-channels.txt"
+  FOLLOW_GITHUB_ARGS = "--token-file /run/secrets/github --repo my-org/my-repo"
+  FOLLOW_LINEAR_ARGS = "--key-file /run/secrets/linear --team ENG"
+
+# A list that isn't secret can be shipped as a file with the machine.
+[[files]]
+  guest_path = "/app/config/discord-channels.txt"
+  local_path = "discord-channels.txt"
+
+[[vm]]
+  memory = "1gb"
+  cpu_kind = "shared"
+  cpus = 1

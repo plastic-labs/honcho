@@ -1,0 +1,72 @@
+name: Follower Image Tests
+
+# The follower image (connectors/follower) isn't a package: its supervisor is a
+# script with its own tests, outside the root `tests/` and basedpyright
+# `include`. The image itself installs the SDK, CLI and every connector, so a
+# change to any of them can break its build.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'connectors/**'
+      - 'honcho-cli/**'
+      - 'sdks/python/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/follower-tests.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'connectors/**'
+      - 'honcho-cli/**'
+      - 'sdks/python/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/follower-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: "Set up Python"
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check connectors/follower && uv run ruff format --check connectors/follower
+
+      # Uses the root basedpyright configuration; CI fails on any warning.
+      - name: Type check
+        run: uv run basedpyright connectors/follower
+
+      - name: Run tests
+        working-directory: connectors/follower
+        run: uv run pytest
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image
+        run: docker build -f connectors/follower/Dockerfile -t honcho-follower .
+
+      - name: Every connector is installed
+        run: |
+          docker run --rm honcho-follower honcho ingest from --json \
+            | python3 -c 'import json, sys; got = {s["source"] for s in json.load(sys.stdin)}; want = {"discord", "github", "linear", "slack"}; assert want <= got, got; print(sorted(got))'
