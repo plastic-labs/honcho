@@ -93,9 +93,11 @@ come oldest first, each summary before its transcript.
 **Who wrote a summary: Granola**, not the note's owner. It's one account,
 `{"id": "granola:notes", "name": "Granola"}`, for every note. It isn't a bot, so
 memory about the meetings builds up on it, and nothing is read as if the owner
-had said what the summary says. A transcript turn nobody can be named for is
-`{"id": "bot:granola-speaker", "name": "Unidentified speaker", "bot": true}`:
-kept apart from the notes account, and never modeled. The meeting's people are its participants, each with a name
+had said what the summary says. A transcript turn nobody can be named for is the
+meeting series' **room**, `{"id": "room:{series id}", "name": "{series name} (room)"}`:
+one account per series, kept apart from the notes account. It isn't a bot, so
+memory about what was said in the meeting builds up on it, and it has no email,
+so it's never linked to a person. The meeting's people are its participants, each with a name
 and email; ingest keeps only a digest of the email, to suggest which accounts
 in other sources are the same person. Granola gives people no account ID, so a
 person's ID is a hash of their email (`person:...`), never the address. An
@@ -106,7 +108,7 @@ invitee with only an email is named by the part before the `@`.
 
 - the microphone (or a line Granola attributes to `me`) is the note's owner;
 - a speaker Granola names is the attendee with exactly that name (casefolded), unless two attendees share it;
-- anyone else is the unidentified speaker, with the label Granola gave in `metadata.speaker`
+- anyone else is the meeting's room, with the label Granola gave in `metadata.speaker`
   (a diarization label like `Speaker B`, or `them`) and at the start of the
   text (`[Speaker B] ...`). Nobody is guessed.
 
@@ -174,8 +176,8 @@ never imported, ingest keeps only a tombstone.
 - Granola marks every microphone line as the recording account's, so an
   in-room recording is credited to the note's owner, whoever spoke. For a room
   or shared account, pass its email as `--shared-account` (repeatable): on its
-  notes the microphone lines stay unidentified, as any speaker Granola can't
-  name, and a speaker Granola does name is still matched to the attendee.
+  notes the microphone lines go to the meeting's room, as any speaker Granola
+  can't name, and a speaker Granola does name is still matched to the attendee.
 - With `--follow` and `--derive auto`, edits and deletes apply only until the
   workspace first derives: after that, ingest refuses them to derived records
   (`edited_after_derivation`).
