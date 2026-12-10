@@ -393,3 +393,27 @@ def test_a_position_saved_with_one_shared_projects_time_reads_from_it() -> None:
     assert sink.state is not None
     assert sink.state["teams"]["t-eng"]["projects_since"] == newer
     assert "project_since" not in sink.state
+
+
+def test_the_shared_projects_time_is_kept_for_a_team_that_was_not_followed() -> None:
+    # The shared time is saved with each team on load, so a team left out of the
+    # first run on the new code still has its bound at the next restart.
+    shared = "2026-11-05T00:00:00.000Z"
+    newer = "2026-11-20T11:59:00.000Z"
+    sink = FakeSink()
+    sink.state = {
+        "teams": {"t-eng": {"updated_since": newer}, "t-ops": {"updated_since": newer}},
+        "project_since": shared,
+    }
+    follow(FakeLinear(), sink, keys=["ENG"], times=[T0])
+    assert sink.state is not None
+    assert sink.state["teams"]["t-ops"]["projects_since"] == shared
+
+    fake = FakeLinear()
+    restarted = FakeSink()
+    restarted.state = sink.state
+    follow(fake, restarted, keys=["OPS"], times=[T0])
+
+    update_filters = [v["filter"] for q, v in fake.queries if "projectUpdates(" in q]
+    assert update_filters
+    assert {"updatedAt": {"gte": shared}} in [f["or"][0] for f in update_filters]

@@ -173,7 +173,6 @@ class LinearFollower:
         self._waiting_keys: dict[str, set[str]] = {}
         # Settled during the poll that's running (by a flush it made midway).
         self._settled_now: set[str] = set()
-        self._legacy_projects_since: str | None = None
         self._people: dict[str, Person] = {}
         # What was handed over this run, by source ID: its revision (edit time,
         # else creation time), so a poll that reads it again doesn't resend it.
@@ -199,9 +198,17 @@ class LinearFollower:
         saved = self.sink.position(self.instance) or {}
         self._loaded = dict(obj(saved.get("teams")))
         # A position saved before each team kept a projects time had one shared
-        # time for them all; it bounds what a team without its own can skip.
+        # time for them all. Give each team that has a watermark but no projects
+        # time the earlier of the two, so the bound is saved with the team and
+        # survives restarts, whether or not this run reads that team's projects.
         legacy = saved.get("project_since")
-        self._legacy_projects_since = str(legacy) if legacy else None
+        if legacy:
+            for team_id, entry in self._loaded.items():
+                team_saved = dict(obj(entry))
+                watermark = team_saved.get("updated_since")
+                if watermark and not team_saved.get("projects_since"):
+                    team_saved["projects_since"] = min(str(watermark), str(legacy))
+                    self._loaded[team_id] = team_saved
         for key, entry in obj(saved.get("projects")).items():
             since = obj(entry).get("updated_since")
             self._waiting[str(key)] = str(since) if since else None
@@ -254,13 +261,7 @@ class LinearFollower:
         since = state.saved.get("updated_since") or self.since
         # Projects have their own time per team: only a poll that read them
         # moves it, and a position without one reads them from the start.
-        projects_since = state.saved.get("projects_since")
-        if not projects_since and self._legacy_projects_since and since:
-            # Saved before this time was kept per team: read from the earlier of
-            # the shared time and the team's, so nothing is skipped and nothing
-            # the original --since left out is pulled in.
-            projects_since = min(str(since), self._legacy_projects_since)
-        projects_since = projects_since or self.since
+        projects_since = state.saved.get("projects_since") or self.since
         # A project waiting on records is read from its own time; any other,
         # from this team's watermark.
         project_since = dict(self._waiting)
