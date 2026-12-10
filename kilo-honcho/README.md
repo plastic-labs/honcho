@@ -241,4 +241,4 @@ The workflow runs the typecheck and tests, stamps the version into `package.json
 1. Wait for npm's malware scan to finish, then approve the staged version in the package's Staged Packages tab on npmjs.com, or run `npm stage list` and `npm stage approve <id>`.
 2. Publish the draft GitHub Release `kilo-honcho-v0.2.0` that the workflow created. This creates the tag on the commit that was staged.
 
-If the stage is rejected, delete the draft release. Prerelease versions (`0.2.0-rc.1`) stage under the `next` dist-tag. Re-dispatching a version that is already on npm only fills in a missing draft release. Release notes come from the version's section in `CHANGELOG.md`.
+If the stage is rejected, delete the draft release. Prerelease versions (`0.2.0-rc.1`) stage under the `next` dist-tag. Re-dispatching a version that is already on npm only fills in a missing draft release, and only from the commit it was published from. npm trusts this workflow in the repository's `npm` environment, whatever its branch, so that environment (Settings, Environments) must only allow deployments from `main`. Release notes come from the version's section in `CHANGELOG.md`.

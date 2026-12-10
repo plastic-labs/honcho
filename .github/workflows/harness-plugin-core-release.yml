@@ -14,7 +14,8 @@ name: Release harness-plugin-core
 # a draft; publish it after approving on npm, which also creates the tag.
 #
 # Re-dispatching a version that is already on npm skips staging and only
-# fills in a missing draft release.
+# fills in a missing draft release, and only from the commit npm recorded
+# for that version, so the tag always points at the code that was published.
 #
 # The npm dist-tag is derived from the version: prerelease versions stage
 # under next, stable versions under latest.
@@ -40,8 +41,9 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Matches the environment on the npm trusted publisher config, and limits
-    # OIDC tokens to deployments from main.
+    # Matches the environment on the npm trusted publisher config. Restrict
+    # its deployment branches to main (Settings, Environments, npm): without
+    # that rule, a copy of this file edited on another branch can use it.
     environment: npm
     permissions:
       contents: write # draft GitHub Release
@@ -146,7 +148,21 @@ jobs:
           EXISTS_STATUS=$?
           set -e
           if [ "$EXISTS_STATUS" -eq 0 ] && [ -n "$EXISTS_OUT" ]; then
-            echo "$VERSION already on npm; skipping stage"
+            # A retry. The draft release below targets this commit, so it
+            # must be the one npm recorded for the version (gitHead).
+            if ! GIT_HEAD="$(npm view "$PACKAGE@$VERSION" gitHead 2>"$RUNNER_TEMP/githead.err")"; then
+              echo "::error::npm lookup for the commit $VERSION was published from failed: $(cat "$RUNNER_TEMP/githead.err")"
+              exit 1
+            fi
+            if [ -z "$GIT_HEAD" ]; then
+              echo "::error::$VERSION is already on npm, but npm recorded no commit for it, so its release can't be drafted here. Create it by hand with gh release create --target set to the commit it was published from."
+              exit 1
+            fi
+            if [ "$GIT_HEAD" != "$GITHUB_SHA" ]; then
+              echo "::error::$VERSION is already on npm, published from $GIT_HEAD, not $GITHUB_SHA. Create its draft release by hand with gh release create --target $GIT_HEAD."
+              exit 1
+            fi
+            echo "$VERSION already on npm from this commit; skipping stage"
           elif [ "$EXISTS_STATUS" -ne 0 ] && ! echo "$EXISTS_OUT" | grep -q "E404"; then
             echo "::error::npm lookup for $VERSION failed: $EXISTS_OUT"
             exit 1
