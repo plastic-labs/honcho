@@ -148,6 +148,21 @@ def test_a_note_that_is_no_longer_readable_is_skipped(tmp_path: Path) -> None:
     assert "not_customer000001" not in {r["source_id"] for r in records}
 
 
+def test_transcripts_refused_for_every_note_stop_the_run_with_a_clear_error(
+    tmp_path: Path,
+) -> None:
+    fake = FakeGranola()
+    fake.no_transcripts = True
+
+    with pytest.raises(GranolaError, match="transcripts can't be read"):
+        _export(fake, tmp_path / "export", transcripts=True)
+
+    # Without transcripts the same key reads every note.
+    stats, _ = _export(fake, tmp_path / "again")
+    assert stats.complete
+    assert not stats.skipped["refused"]
+
+
 def test_a_note_that_keeps_failing_makes_the_export_incomplete(tmp_path: Path) -> None:
     fake = FakeGranola()
     fake.failing = {"not_customer000001"}

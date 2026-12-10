@@ -17,7 +17,9 @@ watermark:
   summary and the transcript turns sent for it (counted again from the note
   after a restart, when it can still be read). Only a key that can read every
   note in the workspace sees deleted notes, so with a narrower key nothing is
-  ever deleted. The first poll deletes nothing: nothing was sent before it.
+  ever deleted. The first poll sends deletes too, for notes deleted since an
+  import made without `--follow`; for a note never imported, ingest keeps only
+  a tombstone.
 
 Experimental, like the rest of ingest.
 """
@@ -29,7 +31,7 @@ import hashlib
 import logging
 import threading
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -125,6 +127,7 @@ class GranolaFollower:
         interval: float = INTERVAL,
         since: str | None = None,
         transcripts: bool = False,
+        shared_accounts: Collection[str] = (),
         now: Callable[[], datetime.datetime] = _utcnow,
     ) -> None:
         self.client: GranolaClient = client
@@ -133,6 +136,7 @@ class GranolaFollower:
         self.interval: float = interval
         self.since: str | None = since
         self.transcripts: bool = transcripts
+        self.shared_accounts: Collection[str] = shared_accounts
         self.now: Callable[[], datetime.datetime] = now
         self.stats: FollowStats = FollowStats()
         self.state: _State = _State(saved={})
@@ -207,7 +211,11 @@ class GranolaFollower:
         self.stats.skipped.update(read.skipped)
         sent = 0
         for series, _, records in sessions(
-            read.notes, self.instance, transcripts=self.transcripts, names=self._names
+            read.notes,
+            self.instance,
+            transcripts=self.transcripts,
+            names=self._names,
+            shared_accounts=self.shared_accounts,
         ):
             self.sink.container(series.name)
             if self.transcripts:
@@ -309,7 +317,13 @@ class GranolaFollower:
         lines = items(note.get("transcript"))
         return [
             str(r["source_id"])
-            for r in transcript_records(note, series_of(note), self.instance, lines)
+            for r in transcript_records(
+                note,
+                series_of(note),
+                self.instance,
+                lines,
+                shared_accounts=self.shared_accounts,
+            )
         ]
 
     def _position(self) -> dict[str, Any]:

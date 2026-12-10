@@ -179,6 +179,23 @@ def test_the_microphone_is_the_owner_and_their_lines_are_one_turn() -> None:
     assert "speaker" not in first["metadata"]
 
 
+def test_a_shared_accounts_microphone_is_not_credited_to_it() -> None:
+    turns = transcript_records(
+        WEEKLY_1,
+        series_of(WEEKLY_1),
+        INSTANCE,
+        WEEKLY_1["transcript"],
+        shared_accounts=[str(ALEX["email"]).upper()],
+    )
+    assert all(t["author"] != _person(ALEX) for t in turns)
+    mic = turns[0]
+    assert mic["author"] == UNATTRIBUTED
+    assert mic["metadata"]["speaker"] == "microphone"
+    assert "Morning all." in mic["content"]
+    # A named speaker is still the attendee with that name.
+    assert any(t["author"] == _person(SAM) for t in turns)
+
+
 def test_attribution_me_is_the_owner_too() -> None:
     last = _turns()[-1]
     assert last["author"] == _person(ALEX)

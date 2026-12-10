@@ -14,7 +14,7 @@ import json
 import logging
 import os
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, final
@@ -63,6 +63,15 @@ class Read:
     """Notes that couldn't be read, by ID, with why."""
 
 
+def _reads_without_transcript(client: GranolaClient, note_id: str) -> bool:
+    """Whether the note itself can be read, though reading it with its
+    transcript was refused."""
+    try:
+        return client.note(note_id) is not None
+    except GranolaError:
+        return False
+
+
 def read_notes(
     client: GranolaClient, *, updated_after: str | None, transcripts: bool
 ) -> Read:
@@ -74,7 +83,8 @@ def read_notes(
     in a way that may pass (a timeout, a server error) is noted as unreadable.
 
     Raises:
-        GranolaError: the list couldn't be read, or the key was refused.
+        GranolaError: the list couldn't be read, the key was refused, or, with
+            `transcripts`, a note it can read has a transcript it can't.
     """
     found = Read()
     for item in client.notes(updated_after=updated_after):
@@ -89,6 +99,22 @@ def read_notes(
         except GranolaError as error:
             if error.status == 401:
                 raise
+            if (
+                error.status == 403
+                and transcripts
+                and _reads_without_transcript(client, note_id)
+            ):
+                # The note is readable, its transcript isn't: the key or the
+                # workspace has no transcript access, and every note would
+                # be refused the same way.
+                raise GranolaError(
+                    403,
+                    "transcripts can't be read with this key (transcript API"
+                    + " access may be off for the workspace); run without"
+                    + " --transcripts, or ask a workspace admin to allow it",
+                    retryable=False,
+                    code=error.code,
+                ) from None
             if not error.retryable:
                 # Refused for good (a scope the key lacks, a note gone): it
                 # would be refused again, so it's skipped, not waited on.
@@ -127,6 +153,7 @@ def sessions(
     *,
     transcripts: bool,
     names: dict[str, tuple[str, str]] | None = None,
+    shared_accounts: Collection[str] = (),
 ) -> list[tuple[Series, list[str], list[dict[str, Any]]]]:
     """Each series' notes as records: one entry per session, the earliest
     first, with its notes' IDs and their records.
@@ -145,7 +172,13 @@ def sessions(
         series = Series(id=series_id, name=names[series_id][1])
         records: list[dict[str, Any]] = []
         for note in group:
-            records += note_records(note, series, instance, transcripts=transcripts)
+            records += note_records(
+                note,
+                series,
+                instance,
+                transcripts=transcripts,
+                shared_accounts=shared_accounts,
+            )
         found.append((series, [str(n["id"]) for n in group], records))
     return found
 
@@ -181,6 +214,7 @@ def export(
     instance: str,
     since: str | None = None,
     transcripts: bool = False,
+    shared_accounts: Collection[str] = (),
     progress: Callable[[str], None] = logger.info,
 ) -> tuple[Stats, Sink]:
     """Read the notes into a sink, a series at a time.
@@ -197,7 +231,10 @@ def export(
         stats.skipped["deleted"] += len(read.deleted)
     accounts: dict[str, dict[str, Any]] = {}
     for series, note_ids, records in sessions(
-        read.notes, instance, transcripts=transcripts
+        read.notes,
+        instance,
+        transcripts=transcripts,
+        shared_accounts=shared_accounts,
     ):
         sink.container(series, note_ids)
         for record in records:

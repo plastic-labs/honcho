@@ -96,6 +96,7 @@ def _export(args: argparse.Namespace) -> int:
             instance=instance,
             since=since,
             transcripts=args.transcripts,
+            shared_accounts=args.shared_account,
         )
     print(f"{stats.records} records from {stats.notes} notes in {stats.series} series")
     if stats.skipped:

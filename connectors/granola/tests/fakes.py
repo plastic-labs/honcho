@@ -226,6 +226,9 @@ class FakeGranola:
         self.failing: set[str] = set()
         # Notes the key's scope doesn't allow reading: refused for good.
         self.forbidden: set[str] = set()
+        # Transcript access switched off for the workspace: every transcript
+        # read is refused, though the notes themselves read.
+        self.no_transcripts: bool = False
         self.page_size_seen: list[str] = []
 
     def handle(self, request: httpx.Request) -> httpx.Response:
@@ -248,6 +251,10 @@ class FakeGranola:
         if note_id in self.failing:
             return httpx.Response(503, text="unavailable")
         if note_id in self.forbidden:
+            return _error(403, "FORBIDDEN")
+        if self.no_transcripts and (
+            params.get("include") == "transcript" or len(parts) == 2
+        ):
             return _error(403, "FORBIDDEN")
         found = self.notes.get(note_id)
         if found is None or note_id in self.missing:

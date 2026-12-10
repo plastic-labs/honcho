@@ -273,12 +273,20 @@ def summary_record(note: Json, series: Series, instance: str) -> dict[str, Any]:
     }
 
 
+def _shared(owner: Person, shared_accounts: Collection[str]) -> bool:
+    email = owner.get("email")
+    return bool(email) and str(email).casefold() in {
+        str(a).strip().casefold() for a in shared_accounts
+    }
+
+
 def _speaker(
     line: Json, owner: Person | None, by_name: Mapping[str, Person]
 ) -> tuple[Person, str | None]:
     """Who said a line, and the label Granola gave when that isn't a person.
 
-    The microphone (or `attribution: me`) is the note's owner; a speaker Granola
+    The microphone (or `attribution: me`) is the note's owner (when it isn't a
+    shared account, which has no owner here); a speaker Granola
     names is the attendee with that name; anyone else is the unidentified
     speaker, labeled as Granola labeled them. Nobody is guessed.
     """
@@ -343,7 +351,12 @@ def turn_key(start: str | None, n: int, taken: Collection[str]) -> str:
 
 
 def transcript_records(
-    note: Json, series: Series, instance: str, lines: Sequence[Json]
+    note: Json,
+    series: Series,
+    instance: str,
+    lines: Sequence[Json],
+    *,
+    shared_accounts: Collection[str] = (),
 ) -> list[dict[str, Any]]:
     """A note's transcript as one record per speaker turn, in time order.
 
@@ -351,8 +364,14 @@ def transcript_records(
     ingest limit. A turn Granola can't attribute is the unidentified speaker's, its text opened
     with Granola's label (`[Speaker B] ...`) and the label in
     `metadata.speaker`.
+
+    `shared_accounts` are emails of room or shared accounts: when one owns the
+    note, its microphone picks up the whole room, so those lines are not
+    credited to it but are unidentified, like any speaker Granola can't name.
     """
     owner = owner_of(note)
+    if owner is not None and _shared(owner, shared_accounts):
+        owner = None
     by_name: dict[str, Person] = {}
     shared: set[str] = set()
     for attendee in items(note.get("attendees")):
@@ -420,13 +439,22 @@ def transcript_records(
 
 
 def note_records(
-    note: Json, series: Series, instance: str, *, transcripts: bool
+    note: Json,
+    series: Series,
+    instance: str,
+    *,
+    transcripts: bool,
+    shared_accounts: Collection[str] = (),
 ) -> list[dict[str, Any]]:
     """A note's summary, then, with `transcripts`, its speaker turns."""
     records = [summary_record(note, series, instance)]
     if transcripts:
         records += transcript_records(
-            note, series, instance, items(note.get("transcript"))
+            note,
+            series,
+            instance,
+            items(note.get("transcript")),
+            shared_accounts=shared_accounts,
         )
     return records
 

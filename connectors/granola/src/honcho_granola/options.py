@@ -33,6 +33,15 @@ def add_content_options(parser: argparse.ArgumentParser) -> None:
         help="Also read each note's transcript: one record per speaker turn, after"
         + " the note's summary",
     )
+    parser.add_argument(
+        "--shared-account",
+        action="append",
+        default=[],
+        metavar="EMAIL",
+        help="With --transcripts: a room or shared account's email, repeatable."
+        + " Its microphone hears the whole room, so on its notes those lines"
+        + " aren't credited to it: they stay unidentified",
+    )
 
 
 def add_since_option(parser: argparse.ArgumentParser) -> None:

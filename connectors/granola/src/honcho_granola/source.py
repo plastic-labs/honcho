@@ -111,6 +111,7 @@ class GranolaSource:
                     instance=instance,
                     since=since,
                     transcripts=args.transcripts,
+                    shared_accounts=args.shared_account,
                 )
         except GranolaError as error:
             raise SystemExit(str(error)) from None
@@ -145,6 +146,7 @@ def _follow(
             interval=float(args.interval),
             since=since,
             transcripts=args.transcripts,
+            shared_accounts=args.shared_account,
         ).run()
     print(
         f"followed: {stats.records} new, changed or deleted records"

@@ -52,7 +52,7 @@ The package registers itself as the `granola` source for `honcho ingest from`
 (`pip install honcho-cli ./connectors/granola`).
 
 `--since` keeps the notes updated since that date or time, each one whole.
-`--transcripts` adds each note's transcript (off by default). `--instance`
+`--transcripts` adds each note's transcript (off by default). `--shared-account EMAIL` marks a room or shared account (see Limits). `--instance`
 names the Granola workspace the key reads (`default` unless given): Granola's
 API doesn't say which workspace a key belongs to, and records and the follow
 position are kept under this name, so keep it the same for one workspace.
@@ -162,4 +162,14 @@ never imported, ingest keeps only a tombstone.
   refused) is skipped and counted, not waited on, so it can't hold the
   watermark; one that fails in a way that may pass (a timeout, a 5xx) is read
   again next poll.
+- With `--transcripts`, a 403 on a transcript of a note whose summary reads
+  fine stops the run: transcript access is off for the key or the workspace.
+- Granola marks every microphone line as the recording account's, so an
+  in-room recording is credited to the note's owner, whoever spoke. For a room
+  or shared account, pass its email as `--shared-account` (repeatable): on its
+  notes the microphone lines stay unidentified, as any speaker Granola can't
+  name, and a speaker Granola does name is still matched to the attendee.
+- With `--follow` and `--derive auto`, edits and deletes apply only until the
+  workspace first derives: after that, ingest refuses them to derived records
+  (`edited_after_derivation`).
 - Not read: private notes, attachments, folders and spaces.
