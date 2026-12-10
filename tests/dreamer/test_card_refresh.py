@@ -287,6 +287,7 @@ class TestCardRefreshSpecialist:
         )
         assert "CURRENT PEER CARD (empty" in user_prompt
         assert "no peer card yet" in user_prompt
+        assert "Otherwise leave it empty" in user_prompt
 
     def test_rebuild_prompt_never_shows_an_empty_card(self):
         """A rebuild withholds the card, so it says nothing about it, empty or not."""

@@ -342,8 +342,9 @@ class BaseSpecialist(ABC):
     # model still knows the card is its job. Without it an empty card left the
     # section out entirely, and a cleared card stayed empty (DEV-3588).
     empty_peer_card_instruction: str = (
-        "Build it with `update_peer_card` from the durable identity markers "
-        + "the evidence supports."
+        "If the evidence supports durable identity markers, build it with "
+        + "`update_peer_card`. Otherwise leave it empty: an entry that only "
+        + "restates the target observee's id adds nothing."
     )
     # Whether the specialist gets working memory: the memory layout, counts and
     # work list; the budget line and write window; and working notes.
@@ -905,7 +906,7 @@ class DeductionSpecialist(BaseSpecialist):
 
     name: str = "deduction"
     peer_card_update_instruction: str = "Change this with `edit_peer_card` when the conclusions you review add a durable fact it lacks, or show that an entry is wrong or has ended. See the PEER CARD section in the system prompt for the allowed entry kinds and rules."
-    empty_peer_card_instruction: str = "Start it with `edit_peer_card` before DONE: add the durable facts the conclusions you review support, and use `search_memory` to look for more of each allowed entry kind, since the conclusions you review may not cover them. See the PEER CARD section in the system prompt for the allowed entry kinds and rules."
+    empty_peer_card_instruction: str = "When the conclusions you review support durable facts about the target observee, start the card with `edit_peer_card` before DONE; a search or two with `search_memory` for the allowed entry kinds may turn up more. When nothing supports an entry, leave the card empty: an entry that only restates the target observee's id adds nothing. See the PEER CARD section in the system prompt for the allowed entry kinds and rules."
 
     def get_tools(self, *, peer_card_enabled: bool = True) -> list[dict[str, Any]]:
         if peer_card_enabled:
@@ -1220,7 +1221,7 @@ class CardRefreshSpecialist(BaseSpecialist):
     uses_working_memory: bool = False
     final_write_call: bool = True
     peer_card_update_instruction: str = "Change this with `edit_peer_card`. See the PEER CARD section in the system prompt for the allowed entry kinds and rules."
-    empty_peer_card_instruction: str = "Build it with `edit_peer_card` from the durable facts the evidence supports. See the PEER CARD section in the system prompt for the allowed entry kinds and rules."
+    empty_peer_card_instruction: str = "If the evidence supports durable facts, build it with `edit_peer_card`. Otherwise leave it empty: an entry that only restates the target observee's id adds nothing. See the PEER CARD section in the system prompt for the allowed entry kinds and rules."
 
     # Low iteration ceiling for this lightweight, single-purpose run.
     MAX_ITERATIONS_CEILING: int = 6
