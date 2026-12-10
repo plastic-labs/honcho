@@ -34,6 +34,7 @@ from src.crud.lifecycle import (
     live_session_row,
     live_workspace_row,
 )
+from src.crud.write_receipt import erase_deleted_session_receipts
 from src.exceptions import (
     ConflictException,
     DisabledException,
@@ -636,6 +637,19 @@ async def delete_workspace(
         )
         await db.delete(honcho_workspace)
         await db.commit()
+
+        # After the commit, in transactions of their own (see the helper). Best
+        # effort: the workspace is gone either way, and a receipt left unerased
+        # is deleted by retention.
+        try:
+            await erase_deleted_session_receipts(db, workspace_name=workspace_name)
+        except Exception:
+            await db.rollback()
+            logger.warning(
+                "Failed to erase the write receipts of deleted workspace %s",
+                workspace_name,
+                exc_info=True,
+            )
 
         # Delete vector store namespaces for this workspace
         external_vector_store = get_external_vector_store()

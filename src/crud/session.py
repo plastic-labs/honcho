@@ -52,6 +52,7 @@ from src.crud.lifecycle import (
     live_session_peer_row,
     live_session_row,
 )
+from src.crud.write_receipt import erase_deleted_session_receipts
 from src.exceptions import (
     AuthenticationException,
     ConflictException,
@@ -730,6 +731,7 @@ async def delete_session(
     honcho_session = await get_session(
         db, session_name, workspace_name, include_inactive=True
     )
+    session_id = honcho_session.id
 
     # External-store vectors to delete once the rows are committed: deleting
     # them inside the transaction would hold its locks across network calls,
@@ -905,6 +907,21 @@ async def delete_session(
         logger.error("Failed to delete session %s: %s", session_name, e)
         await db.rollback()
         raise e
+
+    # After the commit, in transactions of their own (see the helper). Best
+    # effort: the session is gone either way, and a receipt left unerased is
+    # deleted by retention.
+    try:
+        await erase_deleted_session_receipts(
+            db, workspace_name=workspace_name, session_ids=[session_id]
+        )
+    except Exception:
+        await db.rollback()
+        logger.warning(
+            "Failed to erase the write receipts of deleted session %s",
+            session_name,
+            exc_info=True,
+        )
 
     if external_vector_store is not None:
         if message_vectors is not None:
