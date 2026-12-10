@@ -91,3 +91,22 @@ The Hermes pin is the `hermes-agent` entry in `tests/pyproject.toml`; bump it to
 with `uv lock` in `tests/`. Keep test dependencies out of the plugin's own
 `pyproject.toml`: Hermes locks that file, and a `hermes-agent` entry there breaks every
 install.
+
+### Releases
+
+Hermes installs this plugin from its catalog entry
+([`plugin-catalog/honcho.yaml`](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/honcho.yaml)),
+which pins a commit and the version `plugin.yaml` carries there. So the version is
+committed, not stamped at release time:
+
+1. In a PR, bump `version` in `plugin.yaml` and `pyproject.toml`, and run `uv lock` in
+   `tests/`. CI checks that the three agree.
+2. After it merges, run the **Release hermes-plugin-honcho** workflow from Actions on
+   `main` with that version. It checks the version is above the catalog's, runs the
+   tests and `hermes plugins validate`, and creates a draft GitHub Release
+   `hermes-plugin-honcho-vX.Y.Z` at that commit.
+3. Its job summary has the `honcho.yaml` change (`sha`, `version`, `image`), a PR title
+   and the commits since the current pin. Propose it on `hermes-agent`; catalog pin
+   bumps are reviewed there.
+4. Publish the draft release once that PR merges. That creates the tag. Users get the
+   new version with `hermes plugins update honcho`.
