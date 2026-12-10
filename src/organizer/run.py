@@ -416,6 +416,7 @@ async def refresh_suggestions(workspace_name: str) -> None:
                 a.key
                 for a in inputs.accounts
                 if not a.bot
+                and a.person
                 and a.kind in ("external", "provisional")
                 and a.key in written_by
             },

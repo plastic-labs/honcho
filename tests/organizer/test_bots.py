@@ -149,6 +149,14 @@ def test_flagged_explicit_and_excluded_accounts_get_nothing() -> None:
     assert _run(accounts, posts, excluded=("peer-excluded",)) == {}
 
 
+def test_an_account_that_is_no_person_is_never_a_bot_suggestion() -> None:
+    # A room's turns can look templated, but it is modeled on purpose.
+    accounts = [_account("room", "Standup Bot", person=False)]
+    posts = _posts("room", ALERTS)
+
+    assert _run(accounts, posts) == {}
+
+
 def test_a_session_mostly_from_bots_is_noisy() -> None:
     posts = (
         _posts("bot", ALERTS * 3, session="alerts")  # 24 of 25

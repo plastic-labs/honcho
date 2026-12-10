@@ -1242,13 +1242,16 @@ def _person_context(
 ) -> dict[str, Any]:
     """A person as received, keeping only what the source set.
 
-    The bot flag, handle and aliases appear only when the source sent them. The
+    The bot and person flags, handle and aliases appear only when the source set
+    them (`person` only when false). The
     email never does: only its workspace-scoped digest, which the identity
     suggestions compare.
     """
     unset = {"email"}
     if not person.bot:
         unset.add("bot")
+    if person.person:
+        unset.add("person")
     if person.handle is None:
         unset.add("handle")
     if not person.aliases:

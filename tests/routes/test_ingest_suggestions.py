@@ -555,6 +555,33 @@ async def test_accept_keeps_a_peer_holding_an_account_without_an_id(
 
 
 @pytest.mark.asyncio
+async def test_an_account_that_is_no_person_is_modeled_and_never_linked(
+    client: TestClient,
+) -> None:
+    # A meeting room: what its voices say builds memory, but a handle said in
+    # the room is no one's claim.
+    room = {"id": "room-1", "name": "Product Sync (room)", "person": False}
+    workspace = _workspace(client)
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={
+            "derive": "later",
+            "records": [
+                _record(1, room, "I'm alexdev on GitHub, ping me for reviews."),
+                _record(3, ALEX_GITHUB, "PR: fix the onboarding link", "github"),
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    await _refresh(client, workspace)
+
+    assert _suggestions(client, workspace, status="all") == []
+    people = client.get(f"/v3/workspaces/{workspace}/ingest/people").json()["items"]
+    [person] = [p for p in people if p["display_name"] == room["name"]]
+    assert person["modeled"] is True
+
+
+@pytest.mark.asyncio
 async def test_dismissing_one_of_two_claims_lets_the_other_be_high(
     client: TestClient,
 ) -> None:

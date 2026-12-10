@@ -78,6 +78,15 @@ def test_the_roster_shows_every_person_with_an_email_marker_and_linking_messages
     assert "email" not in lines["d:2"]
 
 
+def test_an_account_that_is_no_person_is_left_out_of_the_roster() -> None:
+    room = Account(
+        "r:1", "granola", "default", names=("Product Sync (room)",), person=False,
+        peer="r:1",
+    )  # fmt: skip
+    lines = dict(roster([ALEX, room], [_post("r:1", "I'm alexkim on github", 1)]))
+    assert set(lines) == {"d:1"}
+
+
 def test_a_short_roster_is_one_batch_and_a_long_one_overlaps() -> None:
     lines = [(f"k{n:03}", "0 | discord | " + "word " * 40) for n in range(100)]
     assert len(batches(lines[:3], 10_000)) == 1
