@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Changed
 
-- The turbopuffer client is upgraded from 1.21.0 to 3.2.2 (`turbopuffer>=3.2.2`), which the Docker image picks up through `uv sync --frozen`. Requests and results are unchanged. The client now serializes with `meteorjson` instead of `orjson`, so the default image no longer installs `orjson` (the `chromadb` extra still does), and uses `httpx2` for its HTTP layer
+- The turbopuffer client is upgraded from 1.21.0 to 3.2.2 (`turbopuffer>=3.2.2`), which the Docker image picks up through `uv sync --frozen`. Requests and results are unchanged. The client now serializes with `meteorjson` instead of `orjson`, so the default image no longer installs `orjson` (the `chromadb` extra still does), and uses `httpx2` for its HTTP layer (#1715)
 
 ### Fixed
 
