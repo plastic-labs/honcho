@@ -730,6 +730,12 @@ async def open_high_pairs(
     )
 
 
+async def open_pairs(db: AsyncSession, workspace_name: str) -> list[tuple[str, str]]:
+    """The account pairs of the workspace's open suggestions."""
+    table = models.IngestSuggestion
+    return await _same_person_pairs(db, workspace_name, table.status == "open")
+
+
 async def applied_pairs(
     db: AsyncSession, workspace_name: str
 ) -> dict[tuple[str, str], str]:

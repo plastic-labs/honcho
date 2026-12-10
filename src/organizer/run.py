@@ -54,6 +54,7 @@ from src.crud.ingest_suggestions import (
     load_inputs,
     open_high_pairs,
     open_model_pairs,
+    open_pairs,
     sample_posts,
     save_suggestions,
     unlinkable_held,
@@ -399,6 +400,7 @@ async def refresh_suggestions(workspace_name: str) -> None:
         # Taken back only in the dry run; after it they wait for steering.
         applied = await applied_pairs(db, workspace_name) if derived_at is None else {}
         made_by_model = await open_model_pairs(db, workspace_name)
+        open_now = await open_pairs(db, workspace_name)
         dismissed = await dismissed_pairs(db, workspace_name)
         excluded = await excluded_peers(db, workspace_name)
         accepted, not_bots = await decided_bots(db, workspace_name)
@@ -444,6 +446,12 @@ async def refresh_suggestions(workspace_name: str) -> None:
             if all(k in present for k in pair) and ran.reconsidered(pair)
         }
         retained = [pair for pair in retained if pair not in stale]
+    # An account marked no person is never linked: an open suggestion made
+    # before a record said so is withdrawn, so no one can accept or apply it.
+    no_person = {a.key for a in inputs.accounts if not a.person}
+    if no_person:
+        stale |= {pair for pair in open_now if no_person.intersection(pair)}
+        retained = [pair for pair in retained if not no_person.intersection(pair)]
     # Checked with the `high` suggestions still open from earlier refreshes:
     # accepting them all must not join two people either.
     found, demoted = suggest_from(comparison, retained, judgments)

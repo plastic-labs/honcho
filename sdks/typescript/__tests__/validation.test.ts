@@ -8,6 +8,7 @@ import { describe, expect, test } from 'bun:test'
 import { ZodError, z } from 'zod'
 import {
   ChatQuerySchema,
+  ingestRecordToApi,
   ContextParamsSchema,
   FileUploadSchema,
   HonchoConfigSchema,
@@ -454,5 +455,31 @@ describe('PeerAdditionToApiSchema joinedAt', () => {
     expect(PeerAdditionToApiSchema.parse(['alice', { joinedAt }])).toEqual({
       alice: { joined_at: joinedAt },
     })
+  })
+})
+
+describe('ingestRecordToApi person', () => {
+  const record = {
+    source: 'granola',
+    sourceInstance: 'default',
+    sourceId: 'turn-1',
+    createdAt: '2026-11-04T10:00:00Z',
+    content: "We'll ship it Friday.",
+  }
+
+  test('sends an account marked as no person', () => {
+    const api = ingestRecordToApi({
+      ...record,
+      author: { id: 'room:1', name: 'Product Sync (room)', person: false },
+    }) as { author: Record<string, unknown> }
+    expect(api.author.person).toBe(false)
+  })
+
+  test('leaves person out when it is not set', () => {
+    const api = ingestRecordToApi({
+      ...record,
+      author: { id: 'u1', name: 'Alex' },
+    }) as { author: Record<string, unknown> }
+    expect(api.author.person).toBeUndefined()
   })
 })

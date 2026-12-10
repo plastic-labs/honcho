@@ -582,6 +582,34 @@ async def test_an_account_that_is_no_person_is_modeled_and_never_linked(
 
 
 @pytest.mark.asyncio
+async def test_marking_an_account_no_person_withdraws_its_open_suggestions(
+    client: TestClient,
+) -> None:
+    # The room came in before its connector sent the flag, and got a link
+    # suggestion; once a record marks it no person, nothing may link it.
+    room = {"id": "room-1", "name": "Product Sync (room)"}
+    workspace = _workspace(client)
+
+    def ingest(*records: dict[str, Any]) -> None:
+        response = client.post(
+            f"/v3/workspaces/{workspace}/ingest",
+            json={"derive": "later", "records": list(records)},
+        )
+        assert response.status_code == 200, response.text
+
+    ingest(
+        _record(1, room, "I'm alexdev on GitHub, ping me for reviews."),
+        _record(3, ALEX_GITHUB, "PR: fix the onboarding link", "github"),
+    )
+    await _refresh(client, workspace)
+    assert len(_suggestions(client, workspace)) == 1
+
+    ingest(_record(2, {**room, "person": False}, "Shipping Friday."))
+    await _refresh(client, workspace)
+    assert _suggestions(client, workspace) == []
+
+
+@pytest.mark.asyncio
 async def test_dismissing_one_of_two_claims_lets_the_other_be_high(
     client: TestClient,
 ) -> None:
