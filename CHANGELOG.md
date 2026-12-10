@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Fixed
 
+- Chat is told today's date, with the query: asked about "this week" or "the most recent" meeting, peer and workspace chat answered from months earlier, because their date tools had no "now" to count from. The date isn't in the system prompt, so prompt caching is unchanged
 - Queue status counted a work unit that ended in an error as completed, so a backlog that failed looked finished. `failed_work_units`, in the response and in each session's breakdown, now counts those units, and `completed_work_units` counts only units that finished without an error. `total_work_units` is the sum of the four. Failed units stay in the count for `DERIVER_QUEUE_ERROR_RETENTION_SECONDS` (30 days by default) (#1236, #1702)
 
 ## [3.8.0] - 2026-12-04
