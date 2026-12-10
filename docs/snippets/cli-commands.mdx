@@ -305,8 +305,8 @@ honcho ingest from [<source>]
 <ParamField path="--derive" type="string">
   later (default): store without deriving until `honcho ingest derive`; now: derive as records arrive, which ends the dry run; auto: later during the dry run, now after it (default: later; auto with --follow).
 </ParamField>
-<ParamField path="--bots" type="string" default="interacted">
-  Bot records to import. interacted (default): only those a person replied to or mentioned the bot about; all; none.
+<ParamField path="--bots" type="string">
+  Bot records to import. interacted (default): only those a person replied to or mentioned the bot about; all; none (a source whose bot records are its content sets its own).
 </ParamField>
 <ParamField path="--follow" type="boolean">
   Catch up from the saved position, then follow the source live until stopped (Ctrl-C); for sources that can.

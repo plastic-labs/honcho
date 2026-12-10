@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - `honcho ingest derive --source NAME` (with `--source-instance`) derives one source: every session holding its waiting records, whole
 - `honcho ingest release REF...` and `honcho ingest discard REF...`: after the dry run, a new account's records are held for review; release writes a held person's records, discard drops them now and later. `honcho ingest status` says how many records are held and adds a `held` column to the people table.
 - `honcho doctor`'s queue health line and `honcho ingest derive`'s progress line show failed work units, which the server no longer counts as done (#1702)
+- A source for `honcho ingest from` can set `bots`, its own `--bots` default, for a source whose bot records are its content rather than noise nobody answered, such as a meeting notetaker's summaries. `--bots` given on the command line still wins
 
 ### Changed
 

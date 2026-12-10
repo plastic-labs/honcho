@@ -1450,6 +1450,44 @@ def test_from_runs_the_source_and_imports_each_container(cfg, runner):
     assert summary["bot_records_held_back"] == 1
 
 
+class _Notetaker(_FakeSource):
+    """A source whose bot records are its content, as a notetaker's summaries are."""
+
+    bots = "all"
+
+
+def test_from_takes_the_sources_own_bots_default(cfg, runner):
+    client, ingest = _sending_client()
+
+    result = _from(
+        runner,
+        ["fake", "-w", "ws1"],
+        client,
+        fake=_Notetaker({"#ci": _bot_thread()[1:]}),
+    )
+
+    assert result.exit_code == 0, result.stderr
+    sent = [r.source_id for (chunk,), _ in ingest.call_args_list for r in chunk]
+    assert sent == ["m1", "m2", "m3"]
+    assert json.loads(result.stdout)["bot_records_held_back"] == 0
+
+
+def test_from_bots_given_overrides_the_sources_default(cfg, runner):
+    client, ingest = _sending_client()
+
+    result = _from(
+        runner,
+        ["fake", "-w", "ws1", "--bots", "interacted"],
+        client,
+        fake=_Notetaker({"#ci": _bot_thread()[1:]}),
+    )
+
+    assert result.exit_code == 0, result.stderr
+    sent = [r.source_id for (chunk,), _ in ingest.call_args_list for r in chunk]
+    assert sent == ["m2", "m3"]
+    assert json.loads(result.stdout)["bot_records_held_back"] == 1
+
+
 def test_from_an_unknown_source_is_an_error(cfg, runner):
     client, _ = _sending_client()
 
