@@ -22,6 +22,8 @@ class AppTransport(httpx.BaseTransport):
             str(request.url),
             content=request.read(),
             headers=request.headers.multi_items(),
+            # Let the SDK's own client decide about redirects, as in production.
+            follow_redirects=False,
         )
         return httpx.Response(
             response.status_code,
