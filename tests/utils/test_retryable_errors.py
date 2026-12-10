@@ -3,7 +3,9 @@
 from typing import cast
 
 import httpx
+import httpx2
 import pytest
+import turbopuffer
 from sqlalchemy.exc import DBAPIError, OperationalError
 
 from src.utils.retryable_errors import (
@@ -127,6 +129,25 @@ def test_non_db_exceptions_are_not_db_retryable():
 def test_transport_classification(exc: BaseException, expected: bool):
     assert is_retryable_error(exc) is expected
     assert not is_retryable_db_error(exc)
+
+
+_TPUF_REQUEST = httpx2.Request("POST", "https://tpuf.example/v2/namespaces/ns/query")
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        turbopuffer.APIConnectionError(request=_TPUF_REQUEST),
+        turbopuffer.APITimeoutError(request=_TPUF_REQUEST),
+    ],
+)
+def test_turbopuffer_transport_errors_are_retryable(exc: BaseException):
+    """turbopuffer 3.x runs on httpx2, so its errors don't chain to httpx."""
+    assert is_retryable_error(exc)
+    assert not is_retryable_db_error(exc)
+    wrapper = RuntimeError("semantic dedup lookup failed")
+    wrapper.__cause__ = exc
+    assert is_retryable_error(wrapper)
 
 
 def test_transport_error_nested_in_cause_chain():
