@@ -69,4 +69,4 @@ jobs:
       - name: Every connector is installed
         run: |
           docker run --rm honcho-follower honcho ingest from --json \
-            | python3 -c 'import json, sys; got = {s["source"] for s in json.load(sys.stdin)}; want = {"discord", "github", "linear", "slack"}; assert want <= got, got; print(sorted(got))'
+            | python3 -c 'import json, sys; got = {s["source"] for s in json.load(sys.stdin)}; want = {"discord", "github", "granola", "linear", "slack"}; assert want <= got, got; print(sorted(got))'
