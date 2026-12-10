@@ -227,3 +227,18 @@ To load a local build in Kilo, build it and point the `plugin` array at the serv
 ```
 
 Plugin logs appear in Kilo's log under `service=kilo-honcho`; run `kilo run --print-logs` to see them on stderr.
+
+### Releases
+
+Maintainers cut releases from the `Release kilo-honcho` workflow, which takes the version as a dispatch input:
+
+```bash
+gh workflow run kilo-honcho-release.yml -f version=0.2.0
+```
+
+The workflow runs the typecheck and tests, stamps the version into `package.json`, and stages it on npm through trusted publishing. No npm token is stored anywhere, and nothing in the repo needs a version bump. A staged version is not installable until a maintainer approves it with 2FA:
+
+1. Wait for npm's malware scan to finish, then approve the staged version in the package's Staged Packages tab on npmjs.com, or run `npm stage list` and `npm stage approve <id>`.
+2. Publish the draft GitHub Release `kilo-honcho-v0.2.0` that the workflow created. This creates the tag on the commit that was staged.
+
+If the stage is rejected, delete the draft release. Prerelease versions (`0.2.0-rc.1`) stage under the `next` dist-tag. Re-dispatching a version that is already on npm only fills in a missing draft release. Release notes come from the version's section in `CHANGELOG.md`.

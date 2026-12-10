@@ -140,3 +140,18 @@ if (cred?.reauthRequired) console.warn('Honcho sign-in expired; sign in again')
 Resolution, highest wins: `HONCHO_API_KEY` env → `hosts.<host>.oauth` → `hosts.<host>.apiKey` → that grant expired. Each plugin has one grant, in its own host block, and never uses another plugin's, so plugins signed in to different tenants stay separate.
 
 Every refresh supersedes the grant's previous access token (the API gateway may keep accepting it for up to 5 minutes from its cache, then rejects it), so a long-running process must call `ensureFreshCredential` before each batch of requests and update its SDK client's key in place rather than cache a token or build a new client.
+
+## Releases
+
+Maintainers cut releases from the `Release harness-plugin-core` workflow, which takes the version as a dispatch input:
+
+```bash
+gh workflow run harness-plugin-core-release.yml -f version=0.3.0
+```
+
+The workflow runs the typecheck and tests, stamps the version into `package.json`, and stages it on npm through trusted publishing. No npm token is stored anywhere, and nothing in the repo needs a version bump. A staged version is not installable until a maintainer approves it with 2FA:
+
+1. Wait for npm's malware scan to finish, then approve the staged version in the package's Staged Packages tab on npmjs.com, or run `npm stage list` and `npm stage approve <id>`.
+2. Publish the draft GitHub Release `harness-plugin-core-v0.3.0` that the workflow created. This creates the tag on the commit that was staged.
+
+If the stage is rejected, delete the draft release. Prerelease versions (`0.3.0-rc.1`) stage under the `next` dist-tag. Re-dispatching a version that is already on npm only fills in a missing draft release. Release notes come from the version's section in `CHANGELOG.md`. A plugin picks up a new core only when its own dependency range allows it, so a breaking core release also needs a release of each plugin that moves to it.
