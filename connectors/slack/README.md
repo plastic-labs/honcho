@@ -24,6 +24,17 @@ file, with these bot scopes:
 The app reads only channels it has been added to (`/invite @app` in the
 channel). Direct messages and group DMs are never read.
 
+To follow the workspace live (`--follow`), the app also needs:
+
+- **Socket Mode** turned on (Settings → Socket Mode), and an app-level token
+  (`xapp-...`, Basic Information → App-Level Tokens) with `connections:write`,
+  in a second file. Socket Mode is a connection the follower opens itself, so
+  nothing has to reach the machine it runs on.
+- **Event Subscriptions** on, with these bot events: `message.channels` (and
+  `message.groups` for private channels), `member_joined_channel`,
+  `channel_left` and `channel_rename` (and `group_left` and `group_rename` for
+  private channels).
+
 ## Use
 
 ```bash
@@ -43,6 +54,21 @@ honcho ingest from slack --token-file ~/.slack.token -w acme
 The package registers itself as the `slack` source for `honcho ingest from`
 (`pip install honcho-cli ./connectors/slack`). There the CLI sends the records
 and holds back bot records no person interacted with (`--bots`).
+
+**Following live.** `honcho ingest from slack --follow --token-file
+~/.slack.token --app-token-file ~/.slack-app.token -w acme` catches up from the
+position saved in Honcho, then takes new messages, replies, edits and deletes
+over Socket Mode until stopped (Ctrl-C). Run it again, on any machine, and it
+carries on from where it got to. A public channel the app is added to is
+followed from its start (with the default selection), and one it leaves isn't
+followed any more, including while it was disconnected: each reconnect lists
+the channels again.
+
+After any downtime, new messages come back from history, and so do new replies
+in threads started up to 7 days before where it got to. A reply in an older
+thread posted while it was down isn't seen, nor a message created and deleted
+while it was down. Edits and deletes are taken while connected, and change
+stored records only during the dry run.
 
 **Which channels.** By default, every public channel the app is in, archived
 ones included. `--channel` (repeatable) or `--channels-file` (one ID per line,

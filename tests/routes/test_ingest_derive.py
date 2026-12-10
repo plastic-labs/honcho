@@ -390,3 +390,139 @@ def test_only_workspace_keys_reach_the_ingest_routes(
     client.headers["Authorization"] = f"Bearer {create_jwt(JWTParams(w=workspace))}"
     response = client.post(url, json=body)
     assert response.status_code == 200, response.text
+
+
+async def _deferred_by_source(db: AsyncSession, workspace: str) -> dict[str, int]:
+    record = models.IngestRecord
+    rows = await db.execute(
+        select(record.source, func.count())
+        .where(record.workspace_name == workspace, record.derivation == "deferred")
+        .group_by(record.source)
+    )
+    return dict(rows.tuples().all())
+
+
+def _github(**overrides: Any) -> dict[str, Any]:
+    return _record(
+        source="github",
+        source_instance="org1",
+        container={"id": "repo-1", "name": "honcho"},
+        **overrides,
+    )
+
+
+async def test_source_filter_releases_only_sessions_holding_that_source(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client)
+    _ingest(client, workspace, _record(), _record(), _github(), derive="later")
+
+    released = await ingest_crud.release_deferred(
+        db_session, workspace, source="github"
+    )
+
+    assert released.pending == 1
+    assert await _deferred_by_source(db_session, workspace) == {"discord": 2}
+
+
+async def test_source_filter_releases_a_mixed_session_whole(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client)
+    _ingest(
+        client,
+        workspace,
+        _record(session_id="shared"),
+        _github(session_id="shared"),
+        _record(),
+        derive="later",
+    )
+
+    released = await ingest_crud.release_deferred(
+        db_session, workspace, source="github", source_instance="org1"
+    )
+
+    assert released.pending == 2
+    assert released.sessions == ["shared"]
+    assert await _deferred_by_source(db_session, workspace) == {"discord": 1}
+
+
+async def test_created_before_leaves_later_records_deferred(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client)
+    _ingest(client, workspace, _record(), _record(), derive="later")
+    cutoff = await db_session.scalar(select(func.clock_timestamp()))
+    assert cutoff is not None
+    await db_session.commit()
+    _ingest(client, workspace, _record(), derive="later")
+
+    released = await ingest_crud.release_deferred(
+        db_session, workspace, created_before=cutoff
+    )
+
+    assert released.pending == 2
+    assert await ingest_crud.count_deferred(db_session, workspace) == 1
+
+
+async def test_count_deferred_applies_the_same_filters(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client)
+    _ingest(client, workspace, _record(), _github(), derive="later")
+    cutoff = await db_session.scalar(select(func.clock_timestamp()))
+    assert cutoff is not None
+    await db_session.commit()
+    _ingest(client, workspace, _github(), derive="later")
+
+    count = ingest_crud.count_deferred
+    assert await count(db_session, workspace) == 3
+    assert await count(db_session, workspace, source="github") == 2
+    assert await count(db_session, workspace, source="github", source_instance="x") == 0
+    assert await count(db_session, workspace, created_before=cutoff) == 2
+    assert (
+        await count(db_session, workspace, source="github", created_before=cutoff) == 1
+    )
+
+
+async def test_source_filtered_release_still_ends_the_dry_run(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client)
+    _ingest(client, workspace, _record(), _github(), derive="later")
+
+    await ingest_crud.release_deferred(db_session, workspace, source="github")
+
+    derived_at = await db_session.scalar(
+        select(models.Workspace.ingest_derived_at).where(
+            models.Workspace.name == workspace
+        )
+    )
+    assert derived_at is not None
+
+
+async def test_a_mixed_session_stays_selected_across_release_batches(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client)
+    _ingest(
+        client,
+        workspace,
+        _github(session_id="shared", created_at="2026-11-04T10:00:00Z"),
+        _record(session_id="shared", created_at="2026-11-04T10:01:00Z"),
+        _record(session_id="shared", created_at="2026-11-04T10:02:00Z"),
+        derive="later",
+    )
+
+    first = await ingest_crud.release_deferred(
+        db_session, workspace, limit=2, source="github"
+    )
+    # The github record is released, and the session still has a deferred one.
+    assert first.pending == 2
+    assert await ingest_crud.count_deferred(db_session, workspace, source="github") == 1
+    second = await ingest_crud.release_deferred(
+        db_session, workspace, limit=2, source="github"
+    )
+
+    assert second.pending == 1
+    assert await _deferred_by_source(db_session, workspace) == {}

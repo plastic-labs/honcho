@@ -1545,6 +1545,7 @@ version = "0.1.0"
 source = { editable = "connectors/slack" }
 dependencies = [
     { name = "httpx" },
+    { name = "websockets" },
 ]
 
 [package.optional-dependencies]
@@ -1556,6 +1557,7 @@ dev = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
+    { name = "websockets", specifier = ">=13.0" },
 ]
 provides-extras = ["dev"]
 

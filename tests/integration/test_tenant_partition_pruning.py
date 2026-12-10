@@ -35,7 +35,7 @@ from src.cache.client import cache
 from src.config import settings
 from src.crud import graph as graph_crud
 from src.crud import ingest as ingest_crud
-from src.crud import ingest_link, ingest_status
+from src.crud import ingest_estimate, ingest_link, ingest_status
 from src.crud.message import (
     _grep_messages_internal,  # pyright: ignore[reportPrivateUsage]
 )
@@ -366,6 +366,23 @@ async def _ingest_review(db: AsyncSession, _source_id: str) -> list[Any]:
     return [status.records.deferred, status.people, len(people), len(sessions)]
 
 
+async def _ingest_estimate(db: AsyncSession, _source_id: str) -> list[Any]:
+    # The estimate's reads: modeled sessions, the first import for one source
+    # (its sessions first), and the pace windows.
+    await ingest_crud.ingest_batch(db, "w", _ingest_batch(derive="later"))
+    workspace = await ingest_status.require_auto_workspace(db, "w")
+    as_of = await db.scalar(select(func.statement_timestamp()))
+    assert as_of is not None
+    first = await ingest_estimate.first_import(
+        db, workspace, as_of=as_of, source="discord"
+    )
+    paced = await ingest_estimate.pace(db, workspace, days=[7, 30])
+    return [
+        sorted((k.source, v.records) for k, v in first.items()),
+        sorted((k.source, [p.records for p in v]) for k, v in paced.items()),
+    ]
+
+
 async def _ingest_link_and_reset(db: AsyncSession, _source_id: str) -> list[Any]:
     # A link refused because the person has messages (its eligibility reads),
     # then a reset (its session sweep).
@@ -421,6 +438,7 @@ _CASES: dict[str, _Case] = {
     "ingest API write": _ingest_write,
     "ingest derive": _ingest_derive,
     "ingest review": _ingest_review,
+    "ingest estimate": _ingest_estimate,
     "ingest link and reset": _ingest_link_and_reset,
     "conclusion soft delete": _conclusion_delete,
     "session delete": _session_delete,
