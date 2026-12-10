@@ -70,7 +70,8 @@ def read_notes(
     one in full.
 
     A note Granola no longer serves (404: unsummarized, or out of the key's
-    scope now) is skipped. One that keeps failing is noted as unreadable.
+    scope now) or refuses for good (another 4xx) is skipped. One that fails
+    in a way that may pass (a timeout, a server error) is noted as unreadable.
 
     Raises:
         GranolaError: the list couldn't be read, or the key was refused.
@@ -88,6 +89,12 @@ def read_notes(
         except GranolaError as error:
             if error.status == 401:
                 raise
+            if not error.retryable:
+                # Refused for good (a scope the key lacks, a note gone): it
+                # would be refused again, so it's skipped, not waited on.
+                logger.warning("Skipping %s: %s", note_id, error)
+                found.skipped["refused"] += 1
+                continue
             logger.warning("Couldn't read %s: %s", note_id, error)
             found.unreadable[note_id] = str(error)
             continue

@@ -26,6 +26,7 @@ from .fakes import (
     SAM,
     UNTITLED,
     WEEKLY_1,
+    WEEKLY_1_TURNS,
     WEEKLY_2,
     line,
     note,
@@ -169,7 +170,7 @@ def test_the_microphone_is_the_owner_and_their_lines_are_one_turn() -> None:
     first = _turns()[0]
     assert first["author"] == _person(ALEX)
     assert first["content"] == "Morning all.\nLet's start."
-    assert first["source_id"] == "not_weekly00000001:turn:0001"
+    assert first["source_id"] == "not_weekly00000001:turn:20261103100005000"
     assert first["created_at"] == "2026-11-03T10:00:05.000Z"
     assert first["revised_at"] == "2026-11-03T11:00:00.000Z"
     assert first["container"] == series_of(WEEKLY_1).as_container()
@@ -206,7 +207,7 @@ def test_any_other_speaker_is_granola_with_the_label_it_gave() -> None:
         "[Pat Customer] Pat here.",
     ]
     ids = [t["source_id"] for t in turns]
-    assert ids == [f"not_weekly00000001:turn:{n:04d}" for n in range(1, 7)]
+    assert ids == WEEKLY_1_TURNS
 
 
 def test_a_long_turn_is_split_within_the_ingest_limit() -> None:
@@ -227,7 +228,10 @@ def test_a_long_turn_is_split_within_the_ingest_limit() -> None:
 
 def test_a_deleted_note_becomes_deletes_for_what_was_sent() -> None:
     deletes = delete_records(
-        "not_weekly00000001", INSTANCE, turns=2, at="2026-11-07T09:00:00Z"
+        "not_weekly00000001",
+        INSTANCE,
+        turns=["not_weekly00000001:turn:0001", "not_weekly00000001:turn:0002"],
+        at="2026-11-07T09:00:00Z",
     )
     assert deletes == [
         {

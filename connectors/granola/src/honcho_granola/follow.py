@@ -42,7 +42,6 @@ from honcho_granola.mapping import (
     items,
     series_of,
     transcript_records,
-    turn_id,
 )
 from honcho_granola.options import stamp
 
@@ -144,7 +143,7 @@ class GranolaFollower:
         # Notes sent this run, and their transcript turns, so a delete names
         # them all.
         self._sent_notes: set[str] = set()
-        self._turns: dict[str, int] = {}
+        self._turns: dict[str, set[str]] = {}
         self._deleted: set[str] = set()
         # Each series' name, from the latest meeting read: (meeting time, name).
         self._names: dict[str, tuple[str, str]] = {}
@@ -242,10 +241,16 @@ class GranolaFollower:
         for item in deletes:
             note_id = str(item["id"])
             try:
-                turns = self._turn_count(note_id)
+                turns = self._turn_ids(note_id)
             except GranolaError as error:
-                unreadable[note_id] = str(error)
-                continue
+                if error.retryable or error.status == 401:
+                    unreadable[note_id] = str(error)
+                    continue
+                # Refused for good: the summary is deleted; its turns can't
+                # be found, and trying again every poll would hold the
+                # watermark for ever.
+                logger.warning("Couldn't read %s's turns: %s", note_id, error)
+                turns = []
             for record in delete_records(
                 note_id, self.instance, turns=turns, at=item.get("deleted_at")
             ):
@@ -271,19 +276,14 @@ class GranolaFollower:
         longer has (a transcript shortened by an update); return how many.
         Known for what this run sent; after a restart only from then on."""
         dropped = 0
-        now: dict[str, int] = {}
+        now: dict[str, set[str]] = {}
         for record in records:
             note_id = str(record["metadata"]["note_id"])
-            turn = (
-                int(record["metadata"]["turn"])
-                if record["metadata"]["kind"] == "transcript"
-                else 0
-            )
-            now[note_id] = max(now.get(note_id, 0), turn)
-        for note_id, count in now.items():
-            before = self._turns.get(note_id, 0)
-            for n in range(count + 1, before + 1):
-                key = turn_id(note_id, n)
+            ids = now.setdefault(note_id, set())
+            if record["metadata"]["kind"] == "transcript":
+                ids.add(str(record["source_id"]))
+        for note_id, ids in now.items():
+            for key in sorted(self._turns.get(note_id, set()) - ids):
                 self._seen.pop(key, None)
                 self._hand(
                     {
@@ -294,20 +294,23 @@ class GranolaFollower:
                     }
                 )
                 dropped += 1
-            self._turns[note_id] = count
+            self._turns[note_id] = ids
         return dropped
 
-    def _turn_count(self, note_id: str) -> int:
-        """How many transcript turns were sent for a note: as counted this run,
-        else, with transcripts, as many as the note has now."""
+    def _turn_ids(self, note_id: str) -> list[str]:
+        """The transcript turns sent for a note, by source ID: as counted this
+        run, else, with transcripts, as many as the note has now."""
         known = self._turns.get(note_id)
         if known is not None or not self.transcripts:
-            return known or 0
+            return sorted(known or ())
         note: Json | None = self.client.note(note_id, transcript=True)
         if note is None:
-            return 0
+            return []
         lines = items(note.get("transcript"))
-        return len(transcript_records(note, series_of(note), self.instance, lines))
+        return [
+            str(r["source_id"])
+            for r in transcript_records(note, series_of(note), self.instance, lines)
+        ]
 
     def _position(self) -> dict[str, Any]:
         return dict(self.state.saved)

@@ -75,7 +75,7 @@ come oldest first, each summary before its transcript.
 | Ingest field | From Granola |
 |---|---|
 | `source`, `source_instance` | `granola`, the `--instance` name |
-| `source_id` | the note's ID; for a transcript turn, `{note id}:turn:{n}` |
+| `source_id` | the note's ID; for a transcript turn, `{note id}:turn:{start}`, the start time of the turn's first line as digits (`{n}`, its number, when a line has none) |
 | `created_at`, `revised_at` | the meeting's scheduled start (else when the note was created), and the note's last update, so an edited summary is sent as an edit; a turn starts when it was said |
 | `container` | the meeting series: `series:` and a hash of its title, or `note:` and the note's ID |
 | `author` | for a summary, Granola (see below); for a turn, who spoke (see below) |
@@ -154,6 +154,12 @@ never imported, ingest keeps only a tombstone.
   restart, a deleted note's transcript turns are counted again from the note,
   when Granola still serves it with `--transcripts`; otherwise only its summary
   is deleted. A delete is final: a note restored afterwards is refused.
-- A transcript turn's ID is its position in the transcript, so a transcript
-  Granola rewrites after it was sent can shift turns onto other IDs.
+- A transcript turn's ID is when its first line began, so a turn keeps its ID
+  when others before it come or go. A turn that goes (two turns merged after a
+  speaker was re-attributed) is deleted, and a delete is final: if a later edit
+  splits it out again at the same time, that turn is refused.
+- A note Granola refuses for good (a 403 or another 4xx, other than a key
+  refused) is skipped and counted, not waited on, so it can't hold the
+  watermark; one that fails in a way that may pass (a timeout, a 5xx) is read
+  again next poll.
 - Not read: private notes, attachments, folders and spaces.

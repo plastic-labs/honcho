@@ -12,7 +12,7 @@ from honcho.api_types import IngestRecord, IngestRecordDelete, parse_ingest_reco
 from honcho_granola.follow import GranolaFollower
 from honcho_granola.source import SOURCE
 
-from .fakes import DELETED, KEY, FakeGranola, client_for
+from .fakes import DELETED, KEY, WEEKLY_1_TURNS, FakeGranola, client_for, line
 
 T0 = datetime.datetime(2026, 11, 20, 12, 0, tzinfo=datetime.UTC)
 INSTANCE = "acme"
@@ -211,7 +211,7 @@ def test_a_deleted_note_deletes_its_summary_and_the_turns_sent() -> None:
     second = sink.sent[sent_before[0] :]
     assert [r["source_id"] for r in second] == [
         "not_weekly00000001",
-        *(f"not_weekly00000001:turn:{n:04d}" for n in range(1, 7)),
+        *WEEKLY_1_TURNS,
     ]
     assert {r["op"] for r in second} == {"delete"}
     assert {r["revised_at"] for r in second} == {"2026-11-20T12:30:00.000Z"}
@@ -228,7 +228,7 @@ def test_after_a_restart_a_deleted_notes_turns_are_counted_again() -> None:
 
     assert sink.ids() == [
         "not_weekly00000001",
-        *(f"not_weekly00000001:turn:{n:04d}" for n in range(1, 7)),
+        *WEEKLY_1_TURNS,
     ]
 
 
@@ -332,7 +332,73 @@ def test_a_turn_removed_from_a_transcript_is_deleted() -> None:
 
     second = sink.sent[sent_before[0] :]
     deletes = [r["source_id"] for r in second if r.get("op") == "delete"]
-    assert deletes == ["not_weekly00000001:turn:0006"]
+    assert deletes == [WEEKLY_1_TURNS[-1]]
+
+
+def test_a_transcript_that_shrinks_and_grows_never_reuses_a_deleted_turns_id() -> None:
+    fake = FakeGranola()
+    sent_at: list[int] = []
+
+    def shorten() -> None:
+        sent_at.append(len(sink.sent))
+        edited = fake.notes["not_weekly00000001"]
+        edited["transcript"] = edited["transcript"][:-1]
+        edited["updated_at"] = "2026-11-20T12:30:00Z"
+
+    def grow() -> None:
+        sent_at.append(len(sink.sent))
+        edited = fake.notes["not_weekly00000001"]
+        edited["transcript"] = [
+            *edited["transcript"],
+            line("Back again.", "2026-11-03T10:05:00Z", source="microphone"),
+        ]
+        edited["updated_at"] = "2026-11-20T13:30:00Z"
+
+    sink = FakeSink([shorten, grow])
+    follow(
+        fake,
+        sink,
+        times=[T0, T0 + datetime.timedelta(hours=1), T0 + datetime.timedelta(hours=2)],
+        transcripts=True,
+    )
+
+    deleted = {
+        r["source_id"]
+        for r in sink.sent
+        if r.get("op") == "delete" and r["source_id"].startswith("not_weekly")
+    }
+    grown = [r for r in sink.sent[sent_at[1] :] if r.get("op") != "delete"]
+    turns = [r for r in grown if r["metadata"]["kind"] == "transcript"]
+    assert deleted == {WEEKLY_1_TURNS[-1]}
+    assert len(turns) == 1
+    assert turns[0]["source_id"] not in deleted
+
+
+def test_a_note_the_key_may_not_read_does_not_hold_the_watermark() -> None:
+    fake = FakeGranola()
+    fake.forbidden = {"not_customer000001"}
+    sink = FakeSink()
+
+    follow(fake, sink, times=[T0])
+
+    assert "not_customer000001" not in sink.ids()
+    assert sink.saved
+    assert sink.saved[-1][0] == {"updated_after": MARK}
+    assert sink.saved[-1][1] is None
+
+
+def test_a_deleted_note_that_cant_be_read_still_has_its_summary_deleted() -> None:
+    fake = FakeGranola()
+    gone = fake.notes["not_weekly00000001"]
+    gone["deleted_at"] = gone["updated_at"] = "2026-11-20T11:00:00Z"
+    fake.forbidden = {"not_weekly00000001"}
+    sink = FakeSink()
+    sink.state = {"updated_after": "2026-11-20T10:00:00Z"}
+
+    follow(fake, sink, times=[T0], transcripts=True)
+
+    assert "not_weekly00000001" in sink.ids()
+    assert sink.saved[-1][0] == {"updated_after": MARK}
 
 
 def test_the_first_poll_deletes_notes_deleted_since_an_earlier_import() -> None:

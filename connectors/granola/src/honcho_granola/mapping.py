@@ -21,7 +21,7 @@ conversation. A note's private notes are never imported.
 import datetime
 import hashlib
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -321,9 +321,25 @@ class _Turn:
         return len(self.text())
 
 
-def turn_id(note_id: str, n: int) -> str:
-    """A transcript turn's source ID: the note's, then the turn's number."""
-    return f"{note_id}:turn:{n:04d}"
+def turn_id(note_id: str, key: str) -> str:
+    """A transcript turn's source ID: the note's, then the turn's key."""
+    return f"{note_id}:turn:{key}"
+
+
+def turn_key(start: str | None, n: int, taken: Collection[str]) -> str:
+    """A turn's key, from when its first line began, so it stays with that
+    speech when turns before it come or go: a turn that vanishes is deleted,
+    and ingest refuses a deleted record's ID for good, so a transcript that
+    shrinks and grows again must not give a later turn a vanished one's ID.
+    Without a start time, the turn's number (marked `n`); two turns that began
+    together get a suffix."""
+    base = re.sub(r"\D", "", start) if start else ""
+    base = base or f"n{n:04d}"
+    key, extra = base, 1
+    while key in taken:
+        extra += 1
+        key = f"{base}-{extra}"
+    return key
 
 
 def transcript_records(
@@ -370,7 +386,10 @@ def transcript_records(
         turns.append(_Turn(author, label, line, [text]))
 
     records: list[dict[str, Any]] = []
+    keys: set[str] = set()
     for n, turn in enumerate(turns, start=1):
+        key = turn_key(_utc_or_none(turn.first.get("start_time")), n, keys)
+        keys.add(key)
         metadata: dict[str, Any] = {
             "kind": "transcript",
             "note_id": str(note["id"]),
@@ -387,7 +406,7 @@ def transcript_records(
             {
                 "source": SOURCE,
                 "source_instance": instance,
-                "source_id": turn_id(str(note["id"]), n),
+                "source_id": turn_id(str(note["id"]), key),
                 "created_at": _utc_or_none(turn.first.get("start_time")) or fallback,
                 "revised_at": revised,
                 "container": series.as_container(),
@@ -413,11 +432,11 @@ def note_records(
 
 
 def delete_records(
-    note_id: str, instance: str, *, turns: int, at: Any = None
+    note_id: str, instance: str, *, turns: Iterable[str] = (), at: Any = None
 ) -> list[dict[str, Any]]:
-    """Deletes for a note's summary and its first `turns` transcript turns."""
+    """Deletes for a note's summary and the transcript turns (by source ID)."""
     revised = _utc_or_none(at)
-    ids = [note_id, *(turn_id(note_id, n) for n in range(1, turns + 1))]
+    ids = [note_id, *turns]
     return [
         {
             "op": "delete",

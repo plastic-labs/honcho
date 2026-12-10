@@ -16,6 +16,16 @@ SAM = {"name": "Sam Roe", "email": "sam@acme.test"}
 PAT = {"name": "Pat Customer", "email": "pat@customer.test"}
 PRIVATE = "PRIVATE-SECRET jot"
 
+# The first weekly note's transcript turns, keyed by when each began.
+WEEKLY_1_TURNS = [
+    "not_weekly00000001:turn:20261103100005000",
+    "not_weekly00000001:turn:20261103100020000",
+    "not_weekly00000001:turn:20261103100030000",
+    "not_weekly00000001:turn:20261103100040000",
+    "not_weekly00000001:turn:20261103100050000",
+    "not_weekly00000001:turn:20261103100100000",
+]
+
 
 def line(
     text: str,
@@ -214,6 +224,8 @@ class FakeGranola:
         self.rate_limit_next: int = 1
         self.refuse: int | None = None
         self.failing: set[str] = set()
+        # Notes the key's scope doesn't allow reading: refused for good.
+        self.forbidden: set[str] = set()
         self.page_size_seen: list[str] = []
 
     def handle(self, request: httpx.Request) -> httpx.Response:
@@ -235,6 +247,8 @@ class FakeGranola:
         note_id = parts[0]
         if note_id in self.failing:
             return httpx.Response(503, text="unavailable")
+        if note_id in self.forbidden:
+            return _error(403, "FORBIDDEN")
         found = self.notes.get(note_id)
         if found is None or note_id in self.missing:
             return _error(404, "NOTE_NOT_FOUND")

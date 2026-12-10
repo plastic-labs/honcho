@@ -14,7 +14,7 @@ from honcho_granola.export import IngestError, IngestSink, JsonlSink, export
 from honcho_granola.mapping import GRANOLA, series_of
 from honcho_granola.source import SOURCE
 
-from .fakes import CUSTOMER, KEY, PRIVATE, WEEKLY_1, FakeGranola
+from .fakes import CUSTOMER, KEY, PRIVATE, WEEKLY_1, WEEKLY_1_TURNS, FakeGranola
 from .fakes import client_for as _client
 
 INSTANCE = "acme"
@@ -99,10 +99,10 @@ def test_transcripts_come_after_each_summary_with_a_large_one_paged(
     weekly = [r for r in records if r["container"]["id"] == series_of(WEEKLY_1).id]
     assert [r["source_id"] for r in weekly] == [
         "not_weekly00000001",
-        *(f"not_weekly00000001:turn:{n:04d}" for n in range(1, 7)),
+        *WEEKLY_1_TURNS,
         "not_weekly00000002",
-        "not_weekly00000002:turn:0001",
-        "not_weekly00000002:turn:0002",
+        "not_weekly00000002:turn:20261110100005000",
+        "not_weekly00000002:turn:20261110100015000",
     ]
     assert stats.turns == 8
     # Too large to come with the note: read a page at a time.
@@ -115,8 +115,11 @@ def test_transcripts_come_after_each_summary_with_a_large_one_paged(
     by_id = {r["source_id"]: r for r in weekly}
     # The microphone is the note's owner (Sam), and a named speaker the
     # attendee with that name, their consecutive lines one turn.
-    assert by_id["not_weekly00000002:turn:0001"]["author"]["name"] == "Sam Roe"
-    second = by_id["not_weekly00000002:turn:0002"]
+    assert (
+        by_id["not_weekly00000002:turn:20261110100005000"]["author"]["name"]
+        == "Sam Roe"
+    )
+    second = by_id["not_weekly00000002:turn:20261110100015000"]
     assert second["author"]["name"] == "Alex Doe"
     assert second["content"] == "Nice.\nVery nice."
 
