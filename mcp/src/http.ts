@@ -63,6 +63,8 @@ const sessions = new Map<string, Session>()
 const requestAuth = new AsyncLocalStorage<{ rejected: boolean }>()
 const DEFAULT_SESSION_IDLE_MS = 30 * 60 * 1000
 const DEFAULT_SESSION_MAX = 128
+const DEFAULT_SESSION_MAX_PER_KEY = 32
+const TOKEN_CHECK_TIMEOUT_MS = 10_000
 
 function envInt(name: string, fallback: number): number {
   const n = Number(process.env[name])
@@ -150,6 +152,41 @@ function unauthorized(request: Request, message: string): Response {
   return jsonResponse({ error: message }, 401, {
     'WWW-Authenticate': `Bearer resource_metadata="${resourceMetadata}"`,
   })
+}
+
+/**
+ * Whether Honcho refuses this token, checked before a session takes a slot.
+ *
+ * `GET /v3/experimental` answers any valid key, whatever its scope, and reads
+ * no database. Only a 401 counts as a refusal: the hosted gateway answers 401
+ * for an unknown key on every path before it proxies, so an instance that
+ * predates the route (404) or an outage (5xx, network error) lets the session
+ * in rather than locking out real clients.
+ */
+async function tokenRejected(
+  config: HonchoConfig,
+  headers: Record<string, string>
+): Promise<boolean> {
+  try {
+    const response = await globalThis.fetch(
+      `${config.baseUrl.replace(/\/+$/, '')}/v3/experimental`,
+      {
+        headers: { ...headers, Authorization: `Bearer ${config.apiKey}` },
+        signal: AbortSignal.timeout(TOKEN_CHECK_TIMEOUT_MS),
+      }
+    )
+    await response.body?.cancel()
+    return response.status === 401
+  } catch {
+    return false
+  }
+}
+
+function tooManySessions(message: string, status: number): Response {
+  return jsonResponse(
+    { jsonrpc: '2.0', error: { code: -32000, message }, id: null },
+    status
+  )
 }
 
 async function handleMcp(request: Request): Promise<Response> {
@@ -258,16 +295,32 @@ async function handleMcp(request: Request): Promise<Response> {
   const config = configOrUnauthorized(request)
   if (config instanceof Response) return config
 
+  const headers = identityHeaders(
+    request.headers.get('User-Agent'),
+    request.headers.get(HEADER_PLUGIN)
+  )
+  if (await tokenRejected(config, headers)) return rejectedToken(request)
+
+  const maxSessions = envInt('MCP_SESSION_MAX', DEFAULT_SESSION_MAX)
+  if (sessions.size >= maxSessions) {
+    return tooManySessions('Too many active sessions', 503)
+  }
+  const maxPerKey = envInt(
+    'MCP_SESSION_MAX_PER_KEY',
+    DEFAULT_SESSION_MAX_PER_KEY
+  )
+  let keySessions = 0
+  for (const session of sessions.values()) {
+    if (session.apiKey === config.apiKey) keySessions++
+  }
+  if (keySessions >= maxPerKey) {
+    return tooManySessions('Too many active sessions for this key', 429)
+  }
+
   const auth = { rejected: false }
   const ctx: ToolContext = {
     config,
-    ...honchoClients(
-      config,
-      identityHeaders(
-        request.headers.get('User-Agent'),
-        request.headers.get(HEADER_PLUGIN)
-      )
-    ),
+    ...honchoClients(config, headers),
     onUnauthorized: () => {
       auth.rejected = true
       const mine = requestAuth.getStore()
@@ -275,21 +328,6 @@ async function handleMcp(request: Request): Promise<Response> {
     },
   }
   const server = createServer(ctx)
-
-  const maxSessions = envInt('MCP_SESSION_MAX', DEFAULT_SESSION_MAX)
-  if (sessions.size >= maxSessions) {
-    return jsonResponse(
-      {
-        jsonrpc: '2.0',
-        error: {
-          code: -32000,
-          message: 'Too many active sessions',
-        },
-        id: null,
-      },
-      503
-    )
-  }
 
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: () => crypto.randomUUID(),

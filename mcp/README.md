@@ -116,7 +116,11 @@ fills `workspace_id` when the tool argument is omitted, and optional
 `HOST` defaults to `0.0.0.0`, `PORT` to `3000`. `GET /health` is unauthenticated.
 MCP is served at `/` and `/mcp`. Idle sessions expire after
 `MCP_SESSION_IDLE_MS` (default 30 minutes); `MCP_SESSION_MAX` (default 128)
-caps concurrent sessions.
+caps concurrent sessions, and `MCP_SESSION_MAX_PER_KEY` (default 32) caps them
+per bearer token. Before a session takes a slot, the host checks its token with
+`GET /v3/experimental` and answers 401 if Honcho refuses it. A self-hosted
+Honcho older than 3.8.0 has no such route, so there the check lets every token
+through.
 
 A platform start command is `bun src/http.ts` (or `bun run http` from `mcp/`).
 This repo does not ship a `vercel.json`; serverless replicas do not share the
