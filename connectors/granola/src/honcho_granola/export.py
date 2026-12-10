@@ -26,8 +26,10 @@ from honcho_granola.mapping import (
     Json,
     Series,
     account,
+    items,
     meeting_time,
     note_records,
+    obj,
     series_of,
 )
 
@@ -72,11 +74,27 @@ def _reads_without_transcript(client: GranolaClient, note_id: str) -> bool:
         return False
 
 
+def _in_folders(note: Json, folders: Collection[str]) -> bool:
+    """Whether the note is in one of `folders` (casefolded names)."""
+    return any(
+        str(obj(f).get("name") or "").strip().casefold() in folders
+        for f in items(note.get("folder_membership"))
+    )
+
+
 def read_notes(
-    client: GranolaClient, *, updated_after: str | None, transcripts: bool
+    client: GranolaClient,
+    *,
+    updated_after: str | None,
+    transcripts: bool,
+    folders: Collection[str] = (),
 ) -> Read:
     """List the notes (updated after `updated_after`, if given) and read each
     one in full.
+
+    With `folders`, only notes in one of them (by name, case ignored) are kept.
+    Each note is read without its transcript first, to see its folders, and a
+    note in none of them is skipped before its transcript is read.
 
     A note Granola no longer serves (404: unsummarized, or out of the key's
     scope now) or refuses for good (another 4xx) is skipped. One that fails
@@ -87,6 +105,7 @@ def read_notes(
             `transcripts`, a note it can read has a transcript it can't.
     """
     found = Read()
+    wanted = {f.strip().casefold() for f in folders if f.strip()}
     for item in client.notes(updated_after=updated_after):
         note_id = str(item.get("id") or "")
         if not note_id:
@@ -95,7 +114,16 @@ def read_notes(
             found.deleted.append(item)
             continue
         try:
-            note = client.note(note_id, transcript=transcripts)
+            if wanted:
+                note = client.note(note_id)
+                if note is not None and not note.get("deleted_at"):
+                    if not _in_folders(note, wanted):
+                        found.skipped["outside_folders"] += 1
+                        continue
+                    if transcripts:
+                        note = client.note(note_id, transcript=True)
+            else:
+                note = client.note(note_id, transcript=transcripts)
         except GranolaError as error:
             if error.status == 401:
                 raise
@@ -110,8 +138,8 @@ def read_notes(
                 raise GranolaError(
                     403,
                     "transcripts can't be read with this key (transcript API"
-                    + " access may be off for the workspace); run without"
-                    + " --transcripts, or ask a workspace admin to allow it",
+                    + " access may be off for the workspace); run with"
+                    + " --no-transcripts, or ask a workspace admin to allow it",
                     retryable=False,
                     code=error.code,
                 ) from None
@@ -214,6 +242,7 @@ def export(
     instance: str,
     since: str | None = None,
     transcripts: bool = False,
+    folders: Collection[str] = (),
     shared_accounts: Collection[str] = (),
     progress: Callable[[str], None] = logger.info,
 ) -> tuple[Stats, Sink]:
@@ -223,7 +252,9 @@ def export(
     never creates a workspace or an output file. `since` (ISO 8601) keeps the
     notes updated since then, each one whole.
     """
-    read = read_notes(client, updated_after=since, transcripts=transcripts)
+    read = read_notes(
+        client, updated_after=since, transcripts=transcripts, folders=folders
+    )
     sink = make_sink()
     stats = Stats(unreadable=dict(read.unreadable))
     stats.skipped.update(read.skipped)

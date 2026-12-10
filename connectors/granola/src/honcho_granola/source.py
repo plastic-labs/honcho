@@ -59,9 +59,7 @@ class _ToCli:
 
 
 class GranolaSource:
-    help: str = (
-        "Granola meeting notes: their summaries, and with --transcripts what was said"
-    )
+    help: str = "Granola meeting notes: their summaries and what was said"
     follows: bool = True
     bots: str = "all"
 
@@ -69,8 +67,9 @@ class GranolaSource:
         parser = argparse.ArgumentParser(
             prog="honcho ingest from granola",
             description="Read the Granola meeting notes a key can see, and import"
-            + " them: each note's summary, written by Granola, and with"
-            + " --transcripts what was said. Use a workspace key, or a personal"
+            + " them: each note's summary, written by Granola, and what was said"
+            + " (--no-transcripts for summaries only; --folder to keep only some"
+            + " folders' notes). Use a workspace key, or a personal"
             + " key with only the Public notes scope, so only notes shared with the"
             + " workspace come in. The key is read from a file, so it never appears"
             + " in a command line.",
@@ -111,6 +110,7 @@ class GranolaSource:
                     instance=instance,
                     since=since,
                     transcripts=args.transcripts,
+                    folders=args.folder,
                     shared_accounts=args.shared_account,
                 )
         except GranolaError as error:
@@ -146,6 +146,7 @@ def _follow(
             interval=float(args.interval),
             since=since,
             transcripts=args.transcripts,
+            folders=args.folder,
             shared_accounts=args.shared_account,
         ).run()
     print(

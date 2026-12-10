@@ -14,7 +14,15 @@ from honcho_granola.export import IngestError, IngestSink, JsonlSink, export
 from honcho_granola.mapping import GRANOLA, series_of
 from honcho_granola.source import SOURCE
 
-from .fakes import CUSTOMER, KEY, PRIVATE, WEEKLY_1, WEEKLY_1_TURNS, FakeGranola
+from .fakes import (
+    CUSTOMER,
+    KEY,
+    PRIVATE,
+    WEEKLY_1,
+    WEEKLY_1_TURNS,
+    FakeGranola,
+    in_folder,
+)
 from .fakes import client_for as _client
 
 INSTANCE = "acme"
@@ -122,6 +130,45 @@ def test_transcripts_come_after_each_summary_with_a_large_one_paged(
     second = by_id["not_weekly00000002:turn:20261110100015000"]
     assert second["author"]["name"] == "Alex Doe"
     assert second["content"] == "Nice.\nVery nice."
+
+
+def _teams_folders(fake: FakeGranola) -> None:
+    in_folder(fake, "not_weekly00000001", "Weekly sync")
+    in_folder(fake, "not_weekly00000002", "Weekly sync")
+    in_folder(fake, "not_customer000001", "Customer calls")
+
+
+def test_folders_keep_only_notes_in_the_named_folders(tmp_path: Path) -> None:
+    fake = FakeGranola()
+    _teams_folders(fake)
+
+    stats, records = _export(
+        fake, tmp_path / "export", transcripts=True, folders=["weekly SYNC"]
+    )
+
+    assert {r["metadata"]["note_id"] for r in records} == {
+        "not_weekly00000001",
+        "not_weekly00000002",
+    }
+    assert stats.skipped["outside_folders"] == 2
+    # A note outside the folders is never read with its transcript.
+    with_transcript = [
+        path
+        for path, params in fake.requests
+        if params.get("include") == "transcript" or path.endswith("/transcript")
+    ]
+    assert with_transcript
+    assert not [p for p in with_transcript if "customer" in p or "untitled" in p]
+
+
+def test_without_folders_every_note_comes_in(tmp_path: Path) -> None:
+    fake = FakeGranola()
+    _teams_folders(fake)
+
+    stats, records = _export(fake, tmp_path / "export")
+
+    assert len({r["metadata"]["note_id"] for r in records}) == 4
+    assert not stats.skipped["outside_folders"]
 
 
 def test_since_asks_for_notes_updated_since(tmp_path: Path) -> None:
@@ -403,11 +450,42 @@ def test_the_cli_source_hands_over_each_series(
         "Acme / customer call",
         "Untitled meeting (2026-11-06)",
     ]
-    assert len(sink.records) == 4
+    # Transcripts are read by default: 4 summaries and 8 turns.
+    assert len(sink.records) == 12
     assert {r["source_instance"] for r in sink.records} == {"default"}
     # Its records are its content: the CLI's --bots defaults to all for it.
     assert SOURCE.bots == "all"
     assert SOURCE.follows is True
+
+
+def test_the_cli_source_reads_no_transcripts_when_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_client(monkeypatch, "honcho_granola.source", FakeGranola())
+    sink = _CliSink()
+
+    code = SOURCE.main(
+        ["--key-file", str(_key_file(tmp_path)), "--no-transcripts"], sink
+    )
+
+    assert code == 0
+    assert len(sink.records) == 4
+
+
+def test_the_cli_source_takes_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeGranola()
+    _teams_folders(fake)
+    _patch_client(monkeypatch, "honcho_granola.source", fake)
+    sink = _CliSink()
+
+    code = SOURCE.main(
+        ["--key-file", str(_key_file(tmp_path)), "--folder", "Weekly sync"], sink
+    )
+
+    assert code == 0
+    assert sink.containers == ["Weekly sync"]
 
 
 @pytest.mark.parametrize(

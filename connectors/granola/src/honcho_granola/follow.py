@@ -127,6 +127,7 @@ class GranolaFollower:
         interval: float = INTERVAL,
         since: str | None = None,
         transcripts: bool = False,
+        folders: Collection[str] = (),
         shared_accounts: Collection[str] = (),
         now: Callable[[], datetime.datetime] = _utcnow,
     ) -> None:
@@ -136,6 +137,7 @@ class GranolaFollower:
         self.interval: float = interval
         self.since: str | None = since
         self.transcripts: bool = transcripts
+        self.folders: Collection[str] = folders
         self.shared_accounts: Collection[str] = shared_accounts
         self.now: Callable[[], datetime.datetime] = now
         self.stats: FollowStats = FollowStats()
@@ -205,7 +207,10 @@ class GranolaFollower:
     def _poll(self, started: datetime.datetime) -> None:
         since = self.state.saved.get("updated_after") or self.since
         read = read_notes(
-            self.client, updated_after=since, transcripts=self.transcripts
+            self.client,
+            updated_after=since,
+            transcripts=self.transcripts,
+            folders=self.folders,
         )
         self._problems.pop("(list)", None)
         self.stats.skipped.update(read.skipped)

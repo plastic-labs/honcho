@@ -29,18 +29,27 @@ def add_read_options(parser: argparse.ArgumentParser) -> None:
 def add_content_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--transcripts",
-        action="store_true",
-        help="Also read each note's transcript: one record per speaker turn, after"
-        + " the note's summary",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Read each note's transcript too: one record per speaker turn, after"
+        + " the note's summary (default). --no-transcripts reads summaries only",
+    )
+    parser.add_argument(
+        "--folder",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Only notes in this Granola folder (case ignored), repeatable. Notes"
+        + " in no named folder aren't read further, transcripts included",
     )
     parser.add_argument(
         "--shared-account",
         action="append",
         default=[],
         metavar="EMAIL",
-        help="With --transcripts: a room or shared account's email, repeatable."
-        + " Its microphone hears the whole room, so on its notes those lines"
-        + " aren't credited to it: they stay unidentified",
+        help="A room or shared account's email, repeatable. Its microphone hears"
+        + " the whole room, so on its notes those transcript lines aren't"
+        + " credited to it: they stay unidentified",
     )
 
 

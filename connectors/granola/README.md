@@ -1,7 +1,8 @@
 # Granola connector
 
 Reads Granola meeting notes as Honcho ingest records: each note's AI summary,
-and with `--transcripts` what was said, one record per speaker turn. It writes
+and what was said, one record per speaker turn (`--no-transcripts` for
+summaries only). It writes
 them to JSONL files or sends them to the ingest API through the Python SDK.
 Through the Honcho CLI it can also follow the notes, polling for what changed
 (see [Following notes](#following-notes)). Running it again is safe (see
@@ -35,7 +36,8 @@ honcho-granola notes --key-file ~/.granola.key
 
 # Export to files (refuses a directory inside a git checkout)
 honcho-granola export --key-file ~/.granola.key \
-    [--since 2026-11-01] [--transcripts] [--instance acme] --out ~/granola-export
+    [--since 2026-11-01] [--folder NAME ...] [--no-transcripts] [--instance acme] \
+    --out ~/granola-export
 
 # Or send to Honcho's ingest API, deriving later
 HONCHO_API_KEY=... honcho-granola export --key-file ~/.granola.key \
@@ -52,7 +54,12 @@ The package registers itself as the `granola` source for `honcho ingest from`
 (`pip install honcho-cli ./connectors/granola`).
 
 `--since` keeps the notes updated since that date or time, each one whole.
-`--transcripts` adds each note's transcript (off by default). `--shared-account EMAIL` marks a room or shared account (see Limits). `--instance`
+Each note's transcript is read too; `--no-transcripts` reads summaries only.
+`--folder NAME` (repeatable, case ignored) keeps only the notes in those
+Granola folders, such as a team's meeting folders, so notes shared with the
+workspace from other meetings (customer calls, say) stay out; a note in none
+of them isn't read further, its transcript included. `--shared-account EMAIL`
+marks a room or shared account (see Limits). `--instance`
 names the Granola workspace the key reads (`default` unless given): Granola's
 API doesn't say which workspace a key belongs to, and records and the follow
 position are kept under this name, so keep it the same for one workspace.
@@ -133,7 +140,7 @@ are sent with `--derive auto`. The first poll reads every note, or those
 updated since `--since`. Stop it with Ctrl-C; run it again, on any machine, and
 it carries on from the position it saved in Honcho: the time its last complete
 poll began, less a minute for clock skew. It moves only once everything that
-poll sent is settled. With `--transcripts`, a turn an update removed from a
+poll sent is settled. With transcripts, a turn an update removed from a
 note's transcript is sent as a delete, for the turns this run sent (after a
 restart, from then on).
 
@@ -152,7 +159,7 @@ never imported, ingest keeps only a tombstone.
   its meeting title changes.
 - Deletes are seen only with a key that reads every note (above). After a
   restart, a deleted note's transcript turns are counted again from the note,
-  when Granola still serves it with `--transcripts`; otherwise only its summary
+  when Granola still serves it with transcripts; otherwise only its summary
   is deleted. A delete is final: a note restored afterwards is refused.
 - A transcript turn's ID is when its first line began, so a turn keeps its ID
   when others before it come or go. A turn that goes (two turns merged after a
@@ -162,7 +169,7 @@ never imported, ingest keeps only a tombstone.
   refused) is skipped and counted, not waited on, so it can't hold the
   watermark; one that fails in a way that may pass (a timeout, a 5xx) is read
   again next poll.
-- With `--transcripts`, a 403 on a transcript of a note whose summary reads
+- With transcripts, a 403 on a transcript of a note whose summary reads
   fine stops the run: transcript access is off for the key or the workspace.
 - Granola marks every microphone line as the recording account's, so an
   in-room recording is credited to the note's owner, whoever spoke. For a room
@@ -172,4 +179,6 @@ never imported, ingest keeps only a tombstone.
 - With `--follow` and `--derive auto`, edits and deletes apply only until the
   workspace first derives: after that, ingest refuses them to derived records
   (`edited_after_derivation`).
-- Not read: private notes, attachments, folders and spaces.
+- Not read: private notes and attachments. Folders only decide, with
+  `--folder`, which notes come in; a note moved out of them later stays in
+  Honcho.

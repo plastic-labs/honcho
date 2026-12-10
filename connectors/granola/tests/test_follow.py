@@ -12,7 +12,15 @@ from honcho.api_types import IngestRecord, IngestRecordDelete, parse_ingest_reco
 from honcho_granola.follow import GranolaFollower
 from honcho_granola.source import SOURCE
 
-from .fakes import DELETED, KEY, WEEKLY_1_TURNS, FakeGranola, client_for, line
+from .fakes import (
+    DELETED,
+    KEY,
+    WEEKLY_1_TURNS,
+    FakeGranola,
+    client_for,
+    in_folder,
+    line,
+)
 
 T0 = datetime.datetime(2026, 11, 20, 12, 0, tzinfo=datetime.UTC)
 INSTANCE = "acme"
@@ -112,6 +120,7 @@ def follow(
     times: Iterable[datetime.datetime] = (),
     since: str | None = None,
     transcripts: bool = False,
+    folders: tuple[str, ...] = (),
 ) -> GranolaFollower:
     clock = iter([*times, *(T0 + datetime.timedelta(hours=h) for h in range(10, 20))])
     with client_for(fake) as client:
@@ -121,6 +130,7 @@ def follow(
             instance=INSTANCE,
             since=since,
             transcripts=transcripts,
+            folders=folders,
             now=lambda: next(clock),
         )
         follower.run()
@@ -143,6 +153,19 @@ def test_the_first_poll_reads_everything_and_saves_a_watermark() -> None:
     assert sink.state == {"updated_after": MARK}
     listed = [p for path, p in fake.requests if path == "/v1/notes"]
     assert "updated_after" not in listed[0]
+
+
+def test_a_follower_keeps_only_the_named_folders() -> None:
+    fake = FakeGranola()
+    in_folder(fake, "not_weekly00000001", "Weekly sync")
+    in_folder(fake, "not_customer000001", "Customer calls")
+    sink = FakeSink()
+
+    follow(fake, sink, times=[T0], folders=("Weekly sync",))
+
+    created = sorted(r["source_id"] for r in sink.sent if r.get("op") != "delete")
+    assert created == ["not_weekly00000001"]
+    assert sink.state == {"updated_after": MARK}
 
 
 def test_the_first_poll_reads_from_since_when_given() -> None:

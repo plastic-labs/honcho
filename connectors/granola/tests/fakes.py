@@ -312,3 +312,16 @@ def client_for(fake: FakeGranola, slept: list[float] | None = None) -> GranolaCl
         sleep=(slept.append if slept is not None else lambda _s: None),
         now=lambda: float(next(clock)),
     )
+
+
+def in_folder(fake: "FakeGranola", note_id: str, name: str) -> None:
+    """Put a note in one folder, as Granola lists a note's folder membership."""
+    fake.notes[note_id]["folder_membership"] = [
+        {
+            "object": "folder",
+            "id": f"fol_{name.replace(' ', '_')}",
+            "name": name,
+            "parent_folder_id": None,
+            "space_id": "spa_team",
+        }
+    ]

@@ -4,8 +4,9 @@ Experimental: ingest, and this connector, may change or stop working without
 notice.
 
     honcho-granola notes --key-file F [--since DATE]
-    honcho-granola export --key-file F [--since DATE] [--transcripts] --out DIR
-    honcho-granola export --key-file F [--since DATE] [--transcripts] \\
+    honcho-granola export --key-file F [--since DATE] [--folder NAME ...]
+        [--no-transcripts] --out DIR
+    honcho-granola export --key-file F [--since DATE] [--folder NAME ...] \\
         --ingest-url URL --workspace NAME [--api-key-env VAR]
 
 The key is read from a file so it never appears in a command line or shell
@@ -96,6 +97,7 @@ def _export(args: argparse.Namespace) -> int:
             instance=instance,
             since=since,
             transcripts=args.transcripts,
+            folders=args.folder,
             shared_accounts=args.shared_account,
         )
     print(f"{stats.records} records from {stats.notes} notes in {stats.series} series")
