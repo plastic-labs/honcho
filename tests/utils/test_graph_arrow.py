@@ -6,6 +6,7 @@ from typing import Any, cast
 import pytest
 from arro3.core import DataType, Table
 from arro3.io import read_ipc_stream
+from sqlalchemy.dialects import postgresql
 
 from src.crud.graph import (
     DELETED,
@@ -16,6 +17,7 @@ from src.crud.graph import (
     ROW_SCOPE,
     UNKNOWN,
     GraphColumns,
+    _graph_statement,  # pyright: ignore[reportPrivateUsage]
     build_graph_columns,
 )
 from src.exceptions import ValidationException
@@ -230,3 +232,35 @@ def test_an_empty_graph_encodes():
 )
 def test_if_none_match_uses_weak_comparison(header: str | None, matches: bool):
     assert etag_matches(header, '"abc"') is matches
+
+
+def _node_query(**filters: Any) -> tuple[str, list[Any]]:
+    """The SQL that picks the graph's conclusions, and every bound value."""
+    compiled = _graph_statement("w", "alice", "bob", LIMIT, **filters).compile(
+        dialect=postgresql.dialect()
+    )
+    sql = " ".join(str(compiled).split())
+    return sql[: sql.index(" l AS ")], list(compiled.params.values())
+
+
+def test_a_plain_graph_reads_one_row_past_the_limit_in_no_order():
+    sql, values = _node_query()
+    assert "ORDER BY" not in sql
+    assert "session_name IN" not in sql
+    assert LIMIT + 1 in values
+
+
+def test_newest_orders_by_creation_then_id_and_reads_that_many():
+    sql, values = _node_query(newest=3)
+    assert sql.rstrip(" ),").endswith(
+        "ORDER BY public.documents.created_at DESC, public.documents.id DESC "
+        + "LIMIT %(param_3)s"
+    )
+    assert 3 in values
+    assert LIMIT + 1 not in values
+
+
+def test_sessions_narrow_the_conclusions_read():
+    sql, values = _node_query(sessions=["s1", "s2"])
+    assert "public.documents.session_name IN" in sql
+    assert ["s1", "s2"] in values

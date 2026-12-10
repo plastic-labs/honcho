@@ -313,6 +313,127 @@ async def test_text_returns_cited_messages_in_citation_order(
     assert response.json()["items"][0]["source_message_ids"] == cited
 
 
+async def test_newest_returns_the_newest_conclusions_of_a_graph_over_the_limit(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    workspace, alice = sample_data
+    ids = await _seed(db_session, workspace, alice)
+    url = f"/v3/workspaces/{workspace.name}/graph"
+    refused = MagicMock()
+    monkeypatch.setattr(prometheus_metrics, "record_graph_refused", refused)
+    # the seed has six live conclusions
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 5)
+    assert client.get(url).status_code == 422
+    refused.reset_mock()
+
+    response = client.get(url, params={"newest": 4})
+    assert response.status_code == 200
+    graph = _decode(response.content)
+
+    order = _names(graph, ids)
+    assert order == ["derived", "partial", "lonely", "copy"]
+    # root and other are live but older than the cut
+    d = order.index("derived")
+    assert graph["unresolved_outside"][d] == 2
+    assert graph["sources"][d] == []
+    assert graph["lineage"][d] == "partial"
+    assert ids["root"].encode() not in response.content
+    refused.assert_not_called()
+
+    # the whole graph when it has fewer conclusions than asked for
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 100)
+    whole = _decode(client.get(url, params={"newest": 100}).content)
+    assert len(whole["id"]) == 6
+
+
+async def test_newest_combines_with_a_perspective(
+    client: TestClient, db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, alice = sample_data
+    ids = await _seed(db_session, workspace, alice)
+
+    response = client.get(
+        f"/v3/workspaces/{workspace.name}/graph",
+        params={"observer": alice.name, "observed": "bob", "newest": 2},
+    )
+
+    assert _names(_decode(response.content), ids) == ["partial", "lonely"]
+
+
+def test_newest_past_the_limit_or_below_one_is_422(
+    client: TestClient,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    workspace, _ = sample_data
+    url = f"/v3/workspaces/{workspace.name}/graph"
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 5)
+
+    response = client.get(url, params={"newest": 6})
+    assert response.status_code == 422
+    assert "at most 5" in response.json()["detail"]
+    assert client.get(url, params={"newest": 0}).status_code == 422
+
+
+async def test_sessions_narrow_the_graph_and_its_size_check(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    workspace, alice = sample_data
+    ids = await _seed(db_session, workspace, alice)
+    db_session.add(models.Session(name="s2", workspace_name=workspace.name))
+    await db_session.flush()
+    db_session.add(
+        models.Document(
+            workspace_name=workspace.name,
+            observer=alice.name,
+            observed="bob",
+            content="said in s2",
+            session_name="s2",
+            level="deductive",
+            created_at=T0 + datetime.timedelta(minutes=7),
+            source_ids=[ids["root"]],
+        )
+    )
+    await db_session.commit()
+    url = f"/v3/workspaces/{workspace.name}/graph"
+
+    one = _decode(client.get(url, params={"session": "s1"}).content)
+    assert _names(one, ids) == ["root"]
+
+    both = _decode(client.get(url, params={"session": ["s1", "s2"]}).content)
+    assert len(both["id"]) == 2
+    assert both["sources"][1] == [0]
+
+    # its source sits in s1, which the filter leaves out
+    alone = _decode(client.get(url, params={"session": "s2"}).content)
+    assert alone["unresolved_outside"] == [1]
+
+    # seven live conclusions in the workspace, one of them in s1
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 1)
+    assert client.get(url).status_code == 422
+    assert client.get(url, params={"session": "s1"}).status_code == 200
+    assert client.get(url, params={"session": ["s1", "s2"]}).status_code == 422
+    newest = client.get(url, params={"session": ["s1", "s2"], "newest": 1})
+    assert _decode(newest.content)["session"] == ["s2"]
+
+
+def test_a_missing_session_is_404(
+    client: TestClient, sample_data: tuple[Workspace, Peer]
+):
+    workspace, _ = sample_data
+    response = client.get(
+        f"/v3/workspaces/{workspace.name}/graph", params={"session": "no-such-session"}
+    )
+    assert response.status_code == 404
+    assert "no-such-session" in response.json()["detail"]
+
+
 def _call(client: TestClient, route: str, workspace: str, **params: str):
     base = f"/v3/workspaces/{workspace}/graph"
     if route == "graph":

@@ -6734,6 +6734,46 @@
             }
           },
           {
+            "name": "session",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only conclusions saved under one of these sessions. Repeat the parameter for several. A conclusion with no session never matches.",
+              "title": "Session"
+            },
+            "description": "Only conclusions saved under one of these sessions. Repeat the parameter for several. A conclusion with no session never matches."
+          },
+          {
+            "name": "newest",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Return only the newest conclusions, at most this many, and never refuse the graph for its size. At most GRAPH_MAX_CONCLUSIONS.",
+              "title": "Newest"
+            },
+            "description": "Return only the newest conclusions, at most this many, and never refuse the graph for its size. At most GRAPH_MAX_CONCLUSIONS."
+          },
+          {
             "name": "if-none-match",
             "in": "header",
             "required": false,

@@ -95,14 +95,30 @@ async def graph(
     workspace_id: str = Path(...),
     observer: str | None = Query(None),
     observed: str | None = Query(None),
+    session: list[str] | None = Query(
+        None,
+        description="Only conclusions saved under one of these sessions. "
+        + "Repeat the parameter for several. A conclusion with no session never matches.",
+    ),
+    newest: int | None = Query(
+        None,
+        ge=1,
+        description="Return only the newest conclusions, at most this many, and "
+        + "never refuse the graph for its size. At most GRAPH_MAX_CONCLUSIONS.",
+    ),
     if_none_match: str | None = Header(None),
 ):
     """Structure-only conclusion graph as an Arrow IPC stream. Experimental."""
     limit = settings.GRAPH.MAX_CONCLUSIONS
+    if newest is not None and newest > limit:
+        raise ValidationException(f"newest can be at most {limit:,}.")
     started = time.perf_counter()
     async with tracked_db("graph", read_only=True) as db:
-        await require_graph_names(db, workspace_id, (observer, observed))
-        if await graph_exceeds(db, workspace_id, observer, observed, limit):
+        await require_graph_names(db, workspace_id, (observer, observed), session)
+        # newest cuts the graph to size, so only a request without it can be refused
+        if newest is None and await graph_exceeds(
+            db, workspace_id, observer, observed, limit, session
+        ):
             prometheus_metrics.record_graph_refused()
             raise graph_too_large(limit)
     probed = time.perf_counter()
@@ -110,7 +126,9 @@ async def graph(
         claimed = time.perf_counter()
         # the connection goes back to the pool before the CPU work below
         async with tracked_db("graph", read_only=True) as db:
-            rows = await get_graph_rows(db, workspace_id, observer, observed, limit)
+            rows = await get_graph_rows(
+                db, workspace_id, observer, observed, limit, session, newest
+            )
         queried = time.perf_counter()
         try:
             # the thread keeps the loop from blocking outright, but the build holds the

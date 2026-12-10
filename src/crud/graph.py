@@ -26,7 +26,12 @@ from sqlalchemy.orm import aliased
 from sqlalchemy.sql import ColumnElement
 
 from src import models
-from src.crud.lifecycle import live_document_row, live_peer_row, live_workspace_row
+from src.crud.lifecycle import (
+    live_document_row,
+    live_peer_row,
+    live_session_row,
+    live_workspace_row,
+)
 from src.crud.peer import scope_peer_clause
 from src.deriver.scope_backfill import COPIED_FROM_KEY
 from src.exceptions import ResourceNotFoundException, ValidationException
@@ -82,10 +87,13 @@ class GraphColumns:
 
 
 async def require_graph_names(
-    db: AsyncSession, workspace_name: str, peer_names: Iterable[str | None]
+    db: AsyncSession,
+    workspace_name: str,
+    peer_names: Iterable[str | None],
+    session_names: Sequence[str] | None = None,
 ) -> None:
-    """Raise ResourceNotFoundException for a missing workspace or peer."""
-    W, P = models.Workspace, models.Peer
+    """Raise ResourceNotFoundException for a missing workspace, peer or session."""
+    W, P, S = models.Workspace, models.Peer, models.Session
     tenant = models.scoped_tenant_id()
     workspace = await db.scalar(
         select(W.name).where(
@@ -95,22 +103,39 @@ async def require_graph_names(
     if workspace is None:
         raise ResourceNotFoundException(f"Workspace {workspace_name} not found")
     wanted = sorted({name for name in peer_names if name is not None})
+    if wanted:
+        found = set(
+            await db.scalars(
+                select(P.name).where(
+                    P.tenant_id == tenant,
+                    P.workspace_name == workspace_name,
+                    P.name.in_(wanted),
+                    live_peer_row(),
+                )
+            )
+        )
+        for name in wanted:
+            if name not in found:
+                raise ResourceNotFoundException(
+                    f"Peer {name} not found in workspace {workspace_name}"
+                )
+    wanted = sorted(set(session_names or ()))
     if not wanted:
         return
     found = set(
         await db.scalars(
-            select(P.name).where(
-                P.tenant_id == tenant,
-                P.workspace_name == workspace_name,
-                P.name.in_(wanted),
-                live_peer_row(),
+            select(S.name).where(
+                S.tenant_id == tenant,
+                S.workspace_name == workspace_name,
+                S.name.in_(wanted),
+                live_session_row(),
             )
         )
     )
     for name in wanted:
         if name not in found:
             raise ResourceNotFoundException(
-                f"Peer {name} not found in workspace {workspace_name}"
+                f"Session {name} not found in workspace {workspace_name}"
             )
 
 
@@ -149,46 +174,58 @@ async def get_graph_overview(db: AsyncSession, workspace_name: str) -> GraphOver
 
 
 def _live(
-    workspace_name: str, observer: str | None, observed: str | None
+    workspace_name: str,
+    observer: str | None,
+    observed: str | None,
+    sessions: Sequence[str] | None = None,
 ) -> list[ColumnElement[bool]]:
     # the conclusions list's liveness: hides rows under deleted peers and sessions
     D = models.Document
     if observer is not None and observed is not None:
-        return [live_document_row(workspace_name, peer_pair=(observer, observed))]
-    conds = [live_document_row(workspace_name)]
-    if observer is not None:
-        conds.append(D.observer == observer)
-    if observed is not None:
-        conds.append(D.observed == observed)
+        conds = [live_document_row(workspace_name, peer_pair=(observer, observed))]
+    else:
+        conds = [live_document_row(workspace_name)]
+        if observer is not None:
+            conds.append(D.observer == observer)
+        if observed is not None:
+            conds.append(D.observed == observed)
+    # a conclusion saved without a session matches no session filter
+    if sessions:
+        conds.append(D.session_name.in_(sessions))
     return conds
 
 
 def _graph_statement(
-    workspace_name: str, observer: str | None, observed: str | None, limit: int
+    workspace_name: str,
+    observer: str | None,
+    observed: str | None,
+    limit: int,
+    sessions: Sequence[str] | None = None,
+    newest: int | None = None,
 ) -> CompoundSelect[Any]:
     D, S = models.Document, models.DocumentSource
     tenant = models.scoped_tenant_id()
 
-    # one row past the limit tells build_graph_columns the graph is too large
-    n = (
-        select(
-            D.id,
-            D.observer,
-            D.observed,
-            D.level,
-            D.session_name,
-            D.internal_metadata[COPIED_FROM_KEY].astext.label("copied_from"),
-            (extract("epoch", D.created_at) * 1_000_000)
-            .cast(BigInteger)
-            .label("created_us"),
-            D.times_derived,
-            D.internal_metadata.has_key(COPIED_FROM_KEY).label("is_copy"),
-        )
-        .where(*_live(workspace_name, observer, observed))
-        .limit(limit + 1)
-        .cte("n")
-        .prefix_with("MATERIALIZED")
-    )
+    picked = select(
+        D.id,
+        D.observer,
+        D.observed,
+        D.level,
+        D.session_name,
+        D.internal_metadata[COPIED_FROM_KEY].astext.label("copied_from"),
+        (extract("epoch", D.created_at) * 1_000_000)
+        .cast(BigInteger)
+        .label("created_us"),
+        D.times_derived,
+        D.internal_metadata.has_key(COPIED_FROM_KEY).label("is_copy"),
+    ).where(*_live(workspace_name, observer, observed, sessions))
+    if newest is None:
+        # one row past the limit tells build_graph_columns the graph is too large
+        picked = picked.limit(limit + 1)
+    else:
+        # the newest conclusions, cut at a row: ties on created_at break on the ID
+        picked = picked.order_by(D.created_at.desc(), D.id.desc()).limit(newest)
+    n = picked.cte("n").prefix_with("MATERIALIZED")
     links = (
         select(S.derived_id, S.position, S.source_id)
         .select_from(n)
@@ -281,7 +318,8 @@ def _graph_statement(
 def graph_too_large(max_conclusions: int) -> ValidationException:
     return ValidationException(
         f"This graph has more than {max_conclusions:,} conclusions. "
-        + "Filter by observer or observed to request a smaller one."
+        + "Filter by observer, observed or session to request a smaller one, "
+        + "or pass newest to get its newest conclusions."
     )
 
 
@@ -291,12 +329,13 @@ async def graph_exceeds(
     observer: str | None,
     observed: str | None,
     max_conclusions: int,
+    sessions: Sequence[str] | None = None,
 ) -> bool:
     """Whether the graph is over max_conclusions, checked without loading it."""
     D = models.Document
     over = await db.scalar(
         select(D.id)
-        .where(*_live(workspace_name, observer, observed))
+        .where(*_live(workspace_name, observer, observed, sessions))
         .offset(max_conclusions)
         .limit(1)
     )
@@ -390,11 +429,15 @@ async def get_graph_rows(
     observer: str | None,
     observed: str | None,
     max_conclusions: int,
+    sessions: Sequence[str] | None = None,
+    newest: int | None = None,
 ) -> Sequence[Sequence[Any]]:
     # one statement, so nodes, links and source classes share a snapshot under the
     # autocommit read engine, which never opens the transaction a server-side cursor
     # would need
-    statement = _graph_statement(workspace_name, observer, observed, max_conclusions)
+    statement = _graph_statement(
+        workspace_name, observer, observed, max_conclusions, sessions, newest
+    )
     result = await db.execute(statement)
     return result.tuples().all()
 
