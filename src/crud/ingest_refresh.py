@@ -41,6 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models
 from src.config import settings
+from src.crud.tenant import live_tenant_clause
 from src.deriver.enqueue import insert_organize_task
 
 
@@ -132,6 +133,7 @@ def refresh_due_clause() -> ColumnElement[bool]:
     return and_(
         workspace.auto_enabled_at.is_not(None),
         workspace.deleted_at.is_(None),
+        live_tenant_clause(workspace.tenant_id),
         or_(
             and_(
                 workspace.organize_pending_since.is_not(None),

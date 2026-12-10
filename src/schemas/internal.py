@@ -24,6 +24,7 @@ class ReconcilerType(str, Enum):
     BACKFILL = "backfill"
     ENQUEUE_INGEST = "enqueue_ingest"
     ENQUEUE_ORGANIZE = "enqueue_organize"
+    TENANT_PURGE = "tenant_purge"
 
 
 # ---------------------------------------------------------------------------
