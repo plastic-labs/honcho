@@ -82,6 +82,14 @@ class OrganizerConfiguration(BaseModel):
     """Whether the organizer links the ``high`` same-person suggestions on its
     own during the dry run (each one can be undone). Unset means ``true``;
     ``false`` leaves every suggestion for a person."""
+    hold_new_accounts: bool | None = None
+    """Whether records from an account first seen after the dry run wait for
+    review until it's linked, released or discarded. ``False`` writes them
+    right away. Unset follows the server's setting, on by default."""
+    hold_minutes: int | None = Field(default=None, ge=0)
+    """How long a held account that matches no one waits before the organizer
+    releases it as a new person. Unset follows the server's setting, 60 by
+    default."""
 
 
 class _SharedConfiguration(BaseModel):
@@ -569,6 +577,8 @@ class SessionQueueStatus(BaseModel):
     session_id: str | None = None
     total_work_units: int
     completed_work_units: int
+    failed_work_units: int = 0
+    """Work units that ended in an error. 0 from a server that doesn't report it."""
     in_progress_work_units: int
     pending_work_units: int
 
@@ -588,6 +598,8 @@ class QueueStatusResponse(BaseModel):
 
     total_work_units: int
     completed_work_units: int
+    failed_work_units: int = 0
+    """Work units that ended in an error. 0 from a server that doesn't report it."""
     in_progress_work_units: int
     pending_work_units: int
     sessions: dict[str, SessionQueueStatus] | None = None
@@ -831,6 +843,11 @@ class IngestRecordCounts(BaseModel):
     """Queued for derivation, or derived."""
     deleted: int = 0
     """Tombstones: records the source deleted, kept so they don't come back."""
+    held: int = 0
+    """From accounts first seen after the dry run, waiting for review: written
+    once the person is linked or released."""
+    discarded: int = 0
+    """From accounts a person discarded: never written."""
 
 
 class IngestSuggestionStageCounts(BaseModel):
@@ -894,8 +911,13 @@ class IngestStatusResponse(BaseModel):
     records: IngestRecordCounts
     deferred_tokens: int
     """Tokens in the messages of deferred records."""
+    held_tokens: int = 0
+    """Tokens in the messages of held records."""
     people: int
     """Peers created for imported accounts."""
+    people_held: int = 0
+    """Of those, people with accounts held for review: ``ingest_link()``,
+    ``ingest_release()`` or ``ingest_discard()`` them."""
     people_not_modeled: int
     """Of those, peers with ``observe_me`` off: nothing is derived about them."""
     sessions: int
@@ -929,6 +951,8 @@ class IngestPerson(BaseModel):
     accounts: list[IngestAccount]
     messages: int
     """Records its accounts wrote."""
+    held: int = 0
+    """Records its accounts wrote that are held for review, not written yet."""
     modeled: bool
     """False when ``observe_me`` is off: nothing is derived about it."""
 
@@ -945,6 +969,15 @@ class IngestSession(BaseModel):
     """Records in the session."""
     modeled: bool
     """False when reasoning is off for the session: only summaries are made."""
+
+
+class IngestHoldResult(BaseModel):
+    """What ``ingest_release()`` or ``ingest_discard()`` did."""
+
+    peers: list[str]
+    """The people it applied to."""
+    records: int
+    """Held records written (a release) or dropped (a discard)."""
 
 
 class IngestLinkResponse(BaseModel):
@@ -1076,6 +1109,8 @@ class IngestDecision(BaseModel):
         "unlinked",
         "promoted",
         "dropped",
+        "released",
+        "discarded",
     ]
     actor: Literal["organizer", "person"]
     """Who decided: the organizer, or a person through the API."""
@@ -1122,6 +1157,69 @@ class IngestDeriveResponse(BaseModel):
     """Records released for derivation."""
     remaining: int
     """Records in the workspace still deferred."""
+
+
+class IngestEstimateTotals(BaseModel):
+    """Records and their tokens."""
+
+    records: int
+    tokens: int
+    """Their messages' stored token counts."""
+
+
+class IngestEstimatePace(BaseModel):
+    """A source's going-forward pace over one window."""
+
+    days: int
+    """The window, in days."""
+    window_end: datetime.datetime | None
+    """The source's newest message: the window ends there."""
+    covered_days: float
+    """Days the window covers: ``days``, or the source's shorter history (at least 1)."""
+    partial: bool
+    """The source's history is shorter than the window."""
+    records: int
+    """Modeled records in the window."""
+    tokens: int
+    """Their tokens."""
+    tokens_per_month: int
+    """``tokens / covered_days * 30``, rounded."""
+
+
+class IngestEstimateSource(BaseModel):
+    """One source instance's estimate."""
+
+    source: str
+    source_instance: str
+    first_import: IngestEstimateTotals
+    """Deferred records that will be derived."""
+    pace: list[IngestEstimatePace]
+
+
+class IngestEstimateTotalPace(BaseModel):
+    days: int
+    tokens_per_month: int
+    """The sources' sum."""
+
+
+class IngestEstimateTotal(BaseModel):
+    first_import: IngestEstimateTotals
+    pace: list[IngestEstimateTotalPace]
+
+
+class IngestEstimateResponse(BaseModel):
+    """The tokens an import will derive, per source instance.
+
+    Only what the deriver will model is counted. These are the tokens hosted
+    Honcho bills for ingestion.
+    """
+
+    sources: list[IngestEstimateSource]
+    total: IngestEstimateTotal
+    as_of: datetime.datetime
+    """When the estimate was read: pass it to ``ingest_derive(created_before=...)``."""
+    dry_run: bool
+    """The workspace's dry run is still on. Any derive ends it for every source."""
 
 
 # ==============================================================================

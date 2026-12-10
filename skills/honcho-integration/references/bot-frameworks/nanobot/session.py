@@ -5,15 +5,13 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
-
 from nanobot.honcho.client import get_honcho_client
 
 if TYPE_CHECKING:
     from honcho import Honcho
-    from honcho.api_types import SessionPeerConfig
 
 
 @dataclass
@@ -142,6 +140,7 @@ class HonchoSessionManager:
         # AI assistant (fine to leave observation on); it's really only needed
         # for deterministic bots, where there's nothing meaningful to model.
         from honcho.api_types import SessionPeerConfig
+
         user_config = SessionPeerConfig(observe_me=True, observe_others=True)
         ai_config = SessionPeerConfig(observe_me=False, observe_others=True)
 
@@ -166,18 +165,22 @@ class HonchoSessionManager:
                     )
 
             if existing_messages:
-                logger.info(f"Honcho session '{session_id}' retrieved ({len(existing_messages)} existing messages)")
+                logger.info(
+                    f"Honcho session '{session_id}' retrieved ({len(existing_messages)} existing messages)"
+                )
             else:
                 logger.info(f"Honcho session '{session_id}' created (new)")
         except Exception as e:
-            logger.warning(f"Honcho session '{session_id}' loaded (failed to fetch context: {e})")
+            logger.warning(
+                f"Honcho session '{session_id}' loaded (failed to fetch context: {e})"
+            )
 
         self._sessions_cache[session_id] = session
         return session, existing_messages
 
     def _sanitize_id(self, id_str: str) -> str:
         """Sanitize an ID to match Honcho's pattern: ^[a-zA-Z0-9_-]+"""
-        return re.sub(r'[^a-zA-Z0-9_-]', '-', id_str)
+        return re.sub(r"[^a-zA-Z0-9_-]", "-", id_str)
 
     def get_or_create(self, key: str) -> HonchoSession:
         """
@@ -219,12 +222,14 @@ class HonchoSessionManager:
         local_messages = []
         for msg in existing_messages:
             role = "assistant" if msg.peer_id == assistant_peer_id else "user"
-            local_messages.append({
-                "role": role,
-                "content": msg.content,
-                "timestamp": msg.created_at.isoformat() if msg.created_at else "",
-                "_synced": True,  # Already in Honcho
-            })
+            local_messages.append(
+                {
+                    "role": role,
+                    "content": msg.content,
+                    "timestamp": msg.created_at.isoformat() if msg.created_at else "",
+                    "_synced": True,  # Already in Honcho
+                }
+            )
 
         # Create local session wrapper with existing messages
         session = HonchoSession(
@@ -276,7 +281,9 @@ class HonchoSessionManager:
             honcho_session.add_messages(honcho_messages)
             for msg in new_messages:
                 msg["_synced"] = True
-            logger.debug(f"Synced {len(honcho_messages)} messages to Honcho for {session.key}")
+            logger.debug(
+                f"Synced {len(honcho_messages)} messages to Honcho for {session.key}"
+            )
         except Exception as e:
             for msg in new_messages:
                 msg["_synced"] = False
@@ -333,7 +340,9 @@ class HonchoSessionManager:
         self._cache[key] = session
         self._cache[new_key] = session
 
-        logger.info(f"Created new session for {key} (honcho: {session.honcho_session_id})")
+        logger.info(
+            f"Created new session for {key} (honcho: {session.honcho_session_id})"
+        )
         return session
 
     def get_user_context(self, session_key: str, query: str) -> str:
@@ -359,7 +368,9 @@ class HonchoSessionManager:
             logger.error(f"Failed to get user context from Honcho: {e}")
             return f"Unable to retrieve user context: {e}"
 
-    def get_prefetch_context(self, session_key: str, user_message: str | None = None) -> dict[str, str]:
+    def get_prefetch_context(
+        self, session_key: str, user_message: str | None = None
+    ) -> dict[str, str]:
         """
         Pre-fetch user context using Honcho's context() method.
 
@@ -400,7 +411,9 @@ class HonchoSessionManager:
             logger.warning(f"Failed to fetch context from Honcho: {e}")
             return {}
 
-    def migrate_local_history(self, session_key: str, messages: list[dict[str, Any]]) -> bool:
+    def migrate_local_history(
+        self, session_key: str, messages: list[dict[str, Any]]
+    ) -> bool:
         """
         Upload local session history to Honcho as a file.
 
@@ -416,7 +429,9 @@ class HonchoSessionManager:
         sanitized = self._sanitize_id(session_key)
         honcho_session = self._sessions_cache.get(sanitized)
         if not honcho_session:
-            logger.warning(f"No Honcho session cached for '{session_key}', skipping migration")
+            logger.warning(
+                f"No Honcho session cached for '{session_key}', skipping migration"
+            )
             return False
 
         # Resolve user peer for attribution
@@ -426,7 +441,9 @@ class HonchoSessionManager:
         user_peer_id = self._sanitize_id(f"user-{channel}-{chat_id}")
         user_peer = self._peers_cache.get(user_peer_id)
         if not user_peer:
-            logger.warning(f"No user peer cached for '{user_peer_id}', skipping migration")
+            logger.warning(
+                f"No user peer cached for '{user_peer_id}', skipping migration"
+            )
             return False
 
         content_bytes = self._format_migration_transcript(session_key, messages)
@@ -439,14 +456,20 @@ class HonchoSessionManager:
                 metadata={"source": "local_jsonl", "count": len(messages)},
                 created_at=first_ts,
             )
-            logger.info(f"Migrated {len(messages)} local messages to Honcho for {session_key}")
+            logger.info(
+                f"Migrated {len(messages)} local messages to Honcho for {session_key}"
+            )
             return True
         except Exception as e:
-            logger.error(f"Failed to upload local history to Honcho for {session_key}: {e}")
+            logger.error(
+                f"Failed to upload local history to Honcho for {session_key}: {e}"
+            )
             return False
 
     @staticmethod
-    def _format_migration_transcript(session_key: str, messages: list[dict[str, Any]]) -> bytes:
+    def _format_migration_transcript(
+        session_key: str, messages: list[dict[str, Any]]
+    ) -> bytes:
         """
         Format local messages as an XML transcript for Honcho file upload.
 
@@ -501,6 +524,7 @@ class HonchoSessionManager:
             True if at least one file was uploaded, False otherwise.
         """
         from pathlib import Path
+
         workspace = Path(workspace)
         memory_dir = workspace / "memory"
 
@@ -510,7 +534,9 @@ class HonchoSessionManager:
         sanitized = self._sanitize_id(session_key)
         honcho_session = self._sessions_cache.get(sanitized)
         if not honcho_session:
-            logger.warning(f"No Honcho session cached for '{session_key}', skipping memory migration")
+            logger.warning(
+                f"No Honcho session cached for '{session_key}', skipping memory migration"
+            )
             return False
 
         # Resolve user peer for attribution
@@ -520,13 +546,23 @@ class HonchoSessionManager:
         user_peer_id = self._sanitize_id(f"user-{channel}-{chat_id}")
         user_peer = self._peers_cache.get(user_peer_id)
         if not user_peer:
-            logger.warning(f"No user peer cached for '{user_peer_id}', skipping memory migration")
+            logger.warning(
+                f"No user peer cached for '{user_peer_id}', skipping memory migration"
+            )
             return False
 
         uploaded = False
         files = [
-            ("MEMORY.md", "consolidated_memory.md", "Long-term user facts and preferences"),
-            ("HISTORY.md", "conversation_history.md", "Chronological conversation summaries"),
+            (
+                "MEMORY.md",
+                "consolidated_memory.md",
+                "Long-term user facts and preferences",
+            ),
+            (
+                "HISTORY.md",
+                "conversation_history.md",
+                "Chronological conversation summaries",
+            ),
         ]
 
         for filename, upload_name, description in files:

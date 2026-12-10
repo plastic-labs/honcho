@@ -4023,7 +4023,7 @@
           "ingest"
         ],
         "summary": "Derive",
-        "description": "Derive records that were ingested with `derive: \"later\"`.\n\nEach call releases up to 1,000 deferred records, a session at a time, and\nqueues their derivation. Call again until `remaining` is 0. Configuration\nand observers are resolved when a record is queued, not when it was\ningested. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Derive records that were ingested with `derive: \"later\"`.\n\nEach call releases up to 1,000 deferred records, a session at a time, and\nqueues their derivation. Call again until `remaining` is 0. The body, when\ngiven, narrows what is released and counted: one source's sessions, whole,\nand records stored before a time. Any derive ends the workspace's dry run,\nfor every source. Configuration and observers are resolved when a record is\nqueued, not when it was ingested. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "derive_v3_workspaces__workspace_id__ingest_derive_post",
         "security": [
           {
@@ -4043,6 +4043,23 @@
             "description": "ID of the workspace"
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/IngestDeriveRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -4130,6 +4147,140 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/IngestStatus"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not an auto workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v3/workspaces/{workspace_id}/ingest/estimate": {
+      "get": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Estimate",
+        "description": "The tokens the workspace's imports will derive, per source instance.\n\n`first_import`: the deferred records that will be derived. `pace`: tokens\nper month at the pace of each window, by the messages' own times; a window\nends at the source's newest message. Only what the deriver will model is\ncounted, and these are the tokens hosted Honcho bills for ingestion. Only\nworkspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "operationId": "estimate_v3_workspaces__workspace_id__ingest_estimate_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "ID of the workspace",
+              "title": "Workspace Id"
+            },
+            "description": "ID of the workspace"
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              },
+              "description": "Pace windows in days, 1 to 365, at most 4",
+              "default": [
+                7,
+                30
+              ],
+              "title": "Days"
+            },
+            "description": "Pace windows in days, 1 to 365, at most 4"
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this source: its pace, and the first import of the sessions deriving it would release",
+              "title": "Source"
+            },
+            "description": "Only this source: its pace, and the first import of the sessions deriving it would release"
+          },
+          {
+            "name": "source_instance",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "With `source`: only this instance of it",
+              "title": "Source Instance"
+            },
+            "description": "With `source`: only this instance of it"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestEstimate"
                 }
               }
             }
@@ -4614,6 +4765,206 @@
           },
           "409": {
             "description": "Not an auto workspace, or the people involved already have imported messages: reset the import first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Contention outlasted the retries; nothing changed. Calling again is safe.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v3/workspaces/{workspace_id}/ingest/release": {
+      "post": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Release",
+        "description": "Release people whose accounts were held for review.\n\nAfter the dry run, records from an account the workspace hadn't seen wait,\nunwritten, until someone decides who it is. Releasing writes them as\nmessages by the person, in their sessions, and queues their derivation;\nthe person joins the sessions of the records it took part in. To put a held\naccount on a person who already exists, link them instead\n(`POST /ingest/link`). Logged in `GET /ingest/decisions`. Only workspace\nand admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "operationId": "release_v3_workspaces__workspace_id__ingest_release_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "ID of the workspace",
+              "title": "Workspace Id"
+            },
+            "description": "ID of the workspace"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IngestPeople"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestHoldResult"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not an auto workspace, or a person has nothing held",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Contention outlasted the retries; nothing changed. Calling again is safe.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v3/workspaces/{workspace_id}/ingest/discard": {
+      "post": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Discard",
+        "description": "Discard people whose accounts were held for review.\n\nTheir held records are dropped, with nothing kept, and every later record\nfrom those accounts is dropped as it arrives. Logged in\n`GET /ingest/decisions`. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "operationId": "discard_v3_workspaces__workspace_id__ingest_discard_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "ID of the workspace",
+              "title": "Workspace Id"
+            },
+            "description": "ID of the workspace"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IngestPeople"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestHoldResult"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Auto workspaces are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not an auto workspace, or a person has nothing held",
             "content": {
               "application/json": {
                 "schema": {
@@ -9190,10 +9541,12 @@
               "linked",
               "unlinked",
               "promoted",
-              "dropped"
+              "dropped",
+              "released",
+              "discarded"
             ],
             "title": "Action",
-            "description": "What was decided. `promoted` and `dropped` are a refresh's: a suggestion that rose to `high`, or one that fell back to `low`, was withdrawn, or (an applied link) was taken back"
+            "description": "What was decided. `promoted` and `dropped` are a refresh's: a suggestion that rose to `high`, or one that fell back to `low`, was withdrawn while `high`, or (an applied link) was taken back. `released` and `discarded` are about a person whose accounts were held for review: their records were written, or dropped"
           },
           "actor": {
             "type": "string",
@@ -9311,6 +9664,50 @@
         "title": "IngestDecision",
         "description": "One decision about who is who, from the workspace's decision log."
       },
+      "IngestDeriveRequest": {
+        "properties": {
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source",
+            "description": "Release the deferred records of every session holding a record of this source, whole: its other sources' records in those sessions too"
+          },
+          "source_instance": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Instance",
+            "description": "With `source`: only this instance of it"
+          },
+          "created_before": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Before",
+            "description": "Only records stored before this time, such as an estimate's `as_of`, so a confirmed estimate covers what is released"
+          }
+        },
+        "type": "object",
+        "title": "IngestDeriveRequest",
+        "description": "Which deferred records a derive call releases; all of them when empty."
+      },
       "IngestDeriveResponse": {
         "properties": {
           "pending": {
@@ -9331,6 +9728,214 @@
         ],
         "title": "IngestDeriveResponse",
         "description": "What one derive call released. Call again until `remaining` is 0."
+      },
+      "IngestEstimate": {
+        "properties": {
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/IngestEstimateSource"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "total": {
+            "$ref": "#/components/schemas/IngestEstimateTotal"
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of",
+            "description": "When the estimate was read; pass it to derive as `created_before` to release only what it counted"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "description": "The workspace's dry run is still on. Any derive ends it for every source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sources",
+          "total",
+          "as_of",
+          "dry_run"
+        ],
+        "title": "IngestEstimate",
+        "description": "The tokens an import will derive, per source instance.\n\nOnly what the deriver will model is counted: records whose sender is modeled\n(`observe_me`) in a session, or with a record configuration, that has\nreasoning on. These are the tokens hosted Honcho bills for ingestion."
+      },
+      "IngestEstimatePace": {
+        "properties": {
+          "days": {
+            "type": "integer",
+            "title": "Days",
+            "description": "The window, in days"
+          },
+          "window_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Window End",
+            "description": "The source's newest message: the window ends there, so a stalled source still shows its pace"
+          },
+          "covered_days": {
+            "type": "number",
+            "title": "Covered Days",
+            "description": "Days the window covers: `days`, or the source's shorter history (at least 1)"
+          },
+          "partial": {
+            "type": "boolean",
+            "title": "Partial",
+            "description": "The source's history is shorter than the window"
+          },
+          "records": {
+            "type": "integer",
+            "title": "Records",
+            "description": "Modeled records in the window"
+          },
+          "tokens": {
+            "type": "integer",
+            "title": "Tokens",
+            "description": "Their tokens"
+          },
+          "tokens_per_month": {
+            "type": "integer",
+            "title": "Tokens Per Month",
+            "description": "`tokens / covered_days * 30`, rounded"
+          }
+        },
+        "type": "object",
+        "required": [
+          "days",
+          "window_end",
+          "covered_days",
+          "partial",
+          "records",
+          "tokens",
+          "tokens_per_month"
+        ],
+        "title": "IngestEstimatePace",
+        "description": "A source's going-forward pace over one window."
+      },
+      "IngestEstimateSource": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "source_instance": {
+            "type": "string",
+            "title": "Source Instance"
+          },
+          "first_import": {
+            "$ref": "#/components/schemas/IngestEstimateTotals",
+            "description": "Deferred records that will be derived"
+          },
+          "pace": {
+            "items": {
+              "$ref": "#/components/schemas/IngestEstimatePace"
+            },
+            "type": "array",
+            "title": "Pace"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "source_instance",
+          "first_import",
+          "pace"
+        ],
+        "title": "IngestEstimateSource",
+        "description": "One source instance's estimate."
+      },
+      "IngestEstimateTotal": {
+        "properties": {
+          "first_import": {
+            "$ref": "#/components/schemas/IngestEstimateTotals"
+          },
+          "pace": {
+            "items": {
+              "$ref": "#/components/schemas/IngestEstimateTotalPace"
+            },
+            "type": "array",
+            "title": "Pace"
+          }
+        },
+        "type": "object",
+        "required": [
+          "first_import",
+          "pace"
+        ],
+        "title": "IngestEstimateTotal"
+      },
+      "IngestEstimateTotalPace": {
+        "properties": {
+          "days": {
+            "type": "integer",
+            "title": "Days"
+          },
+          "tokens_per_month": {
+            "type": "integer",
+            "title": "Tokens Per Month",
+            "description": "The sources' sum"
+          }
+        },
+        "type": "object",
+        "required": [
+          "days",
+          "tokens_per_month"
+        ],
+        "title": "IngestEstimateTotalPace"
+      },
+      "IngestEstimateTotals": {
+        "properties": {
+          "records": {
+            "type": "integer",
+            "title": "Records"
+          },
+          "tokens": {
+            "type": "integer",
+            "title": "Tokens",
+            "description": "Their messages' stored token counts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "records",
+          "tokens"
+        ],
+        "title": "IngestEstimateTotals",
+        "description": "Records and their tokens."
+      },
+      "IngestHoldResult": {
+        "properties": {
+          "peers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Peers",
+            "description": "The people it applied to"
+          },
+          "records": {
+            "type": "integer",
+            "title": "Records",
+            "description": "Held records written (a release) or dropped (a discard)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "peers",
+          "records"
+        ],
+        "title": "IngestHoldResult",
+        "description": "What a release or a discard did."
       },
       "IngestLink": {
         "properties": {
@@ -9474,6 +10079,29 @@
         "title": "IngestParticipant",
         "description": "A person on a record. The `id` is what connects them across records."
       },
+      "IngestPeople": {
+        "properties": {
+          "peers": {
+            "items": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1,
+              "pattern": "^[a-zA-Z0-9_-]+$"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Peers",
+            "description": "Peer IDs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "peers"
+        ],
+        "title": "IngestPeople",
+        "description": "People whose held accounts to release or discard."
+      },
       "IngestPerson": {
         "properties": {
           "peer_id": {
@@ -9503,6 +10131,12 @@
             "type": "integer",
             "title": "Messages",
             "description": "Records its accounts wrote"
+          },
+          "held": {
+            "type": "integer",
+            "title": "Held",
+            "description": "Records its accounts wrote that are held for review, not written yet",
+            "default": 0
           },
           "modeled": {
             "type": "boolean",
@@ -9541,6 +10175,18 @@
             "type": "integer",
             "title": "Deleted",
             "description": "Tombstones: records the source deleted, kept so they don't come back",
+            "default": 0
+          },
+          "held": {
+            "type": "integer",
+            "title": "Held",
+            "description": "From accounts first seen after the dry run, waiting for review: written once the person is linked or released",
+            "default": 0
+          },
+          "discarded": {
+            "type": "integer",
+            "title": "Discarded",
+            "description": "From accounts a person discarded: never written",
             "default": 0
           }
         },
@@ -9851,7 +10497,9 @@
                   "pending",
                   "queued",
                   "deferred",
-                  "deleted"
+                  "deleted",
+                  "held",
+                  "discarded"
                 ]
               },
               {
@@ -9971,12 +10619,24 @@
           "deferred_tokens": {
             "type": "integer",
             "title": "Deferred Tokens",
-            "description": "Tokens in the messages of deferred records"
+            "description": "Tokens in the messages of deferred records, modeled or not. `GET /ingest/estimate` counts only what will be derived"
+          },
+          "held_tokens": {
+            "type": "integer",
+            "title": "Held Tokens",
+            "description": "Tokens in the messages of held records",
+            "default": 0
           },
           "people": {
             "type": "integer",
             "title": "People",
             "description": "Peers created for imported accounts"
+          },
+          "people_held": {
+            "type": "integer",
+            "title": "People Held",
+            "description": "Of those, people with accounts held for review: link, release or discard them (POST /ingest/link, /ingest/release, /ingest/discard)",
+            "default": 0
           },
           "people_not_modeled": {
             "type": "integer",
@@ -10910,6 +11570,31 @@
             ],
             "title": "Apply",
             "description": "Whether the organizer links two accounts it is confident are one person (a `high` `same_person` suggestion) on its own during the dry run, instead of waiting for a person. Each one can be undone, and a dismissed suggestion is never applied. `false` leaves every suggestion for a person. Unset means `true`."
+          },
+          "hold_new_accounts": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hold New Accounts",
+            "description": "Whether records from an account first seen after the dry run wait for review (experimental): they stay out of memory until the account is linked into a person, released, or discarded. The organizer links an account it is confident about and releases one that matches no one after `hold_minutes`. `false` writes them right away. Unset follows the server's setting, on by default."
+          },
+          "hold_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hold Minutes",
+            "description": "How long a held account that matches no one waits before the organizer releases it as a new person (experimental). Unset follows the server's setting, 60 by default."
           }
         },
         "type": "object",
@@ -12127,6 +12812,11 @@
             "title": "Completed Work Units",
             "description": "Completed work units (since last periodic cleanup)"
           },
+          "failed_work_units": {
+            "type": "integer",
+            "title": "Failed Work Units",
+            "description": "Work units that ended in an error and won't be retried (within the error retention window)"
+          },
           "in_progress_work_units": {
             "type": "integer",
             "title": "In Progress Work Units",
@@ -12157,11 +12847,12 @@
         "required": [
           "total_work_units",
           "completed_work_units",
+          "failed_work_units",
           "in_progress_work_units",
           "pending_work_units"
         ],
         "title": "QueueStatus",
-        "description": "Aggregated processing queue status.\n\nTracks user-facing task types only: representation, summary, and dream.\nInternal infrastructure tasks (reconciler, webhook, deletion) are excluded.\n\nNote: completed_work_units reflects items since the last periodic queue\ncleanup, not lifetime totals."
+        "description": "Aggregated processing queue status.\n\nTracks user-facing task types only: representation, summary, and dream.\nInternal infrastructure tasks (reconciler, webhook, deletion) are excluded.\n\nNote: completed_work_units reflects items since the last periodic queue\ncleanup, and failed_work_units items within the error retention window\n(DERIVER_QUEUE_ERROR_RETENTION_SECONDS, 30 days by default), not lifetime\ntotals."
       },
       "ReasoningConfiguration": {
         "properties": {
@@ -12772,6 +13463,11 @@
             "title": "Completed Work Units",
             "description": "Completed work units"
           },
+          "failed_work_units": {
+            "type": "integer",
+            "title": "Failed Work Units",
+            "description": "Work units that ended in an error and won't be retried"
+          },
           "in_progress_work_units": {
             "type": "integer",
             "title": "In Progress Work Units",
@@ -12787,6 +13483,7 @@
         "required": [
           "total_work_units",
           "completed_work_units",
+          "failed_work_units",
           "in_progress_work_units",
           "pending_work_units"
         ],

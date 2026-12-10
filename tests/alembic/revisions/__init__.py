@@ -10,6 +10,7 @@ from . import (
     test_4f9c2a7e8d31_index_tombstoned_parents,
     test_7c0d9a4e3b1f_add_unique_index_for_pending_dreams,
     test_7dbf160eb7c9_add_ingest_tables,
+    test_17ff5ef73df5_link_ingest_records_to_receipts,
     test_20f89a421aff_rename_metamessage_type_to_label,
     test_29ade7350c19_remove_document_level_valid_constraint,
     test_34f66b471abf_suggest_bots_and_noisy_sessions,
@@ -19,6 +20,7 @@ from . import (
     test_88b0fb10906f_add_webhooks_table,
     test_110bdf470272_rename_deriver_disabled_to_deriver_,
     test_119a52b73c60_support_external_embeddings,
+    test_192cbdb1cbc1_hold_new_accounts,
     test_556a16564f50_add_user_id_and_app_id_to_tables,
     test_564ba40505c5_add_session_name_column_to_documents,
     test_647b773f05ac_index_tenant_reads,
@@ -53,6 +55,7 @@ from . import (
     test_e5fe7f8bcf62_add_tenant_id_primitive,
     test_e9b705f9adf9_add_server_defaults_to_timestamp_,
     test_ec8f94139b02_codify_workspace_name_and_message_id_in_,
+    test_ed4b1eb79741_add_tenant_purge,
     test_f1a2b3c4d5e6_add_reasoning_tree_columns,
     test_f56e3a1e49e8_log_ingest_decisions,
 )
@@ -112,4 +115,7 @@ __all__ = [
     "test_c4d9e1a7b2f6_ingest_live_sync",
     "test_f56e3a1e49e8_log_ingest_decisions",
     "test_d39099b26c52_refresh_suggestions_on_their_own",
+    "test_192cbdb1cbc1_hold_new_accounts",
+    "test_ed4b1eb79741_add_tenant_purge",
+    "test_17ff5ef73df5_link_ingest_records_to_receipts",
 ]

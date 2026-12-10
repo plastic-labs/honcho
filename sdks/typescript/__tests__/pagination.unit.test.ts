@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import type { HonchoHTTPClient } from '../src/http/client'
 import { Honcho } from '../src'
+import type { HonchoHTTPClient } from '../src/http/client'
 import { Page } from '../src/pagination'
 import { Session } from '../src/session'
 import type {

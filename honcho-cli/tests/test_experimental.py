@@ -5,17 +5,17 @@ from __future__ import annotations
 
 import json
 import os
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 import typer
 from honcho import APIError, NotFoundError
 from honcho.api_types import ExperimentalFeature
-from typer.testing import CliRunner
-
 from honcho_cli.commands.workspace import _handle_error
 from honcho_cli.main import app
 from honcho_cli.output import set_json_mode
+from typer.testing import CliRunner
 
 
 @pytest.fixture
@@ -35,10 +35,14 @@ def runner():
     return CliRunner()
 
 
-def _doctor(cfg, runner, client: MagicMock) -> dict:
-    cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
-    with patch("honcho_cli.commands.setup._test_connection", return_value=(True, "OK")), \
-         patch("honcho_cli.commands.setup.Honcho", return_value=client):
+def _doctor(cfg, runner, client: MagicMock) -> dict[str, Any]:
+    cfg.write_text(
+        json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+    )
+    with (
+        patch("honcho_cli.commands.setup._test_connection", return_value=(True, "OK")),
+        patch("honcho_cli.commands.setup.Honcho", return_value=client),
+    ):
         result = runner.invoke(app, ["doctor", "--json"])
     assert result.exit_code == 0, result.stderr
     checks = json.loads(result.stdout)["checks"]
@@ -54,7 +58,11 @@ def test_doctor_lists_the_features_that_are_on(cfg, runner):
 
     check = _doctor(cfg, runner, client)["Experimental features"]
 
-    assert check == {"check": "Experimental features", "ok": True, "detail": "auto_workspaces on"}
+    assert check == {
+        "check": "Experimental features",
+        "ok": True,
+        "detail": "auto_workspaces on",
+    }
 
 
 def test_doctor_says_none_are_on(cfg, runner):
@@ -82,7 +90,10 @@ def test_doctor_passes_with_an_sdk_too_old_for_the_listing(cfg, runner):
     check = _doctor(cfg, runner, client)["Experimental features"]
 
     assert check["ok"] is True
-    assert check["detail"] == "not readable with this honcho-ai SDK version; upgrade it to see them"
+    assert (
+        check["detail"]
+        == "not readable with this honcho-ai SDK version; upgrade it to see them"
+    )
 
 
 def test_a_feature_that_is_off_is_feature_disabled(capsys: pytest.CaptureFixture[str]):

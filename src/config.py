@@ -819,6 +819,37 @@ class TenantApiSettings(HonchoSettings):
     # endregion
     SECRET: str | None = None
 
+    # region ai
+    # A tenant deletion (DELETE /v3/tenants/{id}) runs in the deriver's reconciler.
+    # A batch is one short transaction on one table, so a large tenant's purge
+    # never holds a lock or an open transaction for long. The fence TTL bounds how
+    # long an API process may keep serving a tenant after its purge was requested
+    # (it refreshes its set of purging tenants that often). The tenant's vector
+    # namespaces, cache and row are deleted only once the settle window has passed
+    # since the request, so a write that slipped past a stale fence, and the
+    # batch a work unit was already running, land before the final check; unset,
+    # it is the fence TTL plus DERIVER_STALE_SESSION_TIMEOUT_MINUTES. It does not
+    # bound a unit that keeps running past it (its heartbeat keeps its claim
+    # alive): what that writes later is refused by foreign keys once the row is
+    # gone, and its queued follow-ups are never claimed (live_tenant_clause).
+    # endregion
+    PURGE_BATCH_SIZE: Annotated[int, Field(default=5000, gt=0, le=100_000)] = 5000
+    PURGE_FENCE_TTL_SECONDS: Annotated[int, Field(default=10, gt=0, le=600)] = 10
+    PURGE_SETTLE_SECONDS: Annotated[int | None, Field(default=None, gt=0)] = None
+
+    @model_validator(mode="after")
+    def _settle_covers_the_fence(self) -> "TenantApiSettings":
+        # ai: a shorter window could remove the tenant row while an API process's stale fence still serves the tenant.
+        if (
+            self.PURGE_SETTLE_SECONDS is not None
+            and self.PURGE_SETTLE_SECONDS < self.PURGE_FENCE_TTL_SECONDS
+        ):
+            raise ValueError(
+                "TENANT_API_PURGE_SETTLE_SECONDS must be at least "
+                + "TENANT_API_PURGE_FENCE_TTL_SECONDS"
+            )
+        return self
+
 
 class SentrySettings(HonchoSettings):
     model_config = SettingsConfigDict(env_prefix="SENTRY_", extra="ignore")  # pyright: ignore
@@ -1575,6 +1606,15 @@ class OrganizerSettings(HonchoSettings):
     AUTO_REFRESH: bool = True
     REFRESH_QUIET_SECONDS: Annotated[int, Field(default=300, ge=0)] = 300
     REFRESH_MAX_WAIT_SECONDS: Annotated[int, Field(default=3600, gt=0)] = 3600
+    # After the dry run, an account first seen is held: its records wait outside
+    # the messages table until it's linked, released or discarded. The
+    # workspace's `organizer.hold_new_accounts` wins. A held account no
+    # suggestion names is released as a new person once it has waited
+    # HOLD_MINUTES (the workspace's `organizer.hold_minutes` wins). A refresh
+    # does the releasing, so with AUTO_REFRESH off a workspace holds only when
+    # its own `organizer.hold_new_accounts` is true.
+    HOLD_NEW_ACCOUNTS: bool = True
+    HOLD_MINUTES: Annotated[int, Field(default=60, ge=0)] = 60
 
     @staticmethod
     def _MODEL_CONFIG_DEFAULT() -> ConfiguredModelSettings:

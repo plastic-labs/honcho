@@ -23,6 +23,9 @@ import type {
   IngestDecisionResponse,
   IngestDeriveResponse,
   IngestDeriveResult,
+  IngestEstimate,
+  IngestEstimateResponse,
+  IngestHoldResult,
   IngestLinkResponse,
   IngestLinkResult,
   IngestPerson,
@@ -1611,16 +1614,44 @@ export class Honcho {
    * releases nothing (records still arriving with `derive: 'later'` are left
    * for the next call).
    *
+   * Any derive ends the workspace's dry run, for every source.
+   *
+   * @param options.source - Release only the sessions holding a record of
+   *   this source, whole (their other sources' deferred records too)
+   * @param options.sourceInstance - With `source`, only this instance of it
+   * @param options.createdBefore - Release only records stored before this
+   *   time, such as `(await ingestEstimate()).asOf`
    * @returns `pending`: records released by this call, in total;
-   *          `remaining`: records still deferred afterwards
+   *          `remaining`: records still deferred afterwards, under the same
+   *          filters
    *
    * @experimental Ingest may change or stop working without notice.
    */
-  async ingestDerive(): Promise<IngestDeriveResult> {
+  async ingestDerive(options?: {
+    source?: string
+    sourceInstance?: string
+    createdBefore?: Date | string
+  }): Promise<IngestDeriveResult> {
+    const filters = {
+      ...(options?.source !== undefined ? { source: options.source } : {}),
+      ...(options?.sourceInstance !== undefined
+        ? { source_instance: options.sourceInstance }
+        : {}),
+      ...(options?.createdBefore !== undefined
+        ? {
+            created_before:
+              options.createdBefore instanceof Date
+                ? options.createdBefore.toISOString()
+                : options.createdBefore,
+          }
+        : {}),
+    }
+    const body = Object.keys(filters).length > 0 ? filters : undefined
     let released = 0
     while (true) {
       const step = await this._http.post<IngestDeriveResponse>(
-        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/derive`
+        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/derive`,
+        body ? { body } : undefined
       )
       released += step.pending
       if (step.remaining === 0 || step.pending === 0) {
@@ -1647,6 +1678,38 @@ export class Honcho {
       { body: { peers: peers.map((p) => resolveId(p)) } }
     )
     return ingestLinkFromApi(r)
+  }
+
+  /**
+   * Release people whose accounts were held for review.
+   *
+   * After the dry run, records from an account the workspace hadn't seen wait,
+   * unwritten (`derivation` `'held'`), until someone decides who it is.
+   * Releasing writes them as messages by the person and queues their
+   * derivation. To put a held account on a person who already exists,
+   * `ingestLink()` them instead. `ConflictError` if a person has nothing held.
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  async ingestRelease(peers: Array<string | Peer>): Promise<IngestHoldResult> {
+    return await this._http.post<IngestHoldResult>(
+      `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/release`,
+      { body: { peers: peers.map((p) => resolveId(p)) } }
+    )
+  }
+
+  /**
+   * Discard people whose accounts were held for review: their held records
+   * are dropped, and so is every later record from those accounts.
+   * `ConflictError` if a person has nothing held.
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  async ingestDiscard(peers: Array<string | Peer>): Promise<IngestHoldResult> {
+    return await this._http.post<IngestHoldResult>(
+      `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/discard`,
+      { body: { peers: peers.map((p) => resolveId(p)) } }
+    )
   }
 
   /**
@@ -1695,6 +1758,65 @@ export class Honcho {
   }
 
   /**
+   * The tokens this workspace's imports will derive, per source instance.
+   *
+   * `firstImport` counts the deferred records that will be derived; `pace`
+   * gives tokens per month at the pace of each window (7 and 30 days unless
+   * `days` says otherwise), by the messages' own times, each window ending at
+   * the source's newest message. Only what the deriver will model is counted.
+   *
+   * @param options.days - Pace windows in days, 1 to 365, at most 4
+   * @param options.source - Only this source: its pace, and the first import of
+   *   the sessions deriving it would release
+   * @param options.sourceInstance - With `source`, only this instance of it
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  async ingestEstimate(options?: {
+    days?: number[]
+    source?: string
+    sourceInstance?: string
+  }): Promise<IngestEstimate> {
+    const e = await this._http.get<IngestEstimateResponse>(
+      `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/estimate`,
+      {
+        query: {
+          ...(options?.days !== undefined ? { days: options.days } : {}),
+          ...(options?.source !== undefined ? { source: options.source } : {}),
+          ...(options?.sourceInstance !== undefined
+            ? { source_instance: options.sourceInstance }
+            : {}),
+        },
+      }
+    )
+    return {
+      sources: e.sources.map((s) => ({
+        source: s.source,
+        sourceInstance: s.source_instance,
+        firstImport: s.first_import,
+        pace: s.pace.map((p) => ({
+          days: p.days,
+          windowEnd: p.window_end === null ? null : new Date(p.window_end),
+          coveredDays: p.covered_days,
+          partial: p.partial,
+          records: p.records,
+          tokens: p.tokens,
+          tokensPerMonth: p.tokens_per_month,
+        })),
+      })),
+      total: {
+        firstImport: e.total.first_import,
+        pace: e.total.pace.map((p) => ({
+          days: p.days,
+          tokensPerMonth: p.tokens_per_month,
+        })),
+      },
+      asOf: new Date(e.as_of),
+      dryRun: e.dry_run,
+    }
+  }
+
+  /**
    * What this workspace's imports produced, for review before deriving.
    *
    * Records by derivation state, the tokens still deferred, and how many
@@ -1708,10 +1830,17 @@ export class Honcho {
       `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/status`
     )
     return {
-      records: { ...s.records, deleted: s.records.deleted ?? 0 },
+      records: {
+        ...s.records,
+        deleted: s.records.deleted ?? 0,
+        held: s.records.held ?? 0,
+        discarded: s.records.discarded ?? 0,
+      },
       deferredTokens: s.deferred_tokens,
+      heldTokens: s.held_tokens ?? 0,
       people: s.people,
       peopleNotModeled: s.people_not_modeled,
+      peopleHeld: s.people_held ?? 0,
       sessions: s.sessions,
       sessionsNotModeled: s.sessions_not_modeled,
       sessionsBeingDeleted: s.sessions_being_deleted ?? 0,
@@ -2036,6 +2165,7 @@ export class Honcho {
         displayName: p.display_name ?? undefined,
         accounts: p.accounts.map(ingestAccountFromApi),
         messages: p.messages,
+        held: p.held ?? 0,
         modeled: p.modeled,
       }),
       fetchPage,

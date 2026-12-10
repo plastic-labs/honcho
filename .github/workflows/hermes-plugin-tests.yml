@@ -38,8 +38,28 @@ jobs:
         with:
           python-version-file: "hermes-plugin-honcho/tests/.python-version"
 
+      # Hermes's catalog lists plugin.yaml's version, and the plugin reports it at
+      # runtime (client._plugin_version); pyproject.toml must agree. tests/uv.lock
+      # records it too, which `uv sync --locked` checks below.
+      - name: Check plugin.yaml and pyproject.toml versions match
+        working-directory: hermes-plugin-honcho
+        run: |
+          MANIFEST="$(sed -n 's/^version:[[:space:]]*//p' plugin.yaml | head -n1 | tr -d "\"'[:space:]")"
+          PYPROJECT="$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["project"]["version"])' pyproject.toml)"
+          if [ "$MANIFEST" != "$PYPROJECT" ]; then
+            echo "::error::plugin.yaml is at $MANIFEST but pyproject.toml is at $PYPROJECT"
+            exit 1
+          fi
+
       - name: Install the test environment
         run: uv sync --locked
 
       - name: Run tests
         run: uv run pytest
+
+      # The check Hermes's catalog CI runs on a pin, here on the pinned Hermes.
+      - name: Validate the plugin with Hermes
+        run: |
+          HERMES_HOME="$(mktemp -d)"
+          export HERMES_HOME
+          uv run hermes plugins validate ..

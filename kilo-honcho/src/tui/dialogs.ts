@@ -1,5 +1,5 @@
-import type { TranscriptSource } from "../import.js"
-import type { ObservationMode, RecallMode, SessionStrategy } from "../core.js"
+import type { ObservationMode, RecallMode, SessionStrategy } from '../core.js'
+import type { TranscriptSource } from '../import.js'
 
 export type DialogOption<T = string> = {
   title: string
@@ -15,8 +15,16 @@ export type Dialogs = {
     message: string
     label?: { confirm?: string; cancel?: string }
   }): Promise<boolean | undefined>
-  select<T>(input: { title: string; options: DialogOption<T>[]; current?: T }): Promise<T | undefined>
-  prompt(input: { title: string; value?: string; placeholder?: string }): Promise<string | undefined>
+  select<T>(input: {
+    title: string
+    options: DialogOption<T>[]
+    current?: T
+  }): Promise<T | undefined>
+  prompt(input: {
+    title: string
+    value?: string
+    placeholder?: string
+  }): Promise<string | undefined>
   view(input: { title: string; body: string }): Promise<void>
 }
 

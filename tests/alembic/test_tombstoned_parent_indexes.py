@@ -9,6 +9,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Connection, Engine, create_engine, event, insert, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from src import models
@@ -192,6 +193,19 @@ def _assert_indexes(engine: Engine, partitioned: bool) -> None:
         )
 
 
+def _ensure_tenant(db: Session, tenant_id: str) -> None:
+    """Insert a tenant row if absent, with only the columns this revision has.
+
+    Same reason as ``_add_workspace``: ``db.merge`` would SELECT every column the
+    model maps, including ones a later revision adds to tenants.
+    """
+    db.execute(
+        pg_insert(models.Tenant.__table__)
+        .values(tenant_id=tenant_id)
+        .on_conflict_do_nothing(index_elements=["tenant_id"])
+    )
+
+
 def _add_workspace(db: Session, tenant_id: str, name: str) -> None:
     """Insert a workspace with only the columns this revision's schema has.
 
@@ -223,7 +237,7 @@ def test_upgrade_scope_retry_and_downgrade(
     """Build valid indexes, preserve schema/data/old indexes, and reverse only additions."""
     _prepare(alembic_cfg, alembic_engine, partitioned)
     with Session(alembic_engine) as db:
-        db.merge(models.Tenant(tenant_id="default"))
+        _ensure_tenant(db, "default")
         db.flush()
         _add_workspace(db, "default", "index-workspace")
         db.flush()
@@ -291,7 +305,7 @@ def test_tombstone_sets_keep_tenant_and_workspace_scope(
     command.upgrade(alembic_cfg, REVISION)
     with Session(alembic_engine) as db:
         for tenant in ("default", "other"):
-            db.merge(models.Tenant(tenant_id=tenant))
+            _ensure_tenant(db, tenant)
         db.flush()
         for tenant in ("default", "other"):
             for workspace in ("shared", "second"):

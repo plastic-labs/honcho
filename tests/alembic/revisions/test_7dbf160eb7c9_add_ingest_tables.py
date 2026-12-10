@@ -30,6 +30,12 @@ TABLES = {
     ),
 }
 
+# Model columns later revisions add, so this revision's tables lack them.
+LATER_COLUMNS = {
+    "ingest_records": {"receipt_id", "held_message"},  # 17ff5ef73df5, 192cbdb1cbc1
+    "ingest_peer_bindings": {"held_at", "discarded_at"},  # 192cbdb1cbc1
+}
+
 
 def seed_workspace(verifier: MigrationVerifier, name: str) -> None:
     """Insert a workspace through the columns every revision since tenancy has."""
@@ -67,7 +73,9 @@ def verify_ingest_tables(verifier: MigrationVerifier) -> None:
         verifier.assert_table_exists(table)
         assert {
             c["name"] for c in inspector.get_columns(table, schema=verifier.schema)
-        } == {column.name for column in model.__table__.columns}
+        } == {column.name for column in model.__table__.columns} - LATER_COLUMNS.get(
+            table, set()
+        )
         assert inspector.get_pk_constraint(table, schema=verifier.schema)[
             "constrained_columns"
         ] == ["tenant_id", "id"]

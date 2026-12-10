@@ -536,6 +536,8 @@ export interface SessionQueueStatusResponse {
   session_id: string | null
   total_work_units: number
   completed_work_units: number
+  /** Absent from servers that don't report it. */
+  failed_work_units?: number
   in_progress_work_units: number
   pending_work_units: number
 }
@@ -552,6 +554,8 @@ export interface ExperimentalFeature {
 export interface QueueStatusResponse {
   total_work_units: number
   completed_work_units: number
+  /** Absent from servers that don't report it. */
+  failed_work_units?: number
   in_progress_work_units: number
   pending_work_units: number
   sessions?: Record<string, SessionQueueStatusResponse>
@@ -570,6 +574,8 @@ export interface SessionQueueStatus {
   sessionId: string | null
   totalWorkUnits: number
   completedWorkUnits: number
+  /** Work units that ended in an error; 0 from a server that doesn't report it. */
+  failedWorkUnits: number
   inProgressWorkUnits: number
   pendingWorkUnits: number
 }
@@ -580,6 +586,8 @@ export interface SessionQueueStatus {
 export interface QueueStatus {
   totalWorkUnits: number
   completedWorkUnits: number
+  /** Work units that ended in an error; 0 from a server that doesn't report it. */
+  failedWorkUnits: number
   inProgressWorkUnits: number
   pendingWorkUnits: number
   sessions?: Record<string, SessionQueueStatus>
@@ -637,10 +645,14 @@ export interface IngestStatusResponse {
     pending: number
     queued: number
     deleted?: number
+    held?: number
+    discarded?: number
   }
   deferred_tokens: number
+  held_tokens?: number
   people: number
   people_not_modeled: number
+  people_held?: number
   sessions: number
   sessions_not_modeled: number
   sessions_being_deleted?: number
@@ -697,6 +709,7 @@ export interface IngestPersonResponse {
   display_name?: string | null
   accounts: IngestAccountResponse[]
   messages: number
+  held?: number
   modeled: boolean
 }
 
@@ -713,20 +726,31 @@ export interface IngestSessionResponse {
 export interface IngestStatus {
   /**
    * Records by derivation state: `deferred` waits for `ingestDerive()`;
-   * `deleted` counts tombstones, records the source deleted.
+   * `deleted` counts tombstones, records the source deleted; `held` waits for
+   * review, from accounts first seen after the dry run; `discarded` came from
+   * accounts a person discarded and is never written.
    */
   records: {
     deferred: number
     pending: number
     queued: number
     deleted: number
+    held: number
+    discarded: number
   }
   /** Tokens in the messages of deferred records. */
   deferredTokens: number
+  /** Tokens in the messages of held records. */
+  heldTokens: number
   /** Peers created for imported accounts. */
   people: number
   /** Of those, peers with `observeMe` off: nothing is derived about them. */
   peopleNotModeled: number
+  /**
+   * Of those, people with accounts held for review: `ingestLink()`,
+   * `ingestRelease()` or `ingestDiscard()` them.
+   */
+  peopleHeld: number
   /** Sessions created for imported containers. */
   sessions: number
   /** Of those, sessions whose reasoning is off. */
@@ -783,6 +807,8 @@ export interface IngestPerson {
   accounts: IngestAccount[]
   /** Records its accounts wrote. */
   messages: number
+  /** Records its accounts wrote that are held for review, not written yet. */
+  held: number
   /** False when `observeMe` is off: nothing is derived about it. */
   modeled: boolean
 }
@@ -813,6 +839,14 @@ export interface IngestUnlinkResponse {
   account: IngestAccountResponse
   moved_records?: number
   sessions?: string[]
+}
+
+/** What `ingestRelease()` or `ingestDiscard()` did. */
+export interface IngestHoldResult {
+  /** The people it applied to. */
+  peers: string[]
+  /** Held records written (a release) or dropped (a discard). */
+  records: number
 }
 
 /** The kept person and every account that now maps to it. */
@@ -997,6 +1031,8 @@ export type IngestDecisionAction =
   | 'unlinked'
   | 'promoted'
   | 'dropped'
+  | 'released'
+  | 'discarded'
 
 /**
  * One decision about who is who, from the workspace's decision log.
@@ -1027,6 +1063,84 @@ export interface IngestDecision {
   organizerTokens: number
   movedRecords: number
   createdAt: string
+}
+
+/** Records and their tokens, as the API sends them. */
+interface IngestEstimateTotalsResponse {
+  records: number
+  tokens: number
+}
+
+/** The ingest estimate, as the API sends it. */
+export interface IngestEstimateResponse {
+  sources: {
+    source: string
+    source_instance: string
+    first_import: IngestEstimateTotalsResponse
+    pace: {
+      days: number
+      window_end: string | null
+      covered_days: number
+      partial: boolean
+      records: number
+      tokens: number
+      tokens_per_month: number
+    }[]
+  }[]
+  total: {
+    first_import: IngestEstimateTotalsResponse
+    pace: { days: number; tokens_per_month: number }[]
+  }
+  as_of: string
+  dry_run: boolean
+}
+
+/** Records and their messages' stored tokens. */
+export interface IngestEstimateTotals {
+  records: number
+  tokens: number
+}
+
+/** A source's going-forward pace over one window. */
+export interface IngestEstimatePace {
+  /** The window, in days. */
+  days: number
+  /** The source's newest message: the window ends there. */
+  windowEnd: Date | null
+  /** Days the window covers: `days`, or the source's shorter history (at least 1). */
+  coveredDays: number
+  /** The source's history is shorter than the window. */
+  partial: boolean
+  /** Modeled records in the window. */
+  records: number
+  tokens: number
+  /** `tokens / coveredDays * 30`, rounded. */
+  tokensPerMonth: number
+}
+
+/** One source instance's estimate. */
+export interface IngestEstimateSource {
+  source: string
+  sourceInstance: string
+  /** Deferred records that will be derived. */
+  firstImport: IngestEstimateTotals
+  pace: IngestEstimatePace[]
+}
+
+/**
+ * The tokens an import will derive, per source instance. Only what the deriver
+ * will model is counted; these are the tokens hosted Honcho bills for ingestion.
+ */
+export interface IngestEstimate {
+  sources: IngestEstimateSource[]
+  total: {
+    firstImport: IngestEstimateTotals
+    pace: { days: number; tokensPerMonth: number }[]
+  }
+  /** When the estimate was read: pass it to `ingestDerive({ createdBefore })`. */
+  asOf: Date
+  /** The workspace's dry run is still on. Any derive ends it for every source. */
+  dryRun: boolean
 }
 
 /** How many deferred records were released for derivation. */

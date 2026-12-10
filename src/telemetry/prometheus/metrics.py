@@ -356,6 +356,21 @@ deriver_queue_work_units_excluded_by_tenant_gauge = NamespacedGauge(
     ["namespace", "tenant_id"],
 )
 
+tenant_purge_oldest_pending_age_seconds_gauge = NamespacedGauge(
+    "tenant_purge_oldest_pending_age_seconds",
+    "Seconds since the oldest still-pending tenant deletion was requested "
+    + "(0 when none is pending), refreshed by every deriver's reconciler "
+    + "scheduler. Alert on this before a deletion deadline is missed",
+    ["namespace"],
+)
+
+tenant_purge_failures_counter = NamespacedCounter(
+    "tenant_purge_failures",
+    "Tenant purge attempts that raised, counted once per tenant per reconciler "
+    + "cycle; the next cycle retries the tenant",
+    ["namespace"],
+)
+
 deriver_paused_tenants_gauge = NamespacedGauge(
     "deriver_paused_tenants",
     "Tenants whose derivation is paused in the registry, read on the "
@@ -922,6 +937,18 @@ class PrometheusMetrics:
             ingest_records_pending_gauge.labels().set(ingest_pending)
         except Exception as e:
             self._handle_metric_error("set_deriver_metrics", e)
+
+    def set_tenant_purge_oldest_pending_age(self, *, seconds: float) -> None:
+        try:
+            tenant_purge_oldest_pending_age_seconds_gauge.labels().set(seconds)
+        except Exception as e:
+            self._handle_metric_error("set_tenant_purge_oldest_pending_age", e)
+
+    def record_tenant_purge_failure(self) -> None:
+        try:
+            tenant_purge_failures_counter.labels().inc()
+        except Exception as e:
+            self._handle_metric_error("record_tenant_purge_failure", e)
 
     def set_paused_tenants(self, *, count: int) -> None:
         try:

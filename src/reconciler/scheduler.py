@@ -28,6 +28,12 @@ from src.deriver.organize_due import has_due_refresh
 from src.models import QueueItem
 from src.reconciler.backfill import BACKFILLS, Backfill, record_backfill_pending
 from src.reconciler.sync_vectors import has_pending_work
+from src.reconciler.tenant_purge import (
+    TENANT_PURGE_INTERVAL_SECONDS,
+    TENANT_PURGE_WORK_UNIT_KEY,
+    has_pending_purge,
+    record_tenant_purge_pending,
+)
 from src.schemas import ReconcilerType
 
 logger = logging.getLogger(__name__)
@@ -98,6 +104,13 @@ RECONCILER_TASKS: dict[str, ReconcilerTask] = {
         work_unit_key="reconciler:prune_dream_history",
         interval_seconds=DREAM_HISTORY_PRUNE_INTERVAL_SECONDS,
         payload={"reconciler_type": ReconcilerType.PRUNE_DREAM_HISTORY.value},
+    ),
+    "tenant_purge": ReconcilerTask(
+        name="tenant_purge",
+        work_unit_key=TENANT_PURGE_WORK_UNIT_KEY,
+        interval_seconds=TENANT_PURGE_INTERVAL_SECONDS,
+        payload={"reconciler_type": ReconcilerType.TENANT_PURGE.value},
+        has_pending=has_pending_purge,
     ),
     **{task.name: task for task in map(backfill_task, BACKFILLS.values())},
 }
@@ -210,6 +223,7 @@ class ReconcilerScheduler:
                 now = datetime.now(UTC)
 
                 await record_backfill_pending()
+                await record_tenant_purge_pending()
 
                 # Check each task and enqueue if due
                 for task_name, task in RECONCILER_TASKS.items():

@@ -29,11 +29,12 @@ import datetime
 import unicodedata
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
 from sqlalchemy import (
     ColumnElement,
+    DateTime,
     Select,
     and_,
     case,
@@ -51,6 +52,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src import models, schemas
 from src.crud.ingest_decisions import EXPLICIT, Action, Actor, log_decision
 from src.crud.ingest_fence import take_workspace_fence
+from src.crud.ingest_hold import HoldOutcome, held_peers
 from src.crud.ingest_link import (
     in_dry_run,
     link_peers_logged,
@@ -104,28 +106,43 @@ def _active(record: Any) -> Any:
     )
 
 
-def _records_with_messages(workspace_name: str) -> Select[Any]:
-    """Imported records in active sessions, joined to their live messages."""
+def _record_rows(workspace_name: str) -> Select[Any]:
+    """Imported records in active sessions, with what they say: a written record
+    joined to its live message, and a held record, whose message waits on the
+    record itself (`crud.ingest_hold`). Read their fields through `_RECORD_AT`,
+    `_RECORD_CONTENT` and `_RECORD_URL`, which take either."""
     tenant_id = models.scoped_tenant_id()
     record, message = models.IngestRecord, models.Message
     return (
         select()
         .select_from(record)
-        .join(
+        .outerjoin(
             message,
             (message.tenant_id == record.tenant_id)
             & (message.workspace_name == record.workspace_name)
-            & (message.public_id == record.message_public_id),
+            & (message.public_id == record.message_public_id)
+            & (message.tenant_id == tenant_id)
+            & (message.workspace_name == workspace_name)
+            & message.deleted_at.is_(None),
         )
         .where(
             record.tenant_id == tenant_id,
             record.workspace_name == workspace_name,
-            message.tenant_id == tenant_id,
-            message.workspace_name == workspace_name,
-            message.deleted_at.is_(None),
+            or_(message.id.is_not(None), record.derivation == "held"),
             _active(record),
         )
     )
+
+
+_HELD = models.IngestRecord.held_message
+_RECORD_AT = func.coalesce(
+    models.Message.created_at,
+    _HELD["created_at"].astext.cast(DateTime(timezone=True)),
+)
+_RECORD_CONTENT = func.coalesce(models.Message.content, _HELD["content"].astext)
+_RECORD_URL = func.coalesce(
+    models.Message.h_metadata["url"].astext, _HELD["metadata"]["url"].astext
+)
 
 
 def _participant_key(
@@ -193,11 +210,11 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
 
     # What the newest record said about each author, and how many each wrote.
     newest_author = (
-        _records_with_messages(workspace_name)
+        _record_rows(workspace_name)
         .add_columns(record.author_binding_id, record.source_context["author"])
         .where(record.author_binding_id.is_not(None))
         .distinct(record.author_binding_id)
-        .order_by(record.author_binding_id, message.created_at.desc())
+        .order_by(record.author_binding_id, _RECORD_AT.desc())
     )
     profiles: dict[str, dict[str, Any]] = {
         binding_id: context
@@ -209,7 +226,7 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
         binding_id: n
         for binding_id, n in (
             await db.execute(
-                _records_with_messages(workspace_name)
+                _record_rows(workspace_name)
                 .add_columns(record.author_binding_id, func.count(record.id))
                 .where(record.author_binding_id.is_not(None))
                 .group_by(record.author_binding_id)
@@ -218,13 +235,13 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
     }
     # Participants: a newer record's word wins, as for authors.
     participant_rows = await db.execute(
-        _records_with_messages(workspace_name)
+        _record_rows(workspace_name)
         .add_columns(
             record.source,
             record.source_instance,
             record.source_context["container"],
             record.source_context["participants"],
-            message.created_at,
+            _RECORD_AT,
         )
         .where(func.jsonb_array_length(record.source_context["participants"]) > 0)
     )
@@ -247,7 +264,7 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
     # Explicit `peer_id` authors: no binding, so their peer is the account.
     explicit = (
         await db.execute(
-            _records_with_messages(workspace_name)
+            _record_rows(workspace_name)
             .add_columns(message.peer_name, func.count(record.id))
             .where(record.author_binding_id.is_(None))
             .group_by(message.peer_name)
@@ -314,16 +331,16 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
     # link, or a source's name (a self-reference names the other source).
     sources = sorted({b.source for b in bindings})
     pattern = r"https?://" + "".join(f"|\\m{s}\\M" for s in sources)
-    text = case((message.content.op("~*")(pattern), message.content), else_="")
+    text = case((_RECORD_CONTENT.op("~*")(pattern), _RECORD_CONTENT), else_="")
     post_rows = await db.execute(
-        _records_with_messages(workspace_name).add_columns(
+        _record_rows(workspace_name).add_columns(
             record.author_binding_id,
             message.peer_name,
-            message.created_at,
-            message.h_metadata["url"].astext,
+            _RECORD_AT,
+            _RECORD_URL,
             record.participant_binding_ids,
             text,
-            message.session_name,
+            record.session_name,
         )
     )
     posts = [
@@ -367,15 +384,15 @@ async def sample_posts(
         else_=literal(EXPLICIT) + message.peer_name,
     )
     ranked = (
-        _records_with_messages(workspace_name)
+        _record_rows(workspace_name)
         .add_columns(
             author.label("author"),
-            message.created_at.label("at"),
-            message.content.label("content"),
+            _RECORD_AT.label("at"),
+            _RECORD_CONTENT.label("content"),
             func.row_number()
             .over(
                 partition_by=author,
-                order_by=(message.created_at.desc(), message.id.desc()),
+                order_by=(_RECORD_AT.desc(), record.id.desc()),
             )
             .label("n"),
         )
@@ -657,7 +674,9 @@ async def _log_rescoring(
 ) -> None:
     """Log what a refresh did to open same-person suggestions: `promoted` for
     one that rose from `low` to `high`, `dropped` for one that fell from `high`
-    to `low` or was withdrawn. A new suggestion isn't logged."""
+    to `low` or was withdrawn while `high`. A new suggestion isn't logged, nor
+    a `low` one withdrawn: neither ever placed a record."""
+    withdrawn = [row for row in withdrawn if row.confidence == "high"]
     changes: dict[str, Action] = {}
     for key, (suggestion_id, confidence) in after.items():
         was = before.get(key)
@@ -978,6 +997,9 @@ class _PeerFacts:
     unmergeable: set[str]
     # Words of a person's name in the name each imported peer was made from.
     name_words: dict[str, int]
+    # People held for review after the dry run: they rank below everyone else,
+    # so a link keeps the person already in the workspace.
+    held: set[str] = field(default_factory=set)
 
 
 async def _peer_facts(
@@ -1031,6 +1053,7 @@ async def _peer_facts(
         )
     )
     return _PeerFacts(
+        held=await held_peers(db, workspace_name, wanted),
         unmergeable=(set(wanted) - owners.keys()) | holds_unmergeable,
         name_words={
             name: _name_words(display_names.get(owner))
@@ -1059,8 +1082,9 @@ def _kept_order(
 ) -> list[str]:
     """The suggestion's people, the one accepting keeps first.
 
-    A peer a link can't merge away comes first. Otherwise the person whose
-    name is most complete ("Alex Kim" over "Alex" or "alex_d"), so a team's
+    A peer a link can't merge away comes first, and a person held for review
+    comes after everyone who isn't. Otherwise the person whose name is most
+    complete ("Alex Kim" over "Alex" or "alex_d"), so a team's
     people keep their full names whichever source has more of their records;
     then the account with more records when the suggestion was made; on a
     tie, the suggestion's first account. A person is ranked by its own name,
@@ -1068,7 +1092,7 @@ def _kept_order(
     "Alex Kim".
     """
 
-    def rank(account: Mapping[str, Any]) -> tuple[bool, int, int]:
+    def rank(account: Mapping[str, Any]) -> tuple[bool, bool, int, int]:
         peer = peers[account["subject"]]
         must_keep = peer in facts.unmergeable or account["kind"] in (
             "explicit",
@@ -1076,11 +1100,54 @@ def _kept_order(
             "source",
         )
         words = facts.name_words.get(peer, _name_words(account.get("display_name")))
-        return (must_keep, words, int(account.get("records", 0)))
+        return (
+            must_keep,
+            peer not in facts.held,
+            words,
+            int(account.get("records", 0)),
+        )
 
     # A stable sort: on a tie the first account stays first.
     ordered = sorted(row.accounts, key=rank, reverse=True)
     return list(dict.fromkeys(peers[a["subject"]] for a in ordered))
+
+
+async def unlinkable_held(
+    db: AsyncSession,
+    workspace_name: str,
+    rows: Sequence[models.IngestSuggestion],
+) -> set[str]:
+    """The IDs of the same-person suggestions nobody can apply to a held person.
+
+    A held account an import matched by name only (no ID in its source) can't be
+    merged away, so it ranks first, and a link that keeps it would merge away a
+    person who isn't held: the organizer refuses that, and so does a person's
+    accept. Such a suggestion can never place the held person, so it doesn't
+    keep it waiting out its hold window.
+    """
+    pending = [row for row in rows if row.kind == "same_person"]
+    peers = await current_peers(
+        db, workspace_name, {a["subject"] for row in pending for a in row.accounts}
+    )
+    pending = [
+        row
+        for row in pending
+        if all(a["subject"] in peers for a in row.accounts)
+        and len({peers[a["subject"]] for a in row.accounts}) > 1
+    ]
+    if not pending:
+        return set()
+    facts = await _peer_facts(
+        db,
+        workspace_name,
+        {peers[a["subject"]] for row in pending for a in row.accounts},
+    )
+    stuck: set[str] = set()
+    for row in pending:
+        order = _kept_order(row, peers, facts)
+        if order[0] in facts.held and not set(order[1:]) <= facts.held:
+            stuck.add(row.id)
+    return stuck
 
 
 async def kept_peers(
@@ -1195,6 +1262,7 @@ async def accept_suggestion(
     keep: str | None,
     *,
     actor: Actor = "person",
+    released: list[HoldOutcome] | None = None,
 ) -> tuple[models.IngestSuggestion, schemas.IngestLinkResult | None]:
     """Act on a suggestion, and mark it decided; log the decision.
 
@@ -1206,8 +1274,11 @@ async def accept_suggestion(
 
     A person's accept marks it `accepted`, which also confirms one the
     organizer applied. The organizer (`actor="organizer"`) acts only on an
-    open, `high`, `same_person` suggestion during the dry run, and marks it
-    `applied`; anything else is refused, and the suggestion is left as it was.
+    open, `high`, `same_person` suggestion, and marks it `applied`: during the
+    dry run, or after it when everyone it would merge away is held for review
+    (the held records are released onto the kept person, and what that wrote
+    is appended to `released`). Anything else is refused, and the suggestion
+    is left as it was.
 
     Raises:
         ResourceNotFoundException: no such suggestion, or its account or session
@@ -1229,16 +1300,15 @@ async def accept_suggestion(
         raise ConflictException(
             f"Suggestion {suggestion_id} was dismissed; {instead[row.kind]}"
         )
+    refused = ConflictException(
+        "The organizer applies only open, high, same_person suggestions, during"
+        + " the dry run or for people held for review; "
+        + f"{suggestion_id} is left for a person"
+    )
     if actor == "organizer" and (
-        row.status != "open"
-        or row.kind != "same_person"
-        or row.confidence != "high"
-        or not await in_dry_run(db, workspace_name)
+        row.status != "open" or row.kind != "same_person" or row.confidence != "high"
     ):
-        raise ConflictException(
-            "The organizer applies only open, high, same_person suggestions during"
-            + f" the dry run; {suggestion_id} is left for a person"
-        )
+        raise refused
     if keep is not None and row.kind != "same_person":
         raise ValidationException("keep applies only to a same_person suggestion")
     subjects = [a["subject"] for a in row.accounts]
@@ -1254,9 +1324,14 @@ async def accept_suggestion(
             raise ResourceNotFoundException(
                 f"An account of suggestion {suggestion_id} no longer exists: {missing}"
             )
-        order = _kept_order(
-            row, peers, await _peer_facts(db, workspace_name, peers.values())
-        )
+        facts = await _peer_facts(db, workspace_name, peers.values())
+        order = _kept_order(row, peers, facts)
+        if (
+            actor == "organizer"
+            and not await in_dry_run(db, workspace_name)
+            and not (len(order) > 1 and set(order[1:]) <= facts.held)
+        ):
+            raise refused
         if len(order) > 1:
             if keep is not None:
                 if keep not in order:
@@ -1264,7 +1339,9 @@ async def accept_suggestion(
                         f"Keep one of the suggestion's people: {', '.join(order)}"
                     )
                 order = [keep, *(p for p in order if p != keep)]
-            result, moved = await link_peers_logged(db, workspace_name, order)
+            result, moved = await link_peers_logged(
+                db, workspace_name, order, released=released
+            )
     status = "applied" if actor == "organizer" else "accepted"
     # Logged when the status changes, and whenever the accept moved bindings:
     # accepting again after an unlink links again, and undo reads that link.

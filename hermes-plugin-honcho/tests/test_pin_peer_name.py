@@ -19,7 +19,6 @@ import json
 from unittest.mock import MagicMock
 
 import pytest
-
 from hermes_plugin_honcho.client import HonchoClientConfig
 from hermes_plugin_honcho.session import HonchoSessionManager
 from hermes_plugin_honcho.session_peers import (
@@ -27,7 +26,6 @@ from hermes_plugin_honcho.session_peers import (
     machine_owner_id,
     sanitize_peer_id,
 )
-
 
 # ---------------------------------------------------------------------------
 # Config parsing
@@ -42,11 +40,15 @@ class TestPinPeerNameConfigParsing:
 
     def test_root_level_true(self, tmp_path, monkeypatch):
         config_file = tmp_path / "honcho.json"
-        config_file.write_text(json.dumps({
-            "apiKey": "k",
-            "peerName": "Igor",
-            "pinPeerName": True,
-        }))
+        config_file.write_text(
+            json.dumps(
+                {
+                    "apiKey": "k",
+                    "peerName": "Igor",
+                    "pinPeerName": True,
+                }
+            )
+        )
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / "isolated"))
 
         config = HonchoClientConfig.from_global_config(config_path=config_file)
@@ -56,26 +58,33 @@ class TestPinPeerNameConfigParsing:
     def test_host_block_true(self, tmp_path, monkeypatch):
         """Host-level flag works the same as root-level."""
         config_file = tmp_path / "honcho.json"
-        config_file.write_text(json.dumps({
-            "apiKey": "k",
-            "peerName": "Igor",
-            "hosts": {
-                "hermes": {"pinPeerName": True},
-            },
-        }))
+        config_file.write_text(
+            json.dumps(
+                {
+                    "apiKey": "k",
+                    "peerName": "Igor",
+                    "hosts": {
+                        "hermes": {"pinPeerName": True},
+                    },
+                }
+            )
+        )
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / "isolated"))
 
         config = HonchoClientConfig.from_global_config(config_path=config_file)
         assert config.pin_peer_name is True
 
-
     def test_explicit_false_parses(self, tmp_path, monkeypatch):
         config_file = tmp_path / "honcho.json"
-        config_file.write_text(json.dumps({
-            "apiKey": "k",
-            "peerName": "Igor",
-            "pinPeerName": False,
-        }))
+        config_file.write_text(
+            json.dumps(
+                {
+                    "apiKey": "k",
+                    "peerName": "Igor",
+                    "pinPeerName": False,
+                }
+            )
+        )
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / "isolated"))
 
         config = HonchoClientConfig.from_global_config(config_path=config_file)
@@ -88,13 +97,16 @@ class TestRuntimePeerMappingConfigParsing:
         assert config.user_peer_aliases == {}
         assert config.runtime_peer_prefix == ""
 
-
     def test_malformed_alias_config_is_ignored(self, tmp_path):
         config_file = tmp_path / "honcho.json"
-        config_file.write_text(json.dumps({
-            "apiKey": "k",
-            "userPeerAliases": ["not", "a", "map"],
-        }))
+        config_file.write_text(
+            json.dumps(
+                {
+                    "apiKey": "k",
+                    "userPeerAliases": ["not", "a", "map"],
+                }
+            )
+        )
 
         config = HonchoClientConfig.from_global_config(config_path=config_file)
 
@@ -225,7 +237,6 @@ class TestPeerResolutionOrder:
         session = mgr.get_or_create("telegram:7654321")
         assert session.user_peer_id == f"telegram_7654321-{expected_hash}"
 
-
     def test_alias_value_is_sanitized_after_selection(self):
         mgr = HonchoSessionManager(
             honcho=MagicMock(),
@@ -300,7 +311,6 @@ class TestPeerResolutionOrder:
         session = mgr.get_or_create("telegram:7654321")
         assert session.user_peer_id == "Igor"
 
-
     def test_alt_runtime_id_can_match_alias_without_changing_raw_fallback(self):
         """Stable alternate IDs can map known users while primary ID fallback stays unchanged."""
         mgr = HonchoSessionManager(
@@ -318,7 +328,6 @@ class TestPeerResolutionOrder:
 
         session = mgr.get_or_create("feishu:chat")
         assert session.user_peer_id == "Igor"
-
 
     @pytest.mark.parametrize("key", ["telegram:123", "rheijo5"])
     def test_everything_missing_refuses_to_mint_a_peer(self, key):
@@ -338,22 +347,36 @@ class TestPeerResolutionOrder:
         assert mgr._get_or_create_honcho_session.call_count == 0
         assert key not in mgr._cache
 
-    @pytest.mark.skipif(machine_owner_id() is None, reason="machine owner id is POSIX uid:<n>")
-    @pytest.mark.parametrize("runtime_id, aliases, peer_name, expected", [
-        ("OWNER", {}, "Igor", "Igor"),                     # Desktop/web/phone owner → peerName
-        ("OWNER", {"OWNER": "alice"}, "Igor", "alice"),    # an alias overrides the owner default
-        ("OWNER", {}, None, "OWNER-PEER"),                 # no peerName: unchanged fallback
-        ("uid:-1", {}, "Igor", "uid--1"),                  # another OS user stays separate
-        ("7654321", {}, "Igor", "7654321"),                # messaging user stays separate
-    ])
-    def test_machine_owner_resolves_to_peer_name(self, runtime_id, aliases, peer_name, expected):
+    @pytest.mark.skipif(
+        machine_owner_id() is None, reason="machine owner id is POSIX uid:<n>"
+    )
+    @pytest.mark.parametrize(
+        "runtime_id, aliases, peer_name, expected",
+        [
+            ("OWNER", {}, "Igor", "Igor"),  # Desktop/web/phone owner → peerName
+            (
+                "OWNER",
+                {"OWNER": "alice"},
+                "Igor",
+                "alice",
+            ),  # an alias overrides the owner default
+            ("OWNER", {}, None, "OWNER-PEER"),  # no peerName: unchanged fallback
+            ("uid:-1", {}, "Igor", "uid--1"),  # another OS user stays separate
+            ("7654321", {}, "Igor", "7654321"),  # messaging user stays separate
+        ],
+    )
+    def test_machine_owner_resolves_to_peer_name(
+        self, runtime_id, aliases, peer_name, expected
+    ):
         owner = machine_owner_id()
         runtime_id = owner if runtime_id == "OWNER" else runtime_id
         aliases = {owner if k == "OWNER" else k: v for k, v in aliases.items()}
         expected = sanitize_peer_id(owner) if expected == "OWNER-PEER" else expected
         mgr = HonchoSessionManager(
             honcho=MagicMock(),
-            config=self._config(peer_name=peer_name, pin_peer_name=False, user_peer_aliases=aliases),
+            config=self._config(
+                peer_name=peer_name, pin_peer_name=False, user_peer_aliases=aliases
+            ),
             runtime_user_peer_name=runtime_id,
         )
         _patch_manager_for_resolution_test(mgr)
@@ -425,10 +448,14 @@ class TestCrossPlatformMemoryUnification:
             enabled=False,
         )
         mgr_a = HonchoSessionManager(
-            honcho=MagicMock(), config=cfg, runtime_user_peer_name="user_a",
+            honcho=MagicMock(),
+            config=cfg,
+            runtime_user_peer_name="user_a",
         )
         mgr_b = HonchoSessionManager(
-            honcho=MagicMock(), config=cfg, runtime_user_peer_name="user_b",
+            honcho=MagicMock(),
+            config=cfg,
+            runtime_user_peer_name="user_b",
         )
         _patch_manager_for_resolution_test(mgr_a)
         _patch_manager_for_resolution_test(mgr_b)
@@ -450,16 +477,21 @@ class TestPinUserPeerAlias:
     host pinPeerName → root pinUserPeer → root pinPeerName → default.
     """
 
-
     def test_pinPeerName_still_works_unchanged(self, tmp_path):
-        from hermes_plugin_honcho.client import HonchoClientConfig
         import json
+
+        from hermes_plugin_honcho.client import HonchoClientConfig
+
         config_file = tmp_path / "honcho.json"
-        config_file.write_text(json.dumps({
-            "apiKey": "***",
-            "peerName": "eri",
-            "hosts": {"hermes": {"pinPeerName": True}},
-        }))
+        config_file.write_text(
+            json.dumps(
+                {
+                    "apiKey": "***",
+                    "peerName": "eri",
+                    "hosts": {"hermes": {"pinPeerName": True}},
+                }
+            )
+        )
         config = HonchoClientConfig.from_global_config(config_path=config_file)
         assert config.pin_peer_name is True
 
@@ -530,7 +562,9 @@ class TestPinTransition:
             "gateway cache must bust the whole manager instead."
         )
 
-    def test_identity_signature_reflects_a_repointed_host_workspace(self, tmp_path, monkeypatch):
+    def test_identity_signature_reflects_a_repointed_host_workspace(
+        self, tmp_path, monkeypatch
+    ):
         """``hermes honcho peers map`` can repoint a host block's workspace; the cached agent's manager
         is bound to the old one until the signature changes."""
         from hermes_plugin_honcho import HonchoMemoryProvider
@@ -540,9 +574,13 @@ class TestPinTransition:
         base = {"apiKey": "k", "peerName": "Igor", "aiPeer": "hermes"}
         provider = HonchoMemoryProvider()
 
-        cfg_path.write_text(json.dumps({**base, "hosts": {"hermes": {"workspace": "old"}}}))
+        cfg_path.write_text(
+            json.dumps({**base, "hosts": {"hermes": {"workspace": "old"}}})
+        )
         sig_old = provider.identity_signature()["workspace"]
-        cfg_path.write_text(json.dumps({**base, "hosts": {"hermes": {"workspace": "new"}}}))
+        cfg_path.write_text(
+            json.dumps({**base, "hosts": {"hermes": {"workspace": "new"}}})
+        )
         sig_new = provider.identity_signature()["workspace"]
 
         assert (sig_old, sig_new) == ("old", "new")

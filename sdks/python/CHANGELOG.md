@@ -9,7 +9,17 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
+- `QueueStatusResponse.failed_work_units` (and on each session's status): work units that ended in an error, which the server no longer counts as completed. It is 0 from a server that doesn't report it (#1702)
+
+### Fixed
+
+- `requires-python` is now `>=3.11`, which is what the SDK already needed: it imports `typing.Self` (3.11+) and its pydantic models use `X | None` annotations (3.10+). Earlier releases claimed `>=3.8` and failed at import on 3.8 to 3.10. Classifiers now list 3.11 to 3.14
+
+### Added
+
 - Ingest (experimental): `ingest_decisions(record_id=...)` lists the decisions about the account that wrote one record, by the `record_id` an ingest result gave it, and `IngestDecision.action` can be `promoted` or `dropped`. Sync and async
+- Ingest (experimental): `ingest_estimate(days=..., source=..., source_instance=...)` returns the tokens an import will derive, per source instance: the first import (`first_import`) and tokens per month at each window's pace (`pace`), with `as_of` and `dry_run`. `ingest_derive` takes `source`, `source_instance` and `created_before`, sent on every call of its loop; without them it releases everything, as before (sync and async)
+- Ingest (experimental): `ingest_release(peers)` and `ingest_discard(peers)` (sync and async) write or drop the records of people held for review after the dry run, returning `IngestHoldResult`. `IngestRecordCounts.held` and `.discarded`, `IngestStatusResponse.held_tokens` and `.people_held`, and `IngestPerson.held` count them, and `IngestDecision.action` can be `released` or `discarded`. `OrganizerConfiguration.hold_new_accounts` and `.hold_minutes` set the workspace's hold policy.
 - Ingest (experimental): `Peer.merged_into` (and `PeerResponse.merged_into`) is the ID of the peer a link merged this one into, else `None`, and `peers(exclude_merged=True)` leaves those peers out. Sync and async. `None` on servers that predate it
 
 ## [2.11.0] - 2026-12-04

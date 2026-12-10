@@ -20,6 +20,8 @@ from .api_types import (
     ExperimentalFeature,
     IngestDecision,
     IngestDeriveResponse,
+    IngestEstimateResponse,
+    IngestHoldResult,
     IngestLinkResponse,
     IngestSuggestion,
     IngestSuggestionAccepted,
@@ -50,7 +52,7 @@ from .base import PeerBase, ScopeBase, SessionBase
 from .conclusions import WorkspaceConclusions
 from .http import AsyncHonchoHTTPClient, HonchoHTTPClient, routes
 from .http.exceptions import NotFoundError
-from .ingest import ingest_batches, offset_results
+from .ingest import derive_body, estimate_query, ingest_batches, offset_results
 from .message import Message
 from .mixins import MetadataConfigMixin
 from .pagination import SyncPage, cursor_query
@@ -1167,7 +1169,13 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             results.extend(offset_results(data, offset))
         return IngestResponse(records=results)
 
-    def ingest_derive(self) -> IngestDeriveResponse:
+    def ingest_derive(
+        self,
+        *,
+        source: str | None = None,
+        source_instance: str | None = None,
+        created_before: datetime.datetime | None = None,
+    ) -> IngestDeriveResponse:
         """
         Derive the records ingested with ``derive="later"``.
 
@@ -1175,16 +1183,28 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
         Releases deferred records in batches until none remain, or until a
         call releases nothing (records still arriving with ``derive="later"``
-        are left for the next call).
+        are left for the next call). Any derive ends the workspace's dry run,
+        for every source.
+
+        Args:
+            source: Release only the sessions holding a record of this source,
+                whole (their other sources' deferred records too).
+            source_instance: With ``source``, only this instance of it.
+            created_before: Release only records stored before this time, such
+                as ``ingest_estimate().as_of``.
 
         Returns:
             ``pending``: records released by this call, in total;
-            ``remaining``: records still deferred afterwards.
+            ``remaining``: records still deferred afterwards, under the same
+            filters.
         """
+        body = derive_body(source, source_instance, created_before)
         released = 0
         while True:
             step = IngestDeriveResponse.model_validate(
-                self._http.post(routes.workspace_ingest_derive(self.workspace_id))
+                self._http.post(
+                    routes.workspace_ingest_derive(self.workspace_id), body=body
+                )
             )
             released += step.pending
             if step.remaining == 0 or step.pending == 0:
@@ -1206,6 +1226,42 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         return IngestLinkResponse.model_validate(
             self._http.post(
                 routes.workspace_ingest_link(self.workspace_id),
+                body={"peers": [resolve_id(p) for p in peers]},
+            )
+        )
+
+    def ingest_release(self, peers: Sequence[str | PeerBase]) -> IngestHoldResult:
+        """
+        Release people whose accounts were held for review.
+
+        Experimental: ingest may change or stop working without notice.
+
+        After the dry run, records from an account the workspace hadn't seen
+        wait, unwritten (``derivation`` ``"held"``), until someone decides who
+        it is. Releasing writes them as messages by the person and queues
+        their derivation. To put a held account on a person who already
+        exists, ``ingest_link()`` them instead. ``ConflictError`` if a person
+        has nothing held.
+        """
+        return IngestHoldResult.model_validate(
+            self._http.post(
+                routes.workspace_ingest_release(self.workspace_id),
+                body={"peers": [resolve_id(p) for p in peers]},
+            )
+        )
+
+    def ingest_discard(self, peers: Sequence[str | PeerBase]) -> IngestHoldResult:
+        """
+        Discard people whose accounts were held for review.
+
+        Experimental: ingest may change or stop working without notice.
+
+        Their held records are dropped, and so is every later record from
+        those accounts. ``ConflictError`` if a person has nothing held.
+        """
+        return IngestHoldResult.model_validate(
+            self._http.post(
+                routes.workspace_ingest_discard(self.workspace_id),
                 body={"peers": [resolve_id(p) for p in peers]},
             )
         )
@@ -1252,6 +1308,37 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         """
         return IngestResetResponse.model_validate(
             self._http.post(routes.workspace_ingest_reset(self.workspace_id))
+        )
+
+    def ingest_estimate(
+        self,
+        *,
+        days: Sequence[int] | None = None,
+        source: str | None = None,
+        source_instance: str | None = None,
+    ) -> IngestEstimateResponse:
+        """
+        The tokens this workspace's imports will derive, per source instance.
+
+        Experimental: ingest may change or stop working without notice.
+
+        ``first_import`` counts the deferred records that will be derived;
+        ``pace`` gives tokens per month at the pace of each window (7 and 30
+        days unless ``days`` says otherwise), by the messages' own times, each
+        window ending at the source's newest message. Only what the deriver
+        will model is counted.
+
+        Args:
+            days: Pace windows in days, 1 to 365, at most 4.
+            source: Only this source: its pace, and the first import of the
+                sessions deriving it would release.
+            source_instance: With ``source``, only this instance of it.
+        """
+        return IngestEstimateResponse.model_validate(
+            self._http.get(
+                routes.workspace_ingest_estimate(self.workspace_id),
+                query=estimate_query(days, source, source_instance),
+            )
         )
 
     def ingest_status(self) -> IngestStatusResponse:

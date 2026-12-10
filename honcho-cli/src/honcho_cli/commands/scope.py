@@ -13,10 +13,10 @@ start a backfill into it.
 from __future__ import annotations
 
 import json
-from typing import List, Optional
+from collections.abc import Iterable
+from typing import Any, cast
 
 import typer
-
 from honcho import Honcho, NotFoundError, Scope
 
 from honcho_cli._help import HonchoTyperGroup
@@ -33,12 +33,21 @@ app = typer.Typer(
 add_common_options(app)
 
 
-def _scope_dict(scope: Scope) -> dict:
+def _scope_dict(scope: Scope) -> dict[str, Any]:
     return {
         "id": scope.id,
         "metadata": scope.metadata,
         "created_at": str(scope.created_at),
     }
+
+
+def _scopes(client: Honcho) -> Iterable[Scope]:
+    """``client.scopes()`` as the Scope objects it yields.
+
+    The SDK's page type declares its items as raw response or SDK object; with a
+    transform, as here, it always yields the SDK object.
+    """
+    return cast("Iterable[Scope]", client.scopes())
 
 
 def _find_scope(client: Honcho, name: str) -> Scope:
@@ -47,7 +56,7 @@ def _find_scope(client: Honcho, name: str) -> Scope:
     Walks ``client.scopes()`` rather than calling ``client.scope(name)`` because
     the latter creates the scope when it is missing.
     """
-    for scope in client.scopes():
+    for scope in _scopes(client):
         if scope.id == name:
             return scope
     print_error(
@@ -78,7 +87,7 @@ def _handle_scope_error(e: Exception, name: str) -> None:
     _handle_error(e, "scope", name)
 
 
-def _backfill_summary(status: dict) -> dict:
+def _backfill_summary(status: dict[str, Any]) -> dict[str, Any]:
     counts = {"pending": 0, "completed": 0, "failed": 0}
     for job in status.values():
         counts[job.state] = counts.get(job.state, 0) + 1
@@ -87,7 +96,9 @@ def _backfill_summary(status: dict) -> dict:
 
 @app.command("list")
 def list_scopes(
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """List scopes in the workspace."""
@@ -95,7 +106,7 @@ def list_scopes(
     client, config = get_client()
 
     try:
-        items = [_scope_dict(s) for s in client.scopes()]
+        items = [_scope_dict(s) for s in _scopes(client)]
         print_result(items, columns=["id", "metadata", "created_at"], title="Scopes")
     except Exception as e:
         _handle_error(e, "scope", "list")
@@ -103,14 +114,20 @@ def list_scopes(
 
 @app.command("create")
 def create_scope(
-    name: str = typer.Argument(help="Scope name to create or get (unprefixed, unique in the workspace)"),
-    sessions: Optional[List[str]] = typer.Option(
+    name: str = typer.Argument(
+        help="Scope name to create or get (unprefixed, unique in the workspace)"
+    ),
+    sessions: list[str] | None = typer.Option(
         None,
         "--sessions",
         help="Sessions to add (repeat or comma-separate). History backfills asynchronously; see `honcho scope status`.",
     ),
-    metadata: Optional[str] = typer.Option(None, "--metadata", help="JSON metadata to associate with the scope"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    metadata: str | None = typer.Option(
+        None, "--metadata", help="JSON metadata to associate with the scope"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Create or get a scope, optionally adding sessions to it."""
@@ -124,7 +141,7 @@ def create_scope(
             parsed_metadata = json.loads(metadata)
         except json.JSONDecodeError as e:
             print_error("INVALID_JSON", f"--metadata must be valid JSON: {e}", {})
-            raise typer.Exit(1)
+            raise typer.Exit(1) from None
 
     client, config = get_client()
 
@@ -142,7 +159,9 @@ def create_scope(
 @app.command()
 def inspect(
     name: str = typer.Argument(help="Scope name"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Inspect a scope: metadata, member sessions, and backfill state."""
@@ -166,7 +185,9 @@ def inspect(
 @app.command("sessions")
 def scope_sessions(
     name: str = typer.Argument(help="Scope name"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """List the sessions that are members of a scope (longest-standing first)."""
@@ -185,7 +206,11 @@ def scope_sessions(
             }
             for s in _raw_list(scope.sessions())
         ]
-        print_result(items, columns=["id", "is_active", "metadata", "created_at"], title=f"Scope sessions ({name})")
+        print_result(
+            items,
+            columns=["id", "is_active", "metadata", "created_at"],
+            title=f"Scope sessions ({name})",
+        )
     except Exception as e:
         _handle_scope_error(e, name)
 
@@ -193,8 +218,12 @@ def scope_sessions(
 @app.command("add-sessions")
 def add_sessions(
     name: str = typer.Argument(help="Scope name"),
-    session_ids: List[str] = typer.Argument(help="Session IDs (space- or comma-separated, max 100)"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    session_ids: list[str] = typer.Argument(
+        help="Session IDs (space- or comma-separated, max 100)"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Add existing sessions to a scope. History is backfilled asynchronously — poll `honcho scope status`."""
@@ -205,7 +234,7 @@ def add_sessions(
 
     try:
         scope = _find_scope(client, name)
-        scope.add_sessions(ids)
+        scope.add_sessions(ids or [])
         print_result({"scope": name, "added_sessions": ids})
     except Exception as e:
         _handle_scope_error(e, name)
@@ -215,7 +244,9 @@ def add_sessions(
 def remove_session(
     name: str = typer.Argument(help="Scope name"),
     session_id: str = typer.Argument(help="Session ID to remove"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Remove a session from a scope. Its conclusions are reconciled out asynchronously."""
@@ -235,7 +266,9 @@ def remove_session(
 @app.command()
 def status(
     name: str = typer.Argument(help="Scope name"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Per-session backfill state. Recall through the scope is complete once nothing is pending."""

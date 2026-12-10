@@ -38,9 +38,33 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
       - name: ruff check
-        run: uv run --only-group dev ruff check src tests scripts migrations sdks/python sandbox
+        run: uv run --only-group dev ruff check .
       - name: ruff format
-        run: uv run --only-group dev ruff format --check src tests scripts migrations sdks/python sandbox
+        run: uv run --only-group dev ruff format --check .
+
+  biome:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      # Same version as the pre-commit hook and sdks/typescript's devDependency.
+      - name: biome ci
+        run: bunx @biomejs/biome@2.3.8 ci .
+
+  typescript-sdk-typecheck:
+    runs-on: ubuntu-latest
+    # unittest.yml runs the SDK's tests with bun, which strips types without
+    # checking them, so type errors would otherwise reach main unseen.
+    defaults:
+      run:
+        working-directory: sdks/typescript
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: tsc --noEmit
+        run: bun run typecheck
 
   openapi-drift:
     runs-on: ubuntu-latest
@@ -101,3 +125,17 @@ jobs:
           python-version-file: ".python-version"
       - name: check docs changelog entries carry their release dates
         run: python scripts/check_changelog_dates.py
+
+  package-ci-coverage:
+    runs-on: ubuntu-latest
+    # Every package with a test suite needs a workflow that runs it. Fails when
+    # a package has tests but no workflow filters on its directory. Standard
+    # library only, so no project install.
+    steps:
+      - uses: actions/checkout@v4
+      - name: "Set up Python"
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+      - name: check every package with tests has a CI workflow
+        run: python scripts/check_package_ci.py

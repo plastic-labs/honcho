@@ -4,19 +4,14 @@ from __future__ import annotations
 
 import json
 import shlex
-from typing import List, Optional
+from typing import Any
 
 import typer
-
 from honcho import HonchoError, Session
 
+from honcho_cli._help import HonchoTyperGroup
 from honcho_cli.commands.ingest import set_session_modeled
 from honcho_cli.commands.workspace import _config_to_dict, _handle_error, _raw_list
-from honcho_cli.experimental import experimental
-from honcho_cli.output import print_error, print_result, print_transcript, status, use_json
-from honcho_cli.validation import validate_resource_id
-
-from honcho_cli._help import HonchoTyperGroup
 from honcho_cli.common import (
     add_common_options,
     get_client,
@@ -24,17 +19,29 @@ from honcho_cli.common import (
     get_resolved_config,
     handle_cmd_flags,
 )
+from honcho_cli.experimental import experimental
+from honcho_cli.output import (
+    print_error,
+    print_result,
+    print_transcript,
+    status,
+    use_json,
+)
+from honcho_cli.validation import validate_resource_id
 
-app = typer.Typer(cls=HonchoTyperGroup, help="List, inspect, view, create, delete, and manage conversation sessions and their peers.")
+app = typer.Typer(
+    cls=HonchoTyperGroup,
+    help="List, inspect, view, create, delete, and manage conversation sessions and their peers.",
+)
 add_common_options(app)
 
 
-def _summary_to_dict(summary) -> dict | None:
+def _summary_to_dict(summary) -> dict[str, Any] | None:
     """Serialize an SDK ``Summary`` model, which ``json.dumps`` would otherwise stringify."""
     return summary.model_dump(mode="json") if summary is not None else None
 
 
-def _message_to_dict(m) -> dict:
+def _message_to_dict(m) -> dict[str, Any]:
     """Serialize an SDK ``Message`` to the CLI's message shape."""
     return {
         "id": m.id,
@@ -51,15 +58,20 @@ def _get_session_id(session_id: str | None) -> str:
     config = get_resolved_config()
     sid = session_id or config.session_id
     if not sid:
-        print_error("NO_SESSION", "No session ID provided. Pass --session/-s or set HONCHO_SESSION_ID.")
+        print_error(
+            "NO_SESSION",
+            "No session ID provided. Pass --session/-s or set HONCHO_SESSION_ID.",
+        )
         raise typer.Exit(1)
     return validate_resource_id(sid, "session")
 
 
 @app.command("list")
 def list_sessions(
-    peer_id: Optional[str] = typer.Option(None, "--peer", "-p", help="Filter by peer"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    peer_id: str | None = typer.Option(None, "--peer", "-p", help="Filter by peer"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """List sessions in the workspace."""
@@ -82,7 +94,11 @@ def list_sessions(
             }
             for s in raw_sessions
         ]
-        print_result(items, columns=["id", "is_active", "metadata", "created_at"], title="Sessions")
+        print_result(
+            items,
+            columns=["id", "is_active", "metadata", "created_at"],
+            title="Sessions",
+        )
     except Exception as e:
         _handle_error(e, "session", "list")
 
@@ -90,9 +106,15 @@ def list_sessions(
 @app.command("create")
 def create_session(
     session_id: str = typer.Argument(help="Session ID to create or get"),
-    peers: Optional[str] = typer.Option(None, "--peers", help="Comma-separated peer IDs to add to the session"),
-    metadata: Optional[str] = typer.Option(None, "--metadata", help="JSON metadata to associate with the session"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    peers: str | None = typer.Option(
+        None, "--peers", help="Comma-separated peer IDs to add to the session"
+    ),
+    metadata: str | None = typer.Option(
+        None, "--metadata", help="JSON metadata to associate with the session"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Create or get a session."""
@@ -106,7 +128,7 @@ def create_session(
             parsed_metadata = json.loads(metadata)
         except json.JSONDecodeError as e:
             print_error("INVALID_JSON", f"--metadata must be valid JSON: {e}", {})
-            raise typer.Exit(1)
+            raise typer.Exit(1) from None
 
     peer_ids = [p.strip() for p in peers.split(",") if p.strip()] if peers else []
     for pid in peer_ids:
@@ -115,7 +137,7 @@ def create_session(
     try:
         sess = client.session(sid, metadata=parsed_metadata)
         if peer_ids:
-            sess.add_peers(peer_ids)
+            sess.add_peers(list(peer_ids))
         result: dict[str, object] = {"session_id": sess.id}
         if parsed_metadata is not None:
             result["metadata"] = parsed_metadata
@@ -128,9 +150,15 @@ def create_session(
 
 @app.command()
 def inspect(
-    session_id: Optional[str] = typer.Argument(None, help="Session ID (uses default if omitted)"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
-    session: Optional[str] = typer.Option(None, "--session", "-s", help="Override session ID"),
+    session_id: str | None = typer.Argument(
+        None, help="Session ID (uses default if omitted)"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    session: str | None = typer.Option(
+        None, "--session", "-s", help="Override session ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Inspect a session: peers, message count, summaries, config."""
@@ -167,7 +195,9 @@ MAX_PAGE_SIZE = 100
 DEFAULT_PAGE_SIZE = 50
 
 
-def _fetch_recent_messages(sess, filters: dict | None, last: int) -> tuple[list, int | None]:
+def _fetch_recent_messages(
+    sess, filters: dict[str, Any] | None, last: int
+) -> tuple[list[Any], int | None]:
     """Fetch the ``last`` most recent messages, newest first.
 
     Walks as many newest-first server pages as it takes to fill the window.
@@ -226,7 +256,9 @@ def _next_page_command(
     return shlex.join(parts)
 
 
-def _fetch_all_messages(sess, filters: dict | None) -> tuple[list, int | None]:
+def _fetch_all_messages(
+    sess, filters: dict[str, Any] | None
+) -> tuple[list[Any], int | None]:
     """Fetch every message in the session, oldest first."""
     page = sess.messages(filters=filters, reverse=False, size=MAX_PAGE_SIZE)
     total = page.total
@@ -241,32 +273,42 @@ def _fetch_all_messages(sess, filters: dict | None) -> tuple[list, int | None]:
 
 @app.command()
 def view(
-    session_id: Optional[str] = typer.Argument(None, help="Session ID (uses default if omitted)"),
-    last: Optional[int] = typer.Option(
+    session_id: str | None = typer.Argument(
+        None, help="Session ID (uses default if omitted)"
+    ),
+    last: int | None = typer.Option(
         None,
         "--last",
         help=f"Show only the N most recent messages (default when no --page/--all: {DEFAULT_PAGE_SIZE})",
     ),
-    page_number: Optional[int] = typer.Option(
+    page_number: int | None = typer.Option(
         None,
         "--page",
         help="1-indexed page of the full transcript. Use for page 2+.",
     ),
-    size: Optional[int] = typer.Option(
+    size: int | None = typer.Option(
         None,
         "--size",
         help=f"Messages per page; requires --page (1-{MAX_PAGE_SIZE}, default: {DEFAULT_PAGE_SIZE})",
     ),
-    all_messages: bool = typer.Option(False, "--all", help="Show the full transcript (every page)"),
+    all_messages: bool = typer.Option(
+        False, "--all", help="Show the full transcript (every page)"
+    ),
     reverse: bool = typer.Option(
         False,
         "--reverse",
         help="Newest first (default is chronological: oldest at top)",
     ),
-    show_ids: bool = typer.Option(False, "--ids", help="Include message IDs in the transcript"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
-    peer: Optional[str] = typer.Option(None, "--peer", "-p", help="Filter by peer ID"),
-    session: Optional[str] = typer.Option(None, "--session", "-s", help="Override session ID"),
+    show_ids: bool = typer.Option(
+        False, "--ids", help="Include message IDs in the transcript"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    peer: str | None = typer.Option(None, "--peer", "-p", help="Filter by peer ID"),
+    session: str | None = typer.Option(
+        None, "--session", "-s", help="Override session ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """View a session transcript as a chat log.
@@ -283,15 +325,19 @@ def view(
     Human mode prints a row-delimited table. JSON mode emits the message list
     (same shape as message list).
     """
-    handle_cmd_flags(json_output=json_output, workspace=workspace, peer=peer, session=session)
+    handle_cmd_flags(
+        json_output=json_output, workspace=workspace, peer=peer, session=session
+    )
     sid = _get_session_id(session_id)
 
     # Validate every flag before touching the network.
-    modes = sum([
-        last is not None,
-        page_number is not None,
-        all_messages,
-    ])
+    modes = sum(
+        [
+            last is not None,
+            page_number is not None,
+            all_messages,
+        ]
+    )
     if modes > 1:
         print_error(
             "INVALID_FLAGS",
@@ -327,11 +373,13 @@ def view(
     sess = Session(sid, client)
 
     try:
-        filters = {"peer_id": config.peer_id} if config.peer_id else None
+        filters: dict[str, object] | None = (
+            {"peer_id": config.peer_id} if config.peer_id else None
+        )
         page_meta: int | None = None
         pages_meta: int | None = None
 
-        if mode == "page":
+        if page_number is not None:
             # Page in the order the caller asked for.
             result_page = sess.messages(
                 filters=filters,
@@ -341,7 +389,9 @@ def view(
             )
             msgs = list(result_page.items)
             total = result_page.total
-            page_meta = result_page.page if result_page.page is not None else page_number
+            page_meta = (
+                result_page.page if result_page.page is not None else page_number
+            )
             pages_meta = result_page.pages
         elif mode == "all":
             msgs, total = _fetch_all_messages(sess, filters)
@@ -387,11 +437,17 @@ def view(
 
 @app.command()
 def context(
-    session_id: Optional[str] = typer.Argument(None, help="Session ID (uses default if omitted)"),
-    tokens: Optional[int] = typer.Option(None, help="Token budget"),
+    session_id: str | None = typer.Argument(
+        None, help="Session ID (uses default if omitted)"
+    ),
+    tokens: int | None = typer.Option(None, help="Token budget"),
     summary: bool = typer.Option(True, help="Include summary"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
-    session: Optional[str] = typer.Option(None, "--session", "-s", help="Override session ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    session: str | None = typer.Option(
+        None, "--session", "-s", help="Override session ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Get session context (what an agent would see)."""
@@ -403,22 +459,30 @@ def context(
 
     try:
         ctx = sess.context(tokens=tokens, summary=summary)
-        print_result({
-            "session_id": ctx.session_id,
-            "summary": _summary_to_dict(ctx.summary),
-            "peer_representation": ctx.peer_representation,
-            "peer_card": ctx.peer_card,
-            "messages": [_message_to_dict(m) for m in ctx.messages],
-        })
+        print_result(
+            {
+                "session_id": ctx.session_id,
+                "summary": _summary_to_dict(ctx.summary),
+                "peer_representation": ctx.peer_representation,
+                "peer_card": ctx.peer_card,
+                "messages": [_message_to_dict(m) for m in ctx.messages],
+            }
+        )
     except Exception as e:
         _handle_error(e, "session", sid)
 
 
 @app.command()
 def summaries(
-    session_id: Optional[str] = typer.Argument(None, help="Session ID (uses default if omitted)"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
-    session: Optional[str] = typer.Option(None, "--session", "-s", help="Override session ID"),
+    session_id: str | None = typer.Argument(
+        None, help="Session ID (uses default if omitted)"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    session: str | None = typer.Option(
+        None, "--session", "-s", help="Override session ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Get session summaries (short + long)."""
@@ -442,10 +506,16 @@ def summaries(
 
 @app.command()
 def delete(
-    session_id: Optional[str] = typer.Argument(None, help="Session ID (uses default if omitted)"),
+    session_id: str | None = typer.Argument(
+        None, help="Session ID (uses default if omitted)"
+    ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
-    session: Optional[str] = typer.Option(None, "--session", "-s", help="Override session ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    session: str | None = typer.Option(
+        None, "--session", "-s", help="Override session ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Delete a session and all its data. Destructive — requires --yes or interactive confirm."""
@@ -473,7 +543,10 @@ def delete(
                 )
             except HonchoError as preview_err:
                 status(f"preview unavailable: {preview_err}")
-        typer.confirm(f"Delete session '{sid}' and all its messages, conclusions, and queue items?", abort=True)
+        typer.confirm(
+            f"Delete session '{sid}' and all its messages, conclusions, and queue items?",
+            abort=True,
+        )
 
     try:
         sess.delete()
@@ -485,9 +558,15 @@ def delete(
 
 @app.command("peers")
 def session_peers(
-    session_id: Optional[str] = typer.Argument(None, help="Session ID (uses default if omitted)"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
-    session: Optional[str] = typer.Option(None, "--session", "-s", help="Override session ID"),
+    session_id: str | None = typer.Argument(
+        None, help="Session ID (uses default if omitted)"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    session: str | None = typer.Option(
+        None, "--session", "-s", help="Override session ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """List peers in a session."""
@@ -508,8 +587,10 @@ def session_peers(
 @app.command("add-peers")
 def add_peers(
     session_id: str = typer.Argument(help="Session ID"),
-    peer_ids: List[str] = typer.Argument(help="Peer IDs to add to the session"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    peer_ids: list[str] = typer.Argument(help="Peer IDs to add to the session"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Add peers to a session."""
@@ -520,7 +601,7 @@ def add_peers(
     sess = client.session(sid)
 
     try:
-        sess.add_peers(peer_ids)
+        sess.add_peers(list(peer_ids))
         print_result({"session_id": sid, "added_peers": peer_ids})
     except Exception as e:
         _handle_error(e, "session", sid)
@@ -529,8 +610,10 @@ def add_peers(
 @app.command("remove-peers")
 def remove_peers(
     session_id: str = typer.Argument(help="Session ID"),
-    peer_ids: List[str] = typer.Argument(help="Peer IDs to remove from the session"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    peer_ids: list[str] = typer.Argument(help="Peer IDs to remove from the session"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Remove peers from a session."""
@@ -541,7 +624,7 @@ def remove_peers(
     sess = client.session(sid)
 
     try:
-        sess.remove_peers(peer_ids)
+        sess.remove_peers(list(peer_ids))
         print_result({"session_id": sid, "removed_peers": peer_ids})
     except Exception as e:
         _handle_error(e, "session", sid)
@@ -550,10 +633,16 @@ def remove_peers(
 @app.command()
 def search(
     query: str = typer.Argument(help="Search query"),
-    session_id: Optional[str] = typer.Argument(None, help="Session ID (uses default if omitted)"),
+    session_id: str | None = typer.Argument(
+        None, help="Session ID (uses default if omitted)"
+    ),
     limit: int = typer.Option(10, help="Max results"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
-    session: Optional[str] = typer.Option(None, "--session", "-s", help="Override session ID"),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    session: str | None = typer.Option(
+        None, "--session", "-s", help="Override session ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Search messages in a session."""
@@ -574,7 +663,11 @@ def search(
             }
             for m in results
         ]
-        print_result(items, columns=["id", "peer_id", "content", "created_at"], title=f"Session search: {query}")
+        print_result(
+            items,
+            columns=["id", "peer_id", "content", "created_at"],
+            title=f"Session search: {query}",
+        )
     except Exception as e:
         _handle_error(e, "session", sid)
 
@@ -582,12 +675,24 @@ def search(
 @app.command()
 def representation(
     peer_id: str = typer.Argument(help="Peer ID to get representation for"),
-    session_id: Optional[str] = typer.Argument(None, help="Session ID (uses default if omitted)"),
-    target: Optional[str] = typer.Option(None, help="Target peer (what peer_id knows about target)"),
-    search_query: Optional[str] = typer.Option(None, help="Semantic search query to filter conclusions"),
-    max_conclusions: Optional[int] = typer.Option(None, help="Maximum number of conclusions to include"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
-    session: Optional[str] = typer.Option(None, "--session", "-s", help="Override session ID"),
+    session_id: str | None = typer.Argument(
+        None, help="Session ID (uses default if omitted)"
+    ),
+    target: str | None = typer.Option(
+        None, help="Target peer (what peer_id knows about target)"
+    ),
+    search_query: str | None = typer.Option(
+        None, help="Semantic search query to filter conclusions"
+    ),
+    max_conclusions: int | None = typer.Option(
+        None, help="Maximum number of conclusions to include"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    session: str | None = typer.Option(
+        None, "--session", "-s", help="Override session ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Get the representation of a peer within a session."""
@@ -604,16 +709,29 @@ def representation(
             search_query=search_query,
             max_conclusions=max_conclusions,
         )
-        print_result({"session_id": sid, "peer_id": peer_id, "target": target, "representation": result})
+        print_result(
+            {
+                "session_id": sid,
+                "peer_id": peer_id,
+                "target": target,
+                "representation": result,
+            }
+        )
     except Exception as e:
         _handle_error(e, "session", sid)
 
 
 @app.command("get-metadata")
 def get_metadata(
-    session_id: Optional[str] = typer.Argument(None, help="Session ID (uses default if omitted)"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
-    session: Optional[str] = typer.Option(None, "--session", "-s", help="Override session ID"),
+    session_id: str | None = typer.Argument(
+        None, help="Session ID (uses default if omitted)"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    session: str | None = typer.Option(
+        None, "--session", "-s", help="Override session ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Get metadata for a session."""
@@ -632,10 +750,18 @@ def get_metadata(
 
 @app.command("set-metadata")
 def set_metadata(
-    session_id: Optional[str] = typer.Argument(None, help="Session ID (uses default if omitted)"),
-    metadata: str = typer.Option(..., "--data", "-d", help="JSON metadata to set (e.g. '{\"key\": \"value\"}')"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
-    session: Optional[str] = typer.Option(None, "--session", "-s", help="Override session ID"),
+    session_id: str | None = typer.Argument(
+        None, help="Session ID (uses default if omitted)"
+    ),
+    metadata: str = typer.Option(
+        ..., "--data", "-d", help='JSON metadata to set (e.g. \'{"key": "value"}\')'
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    session: str | None = typer.Option(
+        None, "--session", "-s", help="Override session ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Set metadata for a session."""
@@ -648,7 +774,7 @@ def set_metadata(
         parsed = json.loads(metadata)
     except json.JSONDecodeError as e:
         print_error("INVALID_JSON", f"metadata must be valid JSON: {e}", {})
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
     sess = client.session(sid)
 
@@ -662,8 +788,12 @@ def set_metadata(
 @app.command("exclude")
 @experimental
 def exclude_session(
-    ref: str = typer.Argument(help="Number from `honcho ingest status`, session ID, or display name"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    ref: str = typer.Argument(
+        help="Number from `honcho ingest status`, session ID, or display name"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Turn reasoning off for an imported session, such as a noisy channel.
@@ -678,8 +808,12 @@ def exclude_session(
 @app.command("include")
 @experimental
 def include_session(
-    ref: str = typer.Argument(help="Number from `honcho ingest status`, session ID, or display name"),
-    workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
+    ref: str = typer.Argument(
+        help="Number from `honcho ingest status`, session ID, or display name"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
     """Turn reasoning back on for an imported session."""

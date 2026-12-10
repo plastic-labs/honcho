@@ -242,6 +242,14 @@ class Tenant(Base):
     derivation_paused: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
     )
+    # region ai
+    # The deletion fence, set by DELETE /v3/tenants/{id} and never cleared:
+    # derivation stays paused (crud.tenant.update_tenant refuses to resume it),
+    # and the purge reconciler deletes the tenant's data and finally this row.
+    # endregion
+    purge_requested_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -254,6 +262,12 @@ class Tenant(Base):
             "tenant_id",
             postgresql_where=text("derivation_paused"),
         ),
+        # ai: the purge reconciler scans only the purging subset.
+        Index(
+            "ix_tenants_purge_requested",
+            "tenant_id",
+            postgresql_where=text("purge_requested_at IS NOT NULL"),
+        ),
         # ai: the key names the tenant's vector-store namespaces, so two tenants
         # holding one would share them; NULL (not yet set) is exempt.
         Index(
@@ -262,6 +276,34 @@ class Tenant(Base):
             unique=True,
             postgresql_where=text("vector_correlation_id IS NOT NULL"),
         ),
+    )
+
+
+@final
+class TenantPurgeNamespace(Base):
+    """A vector namespace a purging tenant owns, recorded before the rows that
+    name it are deleted, and marked ``deleted_at`` once the namespace is gone."""
+
+    # region ai
+    # A service table above tenant scope, like tenants itself: no RLS, not
+    # partitioned, read and written only on service sessions by the purge
+    # reconciler. The FK cascades because these rows
+    # are the purge's own bookkeeping: the reconciler deletes the tenant row
+    # only once every namespace here is marked deleted, so the cascade only
+    # ever removes finished records.
+    # endregion
+    __tablename__: str = "tenant_purge_namespaces"
+    tenant_id: Mapped[str] = mapped_column(
+        TEXT,
+        ForeignKey("tenants.tenant_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    namespace: Mapped[str] = mapped_column(TEXT, primary_key=True)
+    deleted_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
     )
 
 
@@ -322,6 +364,11 @@ class Workspace(Base, TenantPartitioned):
     organize_changed_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # When the next held account's hold window ends (`crud.ingest_hold`), so a
+    # refresh comes due then; set by each refresh, cleared when one is queued.
+    organize_hold_due_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     sessions = relationship(
         "Session", back_populates="workspace", cascade="all, delete, delete-orphan"
@@ -347,6 +394,11 @@ class Workspace(Base, TenantPartitioned):
             "ix_workspaces_organize_pending",
             "organize_pending_since",
             postgresql_where=text("organize_pending_since IS NOT NULL"),
+        ),
+        Index(
+            "ix_workspaces_organize_hold_due",
+            "organize_hold_due_at",
+            postgresql_where=text("organize_hold_due_at IS NOT NULL"),
         ),
         {"postgresql_partition_by": "HASH (tenant_id)"},
     )
@@ -1651,6 +1703,11 @@ class IngestRecord(Base, TenantPartitioned):
         Boolean, nullable=False, server_default=text("false")
     )
     derivation: Mapped[str] = mapped_column(TEXT, nullable=False)
+    # The write receipt (WriteReceipt.id, same tenant) of the batch that last
+    # queued this record's message. No foreign key: receipts are deleted after
+    # DERIVER_RECEIPT_RETENTION_SECONDS and records are kept, so it can name a
+    # receipt that is gone. NULL until the record is queued.
+    receipt_id: Mapped[str | None] = mapped_column(TEXT, nullable=True)
     # The peer bindings of the record's author and participants, as received.
     # They say which external account wrote a message after people are linked,
     # so a link can be split again. Null author: an explicit `peer_id`.
@@ -1664,6 +1721,10 @@ class IngestRecord(Base, TenantPartitioned):
     # names, so this is the only place that says what a record was posted under
     # at the time.
     source_context: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # A held record's message (`content`, `metadata`, `created_at`, `token_count`),
+    # kept here instead of in `messages` until the record is released
+    # (`crud.ingest_hold`). Null for every other state.
+    held_message: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -1721,7 +1782,8 @@ class IngestRecord(Base, TenantPartitioned):
             name="identity_kind_valid",
         ),
         CheckConstraint(
-            "derivation IN ('pending', 'queued', 'deferred', 'deleted')",
+            "derivation IN ('pending', 'queued', 'deferred', 'deleted', 'held',"
+            + " 'discarded')",
             name="derivation_valid",
         ),
         CheckConstraint(
@@ -1834,6 +1896,15 @@ class IngestPeerBinding(Base, TenantPartitioned):
     # move). Ingest then follows it as is, instead of treating a target it didn't
     # create as stale.
     confirmed_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # An account first seen after the dry run, whose records wait for review
+    # until it's released (`crud.ingest_hold`); and one a person discarded,
+    # whose records are never written.
+    held_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    discarded_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime.datetime] = mapped_column(
@@ -2013,7 +2084,7 @@ class IngestDecision(Base, TenantPartitioned):
         ),
         CheckConstraint(
             "action IN ('applied', 'accepted', 'dismissed', 'undone', 'linked',"
-            + " 'unlinked', 'promoted', 'dropped')",
+            + " 'unlinked', 'promoted', 'dropped', 'released', 'discarded')",
             name="action_valid",
         ),
         CheckConstraint("actor IN ('organizer', 'person')", name="actor_valid"),

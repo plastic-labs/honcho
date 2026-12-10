@@ -10,16 +10,16 @@ from __future__ import annotations
 import json
 import os
 from contextlib import ExitStack, contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 from honcho import Message, SessionContext, SessionSummaries, Summary
 from honcho.api_types import QueueStatusResponse, SessionQueueStatus
-from typer.testing import CliRunner
-
 from honcho_cli.commands.session import _next_page_command
 from honcho_cli.main import app
+from typer.testing import CliRunner
 
 
 @pytest.fixture
@@ -42,6 +42,7 @@ def runner():
 # --------------------------------------------------------------------------- #
 # Helpers for `session view` — a fake SDK message, page, and Session
 
+
 def _view_msg(i: int) -> MagicMock:
     return MagicMock(
         id=f"m{i}",
@@ -54,7 +55,7 @@ def _view_msg(i: int) -> MagicMock:
 
 
 def _fake_page(
-    items: list,
+    items: list[Any],
     *,
     total: int | None = None,
     page: int | None = None,
@@ -108,13 +109,22 @@ def _nested(*managers):
 # --------------------------------------------------------------------------- #
 # 1. `honcho init` end-to-end
 
+
 class TestInit:
     def test_first_run_writes_exact_shape(self, cfg, runner):
         """First run with --api-key + --base-url writes apiKey + environmentUrl only."""
-        with patch("honcho_cli.commands.setup._test_connection", return_value=(True, "OK")):
+        with patch(
+            "honcho_cli.commands.setup._test_connection", return_value=(True, "OK")
+        ):
             result = runner.invoke(
                 app,
-                ["init", "--api-key", "test-key-123", "--base-url", "http://localhost:8000"],
+                [
+                    "init",
+                    "--api-key",
+                    "test-key-123",
+                    "--base-url",
+                    "http://localhost:8000",
+                ],
             )
         assert result.exit_code == 0, result.stderr
         assert json.loads(cfg.read_text()) == {
@@ -124,17 +134,29 @@ class TestInit:
 
     def test_preserves_foreign_keys(self, cfg, runner):
         """Second run must not clobber sibling-tool keys (`hosts`, `sessions`, ...)."""
-        cfg.write_text(json.dumps({
-            "apiKey": "old",
-            "environmentUrl": "http://old.example",
-            "hosts": {"claude_code": {"peerName": "user"}},
-            "sessions": {"/Users/user": "home-chat"},
-            "sessionStrategy": "chat-instance",
-        }))
-        with patch("honcho_cli.commands.setup._test_connection", return_value=(True, "OK")):
+        cfg.write_text(
+            json.dumps(
+                {
+                    "apiKey": "old",
+                    "environmentUrl": "http://old.example",
+                    "hosts": {"claude_code": {"peerName": "user"}},
+                    "sessions": {"/Users/user": "home-chat"},
+                    "sessionStrategy": "chat-instance",
+                }
+            )
+        )
+        with patch(
+            "honcho_cli.commands.setup._test_connection", return_value=(True, "OK")
+        ):
             result = runner.invoke(
                 app,
-                ["init", "--api-key", "new-key", "--base-url", "https://api.honcho.dev"],
+                [
+                    "init",
+                    "--api-key",
+                    "new-key",
+                    "--base-url",
+                    "https://api.honcho.dev",
+                ],
             )
         assert result.exit_code == 0, result.stderr
         on_disk = json.loads(cfg.read_text())
@@ -148,25 +170,39 @@ class TestInit:
 # --------------------------------------------------------------------------- #
 # 2. Destructive-confirm guards
 
+
 class TestDestructiveConfirm:
     def test_workspace_delete_aborts_on_no(self, cfg, runner):
         """`workspace delete` without --yes: 'n' at prompt → no API call, non-zero exit."""
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         fake = MagicMock()
-        fake.sessions.return_value = MagicMock(has_next_page=lambda: False, _raw_items=[])
-        with patch("honcho_cli.commands.workspace.get_client", return_value=(fake, MagicMock())), \
-             patch("honcho_cli.commands.workspace._with_workspace", return_value=fake):
+        fake.sessions.return_value = MagicMock(
+            has_next_page=lambda: False, _raw_items=[]
+        )
+        with (
+            patch(
+                "honcho_cli.commands.workspace.get_client",
+                return_value=(fake, MagicMock()),
+            ),
+            patch("honcho_cli.commands.workspace._with_workspace", return_value=fake),
+        ):
             result = runner.invoke(app, ["workspace", "delete", "ws1"], input="n\n")
         assert result.exit_code != 0
         fake.delete_workspace.assert_not_called()
 
     def test_session_delete_aborts_on_no(self, cfg, runner):
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         session = MagicMock()
         client = MagicMock()
         client.session.return_value = session
         config = MagicMock(session_id="s1", workspace_id="ws1")
-        with patch("honcho_cli.commands.workspace.get_client", return_value=(client, config)):
+        with patch(
+            "honcho_cli.commands.workspace.get_client", return_value=(client, config)
+        ):
             result = runner.invoke(app, ["session", "delete", "s1"], input="n\n")
         assert result.exit_code != 0
         session.delete.assert_not_called()
@@ -175,22 +211,32 @@ class TestDestructiveConfirm:
 # --------------------------------------------------------------------------- #
 # 3. JSON output contract — scripts pipe these
 
+
 class TestJsonContract:
     def test_workspace_list_json_array_shape(self, cfg, runner):
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         client = MagicMock()
         client.workspaces.return_value = ["ws-a", "ws-b"]
-        with patch("honcho_cli.commands.workspace.get_client", return_value=(client, MagicMock())):
+        with patch(
+            "honcho_cli.commands.workspace.get_client",
+            return_value=(client, MagicMock()),
+        ):
             result = runner.invoke(app, ["workspace", "list"])
         assert result.exit_code == 0, result.stderr
         assert json.loads(result.stdout) == [{"id": "ws-a"}, {"id": "ws-b"}]
 
     def test_workspace_search_preserves_full_content_in_json_mode(self, cfg, runner):
-        cfg.write_text(json.dumps({
-            "apiKey": "k",
-            "environmentUrl": "http://localhost:8000",
-            "workspace_id": "ws1",
-        }))
+        cfg.write_text(
+            json.dumps(
+                {
+                    "apiKey": "k",
+                    "environmentUrl": "http://localhost:8000",
+                    "workspace_id": "ws1",
+                }
+            )
+        )
         message = MagicMock(
             id="msg1",
             content="x" * 250,
@@ -201,27 +247,45 @@ class TestJsonContract:
         client = MagicMock()
         client.search.return_value = [message]
         config = MagicMock(workspace_id="ws1")
-        with patch("honcho_cli.commands.workspace.get_client", return_value=(client, config)):
+        with patch(
+            "honcho_cli.commands.workspace.get_client", return_value=(client, config)
+        ):
             result = runner.invoke(app, ["workspace", "search", "topic", "-w", "ws1"])
         assert result.exit_code == 0, result.stderr
         payload = json.loads(result.stdout)
-        assert payload == [{
-            "id": "msg1",
-            "content": "x" * 250,
-            "peer_id": "peer1",
-            "session_id": "sess1",
-            "created_at": "2026-01-01T00:00:00Z",
-        }]
+        assert payload == [
+            {
+                "id": "msg1",
+                "content": "x" * 250,
+                "peer_id": "peer1",
+                "session_id": "sess1",
+                "created_at": "2026-01-01T00:00:00Z",
+            }
+        ]
 
     def test_workspace_chat_json_object_shape(self, cfg, runner):
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         client = MagicMock()
         client.chat.return_value = "across both peers"
         config = MagicMock(workspace_id="ws1", session_id="sess1")
-        with patch("honcho_cli.commands.workspace.get_client", return_value=(client, config)):
+        with patch(
+            "honcho_cli.commands.workspace.get_client", return_value=(client, config)
+        ):
             result = runner.invoke(
                 app,
-                ["workspace", "chat", "what themes?", "-w", "ws1", "-s", "sess1", "-r", "low"],
+                [
+                    "workspace",
+                    "chat",
+                    "what themes?",
+                    "-w",
+                    "ws1",
+                    "-s",
+                    "sess1",
+                    "-r",
+                    "low",
+                ],
             )
         assert result.exit_code == 0, result.stderr
         assert json.loads(result.stdout) == {
@@ -236,14 +300,26 @@ class TestJsonContract:
         )
 
     def test_workspace_chat_forwards_single_scope(self, cfg, runner):
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         client = MagicMock()
         client.chat.return_value = "scoped"
         config = MagicMock(workspace_id="ws1", session_id="")
-        with patch("honcho_cli.commands.workspace.get_client", return_value=(client, config)):
+        with patch(
+            "honcho_cli.commands.workspace.get_client", return_value=(client, config)
+        ):
             result = runner.invoke(
                 app,
-                ["workspace", "chat", "what themes?", "-w", "ws1", "--scope", "therapy"],
+                [
+                    "workspace",
+                    "chat",
+                    "what themes?",
+                    "-w",
+                    "ws1",
+                    "--scope",
+                    "therapy",
+                ],
             )
         assert result.exit_code == 0, result.stderr
         client.chat.assert_called_once_with(
@@ -254,11 +330,15 @@ class TestJsonContract:
         )
 
     def test_workspace_chat_forwards_scope_allowlist(self, cfg, runner):
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         client = MagicMock()
         client.chat.return_value = "allowlist"
         config = MagicMock(workspace_id="ws1", session_id="")
-        with patch("honcho_cli.commands.workspace.get_client", return_value=(client, config)):
+        with patch(
+            "honcho_cli.commands.workspace.get_client", return_value=(client, config)
+        ):
             result = runner.invoke(
                 app,
                 [
@@ -282,13 +362,17 @@ class TestJsonContract:
         )
 
     def test_peer_chat_forwards_sessions_allowlist(self, cfg, runner):
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         peer = MagicMock()
         peer.chat.return_value = "from those sessions"
         client = MagicMock()
         client.peer.return_value = peer
         config = MagicMock(workspace_id="ws1", peer_id="alice", session_id="")
-        with patch("honcho_cli.commands.peer.get_client", return_value=(client, config)):
+        with patch(
+            "honcho_cli.commands.peer.get_client", return_value=(client, config)
+        ):
             result = runner.invoke(
                 app,
                 [
@@ -313,7 +397,9 @@ class TestJsonContract:
         )
 
     def test_message_get_returns_single_json_object(self, cfg, runner):
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         msg = MagicMock(
             id="msg1",
             peer_id="peer1",
@@ -327,8 +413,12 @@ class TestJsonContract:
         client = MagicMock()
         client.session.return_value = session
         config = MagicMock(session_id="sess1", workspace_id="ws1")
-        with patch("honcho_cli.commands.message.get_client", return_value=(client, config)):
-            result = runner.invoke(app, ["message", "get", "msg1", "-s", "sess1", "-w", "ws1"])
+        with patch(
+            "honcho_cli.commands.message.get_client", return_value=(client, config)
+        ):
+            result = runner.invoke(
+                app, ["message", "get", "msg1", "-s", "sess1", "-w", "ws1"]
+            )
         assert result.exit_code == 0, result.stderr
         assert json.loads(result.stdout) == {
             "id": "msg1",
@@ -342,9 +432,13 @@ class TestJsonContract:
     @pytest.mark.parametrize("last", ["0", "-5"])
     def test_message_list_rejects_non_positive_last(self, cfg, runner, last):
         """Non-positive --last silently returned an empty list via slice semantics."""
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         config = MagicMock(session_id="sess1", workspace_id="ws1", peer_id="")
-        with patch("honcho_cli.commands.message.get_client", return_value=(MagicMock(), config)) as get_client:
+        with patch(
+            "honcho_cli.commands.message.get_client", return_value=(MagicMock(), config)
+        ) as get_client:
             result = runner.invoke(
                 app,
                 ["message", "list", "sess1", "--last", last, "-w", "ws1"],
@@ -355,7 +449,9 @@ class TestJsonContract:
 
     def test_session_view_json_is_chronological_window(self, cfg, runner):
         """`session view` returns the most recent N messages oldest→newest by default."""
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
 
         # Server returns newest-first when reverse=True (m4, m3, m2, m1, m0).
         page = _fake_page([_view_msg(i) for i in range(4, -1, -1)], total=5)
@@ -376,9 +472,13 @@ class TestJsonContract:
         assert session.messages.call_args.kwargs["reverse"] is True
 
     def test_session_view_rejects_all_with_last(self, cfg, runner):
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         config = MagicMock(session_id="sess1", workspace_id="ws1", peer_id="")
-        with patch("honcho_cli.commands.session.get_client", return_value=(MagicMock(), config)):
+        with patch(
+            "honcho_cli.commands.session.get_client", return_value=(MagicMock(), config)
+        ):
             result = runner.invoke(
                 app,
                 ["session", "view", "sess1", "--all", "--last", "10", "-w", "ws1"],
@@ -388,7 +488,9 @@ class TestJsonContract:
 
     def test_session_view_page_fetches_exact_server_page(self, cfg, runner):
         """`--page N --size M` hits the API page directly (oldest-first)."""
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
 
         # Page 2 contents, already chronological.
         page = _fake_page(
@@ -403,7 +505,18 @@ class TestJsonContract:
         with _patch_view(session):
             result = runner.invoke(
                 app,
-                ["session", "view", "sess1", "--page", "2", "--size", "50", "-w", "ws1", "--json"],
+                [
+                    "session",
+                    "view",
+                    "sess1",
+                    "--page",
+                    "2",
+                    "--size",
+                    "50",
+                    "-w",
+                    "ws1",
+                    "--json",
+                ],
             )
 
         assert result.exit_code == 0, result.stderr
@@ -418,14 +531,26 @@ class TestJsonContract:
 
     def test_session_view_page_with_reverse_pages_from_newest(self, cfg, runner):
         """`--reverse --page N` pages from the newest end, not the oldest one flipped."""
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         page = _fake_page([_view_msg(i) for i in (9, 8, 7)], total=30, page=1, pages=10)
         session = _fake_session(page)
 
         with _patch_view(session):
             result = runner.invoke(
                 app,
-                ["session", "view", "sess1", "--page", "1", "--reverse", "-w", "ws1", "--json"],
+                [
+                    "session",
+                    "view",
+                    "sess1",
+                    "--page",
+                    "1",
+                    "--reverse",
+                    "-w",
+                    "ws1",
+                    "--json",
+                ],
             )
 
         assert result.exit_code == 0, result.stderr
@@ -434,12 +559,26 @@ class TestJsonContract:
         assert [m["id"] for m in json.loads(result.stdout)] == ["m9", "m8", "m7"]
 
     def test_session_view_rejects_page_with_last(self, cfg, runner):
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         config = MagicMock(session_id="sess1", workspace_id="ws1", peer_id="")
-        with patch("honcho_cli.commands.session.get_client", return_value=(MagicMock(), config)):
+        with patch(
+            "honcho_cli.commands.session.get_client", return_value=(MagicMock(), config)
+        ):
             result = runner.invoke(
                 app,
-                ["session", "view", "sess1", "--page", "2", "--last", "10", "-w", "ws1"],
+                [
+                    "session",
+                    "view",
+                    "sess1",
+                    "--page",
+                    "2",
+                    "--last",
+                    "10",
+                    "-w",
+                    "ws1",
+                ],
             )
         assert result.exit_code == 1
         assert json.loads(result.stderr)["error"]["code"] == "INVALID_FLAGS"
@@ -453,25 +592,41 @@ class TestJsonContract:
             ["--last", "0"],
         ],
     )
-    def test_session_view_rejects_bad_flags_before_any_api_call(self, cfg, runner, args):
+    def test_session_view_rejects_bad_flags_before_any_api_call(
+        self, cfg, runner, args
+    ):
         """Flag validation runs before the client is built, so nothing reaches the API."""
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         with patch("honcho_cli.commands.session.get_client") as get_client:
-            result = runner.invoke(app, ["session", "view", "sess1", *args, "-w", "ws1"])
+            result = runner.invoke(
+                app, ["session", "view", "sess1", *args, "-w", "ws1"]
+            )
         assert result.exit_code == 1
         assert json.loads(result.stderr)["error"]["code"] == "INVALID_FLAGS"
         get_client.assert_not_called()
 
     def test_session_view_does_not_create_the_session(self, cfg, runner):
         """`view` is read-only: it must not use the get-or-create client.session()."""
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         session = _fake_session(_fake_page([_view_msg(1)], total=1))
         client = MagicMock()
         config = MagicMock(session_id="sess1", workspace_id="ws1", peer_id="")
 
-        with patch("honcho_cli.commands.session.get_client", return_value=(client, config)), \
-             patch("honcho_cli.commands.session.Session", return_value=session) as session_cls:
-            result = runner.invoke(app, ["session", "view", "sess1", "-w", "ws1", "--json"])
+        with (
+            patch(
+                "honcho_cli.commands.session.get_client", return_value=(client, config)
+            ),
+            patch(
+                "honcho_cli.commands.session.Session", return_value=session
+            ) as session_cls,
+        ):
+            result = runner.invoke(
+                app, ["session", "view", "sess1", "-w", "ws1", "--json"]
+            )
 
         assert result.exit_code == 0, result.stderr
         client.session.assert_not_called()
@@ -496,7 +651,13 @@ class TestJsonContract:
     )
     def test_next_page_command_carries_the_invocation_scope(self, kwargs, expected):
         """A copied hint must land on the same workspace, peer, and ordering."""
-        opts = {"reverse": False, "show_ids": False, "workspace": None, "peer": None, **kwargs}
+        opts: dict[str, Any] = {
+            "reverse": False,
+            "show_ids": False,
+            "workspace": None,
+            "peer": None,
+            **kwargs,
+        }
         assert _next_page_command("s1", 2, 50, **opts) == expected
 
     @pytest.mark.parametrize(
@@ -525,10 +686,15 @@ class TestJsonContract:
 
     def test_session_view_hint_carries_group_level_scope(self, cfg, runner):
         """-w/-p also parse at group level, where the command-level params are None."""
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         session = _fake_session(_fake_page([_view_msg(1)], total=10, page=1, pages=5))
 
-        with _patch_view(session), patch("honcho_cli.output.use_json", return_value=False):
+        with (
+            _patch_view(session),
+            patch("honcho_cli.output.use_json", return_value=False),
+        ):
             result = runner.invoke(
                 app,
                 ["session", "-w", "ws2", "-p", "alice", "view", "sess1", "--page", "1"],
@@ -540,7 +706,9 @@ class TestJsonContract:
 
     def test_session_view_last_walks_pages_past_the_page_cap(self, cfg, runner):
         """`--last N` above the 100-item server cap keeps walking instead of truncating."""
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
 
         # Newest-first pages of 100: m149..m50, then m49..m0.
         second = _fake_page([_view_msg(i) for i in range(49, -1, -1)], total=150)
@@ -568,7 +736,9 @@ class TestJsonContract:
 
     def test_session_summaries_json_nests_summary_objects(self, cfg, runner):
         """Summaries are SDK models; they were emitted as their Python repr string."""
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         sess = MagicMock()
         sess.summaries.return_value = SessionSummaries(
             id="sess1", short_summary=_summary("short"), long_summary=None
@@ -576,8 +746,12 @@ class TestJsonContract:
         client = MagicMock()
         client.session.return_value = sess
         config = MagicMock(session_id="sess1", workspace_id="ws1")
-        with patch("honcho_cli.commands.session.get_client", return_value=(client, config)):
-            result = runner.invoke(app, ["session", "summaries", "sess1", "-w", "ws1", "--json"])
+        with patch(
+            "honcho_cli.commands.session.get_client", return_value=(client, config)
+        ):
+            result = runner.invoke(
+                app, ["session", "summaries", "sess1", "-w", "ws1", "--json"]
+            )
         assert result.exit_code == 0, result.stderr
         assert json.loads(result.stdout) == {
             "session_id": "sess1",
@@ -586,7 +760,9 @@ class TestJsonContract:
         }
 
     def test_session_inspect_json_nests_summary_objects(self, cfg, runner):
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         sess = MagicMock()
         sess.peers.return_value = []
         sess.messages.return_value = _fake_page([], total=0)
@@ -597,8 +773,12 @@ class TestJsonContract:
         client = MagicMock()
         client.session.return_value = sess
         config = MagicMock(session_id="sess1", workspace_id="ws1")
-        with patch("honcho_cli.commands.session.get_client", return_value=(client, config)):
-            result = runner.invoke(app, ["session", "inspect", "sess1", "-w", "ws1", "--json"])
+        with patch(
+            "honcho_cli.commands.session.get_client", return_value=(client, config)
+        ):
+            result = runner.invoke(
+                app, ["session", "inspect", "sess1", "-w", "ws1", "--json"]
+            )
         assert result.exit_code == 0, result.stderr
         assert json.loads(result.stdout)["summaries"] == {
             "short": _summary("short").model_dump(),
@@ -606,7 +786,9 @@ class TestJsonContract:
         }
 
     def test_session_context_json_nests_summary_and_messages(self, cfg, runner):
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         message = Message(
             id="m1",
             content="hello",
@@ -614,53 +796,73 @@ class TestJsonContract:
             session_id="sess1",
             workspace_id="ws1",
             metadata={},
-            created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            created_at=datetime(2026, 1, 1, tzinfo=UTC),
             token_count=1,
         )
         sess = MagicMock()
         sess.context.return_value = SessionContext(
-            session_id="sess1", messages=[message], summary=_summary("short")
+            session_id="sess1",
+            messages=[message],
+            summary=_summary("short"),
+            peer_representation=None,
+            peer_card=None,
         )
         client = MagicMock()
         client.session.return_value = sess
         config = MagicMock(session_id="sess1", workspace_id="ws1")
-        with patch("honcho_cli.commands.session.get_client", return_value=(client, config)):
-            result = runner.invoke(app, ["session", "context", "sess1", "-w", "ws1", "--json"])
+        with patch(
+            "honcho_cli.commands.session.get_client", return_value=(client, config)
+        ):
+            result = runner.invoke(
+                app, ["session", "context", "sess1", "-w", "ws1", "--json"]
+            )
         assert result.exit_code == 0, result.stderr
         assert json.loads(result.stdout) == {
             "session_id": "sess1",
             "summary": _summary("short").model_dump(),
             "peer_representation": None,
             "peer_card": None,
-            "messages": [{
-                "id": "m1",
-                "peer_id": "alice",
-                "content": "hello",
-                "token_count": 1,
-                "metadata": {},
-                "created_at": "2026-01-01 00:00:00+00:00",
-            }],
+            "messages": [
+                {
+                    "id": "m1",
+                    "peer_id": "alice",
+                    "content": "hello",
+                    "token_count": 1,
+                    "metadata": {},
+                    "created_at": "2026-01-01 00:00:00+00:00",
+                }
+            ],
         }
 
     def test_workspace_queue_status_json_nests_session_status(self, cfg, runner):
-        cfg.write_text(json.dumps({
-            "apiKey": "k",
-            "environmentUrl": "http://localhost:8000",
-            "workspace_id": "ws1",
-        }))
+        cfg.write_text(
+            json.dumps(
+                {
+                    "apiKey": "k",
+                    "environmentUrl": "http://localhost:8000",
+                    "workspace_id": "ws1",
+                }
+            )
+        )
         counts = {
-            "total_work_units": 2,
+            "total_work_units": 3,
             "completed_work_units": 1,
+            "failed_work_units": 1,
             "in_progress_work_units": 0,
             "pending_work_units": 1,
         }
         client = MagicMock()
         client.queue_status.return_value = QueueStatusResponse(
-            **counts, sessions={"sess1": SessionQueueStatus(session_id="sess1", **counts)}
+            **counts,
+            sessions={"sess1": SessionQueueStatus(session_id="sess1", **counts)},
         )
         config = MagicMock(workspace_id="ws1", session_id="")
-        with patch("honcho_cli.commands.workspace.get_client", return_value=(client, config)):
-            result = runner.invoke(app, ["workspace", "queue-status", "-w", "ws1", "--json"])
+        with patch(
+            "honcho_cli.commands.workspace.get_client", return_value=(client, config)
+        ):
+            result = runner.invoke(
+                app, ["workspace", "queue-status", "-w", "ws1", "--json"]
+            )
         assert result.exit_code == 0, result.stderr
         assert json.loads(result.stdout) == {
             **counts,
@@ -671,10 +873,13 @@ class TestJsonContract:
 # --------------------------------------------------------------------------- #
 # 4. Exit codes on error
 
+
 class TestExitCodes:
     def test_no_workspace_scoped_exits_nonzero_with_code(self, cfg, runner):
         """Running a workspace-scoped command with no workspace → NO_WORKSPACE on stderr, exit 1."""
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         result = runner.invoke(app, ["peer", "list"])
         assert result.exit_code == 1
         assert json.loads(result.stderr)["error"]["code"] == "NO_WORKSPACE"
@@ -683,36 +888,63 @@ class TestExitCodes:
         """SDK NotFoundError → structured error, exit 1."""
         from honcho import NotFoundError
 
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         client = MagicMock()
         client.peer.return_value.get_card.side_effect = NotFoundError("not found")
         config = MagicMock(peer_id="missing", session_id="", workspace_id="ws1")
-        with patch("honcho_cli.commands.peer.get_client", return_value=(client, config)):
+        with patch(
+            "honcho_cli.commands.peer.get_client", return_value=(client, config)
+        ):
             result = runner.invoke(app, ["peer", "inspect", "missing", "-w", "ws1"])
         assert result.exit_code == 1
         assert json.loads(result.stderr)["error"]["code"] == "PEER_NOT_FOUND"
 
     def test_workspace_chat_invalid_reasoning_exits_nonzero(self, cfg, runner):
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
-        result = runner.invoke(app, ["workspace", "chat", "what themes?", "-w", "ws1", "-r", "nope"])
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
+        result = runner.invoke(
+            app, ["workspace", "chat", "what themes?", "-w", "ws1", "-r", "nope"]
+        )
         assert result.exit_code == 1
         assert json.loads(result.stderr)["error"]["code"] == "INVALID_REASONING"
 
     def test_workspace_chat_scope_and_session_are_exclusive(self, cfg, runner):
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         config = MagicMock(workspace_id="ws1", session_id="sess1")
-        with patch("honcho_cli.commands.workspace.get_client", return_value=(MagicMock(), config)):
+        with patch(
+            "honcho_cli.commands.workspace.get_client",
+            return_value=(MagicMock(), config),
+        ):
             result = runner.invoke(
                 app,
-                ["workspace", "chat", "q", "-w", "ws1", "-s", "sess1", "--scope", "therapy"],
+                [
+                    "workspace",
+                    "chat",
+                    "q",
+                    "-w",
+                    "ws1",
+                    "-s",
+                    "sess1",
+                    "--scope",
+                    "therapy",
+                ],
             )
         assert result.exit_code == 1
         assert json.loads(result.stderr)["error"]["code"] == "INCOMPATIBLE_FLAGS"
 
     def test_peer_chat_scope_and_sessions_are_exclusive(self, cfg, runner):
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         config = MagicMock(workspace_id="ws1", peer_id="alice", session_id="")
-        with patch("honcho_cli.commands.peer.get_client", return_value=(MagicMock(), config)):
+        with patch(
+            "honcho_cli.commands.peer.get_client", return_value=(MagicMock(), config)
+        ):
             result = runner.invoke(
                 app,
                 [
@@ -733,11 +965,18 @@ class TestExitCodes:
         assert json.loads(result.stderr)["error"]["code"] == "INCOMPATIBLE_FLAGS"
 
     def test_workspace_chat_env_session_conflict_names_the_variable(self, cfg, runner):
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         # session_id populated but no -s typed: it came from HONCHO_SESSION_ID
         config = MagicMock(workspace_id="ws1", session_id="ambient")
-        with patch("honcho_cli.commands.workspace.get_client", return_value=(MagicMock(), config)):
-            result = runner.invoke(app, ["workspace", "chat", "q", "-w", "ws1", "--scope", "therapy"])
+        with patch(
+            "honcho_cli.commands.workspace.get_client",
+            return_value=(MagicMock(), config),
+        ):
+            result = runner.invoke(
+                app, ["workspace", "chat", "q", "-w", "ws1", "--scope", "therapy"]
+            )
         assert result.exit_code == 1
         err = json.loads(result.stderr)["error"]
         assert err["code"] == "INCOMPATIBLE_FLAGS"
@@ -748,13 +987,17 @@ class TestExitCodes:
     def test_workspace_chat_bad_scope_keeps_server_message(self, cfg, runner):
         from honcho import NotFoundError
 
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         client = MagicMock()
         client.chat.side_effect = NotFoundError(
             "Scope no-such-scope not found in workspace ws1"
         )
         config = MagicMock(workspace_id="ws1", session_id="")
-        with patch("honcho_cli.commands.workspace.get_client", return_value=(client, config)):
+        with patch(
+            "honcho_cli.commands.workspace.get_client", return_value=(client, config)
+        ):
             result = runner.invoke(
                 app,
                 ["workspace", "chat", "q", "-w", "ws1", "--scope", "no-such-scope"],
@@ -768,20 +1011,36 @@ class TestExitCodes:
 # --------------------------------------------------------------------------- #
 # `honcho scope` — CRUD over the scopes routes, fail-closed name resolution
 
+
 class TestScopeCommands:
     def test_scope_create_with_sessions_json_shape(self, cfg, runner):
         """create → client.scope(name, metadata) then add_sessions with the flattened CSV list."""
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
-        scope = MagicMock(id="therapy", metadata={"team": "care"}, created_at="2026-01-01T00:00:00Z")
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
+        scope = MagicMock(
+            id="therapy", metadata={"team": "care"}, created_at="2026-01-01T00:00:00Z"
+        )
         client = MagicMock()
         client.scope.return_value = scope
-        with patch("honcho_cli.commands.scope.get_client", return_value=(client, MagicMock(workspace_id="ws1"))):
+        with patch(
+            "honcho_cli.commands.scope.get_client",
+            return_value=(client, MagicMock(workspace_id="ws1")),
+        ):
             result = runner.invoke(
                 app,
                 [
-                    "scope", "create", "therapy", "-w", "ws1",
-                    "--metadata", '{"team": "care"}',
-                    "--sessions", "s1,s2", "--sessions", "s3",
+                    "scope",
+                    "create",
+                    "therapy",
+                    "-w",
+                    "ws1",
+                    "--metadata",
+                    '{"team": "care"}',
+                    "--sessions",
+                    "s1,s2",
+                    "--sessions",
+                    "s3",
                 ],
             )
         assert result.exit_code == 0, result.stderr
@@ -796,10 +1055,15 @@ class TestScopeCommands:
 
     def test_scope_inspect_unknown_name_fails_closed(self, cfg, runner):
         """inspect never calls the get-or-create `client.scope()`; a miss is SCOPE_NOT_FOUND, exit 1."""
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         client = MagicMock()
         client.scopes.return_value = [MagicMock(id="work")]
-        with patch("honcho_cli.commands.scope.get_client", return_value=(client, MagicMock(workspace_id="ws1"))):
+        with patch(
+            "honcho_cli.commands.scope.get_client",
+            return_value=(client, MagicMock(workspace_id="ws1")),
+        ):
             result = runner.invoke(app, ["scope", "inspect", "therapy", "-w", "ws1"])
         assert result.exit_code == 1
         err = json.loads(result.stderr)["error"]
@@ -810,6 +1074,7 @@ class TestScopeCommands:
 
 # --------------------------------------------------------------------------- #
 # Peers linked into another peer (auto workspaces)
+
 
 class TestPeerMergedInto:
     @staticmethod
@@ -832,11 +1097,17 @@ class TestPeerMergedInto:
         ]
 
     def _list(self, cfg, runner, peers: list, *args: str):
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         client = MagicMock()
-        client.peers.return_value = MagicMock(has_next_page=lambda: False, _raw_items=peers)
+        client.peers.return_value = MagicMock(
+            has_next_page=lambda: False, _raw_items=peers
+        )
         config = MagicMock(workspace_id="ws1", session_id="")
-        with patch("honcho_cli.commands.peer.get_client", return_value=(client, config)):
+        with patch(
+            "honcho_cli.commands.peer.get_client", return_value=(client, config)
+        ):
             return runner.invoke(app, ["peer", "list", "-w", "ws1", *args])
 
     def test_peer_list_json_shows_merged_into(self, cfg, runner):
@@ -858,7 +1129,9 @@ class TestPeerMergedInto:
         assert plain == ["id", "metadata", "created_at"]
 
     def test_peer_inspect_shows_merged_into(self, cfg, runner):
-        cfg.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         client = MagicMock()
         peer = client.peer.return_value
         peer.merged_into = "alex"
@@ -867,7 +1140,11 @@ class TestPeerMergedInto:
         peer.sessions.return_value = _fake_page([], total=0)
         peer.conclusions.list.return_value = _fake_page([], total=0)
         config = MagicMock(peer_id="alexdev", session_id="", workspace_id="ws1")
-        with patch("honcho_cli.commands.peer.get_client", return_value=(client, config)):
-            result = runner.invoke(app, ["peer", "inspect", "alexdev", "-w", "ws1", "--json"])
+        with patch(
+            "honcho_cli.commands.peer.get_client", return_value=(client, config)
+        ):
+            result = runner.invoke(
+                app, ["peer", "inspect", "alexdev", "-w", "ws1", "--json"]
+            )
         assert result.exit_code == 0, result.stderr
         assert json.loads(result.stdout)["merged_into"] == "alex"

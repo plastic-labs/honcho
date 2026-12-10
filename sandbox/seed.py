@@ -124,7 +124,15 @@ def drain(honcho: Honcho, what: str) -> None:
     while time.monotonic() < deadline:
         last = honcho.queue_status()
         outstanding = last.pending_work_units + last.in_progress_work_units
-        if outstanding == 0 and last.completed_work_units > 0:
+        # A unit that ended in an error counts as failed, never as completed, so
+        # the queue has drained once nothing is pending or in progress.
+        finished = last.completed_work_units + last.failed_work_units
+        if outstanding == 0 and finished > 0:
+            if last.failed_work_units:
+                raise SeedError(
+                    f"{last.failed_work_units} of {finished} work units failed "
+                    f"after {what}. Last status: {last}. Check the deriver's log."
+                )
             log(f"drained after {what} ({last.completed_work_units} work units)")
             return
         time.sleep(DRAIN_POLL_SECONDS)
@@ -132,8 +140,9 @@ def drain(honcho: Honcho, what: str) -> None:
     raise SeedError(
         f"queue did not drain after {what} within {DRAIN_TIMEOUT_SECONDS:.0f}s. "
         f"Last status: {last}. "
-        "If completed_work_units is 0, nothing was ever enqueued - check that the "
-        "deriver is running and that the provider base URL resolves."
+        "If completed_work_units and failed_work_units are both 0, nothing was "
+        "ever enqueued - check that the deriver is running and that the provider "
+        "base URL resolves."
     )
 
 

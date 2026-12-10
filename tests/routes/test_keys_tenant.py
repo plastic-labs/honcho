@@ -3,7 +3,10 @@
 import pytest
 from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.testclient import TestClient
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from src import models
 from src.config import settings
 from src.security import JWTParams, auth, create_jwt, verify_jwt
 
@@ -19,10 +22,15 @@ def _as_admin(
 
 @pytest.mark.asyncio
 async def test_multi_tenant_key_carries_the_callers_tenant_and_authenticates(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, db_session: AsyncSession
 ):
     """Under MULTI_TENANT auth rejects a tenant-less token, so the minted key must
     carry the minting admin's tenant to be usable at all."""
+    # The tenant fence refuses tokens for an unregistered tenant.
+    await db_session.execute(
+        pg_insert(models.Tenant).values(tenant_id="tenant-t").on_conflict_do_nothing()
+    )
+    await db_session.commit()
     monkeypatch.setattr(settings, "MULTI_TENANT", True)
     _as_admin(client, monkeypatch, tn="tenant-t")
 

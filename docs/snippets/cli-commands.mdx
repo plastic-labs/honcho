@@ -227,8 +227,11 @@ honcho ingest decisions
 <Accordion title="derive">
 Experimental: Derive the records imported with `--derive later`.
 
-Releases every deferred record for derivation. Exclusions made before this
-apply; changes made after it only affect records released later.
+Shows the estimate and asks before releasing anything; `--yes` skips the
+question, and is needed without a terminal. Releases only what the estimate
+counted: records arriving while you read it wait for the next derive. Any
+derive ends the workspace's dry run, for every source. Exclusions made before
+this apply; changes made after it only affect records released later.
 
 ```bash
 honcho ingest derive
@@ -236,6 +239,49 @@ honcho ingest derive
 
 <ParamField path="--watch" type="boolean">
   Follow the queue until derivation finishes.
+</ParamField>
+<ParamField path="--yes" type="boolean">
+  Don't ask for confirmation. Short alias: `-y`.
+</ParamField>
+<ParamField path="--source" type="string">
+  Derive only the sessions holding this source's records, whole.
+</ParamField>
+<ParamField path="--source-instance" type="string">
+  With --source: only this instance of it.
+</ParamField>
+</Accordion>
+<Accordion title="discard">
+Experimental: Discard people whose new accounts were held for review.
+
+Their held records are dropped, and so is every later record from those
+accounts: nothing about them is written or derived.
+
+```bash
+honcho ingest discard <refs>
+```
+
+<ParamField path="refs" type="string" required />
+</Accordion>
+<Accordion title="estimate">
+Experimental: The tokens deriving will use, per source.
+
+The first import: records waiting to be derived and their tokens. Going
+forward: tokens per month at the pace of the last 7 and 30 days, by the
+messages' own times, so you can see what keeping each source current costs
+as its traffic changes. Only what will be modeled is counted.
+
+```bash
+honcho ingest estimate
+```
+
+<ParamField path="--days" type="number">
+  A pace window in days (repeatable; default 7 and 30).
+</ParamField>
+<ParamField path="--source" type="string">
+  Only this source.
+</ParamField>
+<ParamField path="--source-instance" type="string">
+  With --source: only this instance of it.
 </ParamField>
 </Accordion>
 <Accordion title="from">
@@ -259,8 +305,8 @@ honcho ingest from [<source>]
 <ParamField path="--derive" type="string">
   later (default): store without deriving until `honcho ingest derive`; now: derive as records arrive, which ends the dry run; auto: later during the dry run, now after it (default: later; auto with --follow).
 </ParamField>
-<ParamField path="--bots" type="string" default="interacted">
-  Bot records to import. interacted (default): only those a person replied to or mentioned the bot about; all; none.
+<ParamField path="--bots" type="string">
+  Bot records to import. interacted (default): only those a person replied to or mentioned the bot about; all; none (a source whose bot records are its content sets its own).
 </ParamField>
 <ParamField path="--follow" type="boolean">
   Catch up from the saved position, then follow the source live until stopped (Ctrl-C); for sources that can.
@@ -322,6 +368,21 @@ honcho ingest link <refs>
 <ParamField path="--yes" type="boolean">
   Don't ask before --reset. Short alias: `-y`.
 </ParamField>
+</Accordion>
+<Accordion title="release">
+Experimental: Release people whose new accounts were held for review.
+
+After the dry run, records from an account the workspace hadn't seen wait,
+unwritten, until someone decides who it is (`honcho ingest status` counts
+them). Releasing writes them as that person's messages and derives them. To
+put a held account on someone already in the workspace, `honcho ingest
+link` them instead.
+
+```bash
+honcho ingest release <refs>
+```
+
+<ParamField path="refs" type="string" required />
 </Accordion>
 <Accordion title="reset">
 Experimental: Delete the imported sessions, to import again after a link or a fix.

@@ -26,18 +26,20 @@ pass ``-w`` / ``-p`` / ``-s`` flags or set ``HONCHO_WORKSPACE_ID`` /
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
 import time
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from honcho_cli import __version__
 
 if TYPE_CHECKING:
     from honcho_cli.oauth import TokenResponse
+
 
 def _config_dir() -> Path:
     """Config directory: ``$HONCHO_CONFIG_DIR`` if set, else ``~/.honcho``."""
@@ -68,6 +70,7 @@ def _coerce_epoch(value: object) -> float:
         except ValueError:
             return 0.0
     return 0.0
+
 
 # Env var mapping for runtime overrides.
 #
@@ -238,7 +241,7 @@ class CLIConfig:
         """
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
 
-        data: dict = {}
+        data: dict[str, Any] = {}
         if CONFIG_FILE.exists():
             try:
                 with open(CONFIG_FILE, encoding="utf-8") as f:
@@ -267,10 +270,8 @@ class CLIConfig:
 
         CONFIG_FILE.write_text(json.dumps(data, indent=2) + "\n")
         # API key in plaintext — restrict to the owner on multi-user hosts.
-        try:
+        with contextlib.suppress(OSError):
             os.chmod(CONFIG_FILE, 0o600)
-        except OSError:
-            pass
 
     def redacted(self) -> dict[str, str]:
         """Return config dict with api_key redacted.
@@ -304,9 +305,9 @@ def identity_headers() -> dict[str, str]:
     return {"X-Honcho-Host": f"honcho-cli/{__version__} ({sys.platform})"}
 
 
-def get_client_kwargs(config: CLIConfig) -> dict:
+def get_client_kwargs(config: CLIConfig) -> dict[str, Any]:
     """Build kwargs for Honcho client from config."""
-    kwargs: dict = {"default_headers": identity_headers()}
+    kwargs: dict[str, Any] = {"default_headers": identity_headers()}
     if config.base_url:
         kwargs["base_url"] = config.base_url
     api_key = config.resolved_api_key()

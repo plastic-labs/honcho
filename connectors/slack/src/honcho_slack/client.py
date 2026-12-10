@@ -6,6 +6,8 @@ raise `SlackError` with Slack's error code, never anything else from the
 response.
 """
 
+import contextlib
+import email.utils
 import logging
 import time
 from collections.abc import Callable, Iterator
@@ -79,6 +81,8 @@ class SlackClient:
             timeout=30,
         )
         self._sleep = sleep
+        self.server_time: float | None = None
+        """Slack's clock at its latest answer (its Date header), in epoch seconds."""
 
     def close(self) -> None:
         self._http.close()
@@ -114,6 +118,7 @@ class SlackClient:
                     ) from None
                 self._sleep(min(2.0**failures, 30.0))
                 continue
+            self._note_time(response)
             if response.status_code == 429:
                 rate_limited += 1
                 if rate_limited > _MAX_RATE_LIMIT_WAITS:
@@ -153,6 +158,13 @@ class SlackClient:
                 retryable=code not in _REFUSALS,
                 needed=str(needed)[:100] if isinstance(needed, str) else "",
             )
+
+    def _note_time(self, response: httpx.Response) -> None:
+        date = response.headers.get("Date")
+        if not date:
+            return
+        with contextlib.suppress(TypeError, ValueError):
+            self.server_time = email.utils.parsedate_to_datetime(date).timestamp()
 
     def _pages(self, method: str, key: str, params: dict[str, Any]) -> Iterator[Json]:
         """Every item of a cursor-paged list."""

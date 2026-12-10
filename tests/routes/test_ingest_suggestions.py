@@ -1691,6 +1691,45 @@ async def test_a_withdrawn_suggestion_is_logged_as_dropped(
 
 
 @pytest.mark.asyncio
+async def test_a_withdrawn_low_suggestion_is_not_logged(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `low` suggestion never placed a record, so it leaves the log as it came:
+    unlogged."""
+    from unittest.mock import AsyncMock, patch
+
+    from src.config import settings
+
+    monkeypatch.setattr(settings.ORGANIZER, "MODEL_ENABLED", True)
+    workspace = _workspace(client)
+    casey = {"id": "u8", "name": "Casey", "handle": "casey_7"}
+    casey2 = {"id": "u9", "name": "Casey", "handle": "Casey_7"}
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={
+            "derive": "later",
+            "records": [_record(1, casey, "Morning"), _record(2, casey2, "Hi all")],
+        },
+    )
+    assert response.status_code == 200, response.text
+    pair = [("discord", "casey_7"), ("discord", "Casey_7")]
+    with patch(
+        "src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=_roster(pair))
+    ):
+        await _refresh(client, workspace)
+    [found] = _suggestions(client, workspace)
+    assert found["confidence"] == "low"
+
+    with patch(
+        "src.organizer.roster.honcho_llm_call", AsyncMock(side_effect=_roster())
+    ):
+        await _refresh(client, workspace)
+
+    assert _suggestions(client, workspace) == []
+    assert _decisions(client, workspace) == []
+
+
+@pytest.mark.asyncio
 async def test_the_log_answers_why_a_record_is_on_its_person(
     client: TestClient,
 ) -> None:

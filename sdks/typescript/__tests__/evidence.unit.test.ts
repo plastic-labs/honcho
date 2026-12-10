@@ -6,7 +6,7 @@
  * so they cover that without a server.
  */
 
-import { describe, test, expect } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { createDialecticStream } from '../src/http/streaming'
 import type { Evidence } from '../src/types/api'
 
@@ -59,7 +59,7 @@ function contentFrame(content: string): string {
 }
 
 function doneFrame(evidence?: Evidence): string {
-  return `data: ${JSON.stringify({ done: true, ...(evidence && { evidence })})}\n\n`
+  return `data: ${JSON.stringify({ done: true, ...(evidence && { evidence }) })}\n\n`
 }
 
 describe('streamed evidence', () => {
@@ -104,10 +104,7 @@ describe('streamed evidence', () => {
 
   test('is null until the stream has been consumed', async () => {
     const stream = createDialecticStream(
-      mockSSEResponse([
-        contentFrame('Answer.'),
-        doneFrame(EVIDENCE),
-      ])
+      mockSSEResponse([contentFrame('Answer.'), doneFrame(EVIDENCE)])
     )
 
     // Evidence cannot be known before the answer is complete.
@@ -120,10 +117,7 @@ describe('streamed evidence', () => {
 
   test('is null when the request did not ask for it', async () => {
     const stream = createDialecticStream(
-      mockSSEResponse([
-        contentFrame('Answer.'),
-        doneFrame(),
-      ])
+      mockSSEResponse([contentFrame('Answer.'), doneFrame()])
     )
 
     await stream.getFinalResponse()
@@ -140,11 +134,7 @@ describe('streamed evidence', () => {
       ])
     )
     const withoutEvidence = createDialecticStream(
-      mockSSEResponse([
-        contentFrame('a'),
-        contentFrame('b'),
-        doneFrame(),
-      ])
+      mockSSEResponse([contentFrame('a'), contentFrame('b'), doneFrame()])
     )
 
     expect(await withEvidence.toArray()).toEqual(
