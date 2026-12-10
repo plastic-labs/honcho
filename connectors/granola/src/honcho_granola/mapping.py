@@ -36,10 +36,13 @@ MAX_PARTICIPANTS = 100
 Json = Mapping[str, Any]
 Person = dict[str, Any]
 
-GRANOLA: Person = {"id": "granola:notes", "name": "Granola"}
+GRANOLA: Person = {"id": "granola:notes", "name": "Granola", "person": False}
 """Who writes every summary: Granola's notes, one account for every note, never
 the note's owner. It isn't a bot, so memory about the meetings builds up on it,
-and nothing is read as if the owner had said what the summary says."""
+and nothing is read as if the owner had said what the summary says. It is no
+person (`person: false`), so it is never linked with anyone's account."""
+
+ROOM_SUFFIX = " (room)"
 
 
 _BLANK_RUNS = re.compile(r"\n{3,}")
@@ -182,11 +185,13 @@ def room_of(series: Series) -> Person:
     """Who said a transcript turn Granola can't attribute: the series' room.
 
     One account per series, for every voice nobody can name in it (a shared
-    account's microphone, a speaker Granola has no name for). It isn't a bot
-    and has no email, so memory about what was said in the meeting builds up
-    on it without being credited to, or linked with, any person.
+    account's microphone, a speaker Granola has no name for). It isn't a bot,
+    so memory about what was said in the meeting builds up on it, and it is no
+    person (`person: false`), so it is never credited to, or linked with,
+    anyone. The series name is cut so the whole name fits the ingest limit.
     """
-    return {"id": f"room:{series.id}", "name": f"{series.name} (room)"}
+    name = series.name[: MAX_NAME - len(ROOM_SUFFIX)].rstrip()
+    return {"id": f"room:{series.id}", "name": name + ROOM_SUFFIX, "person": False}
 
 
 def meeting_title(note: Json) -> str | None:

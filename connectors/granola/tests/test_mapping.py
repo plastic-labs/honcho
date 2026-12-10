@@ -6,6 +6,7 @@ from typing import Any
 from honcho_granola.mapping import (
     GRANOLA,
     MAX_CONTENT,
+    MAX_NAME,
     delete_records,
     note_records,
     participants_of,
@@ -44,7 +45,15 @@ def test_the_summary_is_written_by_granola_not_the_owner() -> None:
     series = series_of(WEEKLY_1)
     record = summary_record(WEEKLY_1, series, INSTANCE)
 
-    assert record["author"] == GRANOLA == {"id": "granola:notes", "name": "Granola"}
+    assert (
+        record["author"]
+        == GRANOLA
+        == {
+            "id": "granola:notes",
+            "name": "Granola",
+            "person": False,
+        }
+    )
     assert record["source"] == "granola"
     assert record["source_instance"] == INSTANCE
     assert record["source_id"] == "not_weekly00000001"
@@ -303,9 +312,27 @@ def test_a_room_is_modeled_and_belongs_to_one_series() -> None:
     assert weekly["id"] == room_of(series_of(WEEKLY_2))["id"]
     assert weekly["name"] == f"{series_of(WEEKLY_1).name} (room)"
     assert "bot" not in weekly
+    assert weekly["person"] is False  # never linked with anyone
     assert "email" not in weekly
     assert weekly["id"] != GRANOLA["id"]
     assert room_of(series_of(CUSTOMER))["id"] != weekly["id"]
+
+
+def test_the_notes_account_is_modeled_but_no_person() -> None:
+    assert "bot" not in GRANOLA
+    assert GRANOLA["person"] is False
+
+
+def test_a_rooms_name_fits_the_ingest_limit() -> None:
+    long = note(
+        "not_longtitle0001",
+        "2026-11-05T10:00:00Z",
+        "2026-11-05T11:00:00Z",
+        title="x" * MAX_NAME,
+    )
+    room = room_of(series_of(long))
+    assert len(room["name"]) <= MAX_NAME
+    assert room["name"].endswith(" (room)")
 
 
 def test_an_untitled_notes_room_is_its_own() -> None:
