@@ -51,6 +51,9 @@
 /kilo-honcho/                @akattelu @ajspig @erosika
 /integrations/               @akattelu @ajspig
 
+# Source connectors (honcho ingest from <source>) and the follower image.
+/connectors/                 @ajspig @akattelu @jessdecker
+
 # Documentation and contributor-facing policy.
 /docs/                       @ajspig @akattelu
 /README.md                   @ajspig @akattelu
