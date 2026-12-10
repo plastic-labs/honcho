@@ -12420,7 +12420,7 @@
               }
             ],
             "title": "Merged Into",
-            "description": "In an auto workspace, the ID of the peer this peer was linked into as the same person: its imported records and session memberships moved there, and ingest refuses records sent to this peer's ID. Null for every other peer."
+            "description": "Experimental. In an auto workspace, the ID of the peer this peer was linked into as the same person: its imported records and session memberships moved there, and ingest refuses records sent to this peer's ID. Null for every other peer."
           }
         },
         "type": "object",
@@ -12633,7 +12633,7 @@
           "exclude_merged": {
             "type": "boolean",
             "title": "Exclude Merged",
-            "description": "Leave out peers that were linked into another peer (those whose `merged_into` is set). By default they are listed.",
+            "description": "Experimental. Leave out peers that were linked into another peer (those whose `merged_into` is set). By default they are listed.",
             "default": false
           }
         },

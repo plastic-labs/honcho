@@ -148,6 +148,8 @@ class Peer(PeerBase, MetadataConfigMixin):
 
         Set when ingest linked this peer's account into another peer as the same
         person; ``None`` otherwise. Only available if fetched from the API.
+
+        Experimental: ingest may change or stop working without notice.
         """
         return self._merged_into
 

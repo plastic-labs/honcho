@@ -16,7 +16,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from honcho import Message, SessionContext, SessionSummaries, Summary
-from honcho.api_types import QueueStatusResponse, SessionQueueStatus
+from honcho.api_types import PeerResponse, QueueStatusResponse, SessionQueueStatus
 from honcho_cli.commands.session import _next_page_command
 from honcho_cli.main import app
 from typer.testing import CliRunner
@@ -1078,9 +1078,7 @@ class TestScopeCommands:
 
 class TestPeerMergedInto:
     @staticmethod
-    def _peers() -> list:
-        from honcho.api_types import PeerResponse
-
+    def _peers() -> list[PeerResponse]:
         created = "2026-01-01T00:00:00Z"
         return [
             PeerResponse.model_validate(
@@ -1096,7 +1094,7 @@ class TestPeerMergedInto:
             ),
         ]
 
-    def _list(self, cfg, runner, peers: list, *args: str):
+    def _list(self, cfg, runner, peers: list[PeerResponse], *args: str):
         cfg.write_text(
             json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
         )

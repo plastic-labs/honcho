@@ -177,6 +177,8 @@ export class Peer {
    * In an auto workspace, the ID of the peer this peer was linked into as the
    * same person. Undefined for every other peer, and only available if fetched
    * from the API.
+   *
+   * @experimental Ingest may change or stop working without notice.
    */
   get mergedInto(): string | undefined {
     return this._mergedInto

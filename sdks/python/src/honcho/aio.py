@@ -270,8 +270,8 @@ class HonchoAio(AsyncMetadataConfigMixin):
             page: Page number (1-indexed). Default: 1.
             size: Number of items per page. Default: 50.
             reverse: If True, reverses the default ordering. Default: False.
-            exclude_merged: Leave out peers linked into another peer (those whose
-                ``merged_into`` is set). Default: False.
+            exclude_merged: Experimental. Leave out peers linked into another peer
+                (those whose ``merged_into`` is set). Default: False.
         """
         await self._honcho._ensure_workspace_async()
         body: dict[str, Any] = {}

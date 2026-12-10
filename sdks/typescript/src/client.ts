@@ -747,7 +747,8 @@ export class Honcho {
    *                  `filters`, `page`, `size`, `reverse`, and `excludeMerged`. See
    *                  [search filters documentation](https://honcho.dev/docs/v3/documentation/core-concepts/features/using-filters).
    *                  `excludeMerged` leaves out peers linked into another peer
-   *                  (those whose `mergedInto` is set).
+   *                  (those whose `mergedInto` is set); experimental, it may
+   *                  change or stop working without notice.
    * @returns Promise resolving to a Page of Peer objects representing all peers in the workspace
    */
   async peers(
