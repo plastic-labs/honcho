@@ -19,6 +19,7 @@ from sdks.python.src.honcho.http.exceptions import ConflictError, NotFoundError
 from src import crud
 from src.crud.ingest_dry_run import end_dry_run
 from src.organizer.run import refresh_suggestions
+from tests.sdk.transport import AppTransport
 
 
 def _name() -> str:
@@ -30,7 +31,7 @@ def _sdk(client: TestClient, workspace_id: str, *, auto: bool = False) -> Honcho
         workspace_id=workspace_id,
         base_url=str(client.base_url),
         http_client=httpx.Client(
-            transport=client._transport,  # pyright: ignore
+            transport=AppTransport(client),
             base_url=str(client.base_url),
             headers=client.headers,
         ),
