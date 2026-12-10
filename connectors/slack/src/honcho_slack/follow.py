@@ -82,8 +82,27 @@ _TICK = Decimal("0.000001")
 # The events the follower reads. The app subscribes to them (bot events) in
 # its Event Subscriptions; the rest are acknowledged and let go.
 EVENTS = frozenset(
-    {"message", "member_joined_channel", "channel_left", "channel_rename"}
+    {
+        "message",
+        "member_joined_channel",
+        "channel_left",
+        "channel_rename",
+        # The same two changes, as Slack reports them for private channels.
+        "group_left",
+        "group_rename",
+    }
 )
+
+
+def _deletes(event: Json) -> bool:
+    """Whether a message event is a delete: a removed message, or a thread
+    parent's tombstone (reported as a change)."""
+    subtype = event.get("subtype")
+    if subtype == "message_deleted":
+        return True
+    return subtype == "message_changed" and (
+        obj(event.get("message")).get("subtype") == "tombstone"
+    )
 
 
 def backoff(failures: int) -> float:
@@ -643,9 +662,7 @@ class Follower:
             event = obj(item.get("event"))
             if item.get("type") != "event":
                 continue
-            if event.get("type") != "message" or event.get("subtype") == (
-                "message_deleted"
-            ):
+            if event.get("type") != "message" or _deletes(event):
                 self._handle(item)
 
     # Live events -------------------------------------------------------------------
@@ -661,14 +678,14 @@ class Follower:
             self._message(event)
         elif kind == "member_joined_channel":
             self._joined(event)
-        elif kind == "channel_left":
+        elif kind in ("channel_left", "group_left"):
             cid = str(event.get("channel"))
             if cid in self.containers:
                 logger.info(
                     "The app left #%s; not following it", self.containers[cid].name
                 )
                 self._unfollow(cid)
-        elif kind == "channel_rename":
+        elif kind in ("channel_rename", "group_rename"):
             channel = obj(event.get("channel"))
             cid = str(channel.get("id"))
             name = clean_name(channel.get("name"))
@@ -681,7 +698,7 @@ class Follower:
             return
         subtype = event.get("subtype")
         if subtype == "message_changed":
-            self._edited(container, obj(event.get("message")))
+            self._edited(container, event)
         elif subtype == "message_deleted":
             self._deleted(container, event.get("deleted_ts"))
         elif "ts" in event:
@@ -714,22 +731,33 @@ class Follower:
             key = ts_key(event["ts"])
             self._take(container.id, key, self._record(event, container))
 
-    def _edited(self, container: Container, message: Json) -> None:
+    def _edited(self, container: Container, event: Json) -> None:
+        message = obj(event.get("message"))
         if message.get("subtype") == "tombstone":
             # A thread's parent was deleted; its replies stay.
             self._deleted(container, message.get("ts"))
             return
-        # A change without an edit is Slack adding a link preview or counting
-        # a thread's replies.
-        if not obj(message.get("edited")).get("ts") or "ts" not in message:
+        if "ts" not in message:
             return
         self.directory.prepare([message])
         record = self._record(message, container)
-        if record is not None:
-            self.sink.container(f"#{container.name}")
-            self.sink.record(record)
-            self._handed += 1
-            self.stats.edits += 1
+        if record is None:
+            return
+        if record["revised_at"] is None:
+            # No edit time: Slack adds a link preview or counts a thread's
+            # replies this way, but an app rewriting its own message may too.
+            # Only a change in what the message says is an edit.
+            previous = obj(event.get("previous_message"))
+            if previous:
+                before = self._record(previous, container)
+                if before is not None and before["content"] == record["content"]:
+                    return
+            when = event.get("event_ts") or event.get("ts") or message.get("ts")
+            record["revised_at"] = ts_time(when).isoformat()
+        self.sink.container(f"#{container.name}")
+        self.sink.record(record)
+        self._handed += 1
+        self.stats.edits += 1
 
     def _deleted(self, container: Container, ts: Any) -> None:
         if ts is None:

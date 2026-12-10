@@ -16,6 +16,7 @@ from honcho_slack.follow import (
     SocketModeEvents,
     _Refused,  # pyright: ignore[reportPrivateUsage]
 )
+from honcho_slack.mapping import ts_time
 from honcho_slack.source import SOURCE
 
 from .fakes import TEAM, FakeSlack
@@ -262,7 +263,11 @@ def test_edits_send_the_current_message_and_deletes_send_deletes() -> None:
         "Lunch at noon?",
         edited={"user": "U1JESS", "ts": "1020.000000"},
     )
-    preview = msg("1003.000100", "U2MAYA", "Same here, also in the channel")
+    before = msg("1003.000100", "U2MAYA", "Same here, also in the channel")
+    preview = {
+        **before,
+        "attachments": [{"from_url": "https://example.com", "text": "A page"}],
+    }
     tombstone = msg("1000.000100", None, "", subtype="tombstone")
 
     follower, _ = follow(
@@ -272,7 +277,14 @@ def test_edits_send_the_current_message_and_deletes_send_deletes() -> None:
             HELLO,
             posted("C1DEV", {"subtype": "message_changed", "message": edited}),
             # A change with no edit is a link preview: nothing to send.
-            posted("C1DEV", {"subtype": "message_changed", "message": preview}),
+            posted(
+                "C1DEV",
+                {
+                    "subtype": "message_changed",
+                    "message": preview,
+                    "previous_message": before,
+                },
+            ),
             posted(
                 "C1DEV", {"subtype": "message_deleted", "deleted_ts": "1002.000100"}
             ),
@@ -293,6 +305,36 @@ def test_edits_send_the_current_message_and_deletes_send_deletes() -> None:
     ]
     assert all(d["source_instance"] == TEAM for d in deletes)
     assert (follower.stats.edits, follower.stats.deletes) == (1, 2)
+
+
+def test_an_app_rewriting_its_message_is_an_edit_even_without_an_edit_time() -> None:
+    fake, sink = FakeSlack(), FakeSink({"channels": {"C1DEV": "1004.000100"}})
+    before = msg("1004.000100", "U9CI", "deploy running", bot_id="B1")
+    after = {**before, "text": "deploy passed"}
+
+    follow(
+        fake,
+        sink,
+        [
+            HELLO,
+            posted(
+                "C1DEV",
+                {
+                    "subtype": "message_changed",
+                    "message": after,
+                    "previous_message": before,
+                    "event_ts": "1030.000200",
+                },
+            ),
+        ],
+    )
+
+    [edit] = sink.sent
+    assert (edit["source_id"], edit["content"]) == (
+        sid("C1DEV", "1004.000100"),
+        "deploy passed",
+    )
+    assert edit["revised_at"] == ts_time("1030.000200").isoformat()
 
 
 def test_a_live_reply_is_a_record_in_its_channel() -> None:
@@ -336,6 +378,14 @@ def test_dropped_events_are_caught_up_from_history_keeping_deletes() -> None:
             posted(
                 "C1DEV", {"subtype": "message_deleted", "deleted_ts": "1003.000100"}
             ),
+            # A thread parent's tombstone is a delete reported as a change.
+            posted(
+                "C1DEV",
+                {
+                    "subtype": "message_changed",
+                    "message": msg("1002.000100", None, "", subtype="tombstone"),
+                },
+            ),
         ]
 
     script_steps += [overflow, "overflow"]
@@ -346,7 +396,10 @@ def test_dropped_events_are_caught_up_from_history_keeping_deletes() -> None:
 
     assert sid("C1DEV", "1012.000100") in sink.ids()
     deletes = [r for r in sink.sent if r.get("op") == "delete"]
-    assert [d["source_id"] for d in deletes] == [sid("C1DEV", "1003.000100")]
+    assert [d["source_id"] for d in deletes] == [
+        sid("C1DEV", "1003.000100"),
+        sid("C1DEV", "1002.000100"),
+    ]
     assert follower.stats.catch_ups == 2
     assert sink.cursors() == {"C1DEV": "1012.000100"}
 
@@ -404,6 +457,26 @@ def test_a_renamed_channel_keeps_being_followed_under_its_new_name() -> None:
 
     [record] = sink.sent
     assert record["container"] == {"id": "C1DEV", "name": "engineering"}
+
+
+def test_a_private_channel_renamed_or_left_is_handled_like_a_public_one() -> None:
+    fake, sink = FakeSlack(), FakeSink({"channels": {"C1DEV": "1004.000100"}})
+
+    follower, _ = follow(
+        fake,
+        sink,
+        [
+            HELLO,
+            ev("group_rename", channel={"id": "C1DEV", "name": "engineering"}),
+            posted("C1DEV", msg("1013.000100", "U2MAYA", "new name")),
+            ev("group_left", channel="C1DEV"),
+            posted("C1DEV", msg("1014.000100", "U2MAYA", "not seen")),
+        ],
+    )
+
+    [record] = sink.sent
+    assert record["container"] == {"id": "C1DEV", "name": "engineering"}
+    assert "C1DEV" not in follower.containers
 
 
 def test_a_channel_the_app_left_is_no_longer_followed() -> None:

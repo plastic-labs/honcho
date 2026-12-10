@@ -32,7 +32,8 @@ To follow the workspace live (`--follow`), the app also needs:
   nothing has to reach the machine it runs on.
 - **Event Subscriptions** on, with these bot events: `message.channels` (and
   `message.groups` for private channels), `member_joined_channel`,
-  `channel_left` and `channel_rename`.
+  `channel_left` and `channel_rename` (and `group_left` and `group_rename` for
+  private channels).
 
 ## Use
 
