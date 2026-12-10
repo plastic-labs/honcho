@@ -59,6 +59,9 @@ type Session = {
 }
 
 const sessions = new Map<string, Session>()
+/** Initializes still being set up, per key and in all: they count as sessions. */
+const opening = new Map<string, number>()
+let openingTotal = 0
 /** Set on the request whose own tool call saw the token refused. */
 const requestAuth = new AsyncLocalStorage<{ rejected: boolean }>()
 const DEFAULT_SESSION_IDLE_MS = 30 * 60 * 1000
@@ -301,22 +304,44 @@ async function handleMcp(request: Request): Promise<Response> {
   )
   if (await tokenRejected(config, headers)) return rejectedToken(request)
 
+  // No await between these checks and the reservation below, so concurrent
+  // initializes cannot all pass on the same count.
   const maxSessions = envInt('MCP_SESSION_MAX', DEFAULT_SESSION_MAX)
-  if (sessions.size >= maxSessions) {
+  if (sessions.size + openingTotal >= maxSessions) {
     return tooManySessions('Too many active sessions', 503)
   }
   const maxPerKey = envInt(
     'MCP_SESSION_MAX_PER_KEY',
     DEFAULT_SESSION_MAX_PER_KEY
   )
-  let keySessions = 0
+  let keySessions = opening.get(config.apiKey) ?? 0
   for (const session of sessions.values()) {
     if (session.apiKey === config.apiKey) keySessions++
   }
   if (keySessions >= maxPerKey) {
     return tooManySessions('Too many active sessions for this key', 429)
   }
+  reserve(config.apiKey, 1)
+  try {
+    return await openSession(request, body, config, headers)
+  } finally {
+    reserve(config.apiKey, -1)
+  }
+}
 
+function reserve(apiKey: string, delta: 1 | -1): void {
+  const count = (opening.get(apiKey) ?? 0) + delta
+  if (count > 0) opening.set(apiKey, count)
+  else opening.delete(apiKey)
+  openingTotal += delta
+}
+
+async function openSession(
+  request: Request,
+  body: unknown,
+  config: HonchoConfig,
+  headers: Record<string, string>
+): Promise<Response> {
   const auth = { rejected: false }
   const ctx: ToolContext = {
     config,

@@ -395,3 +395,14 @@ test('a server without the token-check route still lets clients in', async () =>
   expect(init.status).toBe(200)
   expect(init.headers.get('mcp-session-id')).toBeTruthy()
 })
+
+test('initializes sent together cannot overshoot the per-key cap', async () => {
+  await withSessionLimits({ MCP_SESSION_MAX_PER_KEY: '2' }, async () => {
+    const key = { Authorization: 'Bearer key-h' }
+    const burst = await Promise.all(
+      Array.from({ length: 6 }, () => mcpPost(key, initializeBody))
+    )
+    const statuses = burst.map((response) => response.status).sort()
+    expect(statuses).toEqual([200, 200, 429, 429, 429, 429])
+  })
+})
