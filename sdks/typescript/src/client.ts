@@ -23,6 +23,8 @@ import type {
   IngestDecisionResponse,
   IngestDeriveResponse,
   IngestDeriveResult,
+  IngestEstimate,
+  IngestEstimateResponse,
   IngestHoldResult,
   IngestLinkResponse,
   IngestLinkResult,
@@ -1598,16 +1600,44 @@ export class Honcho {
    * releases nothing (records still arriving with `derive: 'later'` are left
    * for the next call).
    *
+   * Any derive ends the workspace's dry run, for every source.
+   *
+   * @param options.source - Release only the sessions holding a record of
+   *   this source, whole (their other sources' deferred records too)
+   * @param options.sourceInstance - With `source`, only this instance of it
+   * @param options.createdBefore - Release only records stored before this
+   *   time, such as `(await ingestEstimate()).asOf`
    * @returns `pending`: records released by this call, in total;
-   *          `remaining`: records still deferred afterwards
+   *          `remaining`: records still deferred afterwards, under the same
+   *          filters
    *
    * @experimental Ingest may change or stop working without notice.
    */
-  async ingestDerive(): Promise<IngestDeriveResult> {
+  async ingestDerive(options?: {
+    source?: string
+    sourceInstance?: string
+    createdBefore?: Date | string
+  }): Promise<IngestDeriveResult> {
+    const filters = {
+      ...(options?.source !== undefined ? { source: options.source } : {}),
+      ...(options?.sourceInstance !== undefined
+        ? { source_instance: options.sourceInstance }
+        : {}),
+      ...(options?.createdBefore !== undefined
+        ? {
+            created_before:
+              options.createdBefore instanceof Date
+                ? options.createdBefore.toISOString()
+                : options.createdBefore,
+          }
+        : {}),
+    }
+    const body = Object.keys(filters).length > 0 ? filters : undefined
     let released = 0
     while (true) {
       const step = await this._http.post<IngestDeriveResponse>(
-        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/derive`
+        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/derive`,
+        body ? { body } : undefined
       )
       released += step.pending
       if (step.remaining === 0 || step.pending === 0) {
@@ -1711,6 +1741,65 @@ export class Honcho {
     return this._http.post<{ sessions: string[] }>(
       `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/reset`
     )
+  }
+
+  /**
+   * The tokens this workspace's imports will derive, per source instance.
+   *
+   * `firstImport` counts the deferred records that will be derived; `pace`
+   * gives tokens per month at the pace of each window (7 and 30 days unless
+   * `days` says otherwise), by the messages' own times, each window ending at
+   * the source's newest message. Only what the deriver will model is counted.
+   *
+   * @param options.days - Pace windows in days, 1 to 365, at most 4
+   * @param options.source - Only this source: its pace, and the first import of
+   *   the sessions deriving it would release
+   * @param options.sourceInstance - With `source`, only this instance of it
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  async ingestEstimate(options?: {
+    days?: number[]
+    source?: string
+    sourceInstance?: string
+  }): Promise<IngestEstimate> {
+    const e = await this._http.get<IngestEstimateResponse>(
+      `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/estimate`,
+      {
+        query: {
+          ...(options?.days !== undefined ? { days: options.days } : {}),
+          ...(options?.source !== undefined ? { source: options.source } : {}),
+          ...(options?.sourceInstance !== undefined
+            ? { source_instance: options.sourceInstance }
+            : {}),
+        },
+      }
+    )
+    return {
+      sources: e.sources.map((s) => ({
+        source: s.source,
+        sourceInstance: s.source_instance,
+        firstImport: s.first_import,
+        pace: s.pace.map((p) => ({
+          days: p.days,
+          windowEnd: p.window_end === null ? null : new Date(p.window_end),
+          coveredDays: p.covered_days,
+          partial: p.partial,
+          records: p.records,
+          tokens: p.tokens,
+          tokensPerMonth: p.tokens_per_month,
+        })),
+      })),
+      total: {
+        firstImport: e.total.first_import,
+        pace: e.total.pace.map((p) => ({
+          days: p.days,
+          tokensPerMonth: p.tokens_per_month,
+        })),
+      },
+      asOf: new Date(e.as_of),
+      dryRun: e.dry_run,
+    }
   }
 
   /**

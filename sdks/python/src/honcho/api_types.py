@@ -1156,6 +1156,69 @@ class IngestDeriveResponse(BaseModel):
     """Records in the workspace still deferred."""
 
 
+class IngestEstimateTotals(BaseModel):
+    """Records and their tokens."""
+
+    records: int
+    tokens: int
+    """Their messages' stored token counts."""
+
+
+class IngestEstimatePace(BaseModel):
+    """A source's going-forward pace over one window."""
+
+    days: int
+    """The window, in days."""
+    window_end: datetime.datetime | None
+    """The source's newest message: the window ends there."""
+    covered_days: float
+    """Days the window covers: ``days``, or the source's shorter history (at least 1)."""
+    partial: bool
+    """The source's history is shorter than the window."""
+    records: int
+    """Modeled records in the window."""
+    tokens: int
+    """Their tokens."""
+    tokens_per_month: int
+    """``tokens / covered_days * 30``, rounded."""
+
+
+class IngestEstimateSource(BaseModel):
+    """One source instance's estimate."""
+
+    source: str
+    source_instance: str
+    first_import: IngestEstimateTotals
+    """Deferred records that will be derived."""
+    pace: list[IngestEstimatePace]
+
+
+class IngestEstimateTotalPace(BaseModel):
+    days: int
+    tokens_per_month: int
+    """The sources' sum."""
+
+
+class IngestEstimateTotal(BaseModel):
+    first_import: IngestEstimateTotals
+    pace: list[IngestEstimateTotalPace]
+
+
+class IngestEstimateResponse(BaseModel):
+    """The tokens an import will derive, per source instance.
+
+    Only what the deriver will model is counted. These are the tokens hosted
+    Honcho bills for ingestion.
+    """
+
+    sources: list[IngestEstimateSource]
+    total: IngestEstimateTotal
+    as_of: datetime.datetime
+    """When the estimate was read: pass it to ``ingest_derive(created_before=...)``."""
+    dry_run: bool
+    """The workspace's dry run is still on. Any derive ends it for every source."""
+
+
 # ==============================================================================
 # Representation History Types
 # ==============================================================================

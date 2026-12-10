@@ -1060,6 +1060,84 @@ export interface IngestDecision {
   createdAt: string
 }
 
+/** Records and their tokens, as the API sends them. */
+interface IngestEstimateTotalsResponse {
+  records: number
+  tokens: number
+}
+
+/** The ingest estimate, as the API sends it. */
+export interface IngestEstimateResponse {
+  sources: {
+    source: string
+    source_instance: string
+    first_import: IngestEstimateTotalsResponse
+    pace: {
+      days: number
+      window_end: string | null
+      covered_days: number
+      partial: boolean
+      records: number
+      tokens: number
+      tokens_per_month: number
+    }[]
+  }[]
+  total: {
+    first_import: IngestEstimateTotalsResponse
+    pace: { days: number; tokens_per_month: number }[]
+  }
+  as_of: string
+  dry_run: boolean
+}
+
+/** Records and their messages' stored tokens. */
+export interface IngestEstimateTotals {
+  records: number
+  tokens: number
+}
+
+/** A source's going-forward pace over one window. */
+export interface IngestEstimatePace {
+  /** The window, in days. */
+  days: number
+  /** The source's newest message: the window ends there. */
+  windowEnd: Date | null
+  /** Days the window covers: `days`, or the source's shorter history (at least 1). */
+  coveredDays: number
+  /** The source's history is shorter than the window. */
+  partial: boolean
+  /** Modeled records in the window. */
+  records: number
+  tokens: number
+  /** `tokens / coveredDays * 30`, rounded. */
+  tokensPerMonth: number
+}
+
+/** One source instance's estimate. */
+export interface IngestEstimateSource {
+  source: string
+  sourceInstance: string
+  /** Deferred records that will be derived. */
+  firstImport: IngestEstimateTotals
+  pace: IngestEstimatePace[]
+}
+
+/**
+ * The tokens an import will derive, per source instance. Only what the deriver
+ * will model is counted; these are the tokens hosted Honcho bills for ingestion.
+ */
+export interface IngestEstimate {
+  sources: IngestEstimateSource[]
+  total: {
+    firstImport: IngestEstimateTotals
+    pace: { days: number; tokensPerMonth: number }[]
+  }
+  /** When the estimate was read: pass it to `ingestDerive({ createdBefore })`. */
+  asOf: Date
+  /** The workspace's dry run is still on. Any derive ends it for every source. */
+  dryRun: boolean
+}
+
 /** How many deferred records were released for derivation. */
 export interface IngestDeriveResult {
   /** Records released for derivation. */
