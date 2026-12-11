@@ -47,6 +47,10 @@ EXPECTED_MEMBER_READ_ROUTES = {
         "/v3/workspaces/{workspace_id}/sessions/{session_id}/peers/{peer_id}/config",
     ),
     ("POST", "/v3/workspaces/{workspace_id}/sessions/{session_id}/search"),
+    (
+        "GET",
+        "/v3/workspaces/{workspace_id}/sessions/{session_id}/receipts/{receipt_id}",
+    ),
 }
 
 # Unambiguously mutating methods. POST is intentionally excluded: this codebase
@@ -80,6 +84,10 @@ EXPECTED_NAMED_SCOPE_ROUTES = {
     (
         "PUT",
         "/v3/workspaces/{workspace_id}/sessions/{session_id}/messages/{message_id}",
+    ),
+    (
+        "GET",
+        "/v3/workspaces/{workspace_id}/sessions/{session_id}/receipts/{receipt_id}",
     ),
 }
 

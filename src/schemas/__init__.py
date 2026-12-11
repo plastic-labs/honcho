@@ -123,6 +123,9 @@ from src.schemas.api import (
     WorkspaceMessageSearchOptions,
     WorkspaceSessionGet,
     WorkspaceUpdate,
+    WriteReceipt,
+    WriteReceiptEntry,
+    WriteReceiptStatus,
 )
 from src.schemas.configuration import (
     DialecticConfiguration,
@@ -297,6 +300,9 @@ __all__ = [
     "WorkspaceGet",
     "WorkspaceMessageSearchOptions",
     "WorkspaceUpdate",
+    "WriteReceipt",
+    "WriteReceiptEntry",
+    "WriteReceiptStatus",
     # internal
     "DeriverMetrics",
     "DocumentBase",

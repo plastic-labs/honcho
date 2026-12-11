@@ -106,6 +106,7 @@ honcho stop --wipe     # also delete volumes
 | `honcho session view <id>` | Transcript table (`--last N`, `--page N --size M`, `--all`, `--reverse`, `--ids`, `-p`) |
 | `honcho session context <id>` | What an agent would see |
 | `honcho session summaries <id>` | Short + long summaries |
+| `honcho session receipt <receipt-id> <id>` | A message write's receipt: whether its background work is done (`--wait SECONDS` to wait for it) |
 | `honcho session peers <id>` / `add-peers` / `remove-peers` | Peer management |
 | `honcho session search <id> <query>` | Search messages in a session |
 | `honcho session representation <id>` | Peer representation in a session |
