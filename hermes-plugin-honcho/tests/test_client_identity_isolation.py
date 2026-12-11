@@ -22,11 +22,13 @@ import hermes_plugin_honcho.client as client_mod
 import hermes_plugin_honcho.client_cache as client_cache_mod
 import pytest
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from hermes_plugin_honcho import oauth
 from hermes_plugin_honcho.client import (
     HonchoClientConfig,
     get_honcho_client,
     reset_honcho_client,
 )
+from hermes_plugin_honcho.session import HonchoSessionManager
 
 pytestmark = pytest.mark.skipif(
     not pytest.importorskip("honcho", reason="honcho SDK not installed"),
@@ -39,6 +41,11 @@ def _clean_client_cache():
     reset_honcho_client()
     yield
     reset_honcho_client()
+    # Module-level OAuth state outlives a test; a leaked expiry entry would serve a stale token.
+    oauth._expiry_cache.clear()
+    oauth._dead_grants.clear()
+    oauth._refresh_failure_at.clear()
+    oauth._reauth_check_cache.clear()
 
 
 def _make_profile(
@@ -57,6 +64,31 @@ def _make_profile(
         block["oauth"] = oauth
     (home / "honcho.json").write_text(json.dumps({"hosts": {host: block}}))
     return home
+
+
+_TOKEN_ENDPOINT = "https://auth.example/oauth/token"
+
+
+def _grant(
+    n: int, *, client_id: str = "hermes-agent", endpoint: str = _TOKEN_ENDPOINT
+) -> oauth.OAuthCredential:
+    """The grant after ``n - 1`` rotations; placeholder tokens, far-future expiry."""
+    return oauth.OAuthCredential(
+        f"hch-at-PLACEHOLDER-{n}",
+        f"hch-rt-PLACEHOLDER-{n}",
+        9_999_999_999,
+        client_id,
+        endpoint,
+    )
+
+
+def _session_config(home):
+    """The config a session loads when it starts, inside its profile's scope."""
+    token = set_hermes_home_override(home)
+    try:
+        return HonchoClientConfig.from_global_config()
+    finally:
+        reset_hermes_home_override(token)
 
 
 class _FakeHoncho:
@@ -241,63 +273,32 @@ class TestCredentialIdentity:
             cached_clients = [s.peek() for s in client_mod._client_slots.values()]
         assert c1 not in cached_clients
 
-    def test_oauth_refresh_token_is_fingerprint_basis(self, tmp_path):
-        """Fingerprint must survive access-token rotation (in-place bearer
-        swap) but change when the refresh token (re-auth) changes."""
-        home = tmp_path / "p"
-        home.mkdir()
-        oauth_block = {
-            "refreshToken": "refresh-1",
-            "tokenEndpoint": "https://auth.example/token",
-            "clientId": "cid",
-            "expiresAt": 9999999999,
-        }
-        (home / "honcho.json").write_text(
-            json.dumps(
-                {
-                    "hosts": {
-                        "hermes": {
-                            "apiKey": "access-token-1",
-                            "workspace": "w",
-                            "oauth": oauth_block,
-                        }
-                    },
-                }
-            )
+    def test_oauth_grant_identity_is_fingerprint_basis(self, tmp_path):
+        """Fingerprint must survive a full token rotation (new access AND refresh token: every refresh
+        issues both), but change when the grant's OAuth client (clientId / tokenEndpoint) changes."""
+        home = _make_profile(
+            tmp_path, "p", "w", "hch-at-PLACEHOLDER-1", oauth=_grant(1).oauth_block()
+        )
+        path = home / "honcho.json"
+
+        fp1 = client_cache_mod._credential_fingerprint(_session_config(home))
+        oauth._persist_credential(path, "hermes", _grant(2))
+        fp_rotated = client_cache_mod._credential_fingerprint(_session_config(home))
+        oauth._persist_credential(path, "hermes", _grant(3, client_id="other-client"))
+        fp_other_client = client_cache_mod._credential_fingerprint(
+            _session_config(home)
+        )
+        oauth._persist_credential(
+            path, "hermes", _grant(4, endpoint="https://other.example/oauth/token")
+        )
+        fp_other_endpoint = client_cache_mod._credential_fingerprint(
+            _session_config(home)
         )
 
-        token = set_hermes_home_override(home)
-        try:
-            cfg1 = HonchoClientConfig.from_global_config()
-            fp1 = client_cache_mod._credential_fingerprint(cfg1)
-
-            # Access token rotates in place; refresh token unchanged.
-            cfg_rotated = HonchoClientConfig.from_global_config()
-            cfg_rotated.api_key = "access-token-2"
-            fp_rotated = client_cache_mod._credential_fingerprint(cfg_rotated)
-
-            # Re-auth: new refresh token.
-            oauth_block2 = dict(oauth_block, refreshToken="refresh-2")
-            (home / "honcho.json").write_text(
-                json.dumps(
-                    {
-                        "hosts": {
-                            "hermes": {
-                                "apiKey": "access-token-3",
-                                "workspace": "w",
-                                "oauth": oauth_block2,
-                            }
-                        },
-                    }
-                )
-            )
-            cfg2 = HonchoClientConfig.from_global_config()
-            fp2 = client_cache_mod._credential_fingerprint(cfg2)
-        finally:
-            reset_hermes_home_override(token)
-
-        assert fp1 == fp_rotated, "access-token rotation must not change identity"
-        assert fp1 != fp2, "re-auth must change identity"
+        assert fp1 == fp_rotated, "a token rotation must not change identity"
+        assert len({fp1, fp_other_client, fp_other_endpoint}) == 3, (
+            "a different OAuth client must change identity"
+        )
 
     def test_timeout_change_rebuilds_via_key(self, tmp_path, fake_honcho, monkeypatch):
         """The old singleton had an explicit timeout-staleness check; with
@@ -316,6 +317,135 @@ class TestCredentialIdentity:
 
         assert c1 is not c2
         assert c2.kwargs["timeout"] == 77.0
+
+
+class _FakeServer:
+    """Honcho's API at the SDK transport (``HonchoHTTPClient.request``), so real SDK peers send real
+    Authorization headers. It honors only the newest access token on disk, as a server that revoked
+    the previous one at rotation does."""
+
+    def __init__(self, path):
+        self.path = path
+        self.sent: list[str] = []
+        self.rejected: list[str] = []
+
+    def request(self, http, method, route, *, body=None, **_):
+        from honcho.http.exceptions import AuthenticationError
+
+        bearer = http._build_headers().get("Authorization", "").removeprefix("Bearer ")
+        self.sent.append(bearer)
+        if bearer != json.loads(self.path.read_text())["hosts"]["hermes"]["apiKey"]:
+            self.rejected.append(bearer)
+            raise AuthenticationError("Invalid or expired access token")
+        if route.endswith("/card"):
+            return {"peer_card": ["fact"]}
+        return {
+            "id": (body or {}).get("id", "x"),
+            "workspace_id": "w",
+            "created_at": "2026-01-01T00:00:00Z",
+        }
+
+
+class TestOAuthRotation:
+    """DEV-3087: a long-running process whose sessions started on either side of a token rotation.
+    The rotation must reach every session, and a 401 must recover with one forced refresh."""
+
+    @pytest.fixture
+    def oauth_home(self, tmp_path):
+        return _make_profile(
+            tmp_path,
+            "profiles/oauth",
+            "w",
+            "hch-at-PLACEHOLDER-1",
+            oauth=_grant(1).oauth_block(),
+        )
+
+    @pytest.fixture
+    def server(self, oauth_home, monkeypatch):
+        from honcho.http.client import HonchoHTTPClient
+
+        server = _FakeServer(oauth_home / "honcho.json")
+        monkeypatch.setattr(
+            HonchoHTTPClient,
+            "request",
+            lambda http, method, route, **kw: server.request(http, method, route, **kw),
+        )
+        return server
+
+    @pytest.fixture
+    def exchanges(self, monkeypatch):
+        """Token-endpoint calls. A spent rotation is the bug's signature: the 401 came from a bearer
+        disk had already moved off, so the fix is to adopt disk, not to rotate again."""
+        calls: list[dict] = []
+
+        def exchange(url, data, timeout):
+            calls.append(data)
+            n = 90 + len(calls)
+            return 200, {
+                "access_token": f"hch-at-PLACEHOLDER-{n}",
+                "refresh_token": f"hch-rt-PLACEHOLDER-{n}",
+                "expires_in": 3600,
+            }
+
+        monkeypatch.setattr(oauth, "_http_post_form_status", exchange)
+        return calls
+
+    def test_sessions_opened_across_a_rotation_share_one_client(
+        self, oauth_home, fake_honcho
+    ):
+        """Every refresh issues a new refresh token too, so a key built on it split sessions
+        loaded before and after a rotation, and each call evicted the other's client."""
+        cfg_a = _session_config(oauth_home)
+        client_a = get_honcho_client(cfg_a)
+        oauth._persist_credential(oauth_home / "honcho.json", "hermes", _grant(2))
+        cfg_b = _session_config(oauth_home)
+
+        assert client_cache_mod._client_cache_key(
+            cfg_a
+        ) == client_cache_mod._client_cache_key(cfg_b)
+        assert get_honcho_client(cfg_b) is client_a
+        assert get_honcho_client(cfg_a) is client_a
+        assert len(fake_honcho.instances) == 1
+
+    def test_401_after_a_rotation_recovers_with_one_forced_refresh(
+        self, oauth_home, server, exchanges
+    ):
+        """The reporter's probe: session A caches a peer, a sibling rotates the grant, session B
+        starts. Both must recover from the stale bearer by adopting the rotation on disk."""
+        mgr_a = HonchoSessionManager(config=_session_config(oauth_home))
+        assert mgr_a._fetch_peer_card("user") == ["fact"]
+        assert server.sent[-1] == "hch-at-PLACEHOLDER-1"
+
+        oauth._persist_credential(oauth_home / "honcho.json", "hermes", _grant(2))
+        mgr_b = HonchoSessionManager(config=_session_config(oauth_home))
+        assert mgr_b._fetch_peer_card("user") == ["fact"]
+        assert mgr_a._fetch_peer_card("user") == ["fact"]
+        assert mgr_b._fetch_peer_card("user") == ["fact"]
+
+        assert exchanges == [], "the rotation on disk must be adopted, not spent again"
+        # B's first request carries the shared client's old bearer; its forced refresh rotates
+        # that client in place, so A never sees a 401.
+        assert server.rejected == ["hch-at-PLACEHOLDER-1"]
+        assert server.sent[-1] == "hch-at-PLACEHOLDER-2"
+        assert mgr_a._auth_failure is None and mgr_b._auth_failure is None
+        assert mgr_a._peers_cache["user"]._honcho is mgr_a.honcho
+
+    def test_replaced_client_rebinds_cached_peers(self, oauth_home, server, exchanges):
+        """A re-login installs a new grant and drops the cached clients. Peers cached on the old
+        client still send its bearer; the manager must resolve them again on the new client."""
+        mgr = HonchoSessionManager(config=_session_config(oauth_home))
+        assert mgr._fetch_peer_card("user") == ["fact"]
+        old_client = mgr.honcho
+
+        oauth._persist_credential(oauth_home / "honcho.json", "hermes", _grant(2))
+        reset_honcho_client()  # what oauth_flow._install does after a login
+        assert mgr._fetch_peer_card("user") == ["fact"]
+
+        assert mgr.honcho is not old_client
+        assert mgr._peers_cache["user"]._honcho is mgr.honcho
+        assert server.rejected == []
+        assert exchanges == []
+        assert mgr._auth_failure is None
 
 
 class TestProvenance:

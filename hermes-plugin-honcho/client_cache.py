@@ -32,19 +32,26 @@ _client_slots_lock = threading.Lock()
 
 
 def _fingerprint_basis(block: dict, key_fn) -> str:
-    """OAuth grants hash the REFRESH token (stable across access-token rotation,
-    changes on re-auth/account switch); static keys hash the key itself."""
+    """OAuth grants hash the grant's client (clientId + tokenEndpoint); static keys hash the key itself.
+    Not the refresh token: every refresh issues a new one, so sessions that loaded their config on
+    either side of a rotation would get different keys and evict each other's client."""
     oauth_block = block.get("oauth")
     if isinstance(oauth_block, dict) and oauth_block.get("refreshToken"):
-        return f"oauth:{oauth_block['refreshToken']}"
+        client_id, endpoint = (
+            oauth_block.get("clientId"),
+            oauth_block.get("tokenEndpoint"),
+        )
+        if client_id and endpoint:
+            return f"oauth:{client_id}:{endpoint}"
     key = key_fn()
     return f"key:{key}" if key else ""
 
 
 def _credential_fingerprint(config: HonchoClientConfig | None) -> str:
-    """Stable identity for the credential a client will be built with, or ''. Must NOT change
-    on in-place access-token rotation, but must change on account switch so
-    'hermes honcho setup' yields a NEW cache identity."""
+    """Stable identity for the credential a client will be built with, or ''. Must NOT change on
+    token rotation (the shared client's bearer is rotated in place), but must change when a static
+    key changes so 'hermes honcho setup' yields a NEW cache identity. An OAuth re-login keeps the
+    identity; oauth_flow drops the cached clients itself when it installs the grant."""
     from .client import _host_block
 
     try:
@@ -89,8 +96,8 @@ def _ambient_host_block() -> tuple[dict | None, dict]:
 
 def _client_cache_key(config: HonchoClientConfig | None) -> tuple:
     """Cache identity for a Honcho client build. Explicit configs key on connection identity,
-    provenance paths, effective timeout, and the credential fingerprint (the access token itself
-    is NOT in the key — in-place rotation must stay within one slot). Ambient callers
+    provenance paths, effective timeout, and the credential fingerprint (no OAuth token is in the
+    key — a rotation must stay within one slot). Ambient callers
     (config=None) key on what from_global_config() would resolve."""
     from .client import resolve_active_host, resolve_config_path
 
