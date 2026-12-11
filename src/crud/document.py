@@ -177,6 +177,52 @@ def get_documents_with_filters(
     return stmt
 
 
+async def get_explicit_sessions(
+    db: AsyncSession,
+    workspace_name: str,
+    *,
+    observer: str,
+    observed: str,
+) -> list[models.Session]:
+    """The live sessions a collection's explicit conclusions came from.
+
+    The deriver formed those under each session's opt-outs, so these are the
+    sessions whose messages already reached this collection.
+
+    Args:
+        db: Database session
+        workspace_name: Name of the workspace
+        observer: The collection's observer
+        observed: The collection's observed peer
+
+    Returns:
+        The sessions, by name.
+    """
+    sources = (
+        select(models.Document.session_name)
+        .where(
+            live_document_row(workspace_name),
+            models.Document.observer == observer,
+            models.Document.observed == observed,
+            models.Document.level == "explicit",
+            models.Document.session_name.is_not(None),
+        )
+        .distinct()
+        .subquery()
+    )
+    stmt = (
+        select(models.Session)
+        .join(sources, models.Session.name == sources.c.session_name)
+        .where(
+            models.Session.tenant_id == models.scoped_tenant_id(),
+            models.Session.workspace_name == workspace_name,
+        )
+        .order_by(models.Session.name)
+    )
+    result = await db.execute(stmt)
+    return list(result.scalars())
+
+
 async def query_documents_recent(
     db: AsyncSession,
     workspace_name: str,

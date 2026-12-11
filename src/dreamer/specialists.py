@@ -424,6 +424,7 @@ The target observee is the peer identified above. When created observations need
         queue_item_id: int | None = None,
         state: DreamState | None = None,
         history: DreamHistoryTarget | None = None,
+        message_session_allowlist: list[str] | None = None,
     ) -> SpecialistResult:
         """
         Run the specialist agent.
@@ -442,6 +443,9 @@ The target observee is the peer identified above. When created observations need
                 the since-last-dream work list), when any of it is enabled
             history: The orchestrator's open Representation History run. Its
                 writes are recorded there under this specialist's name.
+            message_session_allowlist: When set, message search reads only
+                these sessions; `session_name` still resolves configuration and
+                stamps the observations created. Conclusion tools are unaffected
 
         Returns:
             SpecialistResult with metrics and content
@@ -593,6 +597,7 @@ The target observee is the peer identified above. When created observations need
                 observer=observer,
                 observed=observed,
                 session_name=session_name,
+                message_session_allowlist=message_session_allowlist,
                 include_observation_ids=True,
                 configuration=configuration,
                 run_id=run_id,
