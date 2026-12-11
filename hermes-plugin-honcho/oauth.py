@@ -40,6 +40,10 @@ _REFRESH_TOTAL_BUDGET_SECONDS = 20.0
 # After a transient failure, fail open without re-exchanging for this long so N waiting threads
 # don't serialize N exchange cycles against a failing endpoint.
 _REFRESH_FAILURE_COOLDOWN_SECONDS = 30.0
+# A forced refresh adopts the token on disk instead of exchanging when it was issued this recently: a 401 on a
+# token that new means the request did not carry it, and another exchange only logs every sibling out. Matches
+# the server's refresh-token grace (ROTATION_GRACE). Caps any stale-bearer bug at one rotation a minute per grant.
+_ROTATION_ADOPT_SECONDS = 60.0
 # OAuth error codes a retry can never fix — the grant itself is dead.
 _PERMANENT_OAUTH_ERRORS = frozenset(
     {"invalid_grant", "invalid_client", "unauthorized_client"}
@@ -144,6 +148,9 @@ _expiry_cache: dict[tuple[str, str], tuple[float, str]] = {}
 _dead_grants: dict[tuple[str, str], str] = {}
 # monotonic time of the last transient exchange failure (drives the fail-open cooldown).
 _refresh_failure_at: dict[tuple[str, str], float] = {}
+# st_mtime_ns of the config when its _expiry_cache entry was read or written: a different one means a sibling
+# process (or a re-login) rewrote the file, so the hot path reads it again instead of serving a superseded token.
+_expiry_cache_mtime: dict[tuple[str, str], int] = {}
 # (config mtime_ns, verdict): reauth_required only changes when the file is rewritten.
 _reauth_check_cache: dict[tuple[str, str], tuple[int, bool]] = {}
 
@@ -166,6 +173,19 @@ def _grant_is_dead(key: tuple[str, str], cred: OAuthCredential) -> bool:
 def _mark_grant_dead(key: tuple[str, str], cred: OAuthCredential) -> None:
     _dead_grants[key] = hashlib.sha256(cred.refresh_token.encode("utf-8")).hexdigest()
     _reauth_check_cache.pop(key, None)  # verdict changed without a config rewrite
+
+
+def _mtime_ns(path: Path) -> int:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return -1
+
+
+def _cache_token(key: tuple[str, str], path: Path, cred: OAuthCredential) -> None:
+    """Remember ``cred`` for the hot path, with the config's mtime it was read from or written to."""
+    _expiry_cache[key] = (cred.expires_at, cred.access_token)
+    _expiry_cache_mtime[key] = _mtime_ns(path)
 
 
 def _read_config_strict(path: Path) -> dict[str, Any]:
@@ -247,6 +267,12 @@ class OAuthCredential:
     consent_peer_name: str | None = (
         None  # transient: set only on a fresh grant, never persisted
     )
+    # Minted at login and kept across refreshes: the grant's identity for the client cache, since the refresh
+    # token changes on every rotation and clientId + tokenEndpoint is the same for every login. "" for a
+    # grant stored before it existed.
+    grant_id: str = ""
+    # Epoch seconds this access token was issued; 0 when unknown (a grant stored before it existed).
+    issued_at: float = 0.0
 
     @classmethod
     def from_host_block(cls, block: dict[str, Any]) -> OAuthCredential | None:
@@ -269,6 +295,8 @@ class OAuthCredential:
             str(endpoint),
             scope=str(oauth.get("scope", "write")),
             token_type=str(oauth.get("tokenType", "Bearer")),
+            grant_id=str(oauth.get("grantId") or ""),
+            issued_at=_num(oauth.get("issuedAt", 0), float),
         )
 
     @classmethod
@@ -282,6 +310,7 @@ class OAuthCredential:
         scope: str = "write",
         token_type: str = "Bearer",
         what: str = "grant",
+        grant_id: str = "",
     ) -> OAuthCredential:
         """Build a credential from an OAuth token response; ``expires_in`` is relative to ``now``."""
         access, refresh = body.get("access_token"), body.get("refresh_token")
@@ -295,11 +324,13 @@ class OAuthCredential:
             token_endpoint,
             scope=str(body.get("scope", scope)),
             token_type=str(body.get("token_type", token_type)),
+            grant_id=grant_id,
+            issued_at=now,
         )
 
     def oauth_block(self) -> dict[str, Any]:
         """The ``oauth`` sub-block to persist (the access token lives in apiKey)."""
-        return {
+        block: dict[str, Any] = {
             "refreshToken": self.refresh_token,
             "expiresAt": int(self.expires_at),
             "clientId": self.client_id,
@@ -307,6 +338,11 @@ class OAuthCredential:
             "scope": self.scope,
             "tokenType": self.token_type,
         }
+        if self.grant_id:
+            block["grantId"] = self.grant_id
+        if self.issued_at:
+            block["issuedAt"] = int(self.issued_at)
+        return block
 
     def is_expired(self, *, now: float, skew: float = _REFRESH_SKEW_SECONDS) -> bool:
         """True when the access token is within ``skew`` seconds of expiry."""
@@ -369,6 +405,7 @@ def _exchange_refresh_token(
         scope=cred.scope,
         token_type=cred.token_type,
         what="refresh response",
+        grant_id=cred.grant_id,
     )
 
 
@@ -420,7 +457,7 @@ def _rotate_and_persist(
             disk = _load_cred(path, host)
             if disk is not None and disk.refresh_token != cred.refresh_token:
                 _dead_grants.pop(key, None)
-                _expiry_cache[key] = (disk.expires_at, disk.access_token)
+                _cache_token(key, path, disk)
                 logger.info(
                     "Honcho OAuth %s for host %s lost a rotation race; "
                     "adopted the newer on-disk grant",
@@ -466,7 +503,7 @@ def _persist_credential(
     )
     atomic_json_write(path, raw, mode=0o600)
     key = (str(path), host)
-    _expiry_cache[key] = (cred.expires_at, cred.access_token)
+    _cache_token(key, path, cred)
     _dead_grants.pop(key, None)
     _refresh_failure_at.pop(key, None)
 
@@ -483,17 +520,25 @@ def ensure_fresh_token(
     back with ``refreshed=False``; a permanently rejected grant is marked dead and 401 recovery escalates it."""
     now = time.time() if now is None else now
     key = (str(path), host)
-    # Hot path: trust the cached expiry while well clear of the skew window (no disk read); bypassed
-    # when an explicit ``raw`` is supplied.
+    # Hot path: trust the cached token while well clear of the skew window and the file is unchanged (one
+    # stat, no read). A changed mtime means a sibling process rotated: read its token now, rather than 401
+    # until our own refresh is due. Bypassed when an explicit ``raw`` is supplied.
     if raw is None:
         cached = _expiry_cache.get(key)
-        if cached is not None and now < cached[0] - _REFRESH_SKEW_SECONDS:
+        if (
+            cached is not None
+            and now < cached[0] - _REFRESH_SKEW_SECONDS
+            and _expiry_cache_mtime.get(key) == _mtime_ns(path)
+        ):
             return cached[1], False
+    mtime = _mtime_ns(path)
     cred = _load_cred(path, host, raw)
     if cred is None:
         _expiry_cache.pop(key, None)
+        _expiry_cache_mtime.pop(key, None)
         return None, False
     _expiry_cache[key] = (cred.expires_at, cred.access_token)
+    _expiry_cache_mtime[key] = mtime
     if not cred.is_expired(now=now) or _in_failure_cooldown(key):
         return cred.access_token, False
 
@@ -536,7 +581,21 @@ def force_refresh_token(
         )
         moved_off_cached = cached is not None and cred.access_token != cached[1]
         if (moved_off_failed or moved_off_cached) and not cred.is_expired(now=now):
-            _expiry_cache[key] = (cred.expires_at, cred.access_token)
+            _cache_token(key, path, cred)
+            return cred.access_token
+        # A token issued this recently is adopted, not exchanged again: the 401 came from a request that did not
+        # carry it, and every exchange logs out each sibling sharing the grant.
+        if (
+            cred.issued_at
+            and now - cred.issued_at < _ROTATION_ADOPT_SECONDS
+            and not cred.is_expired(now=now)
+        ):
+            _cache_token(key, path, cred)
+            logger.info(
+                "Honcho OAuth token for host %s was issued %.0fs ago; adopted it instead of refreshing again",
+                host,
+                now - cred.issued_at,
+            )
             return cred.access_token
         # Dead grant, or an exchange just failed transiently: callers fail open.
         if _grant_is_dead(key, cred) or _in_failure_cooldown(key):
@@ -571,7 +630,11 @@ def install_grant(
 
     now = time.time() if now is None else now
     cred = OAuthCredential.from_token_response(
-        grant, now=now, client_id=client_id, token_endpoint=token_endpoint
+        grant,
+        now=now,
+        client_id=client_id,
+        token_endpoint=token_endpoint,
+        grant_id=secrets.token_hex(8),
     )
     with _refresh_lock, _config_refresh_lock(path):
         raw = _read_config_strict(path)

@@ -17,6 +17,7 @@ extended in #81401 (angel12).
 
 import json
 import threading
+import types
 
 import hermes_plugin_honcho.client as client_mod
 import hermes_plugin_honcho.client_cache as client_cache_mod
@@ -92,12 +93,14 @@ def _session_config(home):
 
 
 class _FakeHoncho:
-    """Stands in for honcho.Honcho; records constructor kwargs."""
+    """Stands in for honcho.Honcho; records constructor kwargs. ``_http.api_key`` is where the SDK keeps
+    the bearer, which the plugin rotates in place."""
 
     instances: list = []
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
+        self._http = types.SimpleNamespace(api_key=kwargs.get("api_key"))
         _FakeHoncho.instances.append(self)
 
 
@@ -423,9 +426,9 @@ class TestOAuthRotation:
         assert mgr_b._fetch_peer_card("user") == ["fact"]
 
         assert exchanges == [], "the rotation on disk must be adopted, not spent again"
-        # B's first request carries the shared client's old bearer; its forced refresh rotates
-        # that client in place, so A never sees a 401.
-        assert server.rejected == ["hch-at-PLACEHOLDER-1"]
+        # The file changed, so the shared client takes the sibling's token before B's first request
+        # (DEV-3611): no request carries the superseded bearer, and nobody gets a 401.
+        assert server.rejected == []
         assert server.sent[-1] == "hch-at-PLACEHOLDER-2"
         assert mgr_a._auth_failure is None and mgr_b._auth_failure is None
         assert mgr_a._peers_cache["user"]._honcho is mgr_a.honcho
