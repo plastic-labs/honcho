@@ -101,7 +101,8 @@ async def get_peers(
     """Get all Peers for a Workspace, paginated with optional filters.
 
     Scope peers are excluded by default; set `kind` to "scope" for scope peers
-    only, or "all" for everything.
+    only, or "all" for everything. Set `exclude_merged` to leave out peers
+    linked into another peer.
     """
     filter_param = None
     if options and hasattr(options, "filters"):
@@ -116,6 +117,7 @@ async def get_peers(
             filters=filter_param,
             reverse=reverse,
             kind=options.kind if options else None,
+            exclude_merged=options.exclude_merged if options else False,
         ),
         params,
     )

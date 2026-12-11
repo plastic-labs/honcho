@@ -117,6 +117,9 @@ class Account:
     """Its username in the source; for an explicit peer, the peer ID."""
     email_digest: str | None = None
     bot: bool = False
+    linkable: bool = True
+    """False for an account the source says must never be linked (a meeting
+    room's voices): it is still modeled, but never linked with anyone."""
     peer: str | None = None
     """The peer it maps to now: accounts on one peer are already one person."""
 
@@ -560,7 +563,7 @@ def known_people(
     accounts, such as a team inbox, nor one held by two accounts a person said
     are two people (`dismissed`). Bots and source accounts are left out.
     """
-    people = [a for a in accounts if not a.bot and a.kind != "source"]
+    people = [a for a in accounts if not a.bot and a.linkable and a.kind != "source"]
     shared = {
         digest
         for digest, n in Counter(
@@ -838,7 +841,11 @@ def _compare(
     """Every pair worth comparing, with its evidence; the people; who talks to whom."""
     kept_apart = set(dismissed)
     by_key = {a.key: a for a in accounts}
-    people = {k: a for k, a in by_key.items() if not a.bot and a.kind != "source"}
+    people = {
+        k: a
+        for k, a in by_key.items()
+        if not a.bot and a.linkable and a.kind != "source"
+    }
     post_list = [p for p in posts if p.author in by_key]
     # Names and words are counted by person, not by account.
     person = known_people(people.values(), kept_apart)

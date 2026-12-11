@@ -83,6 +83,8 @@ Each result's `outcome` is `created`, `duplicate` (already stored) or `rejected`
 
 Mark accounts the source flags as bots or integrations with `bot: true` on the author or participant. Their messages are stored and read as context, but nothing is derived about them.
 
+Mark an account that must never be linked with another one with `linkable: false`: the voices in a meeting room that nobody can be named for, or a notes service that writes summaries. Unlike a bot, it is still modeled, so memory about what it wrote builds up on it. But no identity rule, model call or suggestion links it with another account, even when its text says "I'm alexdev on GitHub", and it is never suggested as a bot.
+
 Bots also post a lot that nobody answers, and that text still costs tokens as context. The Python SDK's `filter_bot_records(records)` keeps a bot's record only when a person interacted with it: a reply chain with a person in it (`metadata.reply_to` names the `source_id` replied to), or a person @-mentioning the bot in the same conversation (the bot is in their `participants` and their text names it, `@name` or Discord's `<@id>`), which keeps the bot's post before the mention and its answer after. A conversation is the session the record goes to (its `session_id`, else its container, else the record on its own), narrowed by `metadata.thread` when it has one. It returns the records to send and how many it held back; `keep="all"` or `keep="none"` keep every bot record or none. `honcho ingest import` applies it by default (`--bots interacted`).
 
 ## Load first, derive later
@@ -256,6 +258,25 @@ await honcho.ingestDiscard(['spam-4ae065949f']);
 </CodeGroup>
 
 A release writes the records as messages by the person, at the end of their sessions with their source timestamps, adds the person to the sessions of the records it wrote or took part in, and queues their derivation. A held record takes edits and deletes at any time before then. `ingest_status()` counts held records, their tokens and the people they belong to, and `ingest_people()` gives each person's `held` records. Both decisions are logged as `released` and `discarded`. A workspace turns holding off with `{"organizer": {"hold_new_accounts": false}}` and sets its window with `{"organizer": {"hold_minutes": 15}}`; see [Configuration](/v3/contributing/configuration) for the server's defaults.
+
+A person merged away by a link stays as a peer, emptied, so the link can be undone; ingest refuses records sent to its ID with a 409. Peer responses carry `merged_into`: the ID of the peer it was linked into, or null for every other peer, and null again once an unlink or undo takes it back. The peer list includes merged peers unless you pass `exclude_merged`. `honcho peer list` adds a `merged_into` column when any peer was merged away, and `honcho peer inspect` shows it.
+
+<CodeGroup>
+```python Python
+for peer in honcho.peers():
+    print(peer.id, peer.merged_into)  # alexdev-41c0b2d7e1 alex-018a0fc9e0
+people = honcho.peers(exclude_merged=True)  # leaves alexdev out
+```
+
+```typescript TypeScript
+for (const peer of await (await honcho.peers()).toArray()) {
+  console.log(peer.id, peer.mergedInto);
+}
+const people = await honcho.peers({ excludeMerged: true });
+```
+</CodeGroup>
+
+Over HTTP, `merged_into` is a field of every peer response, and `POST /v3/workspaces/{workspace_id}/peers/list` takes `{"exclude_merged": true}` in its body, alongside `filters` and `kind`.
 
 ### Suggested links
 

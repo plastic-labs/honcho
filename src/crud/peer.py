@@ -506,6 +506,7 @@ async def get_peers(
     filters: dict[str, Any] | None = None,
     reverse: bool = False,
     kind: Literal["scope", "all"] | None = None,
+    exclude_merged: bool = False,
 ) -> Select[tuple[models.Peer]]:
     """Build a filtered peer list query ordered by creation time.
 
@@ -517,6 +518,9 @@ async def get_peers(
             peers (see ``scope_peer_clause``: reserved name prefix AND the
             ``{"kind": "scope"}`` internal_metadata flag), "scope" returns only
             scope peers, and "all" returns everything.
+        exclude_merged: Leave out peers linked into another peer (those with
+            ``internal_metadata.ingest.merged_into`` set, see
+            ``crud.ingest_link``).
     """
     stmt = select(models.Peer).where(
         models.Peer.tenant_id == models.scoped_tenant_id(),
@@ -528,6 +532,11 @@ async def get_peers(
         stmt = stmt.where(~scope_peer_clause())
     elif kind == "scope":
         stmt = stmt.where(scope_peer_clause())
+
+    if exclude_merged:
+        stmt = stmt.where(
+            models.Peer.internal_metadata["ingest"]["merged_into"].astext.is_(None)
+        )
 
     stmt = apply_filter(stmt, models.Peer, filters)
 

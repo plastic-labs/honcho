@@ -626,7 +626,7 @@
           "peers"
         ],
         "summary": "Get Peers",
-        "description": "Get all Peers for a Workspace, paginated with optional filters.\n\nScope peers are excluded by default; set `kind` to \"scope\" for scope peers\nonly, or \"all\" for everything.",
+        "description": "Get all Peers for a Workspace, paginated with optional filters.\n\nScope peers are excluded by default; set `kind` to \"scope\" for scope peers\nonly, or \"all\" for everything. Set `exclude_merged` to leave out peers\nlinked into another peer.",
         "operationId": "get_peers_v3_workspaces__workspace_id__peers_list_post",
         "security": [
           {
@@ -10211,6 +10211,12 @@
             "title": "Bot",
             "description": "The source marks this account as a bot or an integration. Ingest creates its peer with `observe_me` off, so nothing is derived about it; its messages are still stored and read as context.",
             "default": false
+          },
+          "linkable": {
+            "type": "boolean",
+            "title": "Linkable",
+            "description": "False for an account that must never be linked with another one, such as a meeting room's voices or a notes service. Unlike a bot it is still modeled, so memory builds up on it; the organizer never links it, never suggests a link for it, and never suggests it as a bot.",
+            "default": true
           }
         },
         "type": "object",
@@ -12550,6 +12556,18 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Configuration"
+          },
+          "merged_into": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged Into",
+            "description": "Experimental. In an auto workspace, the ID of the peer this peer was linked into as the same person: its imported records and session memberships moved there, and ingest refuses records sent to this peer's ID. Null for every other peer."
           }
         },
         "type": "object",
@@ -12758,6 +12776,12 @@
             ],
             "title": "Kind",
             "description": "Which kinds of peers to list. Omitted (default): regular peers only (scope peers are excluded). 'scope': scope peers only. 'all': every peer."
+          },
+          "exclude_merged": {
+            "type": "boolean",
+            "title": "Exclude Merged",
+            "description": "Experimental. Leave out peers that were linked into another peer (those whose `merged_into` is set). By default they are listed.",
+            "default": false
           }
         },
         "type": "object",

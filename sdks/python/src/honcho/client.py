@@ -457,6 +457,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             configuration=peer_data.configuration,
             created_at=peer_data.created_at,
             uid=peer_data.uid,
+            merged_into=peer_data.merged_into,
         )
 
     def peers(
@@ -466,6 +467,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         page: int = 1,
         size: int = 50,
         reverse: bool = False,
+        exclude_merged: bool = False,
     ) -> SyncPage[PeerResponse, Peer]:
         """
         Get all peers in the current workspace.
@@ -475,17 +477,24 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             page: Page number (1-indexed). Default: 1.
             size: Number of items per page. Default: 50.
             reverse: If True, reverses the default ordering. Default: False.
+            exclude_merged: Experimental. Leave out peers linked into another peer
+                (those whose ``merged_into`` is set). Default: False.
 
         Returns:
             A SyncPage of Peer objects representing all peers in the workspace
         """
         self._ensure_workspace()
+        body: dict[str, Any] = {}
+        if filters:
+            body["filters"] = filters
+        if exclude_merged:
+            body["exclude_merged"] = True
         query: dict[str, Any] = {"page": page, "size": size}
         if reverse:
             query["reverse"] = "true"
         data = self._http.post(
             routes.peers_list(self.workspace_id),
-            body={"filters": filters} if filters else None,
+            body=body or None,
             query=query,
         )
 
@@ -498,6 +507,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
                 configuration=peer.configuration,
                 created_at=peer.created_at,
                 uid=peer.uid,
+                merged_into=peer.merged_into,
             )
 
         def fetch_next(next_page: int) -> SyncPage[PeerResponse, Peer]:
@@ -507,7 +517,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
                 next_query["reverse"] = "true"
             next_data = self._http.post(
                 routes.peers_list(self.workspace_id),
-                body={"filters": filters} if filters else None,
+                body=body or None,
                 query=next_query,
             )
             return SyncPage(
@@ -518,7 +528,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             """Read on from `cursor` in cursor mode with the same filters and ordering."""
             return self._http.post(
                 routes.peers_list(self.workspace_id),
-                body={"filters": filters} if filters else None,
+                body=body or None,
                 query=cursor_query(query, cursor),
             )
 

@@ -133,6 +133,7 @@ export class Peer {
   private _configuration?: PeerConfig
   private _createdAt?: string
   private _uid?: string
+  private _mergedInto?: string
 
   /**
    * Cached metadata for this peer. May be stale if the peer
@@ -173,6 +174,17 @@ export class Peer {
   }
 
   /**
+   * In an auto workspace, the ID of the peer this peer was linked into as the
+   * same person. Undefined for every other peer, and only available if fetched
+   * from the API.
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  get mergedInto(): string | undefined {
+    return this._mergedInto
+  }
+
+  /**
    * Initialize a new Peer. **Do not call this directly, use the client.peer() method instead.**
    *
    * @param id - Unique identifier for this peer within the workspace
@@ -189,7 +201,8 @@ export class Peer {
     configuration?: PeerConfig,
     ensureWorkspace: () => Promise<void> = async () => undefined,
     createdAt?: string,
-    uid?: string
+    uid?: string,
+    mergedInto?: string
   ) {
     this.id = id
     this.workspaceId = workspaceId
@@ -199,6 +212,7 @@ export class Peer {
     this._ensureWorkspace = ensureWorkspace
     this._createdAt = createdAt
     this._uid = uid
+    this._mergedInto = mergedInto
   }
 
   // ===========================================================================
@@ -787,6 +801,7 @@ export class Peer {
     this._metadata = peer.metadata || {}
     this._createdAt = peer.created_at
     this._uid = peer.uid
+    this._mergedInto = peer.merged_into ?? undefined
     return this._metadata
   }
 
@@ -820,6 +835,7 @@ export class Peer {
     this._configuration = peerConfigFromApi(peer.configuration) || {}
     this._createdAt = peer.created_at
     this._uid = peer.uid
+    this._mergedInto = peer.merged_into ?? undefined
     return this._configuration
   }
 
@@ -853,6 +869,7 @@ export class Peer {
     this._configuration = peerConfigFromApi(peer.configuration) || {}
     this._createdAt = peer.created_at
     this._uid = peer.uid
+    this._mergedInto = peer.merged_into ?? undefined
   }
 
   /**
