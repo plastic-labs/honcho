@@ -267,7 +267,7 @@ def find_bots(
         a.key: a
         for a in accounts
         if not a.bot
-        and a.person
+        and a.linkable
         and a.kind in ("external", "provisional")
         and (a.peer is None or a.peer not in excluded)
     }

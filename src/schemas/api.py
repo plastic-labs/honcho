@@ -614,12 +614,12 @@ class IngestParticipant(BaseModel):
         + "Ingest creates its peer with `observe_me` off, so nothing is derived "
         + "about it; its messages are still stored and read as context.",
     )
-    person: bool = Field(
+    linkable: bool = Field(
         default=True,
-        description="False for an account that is no person, such as a meeting"
-        + " room's voices or a notes service. Unlike a bot it is modeled, so memory"
-        + " builds up on it, but it is never linked with another account or"
-        + " suggested as a bot.",
+        description="False for an account that must never be linked with another"
+        + " one, such as a meeting room's voices or a notes service. Unlike a bot it"
+        + " is still modeled, so memory builds up on it; the organizer never links"
+        + " it, never suggests a link for it, and never suggests it as a bot.",
     )
 
 

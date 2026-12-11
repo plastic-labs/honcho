@@ -357,11 +357,11 @@ def test_bots_source_peers_and_linked_accounts_are_left_out() -> None:
     assert suggest(accounts, []) == []
 
 
-def test_an_account_that_is_no_person_is_never_linked() -> None:
-    # A meeting room's voices: modeled, but no person, so neither a claim it
+def test_an_account_that_is_unlinkable_is_never_linked() -> None:
+    # A meeting room's voices: modeled, but unlinkable, so neither a claim it
     # makes nor a name it shares links it to anyone.
     room = Account(
-        "r:1", "granola", "default", names=("Alex Kim",), person=False, peer="r:1"
+        "r:1", "granola", "default", names=("Alex Kim",), linkable=False, peer="r:1"
     )
     accounts = [room, github("1", "Alex Kim", handle="alexkim")]
     posts = [Post(author="r:1", at=_at(1), text="I'm alexkim on GitHub, ping me.")]

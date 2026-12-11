@@ -458,7 +458,7 @@ describe('PeerAdditionToApiSchema joinedAt', () => {
   })
 })
 
-describe('ingestRecordToApi person', () => {
+describe('ingestRecordToApi linkable', () => {
   const record = {
     source: 'granola',
     sourceInstance: 'default',
@@ -467,19 +467,19 @@ describe('ingestRecordToApi person', () => {
     content: "We'll ship it Friday.",
   }
 
-  test('sends an account marked as no person', () => {
+  test('sends an account marked unlinkable', () => {
     const api = ingestRecordToApi({
       ...record,
-      author: { id: 'room:1', name: 'Product Sync (room)', person: false },
+      author: { id: 'room:1', name: 'Product Sync (room)', linkable: false },
     }) as { author: Record<string, unknown> }
-    expect(api.author.person).toBe(false)
+    expect(api.author.linkable).toBe(false)
   })
 
-  test('leaves person out when it is not set', () => {
+  test('leaves linkable out when it is not set', () => {
     const api = ingestRecordToApi({
       ...record,
       author: { id: 'u1', name: 'Alex' },
     }) as { author: Record<string, unknown> }
-    expect(api.author.person).toBeUndefined()
+    expect(api.author.linkable).toBeUndefined()
   })
 })

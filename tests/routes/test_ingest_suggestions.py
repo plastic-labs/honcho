@@ -555,12 +555,12 @@ async def test_accept_keeps_a_peer_holding_an_account_without_an_id(
 
 
 @pytest.mark.asyncio
-async def test_an_account_that_is_no_person_is_modeled_and_never_linked(
+async def test_an_account_that_is_unlinkable_is_modeled_and_never_linked(
     client: TestClient,
 ) -> None:
     # A meeting room: what its voices say builds memory, but a handle said in
     # the room is no one's claim.
-    room = {"id": "room-1", "name": "Product Sync (room)", "person": False}
+    room = {"id": "room-1", "name": "Product Sync (room)", "linkable": False}
     workspace = _workspace(client)
     response = client.post(
         f"/v3/workspaces/{workspace}/ingest",
@@ -582,11 +582,11 @@ async def test_an_account_that_is_no_person_is_modeled_and_never_linked(
 
 
 @pytest.mark.asyncio
-async def test_marking_an_account_no_person_withdraws_its_open_suggestions(
+async def test_marking_an_account_unlinkable_withdraws_its_open_suggestions(
     client: TestClient,
 ) -> None:
     # The room came in before its connector sent the flag, and got a link
-    # suggestion; once a record marks it no person, nothing may link it.
+    # suggestion; once a record marks it unlinkable, nothing may link it.
     room = {"id": "room-1", "name": "Product Sync (room)"}
     workspace = _workspace(client)
 
@@ -604,7 +604,7 @@ async def test_marking_an_account_no_person_withdraws_its_open_suggestions(
     await _refresh(client, workspace)
     assert len(_suggestions(client, workspace)) == 1
 
-    ingest(_record(2, {**room, "person": False}, "Shipping Friday."))
+    ingest(_record(2, {**room, "linkable": False}, "Shipping Friday."))
     await _refresh(client, workspace)
     assert _suggestions(client, workspace) == []
 

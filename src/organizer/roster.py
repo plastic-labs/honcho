@@ -114,7 +114,7 @@ def roster(accounts: Iterable[Account], posts: Iterable[Post]) -> list[tuple[str
     placeholder the batch replaces.
     """
     people = sorted(
-        (a for a in accounts if not a.bot and a.person and a.kind != "source"),
+        (a for a in accounts if not a.bot and a.linkable and a.kind != "source"),
         key=_sort_key,
     )
     by_author: defaultdict[str, list[Post]] = defaultdict(list)

@@ -418,7 +418,7 @@ async def refresh_suggestions(workspace_name: str) -> None:
                 a.key
                 for a in inputs.accounts
                 if not a.bot
-                and a.person
+                and a.linkable
                 and a.kind in ("external", "provisional")
                 and a.key in written_by
             },
@@ -446,12 +446,12 @@ async def refresh_suggestions(workspace_name: str) -> None:
             if all(k in present for k in pair) and ran.reconsidered(pair)
         }
         retained = [pair for pair in retained if pair not in stale]
-    # An account marked no person is never linked: an open suggestion made
+    # An account marked unlinkable is never linked: an open suggestion made
     # before a record said so is withdrawn, so no one can accept or apply it.
-    no_person = {a.key for a in inputs.accounts if not a.person}
-    if no_person:
-        stale |= {pair for pair in open_now if no_person.intersection(pair)}
-        retained = [pair for pair in retained if not no_person.intersection(pair)]
+    unlinkable = {a.key for a in inputs.accounts if not a.linkable}
+    if unlinkable:
+        stale |= {pair for pair in open_now if unlinkable.intersection(pair)}
+        retained = [pair for pair in retained if not unlinkable.intersection(pair)]
     # Checked with the `high` suggestions still open from earlier refreshes:
     # accepting them all must not join two people either.
     found, demoted = suggest_from(comparison, retained, judgments)

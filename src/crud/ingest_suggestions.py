@@ -290,7 +290,7 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
             handle=handle if isinstance(handle, str) else None,
             email_digest=digest if isinstance(digest, str) else None,
             bot=profile.get("bot") is True,
-            person=profile.get("person") is not False,
+            linkable=profile.get("linkable") is not False,
             peer=b.peer_name,
         )
         accounts.append(account)

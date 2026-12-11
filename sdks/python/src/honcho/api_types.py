@@ -712,10 +712,10 @@ class IngestParticipant(BaseModel):
     bot: bool = False
     """The source marks this account as a bot. Its peer is created with
     ``observe_me`` off, so nothing is derived about it."""
-    person: bool = True
-    """False for an account that is no person, such as a meeting room's voices.
-    Unlike a bot it is modeled, so memory builds up on it, but it is never
-    linked with another account or suggested as a bot."""
+    linkable: bool = True
+    """False for an account that must never be linked with another one, such as
+    a meeting room's voices. Unlike a bot it is still modeled, so memory builds
+    up on it, but the server never links it or suggests it as a bot."""
 
 
 class IngestContainer(BaseModel):

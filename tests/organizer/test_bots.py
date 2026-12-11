@@ -149,9 +149,9 @@ def test_flagged_explicit_and_excluded_accounts_get_nothing() -> None:
     assert _run(accounts, posts, excluded=("peer-excluded",)) == {}
 
 
-def test_an_account_that_is_no_person_is_never_a_bot_suggestion() -> None:
+def test_an_account_that_is_unlinkable_is_never_a_bot_suggestion() -> None:
     # A room's turns can look templated, but it is modeled on purpose.
-    accounts = [_account("room", "Standup Bot", person=False)]
+    accounts = [_account("room", "Standup Bot", linkable=False)]
     posts = _posts("room", ALERTS)
 
     assert _run(accounts, posts) == {}
