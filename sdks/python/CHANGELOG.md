@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
-- Write receipts: each `Message` a write returns carries `receipt_id`, and `session.get_receipt(id)` reads the receipt (`WriteReceipt`: an overall `status` of `pending`, `applied`, `failed` or `erased`, and one entry per representation and summary tier the write's work covers). `session.wait_for_receipt(id, timeout=60)` polls it, every 0.5 s backing off to 5 s, until it is no longer pending, and returns the last receipt read, still `pending` if the timeout passed first. `applied` means stored, not necessarily searchable yet. `receipt_id` is `None` on messages read any other way and from a server without receipts. Sync and async
+- Write receipts: each `Message` a write returns carries `receipt_id`, and `session.get_receipt(id)` reads the receipt (`WriteReceipt`: an overall `status` of `pending`, `applied`, `failed` or `erased`, and one entry per representation and summary tier the write's work covers). `session.wait_for_receipt(id, timeout=60)` polls it, every 0.5 s backing off to 5 s, until it is no longer pending, and returns the last receipt read, still `pending` if the timeout passed first. `applied` means stored, not necessarily searchable yet. `receipt_id` is `None` on messages read any other way and from a server without receipts. Sync and async (#1720)
 - `QueueStatusResponse.failed_work_units` (and on each session's status): work units that ended in an error, which the server no longer counts as completed. It is 0 from a server that doesn't report it (#1702)
 
 ### Fixed
