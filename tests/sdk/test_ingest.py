@@ -226,6 +226,33 @@ async def test_async_ingest_and_derive(client: TestClient) -> None:
     assert (released.pending, released.remaining) == (150, 0)
 
 
+def test_an_account_that_is_unlinkable_goes_through_the_sdk(
+    client: TestClient,
+) -> None:
+    record = IngestRecord.model_validate(
+        {
+            "source": "granola",
+            "source_instance": "default",
+            "source_id": "turn-1",
+            "created_at": "2026-11-04T10:00:00Z",
+            "container": {"id": "series-1", "name": "Product Sync"},
+            "author": {
+                "id": "room:1",
+                "name": "Product Sync (room)",
+                "linkable": False,
+            },
+            "content": "We'll ship it Friday.",
+        }
+    )
+    assert record.author is not None and record.author.linkable is False
+
+    sdk = _sdk(client, _name(), auto=True)
+    sdk.ingest([record.model_dump(mode="json")], derive="later")
+    [room] = list(sdk.ingest_people())
+    assert room.display_name == "Product Sync (room)"
+    assert room.modeled
+
+
 def test_review_an_import_before_deriving_it(client: TestClient) -> None:
     sdk = _sdk(client, _name(), auto=True)
     sdk.ingest(_records(12), derive="later")
