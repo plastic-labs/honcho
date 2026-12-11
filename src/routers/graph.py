@@ -5,8 +5,8 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import AsyncGenerator
-from typing import cast
+from collections.abc import AsyncGenerator, Sequence
+from typing import Any, cast
 
 from fastapi import APIRouter, Body, Depends, Header, Path, Query
 from fastapi.responses import JSONResponse, Response
@@ -14,9 +14,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import settings
 from src.crud.graph import (
+    FINGERPRINT_VERSION,
     GraphColumns,
+    GraphFingerprint,
     GraphSlice,
     build_graph_columns,
+    fingerprint_rows,
+    get_graph_fingerprint,
     get_graph_overview,
     get_graph_rows,
     get_graph_text,
@@ -28,7 +32,7 @@ from src.dependencies import read_db, tracked_db
 from src.exceptions import ValidationException
 from src.security import require_auth
 from src.telemetry import prometheus_metrics
-from src.utils.graph_arrow import MEDIA_TYPE, encode_graph
+from src.utils.graph_arrow import FORMAT_VERSION, MEDIA_TYPE, encode_graph
 from src.utils.types import DocumentLevel
 
 logger = logging.getLogger(__name__)
@@ -188,25 +192,43 @@ def _utc(moment: datetime.datetime | None) -> datetime.datetime | None:
 _EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
 
 
-def described(cols: GraphColumns) -> dict[str, str]:
+def described(fingerprint: GraphFingerprint) -> dict[str, str]:
     """Headers that say what the graph holds, so a caller that asked for part of
     one can tell which part came back without decoding the body."""
-    headers = {"Graph-Conclusions": str(len(cols.ids))}
-    if cols.ids:
-        # the columns are ordered by creation time
-        first, last = cols.created_us[0], cols.created_us[-1]
+    headers = {"Graph-Conclusions": str(fingerprint.conclusions)}
+    if fingerprint.first_us is not None and fingerprint.last_us is not None:
         headers["Graph-Created-First"] = (
-            _EPOCH + datetime.timedelta(microseconds=first)
+            _EPOCH + datetime.timedelta(microseconds=fingerprint.first_us)
         ).isoformat()
         headers["Graph-Created-Last"] = (
-            _EPOCH + datetime.timedelta(microseconds=last)
+            _EPOCH + datetime.timedelta(microseconds=fingerprint.last_us)
         ).isoformat()
     return headers
 
 
-def _encode(cols: GraphColumns) -> tuple[bytes, str]:
-    body = encode_graph(cols)
-    return body, '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
+def etag_of(fingerprint: GraphFingerprint, request: str) -> str:
+    """The graph's ETag: its rows' fingerprint, the request, and both versions.
+
+    The body is a function of the rows the statement returns and of the Arrow
+    format, so this changes whenever the body would.
+    """
+    text = "|".join(
+        (
+            FINGERPRINT_VERSION,
+            FORMAT_VERSION,
+            str(fingerprint.rows),
+            str(fingerprint.high),
+            str(fingerprint.low),
+            request,
+        )
+    )
+    return '"' + hashlib.sha256(text.encode()).hexdigest()[:32] + '"'
+
+
+def _build(
+    rows: Sequence[Sequence[Any]], limit: int
+) -> tuple[GraphColumns, GraphFingerprint]:
+    return build_graph_columns(rows, limit), fingerprint_rows(rows)
 
 
 @router.get(
@@ -285,6 +307,19 @@ async def graph(
         created_before=created_before,
     )
     names = (observer, observed, *(name for pair in pairs for name in pair))
+    # what the request asked for, so two requests never share an ETag by accident
+    asked = json.dumps(
+        [
+            observer,
+            observed,
+            pairs,
+            session,
+            level,
+            created_after.isoformat() if created_after else None,
+            created_before.isoformat() if created_before else None,
+            newest,
+        ]
+    )
     started = time.perf_counter()
     async with tracked_db("graph", read_only=True) as db:
         await require_graph_names(db, workspace_id, names, session)
@@ -294,7 +329,27 @@ async def graph(
         ):
             prometheus_metrics.record_graph_refused()
             raise graph_too_large(limit)
-    probed = time.perf_counter()
+        probed = time.perf_counter()
+        if if_none_match is not None:
+            # Postgres sums the fingerprint of the rows, so an unchanged graph is
+            # confirmed with no row fetched, no build and no wait for the slot
+            known = await get_graph_fingerprint(
+                db, workspace_id, observer, observed, limit, only, newest
+            )
+            etag = etag_of(known, asked)
+            if etag_matches(if_none_match, etag):
+                prometheus_metrics.record_graph_unchanged()
+                checked = time.perf_counter()
+                return Response(
+                    status_code=304,
+                    headers={
+                        "ETag": etag,
+                        "Cache-Control": "private, no-cache",
+                        "Server-Timing": f"probe;dur={(probed - started) * 1000:.1f}, "
+                        + f"fingerprint;dur={(checked - probed) * 1000:.1f}",
+                        **described(known),
+                    },
+                )
     try:
         async with _build_slot.claim(settings.GRAPH.MAX_WAITING):
             claimed = time.perf_counter()
@@ -307,14 +362,15 @@ async def graph(
             try:
                 # the thread keeps the loop from blocking outright, but the build holds the
                 # GIL, so other requests on this process mostly wait until it finishes
-                cols = await asyncio.to_thread(build_graph_columns, rows, limit)
+                cols, fingerprint = await asyncio.to_thread(_build, rows, limit)
             except ValidationException:
                 prometheus_metrics.record_graph_refused()
                 raise
             # the rows are the largest object; free them before encoding
             del rows
             built = time.perf_counter()
-            body, etag = await asyncio.to_thread(_encode, cols)
+            body = await asyncio.to_thread(encode_graph, cols)
+            etag = etag_of(fingerprint, asked)
             encoded = time.perf_counter()
     except GraphBusy as busy:
         prometheus_metrics.record_graph_busy()
@@ -342,7 +398,7 @@ async def graph(
         "ETag": etag,
         "Cache-Control": "private, no-cache",
         "Server-Timing": timing,
-        **described(cols),
+        **described(fingerprint),
     }
     logger.info(
         "Built a conclusion graph: %d conclusions, %d links, %d bytes (%s)",
@@ -351,8 +407,6 @@ async def graph(
         len(body),
         timing,
     )
-    if etag_matches(if_none_match, etag):
-        return Response(status_code=304, headers=headers)
     return Response(content=body, media_type=MEDIA_TYPE, headers=headers)
 
 

@@ -20,18 +20,23 @@ from src.crud.graph import (
     ROW_SCOPE,
     UNKNOWN,
     GraphColumns,
+    GraphFingerprint,
     GraphSlice,
+    _fingerprinted,  # pyright: ignore[reportPrivateUsage]
     _graph_statement,  # pyright: ignore[reportPrivateUsage]
     build_graph_columns,
+    fingerprint_rows,
     summarize_days,
 )
 from src.exceptions import ValidationException
+from src.routers import graph as graph_router
 from src.routers.graph import (
     RETRY_AFTER_MAX,
     BuildSlot,
     GraphBusy,
     described,
     etag_matches,
+    etag_of,
     retry_after,
 )
 from src.utils import graph_arrow
@@ -436,14 +441,83 @@ def test_days_fold_into_perspectives_in_the_order_given():
 
 def test_headers_say_how_many_conclusions_and_from_when():
     us = 1_704_067_200_000_000  # 2024-01-01T00:00:00Z
-    cols = build_graph_columns([_node("b" * 21, us + 1), _node("a" * 21, us)], LIMIT)
 
-    assert described(cols) == {
+    assert described(GraphFingerprint(5, 0, 0, 2, us, us + 1)) == {
         "Graph-Conclusions": "2",
         "Graph-Created-First": "2024-01-01T00:00:00+00:00",
         "Graph-Created-Last": "2024-01-01T00:00:00.000001+00:00",
     }
-    assert described(build_graph_columns([], LIMIT)) == {"Graph-Conclusions": "0"}
+    assert described(GraphFingerprint(0, 0, 0, 0, None, None)) == {
+        "Graph-Conclusions": "0"
+    }
+
+
+def test_the_fingerprint_statement_hashes_every_column_of_every_row():
+    statement = _graph_statement("w", None, None, LIMIT)
+    compiled = _fingerprinted(statement).compile(dialect=postgresql.dialect())
+    sql = " ".join(str(compiled).split())
+
+    # the whole row is hashed, so a column added to the statement is covered too
+    assert "CAST(g AS TEXT) AS row_text" in sql
+    assert ") AS g LIMIT ALL OFFSET 0) AS h" in sql
+    names = [column.name for column in statement.selected_columns]
+    assert names == [
+        "kind",
+        "id",
+        "observer",
+        "observed",
+        "level",
+        "session_name",
+        "ref",
+        "created_us",
+        "num",
+        "flag",
+    ]
+    selected = sql[: sql.index(" FROM (SELECT g.")]
+    assert selected.endswith(
+        "hashtextextended(h.row_text, %(hashtextextended_1)s) AS high, "
+        + "hashtextextended(h.row_text, %(hashtextextended_2)s) AS low"
+    )
+    assert [compiled.params[f"hashtextextended_{k}"] for k in (1, 2)] == [0, 1]
+
+
+def test_fetched_rows_add_up_to_their_fingerprint():
+    def row(kind: int, created: int | None, high: int, low: int) -> tuple[Any, ...]:
+        return (kind, "x", None, None, None, None, None, created, None, None, high, low)
+
+    rows = [
+        row(ROW_NODE, 30, 2**62, -5),
+        row(ROW_NODE, 10, 2**62, 7),
+        row(ROW_LINK, None, -1, 2**63 - 1),
+        row(ROW_MISSING, None, 3, 2**63 - 1),
+    ]
+
+    # the sums pass 64 bits, as Postgres's numeric sums do
+    assert fingerprint_rows(rows) == GraphFingerprint(4, 2**63 + 2, 2**64, 2, 10, 30)
+    assert fingerprint_rows([]) == GraphFingerprint(0, 0, 0, 0, None, None)
+
+
+def test_the_etag_changes_with_the_rows_the_request_and_either_version(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    base = GraphFingerprint(3, 10, 20, 2, 1, 2)
+    etag = etag_of(base, "[]")
+    assert etag == etag_of(GraphFingerprint(3, 10, 20, 2, 1, 2), "[]")
+    assert etag.startswith('"') and etag.endswith('"') and len(etag) == 34
+
+    for other in (
+        GraphFingerprint(4, 10, 20, 2, 1, 2),
+        GraphFingerprint(3, 11, 20, 2, 1, 2),
+        GraphFingerprint(3, 10, 21, 2, 1, 2),
+    ):
+        assert etag_of(other, "[]") != etag
+    assert etag_of(base, '["alice"]') != etag
+
+    monkeypatch.setattr(graph_router, "FORMAT_VERSION", "2")
+    assert etag_of(base, "[]") != etag
+    monkeypatch.undo()
+    monkeypatch.setattr(graph_router, "FINGERPRINT_VERSION", "2")
+    assert etag_of(base, "[]") != etag
 
 
 async def _hold(slot: BuildSlot, max_waiting: int, release: asyncio.Event) -> None:

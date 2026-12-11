@@ -333,6 +333,99 @@ async def test_the_etag_changes_when_the_graph_would(
     assert after.headers["etag"] != before.headers["etag"]
 
 
+def _requests(me: str) -> list[dict[str, Any]]:
+    """One request per parameter, and two that combine several."""
+    at = (T0 + datetime.timedelta(minutes=3)).isoformat()
+    pairs = [json.dumps([me, "bob"]), json.dumps([me, me])]
+    return [
+        {},
+        {"observer": me, "observed": "bob"},
+        {"observer": TEAM},
+        {"perspective": pairs},
+        {"session": "s1"},
+        {"level": ["deductive", "inductive"]},
+        {"created_after": at},
+        {"created_before": at},
+        {"newest": 3},
+        {"perspective": pairs, "created_after": at, "newest": 2},
+        {"observed": "bob", "level": "deductive", "newest": 1},
+    ]
+
+
+async def test_an_unchanged_graph_is_304_from_its_fingerprint_with_no_build(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The ETag of a built graph is the one Postgres computes without building it."""
+    workspace, alice = sample_data
+    await _seed(db_session, workspace, alice)
+    url = f"/v3/workspaces/{workspace.name}/graph"
+    requests = _requests(alice.name)
+    built = [client.get(url, params=params) for params in requests]
+    assert all(response.status_code == 200 for response in built)
+    # eleven requests, and no two return the same graph under the same ETag
+    assert len({response.headers["etag"] for response in built}) == len(requests)
+
+    # from here a build fails and nothing may wait for the slot
+    def no_build(*_: Any) -> None:
+        raise AssertionError("an unchanged graph was built")
+
+    unchanged, was_built = MagicMock(), MagicMock()
+    monkeypatch.setattr(graph_router, "_build", no_build)
+    monkeypatch.setattr(prometheus_metrics, "record_graph_unchanged", unchanged)
+    monkeypatch.setattr(prometheus_metrics, "record_graph_built", was_built)
+    slot = graph_router.BuildSlot()
+    slot._slot = asyncio.Semaphore(0)  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(graph_router, "_build_slot", slot)
+    monkeypatch.setattr(settings.GRAPH, "MAX_WAITING", 0)
+
+    for params, first in zip(requests, built, strict=True):
+        again = client.get(
+            url, params=params, headers={"If-None-Match": first.headers["etag"]}
+        )
+        assert again.status_code == 304, params
+        assert again.content == b""
+        for header in (
+            "etag",
+            "graph-conclusions",
+            "graph-created-first",
+            "graph-created-last",
+        ):
+            assert again.headers.get(header) == first.headers.get(header), (
+                params,
+                header,
+            )
+        assert "fingerprint;dur=" in again.headers["server-timing"]
+    assert unchanged.call_count == len(requests)
+    was_built.assert_not_called()
+    assert slot.waiting == 0
+
+    # an ETag of another request for the same workspace is not this graph's
+    other = client.get(url, headers={"If-None-Match": built[1].headers["etag"]})
+    assert other.status_code == 429
+
+
+async def test_a_changed_graph_is_built_and_its_new_etag_then_matches(
+    client: TestClient, db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, alice = sample_data
+    ids = await _seed(db_session, workspace, alice)
+    url = f"/v3/workspaces/{workspace.name}/graph"
+    before = client.get(url).headers["etag"]
+
+    await _change_times_derived(db_session, workspace.name, alice.name, ids)
+    await db_session.commit()
+
+    # a miss with If-None-Match and a plain request give the same new ETag
+    missed = client.get(url, headers={"If-None-Match": before})
+    assert missed.status_code == 200
+    assert missed.headers["etag"] == client.get(url).headers["etag"] != before
+    again = client.get(url, headers={"If-None-Match": missed.headers["etag"]})
+    assert again.status_code == 304
+
+
 async def test_a_graph_over_the_limit_is_refused(
     client: TestClient,
     db_session: AsyncSession,

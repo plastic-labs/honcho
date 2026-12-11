@@ -202,6 +202,13 @@ graph_busy_counter = NamespacedCounter(
     ["namespace"],
 )
 
+graph_unchanged_counter = NamespacedCounter(
+    "graph_unchanged",
+    "GET /graph requests answered 304 from the fingerprint of the graph's rows, "
+    + "with no graph built",
+    ["namespace"],
+)
+
 dialectic_calls_counter = TenantScopedCounter(
     "dialectic_calls",
     "Total dialectic calls",
@@ -552,6 +559,12 @@ class PrometheusMetrics:
         except Exception as e:
             self._handle_metric_error("record_graph_refused", e)
 
+    def record_graph_unchanged(self) -> None:
+        try:
+            graph_unchanged_counter.labels().inc()
+        except Exception as e:
+            self._handle_metric_error("record_graph_unchanged", e)
+
     def record_graph_busy(self) -> None:
         try:
             graph_busy_counter.labels().inc()
@@ -825,6 +838,7 @@ class PrometheusMetrics:
             self._touch(embed_now_tasks_shed_counter)
             self._touch(graph_refused_counter)
             self._touch(graph_busy_counter)
+            self._touch(graph_unchanged_counter)
             # The ingest route runs in the API process: every outcome, and every
             # rejection reason for the rejected outcome.
             from src.schemas.api import IngestRejectionReason

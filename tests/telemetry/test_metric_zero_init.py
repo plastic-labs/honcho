@@ -229,6 +229,7 @@ def test_api_init_materializes_dialectic_and_embed():
             )
     assert sample("embed_now_tasks_shed_total") is not None
     assert sample("graph_busy_total") == 0.0
+    assert sample("graph_unchanged_total") == 0.0
     assert sample("embed_now_tasks_in_flight") == 0.0  # gauge, explicit .set(0)
     for gauge in _API_DERIVER_METRIC_GAUGES:
         assert sample(gauge) == 0.0, f"{gauge} was not zero-initialized"
@@ -409,6 +410,7 @@ def test_deriver_init_does_not_touch_api_counters():
     # the API-process embed_now counters are equally off-limits
     assert sample("embed_now_tasks_shed_total") is None
     assert sample("graph_busy_total") is None
+    assert sample("graph_unchanged_total") is None
     assert sample("embed_now_tasks_in_flight") is None
     # so are the deriver-work gauges: the deriver never measures its own backlog
     for gauge in _API_DERIVER_METRIC_GAUGES:

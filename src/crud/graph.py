@@ -14,6 +14,7 @@ from sqlalchemy import (
     any_,
     bindparam,
     case,
+    cast,
     extract,
     func,
     literal,
@@ -68,6 +69,26 @@ class GraphOverview:
     workspace: str
     conclusions: int
     perspectives: list[PerspectiveSummary]
+
+
+# Changes when the way a graph's rows are fingerprinted changes
+FINGERPRINT_VERSION = "1"
+
+
+@dataclass(frozen=True)
+class GraphFingerprint:
+    """What identifies the rows of one graph statement, and what its headers need.
+
+    rows, high and low change whenever any row the graph is built from changes:
+    the count of rows, and the sums of two 64-bit hashes of each row.
+    """
+
+    rows: int
+    high: int
+    low: int
+    conclusions: int
+    first_us: int | None
+    last_us: int | None
 
 
 @dataclass(frozen=True)
@@ -620,6 +641,81 @@ def build_graph_columns(
     return cols
 
 
+def _fingerprinted(statement: CompoundSelect[Any]) -> Select[Any]:
+    """The graph statement's rows, each with two 64-bit hashes of itself added.
+
+    Postgres hashes every row, so the API can either add the hashes up from the
+    rows it fetched or ask Postgres for the sums alone, and get the same numbers.
+    """
+    g = statement.subquery("g")
+    # A row's text form, as Postgres writes a record: no two different rows share
+    # one. OFFSET 0 has it written once per row, not once per hash.
+    h = (
+        select(*g.c, cast(literal_column("g"), TEXT).label("row_text"))
+        .offset(literal_column("0"))
+        .subquery("h")
+    )
+    return select(
+        *[h.c[column.name] for column in g.c],  # pyright: ignore[reportUnknownArgumentType]
+        func.hashtextextended(h.c.row_text, 0).label("high"),
+        func.hashtextextended(h.c.row_text, 1).label("low"),
+    )
+
+
+# Where a fetched row carries its two hashes
+_HIGH, _LOW = 10, 11
+
+
+def fingerprint_rows(rows: Iterable[Sequence[Any]]) -> GraphFingerprint:
+    """The fingerprint of rows already fetched, equal to get_graph_fingerprint's."""
+    count = high = low = conclusions = 0
+    first: int | None = None
+    last: int | None = None
+    for row in rows:
+        count += 1
+        high += row[_HIGH]
+        low += row[_LOW]
+        if row[0] == ROW_NODE:
+            conclusions += 1
+            created = row[7]
+            first = created if first is None or created < first else first
+            last = created if last is None or created > last else last
+    return GraphFingerprint(count, high, low, conclusions, first, last)
+
+
+async def get_graph_fingerprint(
+    db: AsyncSession,
+    workspace_name: str,
+    observer: str | None,
+    observed: str | None,
+    max_conclusions: int,
+    only: GraphSlice | None = None,
+    newest: int | None = None,
+) -> GraphFingerprint:
+    """The fingerprint of the graph's rows, summed in Postgres. No row is fetched."""
+    f = _fingerprinted(
+        _graph_statement(
+            workspace_name, observer, observed, max_conclusions, only, newest
+        )
+    ).subquery("f")
+    is_node = f.c.kind == ROW_NODE
+    row = (
+        await db.execute(
+            select(
+                func.count(),
+                func.coalesce(func.sum(f.c.high), 0),
+                func.coalesce(func.sum(f.c.low), 0),
+                func.count().filter(is_node),
+                func.min(f.c.created_us).filter(is_node),
+                func.max(f.c.created_us).filter(is_node),
+            )
+        )
+    ).one()
+    return GraphFingerprint(
+        int(row[0]), int(row[1]), int(row[2]), int(row[3]), row[4], row[5]
+    )
+
+
 async def get_graph_rows(
     db: AsyncSession,
     workspace_name: str,
@@ -632,8 +728,10 @@ async def get_graph_rows(
     # one statement, so nodes, links and source classes share a snapshot under the
     # autocommit read engine, which never opens the transaction a server-side cursor
     # would need
-    statement = _graph_statement(
-        workspace_name, observer, observed, max_conclusions, only, newest
+    statement = _fingerprinted(
+        _graph_statement(
+            workspace_name, observer, observed, max_conclusions, only, newest
+        )
     )
     result = await db.execute(statement)
     return result.tuples().all()
