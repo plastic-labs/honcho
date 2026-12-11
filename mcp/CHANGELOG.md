@@ -9,6 +9,14 @@ This package versions independently of the Honcho API, `@honcho-ai/sdk`, and hos
 
 ## [Unreleased]
 
+### Fixed
+
+- The HTTP host checks an initialize request's bearer token with Honcho before
+  the session takes a slot, and answers 401 if Honcho refuses it. Before, made-up
+  tokens could fill the session table and lock new clients out for up to 30
+  minutes. A new `MCP_SESSION_MAX_PER_KEY` (default 32) caps sessions per token
+  and answers 429 past it.
+
 ### Changed
 
 - `get_queue_status` says that failed work units are counted apart from completed ones, and that processing has finished when pending and in-progress are both 0 (#1702)

@@ -1,7 +1,35 @@
-import { expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { fetch } from './http.ts'
 
 const origin = 'http://127.0.0.1:3000'
+
+// Every initialize asks Honcho whether its token is valid. This stands in for
+// Honcho: a `forged-` token is refused, an `old-server-` one gets the 404 of a
+// server that predates the route, and every other token is accepted. Tests
+// that stub Honcho for tool calls install their own fetch after initializing.
+const tokenChecks: { url: string; authorization: string | null }[] = []
+const realFetch = globalThis.fetch
+beforeEach(() => {
+  tokenChecks.length = 0
+  globalThis.fetch = async (input, init) => {
+    const authorization = new Headers(init?.headers as HeadersInit).get(
+      'Authorization'
+    )
+    tokenChecks.push({ url: String(input), authorization })
+    const status = authorization?.startsWith('Bearer forged-')
+      ? 401
+      : authorization?.startsWith('Bearer old-server-')
+        ? 404
+        : 200
+    return new Response('[]', {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }
+})
+afterEach(() => {
+  globalThis.fetch = realFetch
+})
 
 const initializeBody = {
   jsonrpc: '2.0',
@@ -287,4 +315,94 @@ test('a successful write overlapping a rejected read keeps its 200', async () =>
   } finally {
     globalThis.fetch = original
   }
+})
+
+/**
+ * Run with the given session settings on an empty session table. Other tests
+ * leave sessions behind; a 1 ms idle limit lets the next request's sweep
+ * expire them all.
+ */
+async function withSessionLimits(
+  env: Record<string, string>,
+  run: () => Promise<void>
+) {
+  process.env.MCP_SESSION_IDLE_MS = '1'
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  await mcpPost({}, pingBody)
+  delete process.env.MCP_SESSION_IDLE_MS
+  Object.assign(process.env, env)
+  try {
+    await run()
+  } finally {
+    for (const name of Object.keys(env)) delete process.env[name]
+  }
+}
+
+test('an initialize with a refused token gets 401 and takes no slot', async () => {
+  await withSessionLimits({ MCP_SESSION_MAX: '1' }, async () => {
+    const forged = await mcpPost(
+      { Authorization: 'Bearer forged-1' },
+      initializeBody
+    )
+    expect(forged.status).toBe(401)
+    expect(forged.headers.get('mcp-session-id')).toBeNull()
+    expect(forged.headers.get('WWW-Authenticate') ?? '').toContain(
+      'error="invalid_token"'
+    )
+    expect(tokenChecks).toEqual([
+      {
+        url: 'https://api.honcho.dev/v3/experimental',
+        authorization: 'Bearer forged-1',
+      },
+    ])
+
+    // The one slot is still free for a real client.
+    const real = await mcpPost(
+      { Authorization: 'Bearer key-d' },
+      initializeBody
+    )
+    expect(real.status).toBe(200)
+
+    // And once it is taken, the table is full.
+    const full = await mcpPost(
+      { Authorization: 'Bearer key-e' },
+      initializeBody
+    )
+    expect(full.status).toBe(503)
+  })
+})
+
+test('one key cannot take more than its share of sessions', async () => {
+  await withSessionLimits({ MCP_SESSION_MAX_PER_KEY: '2' }, async () => {
+    const key = { Authorization: 'Bearer key-f' }
+    expect((await mcpPost(key, initializeBody)).status).toBe(200)
+    expect((await mcpPost(key, initializeBody)).status).toBe(200)
+    expect((await mcpPost(key, initializeBody)).status).toBe(429)
+
+    const other = await mcpPost(
+      { Authorization: 'Bearer key-g' },
+      initializeBody
+    )
+    expect(other.status).toBe(200)
+  })
+})
+
+test('a server without the token-check route still lets clients in', async () => {
+  const init = await mcpPost(
+    { Authorization: 'Bearer old-server-1' },
+    initializeBody
+  )
+  expect(init.status).toBe(200)
+  expect(init.headers.get('mcp-session-id')).toBeTruthy()
+})
+
+test('initializes sent together cannot overshoot the per-key cap', async () => {
+  await withSessionLimits({ MCP_SESSION_MAX_PER_KEY: '2' }, async () => {
+    const key = { Authorization: 'Bearer key-h' }
+    const burst = await Promise.all(
+      Array.from({ length: 6 }, () => mcpPost(key, initializeBody))
+    )
+    const statuses = burst.map((response) => response.status).sort()
+    expect(statuses).toEqual([200, 200, 429, 429, 429, 429])
+  })
 })

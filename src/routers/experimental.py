@@ -6,6 +6,10 @@ from src import schemas
 from src.config import settings
 from src.security import require_auth
 
+# The MCP HTTP host (`mcp/src/http.ts`, `tokenRejected`) calls this route to
+# check a bearer token before it opens a session, so it must keep answering any
+# valid key, whatever its scope, with no database read. Scoping or removing it
+# lets forged tokens fill the MCP session table again.
 router = APIRouter(
     prefix="/experimental",
     tags=["experimental"],
