@@ -1332,13 +1332,23 @@ def cmd_status(args) -> None:
         raise SystemExit(1)
     # OK only when the check got through, and a non-zero exit otherwise, so scripts and watchdogs can rely on
     # it: a failure here is what every turn hits (#1633).
+    from .session_peers import HonchoPeerUnresolvedError
+
     print("\n  Connection... ", end="", flush=True)
     try:
-        _show_peer_cards(hcfg, get_honcho_client(hcfg))
+        client = get_honcho_client(hcfg)
+        try:
+            _show_peer_cards(hcfg, client)
+            note = ""
+        except HonchoPeerUnresolvedError:
+            # No user peer here (no peerName; gateway users get theirs from the platform), so no card to read.
+            # The credential still gets checked, against the agent's own peer.
+            client.peer(hcfg.ai_peer)
+            note = "\n  No user peer for the CLI: set peerName to see the user's card here."
     except Exception as e:
         print(f"FAILED ({e})\n")
         raise SystemExit(1) from None
-    print("OK")
+    print(f"OK{note}")
 
 
 def _show_peer_cards(hcfg, client) -> None:

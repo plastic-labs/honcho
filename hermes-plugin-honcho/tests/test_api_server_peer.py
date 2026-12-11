@@ -67,7 +67,30 @@ def test_a_human_author_becomes_the_sessions_user(started):
         1, "remember that I prefer tea", author_id="alice", author_name="Alice"
     )
 
-    assert _user_peer_name(provider, manager_cls) == "alice"
+    assert _user_peer_name(provider, manager_cls) == "api:alice"
+
+
+@pytest.mark.parametrize(
+    "author_id", ["uid:1000", "7654321"], ids=["owner-id", "alias-key"]
+)
+def test_an_author_id_cannot_claim_the_owners_peer(author_id, monkeypatch):
+    """The author id is the API caller's word. Filed as api:<id>, it can't match the machine owner's id or a
+    userPeerAliases key, which both resolve to the owner."""
+    from hermes_plugin_honcho import session_peers
+    from hermes_plugin_honcho.session import HonchoSessionManager
+
+    monkeypatch.setattr(session_peers, "machine_owner_id", lambda: "uid:1000")
+    cfg = HonchoClientConfig(
+        api_key="k",
+        enabled=True,
+        peer_name="owner",
+        user_peer_aliases={"7654321": "owner"},
+    )
+    mgr = HonchoSessionManager(
+        honcho=MagicMock(), config=cfg, runtime_user_peer_name=f"api:{author_id}"
+    )
+
+    assert mgr._resolve_user_peer_id("api-session-1") not in {"owner", "7654321"}
 
 
 @pytest.mark.parametrize(
@@ -87,7 +110,7 @@ def test_without_a_human_author_the_session_keeps_the_api_user(started, author):
 def test_only_the_first_turn_decides(started):
     provider, manager_cls = started("api_server")
     provider.on_turn_start(1, "hi, it's alice", author_id="alice")
-    assert _user_peer_name(provider, manager_cls) == "alice"
+    assert _user_peer_name(provider, manager_cls) == "api:alice"
 
     provider.on_turn_start(2, "and this is bob", author_id="bob")
 

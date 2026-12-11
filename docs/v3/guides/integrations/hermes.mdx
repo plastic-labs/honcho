@@ -104,7 +104,7 @@ When a gateway is connected, `hermes honcho setup` asks who talks to it (just yo
 
 Turning `pinUserPeer` off later doesn't move memory: what was learned while pinned stays on `peerName`. To keep your own history, alias your IDs back to `peerName`.
 
-**API server.** Hermes opens every API-server session (`/v1/runs`, `/v1/chat/completions`) as user `api`. The first turn's author decides instead: a run that names a human `author` is filed under that person, through the rules above. With no author, the session keeps the `api` peer, so callers who name no author share one memory.
+**API server.** Hermes opens every API-server session (`/v1/runs`, `/v1/chat/completions`) as user `api`. The first turn's author decides instead: a run that names a human `author` gets a peer of its own, `api:<author id>` (sanitized). The id is the caller's word, so it never matches an alias or the owner; to put an API caller on a known peer, alias its `api:<id>` in `userPeerAliases`. With no author, the session keeps the `api` peer, so callers who name no author share one memory.
 
 **Bot DMs.** When another bot or Hermes profile DMs the agent, the turn never reaches the human's session. With `a2aSessions` on, it is saved in a session of its own per sending bot; off, bot turns aren't saved. During a bot's turn, `honcho_conclude` and `honcho_profile` refuse writes, since conclusions and profiles describe the human.
 

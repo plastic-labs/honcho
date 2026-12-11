@@ -173,12 +173,21 @@ class TestCmdStatus:
         assert exited.value.code == 1
 
     def test_reports_failed_when_no_host_block_matches_and_names_the_ones_found(
-        self, capsys
+        self, capsys, monkeypatch
     ):
         """The reported setup (#1633): blocks only for other hosts, so the active host has no key and no
-        user peer. Status must say FAILED, exit non-zero, and point at the block it did not find."""
+        user peer, and the server rejects the placeholder. Status must say FAILED, exit non-zero, and point
+        at the block it did not find."""
         import hermes_plugin_honcho.cli as honcho_cli
         from hermes_constants import get_hermes_home
+
+        def _rejected(peer_id):
+            raise RuntimeError("Invalid JWT")
+
+        monkeypatch.setattr(
+            "hermes_plugin_honcho.client.get_honcho_client",
+            lambda cfg: SimpleNamespace(peer=_rejected),
+        )
 
         (get_hermes_home() / "honcho.json").write_text(
             json.dumps(
@@ -202,12 +211,35 @@ class TestCmdStatus:
 
         out = capsys.readouterr().out
         assert exited.value.code == 1
-        assert "Connection... FAILED (Honcho has no user peer" in out
+        assert "Connection... FAILED (Invalid JWT)" in out
         assert "\nOK" not in out
         assert (
             "No block for host 'hermes' in honcho.json; found: hermes_demo. "
             "Set HERMES_HONCHO_HOST or defaultHost." in out
         )
+
+    def test_reports_ok_without_a_user_peer_when_the_credential_works(
+        self, capsys, monkeypatch
+    ):
+        """A gateway-only profile has no peerName by design: the CLI has no user peer and no card to read,
+        but the credential is checked against the agent's peer, and status is OK."""
+        import hermes_plugin_honcho.cli as honcho_cli
+        from hermes_constants import get_hermes_home
+
+        (get_hermes_home() / "honcho.json").write_text(
+            json.dumps({"hosts": {"hermes": {"apiKey": "k", "aiPeer": "agent"}}})
+        )
+        checked = []
+        monkeypatch.setattr(
+            "hermes_plugin_honcho.client.get_honcho_client",
+            lambda cfg: SimpleNamespace(peer=checked.append),
+        )
+
+        honcho_cli.cmd_status(SimpleNamespace(all=False))
+
+        out = capsys.readouterr().out
+        assert checked == ["agent"]
+        assert "Connection... OK\n  No user peer for the CLI: set peerName" in out
 
     def test_reports_failed_when_the_server_rejects_the_credential(
         self, monkeypatch, capsys

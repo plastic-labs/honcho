@@ -420,7 +420,11 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         """An API-server session takes its first turn's human author as its user (#1627): ``/v1/runs`` can name
         one, and the session, recall and writes are then filed under that person. With no author, or a bot,
         it keeps the "api" identity Hermes opened it with, so a single-user API setup keeps its memory. Then
-        init may start."""
+        init may start.
+
+        The id is the caller's word, so it is filed as ``api:<id>``: unprefixed, an id equal to a
+        userPeerAliases key or to the machine owner's id would read and write the owner's memory. An operator
+        who wants an API caller on a known peer aliases its ``api:<id>``."""
         self._api_author_pending = False
         author_id = str(self._turn_author.get("id") or "").strip()
         if (
@@ -430,7 +434,7 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         ):
             self._lazy_init_kwargs = {
                 **self._lazy_init_kwargs,
-                "user_id": author_id,
+                "user_id": f"api:{author_id}",
                 "user_id_alt": None,
             }
         self._start_session_init_background()
