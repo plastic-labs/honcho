@@ -1292,7 +1292,14 @@ def cmd_status(args) -> None:
         f"  Host:           {hcfg.host}\n  Enabled:        {hcfg.enabled}\n  Auth:           {auth}\n"
         f"  Workspace:      {hcfg.workspace_id}\n  Config:         {active_path} (hosts.{hcfg.host})"
     )
-    stored = (read_json_or_empty(active_path).get("hosts") or {}).get(hcfg.host)
+    hosts = read_json_or_empty(active_path).get("hosts") or {}
+    stored = hosts.get(hcfg.host) if isinstance(hosts, dict) else None
+    if isinstance(hosts, dict) and hosts and stored is None and not hcfg.api_key:
+        # Blocks for other hosts only: the usual cause is a missing HERMES_HONCHO_HOST (#1633).
+        print(
+            f"  No block for host '{hcfg.host}' in honcho.json; found: {', '.join(sorted(hosts))}. "
+            "Set HERMES_HONCHO_HOST or defaultHost."
+        )
     if not is_marked(stored) and (source := legacy_path(active_path)) is not None:
         print(
             f"  Migrating from: {source}  (copied into the host block on next start or save)"
@@ -1318,42 +1325,54 @@ def cmd_status(args) -> None:
   Sessions:       one per chat; scopes here: {", ".join(session_scopes(os.getcwd())) or "(none)"}
   Auto recall:    {recall}""")
 
-    if not (hcfg.enabled and (hcfg.api_key or hcfg.base_url)):
-        return print(
-            f"\n  Not connected ({'disabled' if not hcfg.enabled else 'no API key or base URL'})\n"
-        )
+    if not hcfg.enabled:
+        return print("\n  Not connected (disabled)\n")
+    if not (hcfg.api_key or hcfg.base_url):
+        print("\n  Not connected (no API key or base URL)\n")
+        raise SystemExit(1)
+    # OK only when the check got through, and a non-zero exit otherwise, so scripts and watchdogs can rely on
+    # it: a failure here is what every turn hits (#1633).
+    from .session_peers import HonchoPeerUnresolvedError
+
     print("\n  Connection... ", end="", flush=True)
     try:
-        _show_peer_cards(hcfg, get_honcho_client(hcfg))
-        print("OK")
+        client = get_honcho_client(hcfg)
+        try:
+            _show_peer_cards(hcfg, client)
+            note = ""
+        except HonchoPeerUnresolvedError:
+            # No user peer here (no peerName; gateway users get theirs from the platform), so no card to read.
+            # The credential still gets checked, against the agent's own peer.
+            client.peer(hcfg.ai_peer)
+            note = "\n  No user peer for the CLI: set peerName to see the user's card here."
     except Exception as e:
         print(f"FAILED ({e})\n")
+        raise SystemExit(1) from None
+    print(f"OK{note}")
 
 
 def _show_peer_cards(hcfg, client) -> None:
-    """Fetch and display peer cards for the active profile."""
-    try:
-        mgr, session_key = _session_manager(hcfg, client)
-        card = mgr.get_peer_card(session_key)
-        if card:
-            print(
-                f"\n  User peer card ({len(card)} facts):\n"
-                + "\n".join(f"    - {fact}" for fact in card[:10])
-            )
-            if len(card) > 10:
-                print(f"    ... and {len(card) - 10} more")
-        ai_text = mgr.get_ai_representation(session_key).get("representation", "")
-        if ai_text:
-            print(
-                f"\n  AI peer representation:\n    {ai_text[:200] + ('...' if len(ai_text) > 200 else '')}"
-            )
+    """Fetch and display peer cards for the active profile. Raises when the session cannot be set up (no
+    user peer, rejected credentials, unreachable server), so the caller reports the connection as failed."""
+    mgr, session_key = _session_manager(hcfg, client)
+    card = mgr.get_peer_card(session_key)
+    if card:
         print(
-            ""
-            if card or ai_text
-            else "\n  No peer data yet (accumulates after first conversation)\n"
+            f"\n  User peer card ({len(card)} facts):\n"
+            + "\n".join(f"    - {fact}" for fact in card[:10])
         )
-    except Exception as e:
-        print(f"\n  Peer data unavailable: {e}\n")
+        if len(card) > 10:
+            print(f"    ... and {len(card) - 10} more")
+    ai_text = mgr.get_ai_representation(session_key).get("representation", "")
+    if ai_text:
+        print(
+            f"\n  AI peer representation:\n    {ai_text[:200] + ('...' if len(ai_text) > 200 else '')}"
+        )
+    print(
+        ""
+        if card or ai_text
+        else "\n  No peer data yet (accumulates after first conversation)\n"
+    )
 
 
 def _cmd_status_all() -> None:
