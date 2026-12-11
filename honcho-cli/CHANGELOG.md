@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
-- `honcho session receipt RECEIPT_ID [SESSION_ID]` shows a message write's receipt: its overall status (`pending`, `applied`, `failed` or `erased`) and how each representation and summary tier its work covers ended. `--wait SECONDS` waits for the work to end first, and prints the receipt as last read, still `pending` if the time ran out. `applied` means stored, not necessarily searchable yet. A receipt the session doesn't have, or one past retention, is a `RECEIPT_NOT_FOUND` error
-- `honcho message create` prints the write's `receipt_id`, for `honcho session receipt`
+- `honcho session receipt RECEIPT_ID [SESSION_ID]` shows a message write's receipt: its overall status (`pending`, `applied`, `failed` or `erased`) and how each representation and summary tier its work covers ended. `--wait SECONDS` waits for the work to end first, and prints the receipt as last read, still `pending` if the time ran out. `applied` means stored, not necessarily searchable yet. A receipt the session doesn't have, or one past retention, is a `RECEIPT_NOT_FOUND` error (#1720)
+- `honcho message create` prints the write's `receipt_id`, for `honcho session receipt` (#1720)
 - `honcho ingest decisions --record ID` lists the decisions about the account that wrote one record, which say why it is on its person. An ID that isn't in the workspace is a `RECORD_NOT_FOUND` error. The log shows `promoted` and `dropped` entries, and a dropped link shows the person its accounts went back to
 - `honcho ingest estimate` shows the tokens deriving will use, per source: the first import (records and tokens waiting to be derived) and tokens per month at the pace of the last 7 and 30 days (`--days` to change the windows), marked `*` when a source has less history than the window. Only what will be modeled is counted. `--source` and `--source-instance` narrow it; `--json` prints the server's response
 - `honcho ingest derive --source NAME` (with `--source-instance`) derives one source: every session holding its waiting records, whole
