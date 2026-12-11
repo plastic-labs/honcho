@@ -51,7 +51,7 @@ def test_the_summary_is_written_by_granola_not_the_owner() -> None:
         == {
             "id": "granola:notes",
             "name": "Granola",
-            "person": False,
+            "linkable": False,
         }
     )
     assert record["source"] == "granola"
@@ -312,15 +312,15 @@ def test_a_room_is_modeled_and_belongs_to_one_series() -> None:
     assert weekly["id"] == room_of(series_of(WEEKLY_2))["id"]
     assert weekly["name"] == f"{series_of(WEEKLY_1).name} (room)"
     assert "bot" not in weekly
-    assert weekly["person"] is False  # never linked with anyone
+    assert weekly["linkable"] is False  # never linked with anyone
     assert "email" not in weekly
     assert weekly["id"] != GRANOLA["id"]
     assert room_of(series_of(CUSTOMER))["id"] != weekly["id"]
 
 
-def test_the_notes_account_is_modeled_but_no_person() -> None:
+def test_the_notes_account_is_modeled_but_unlinkable() -> None:
     assert "bot" not in GRANOLA
-    assert GRANOLA["person"] is False
+    assert GRANOLA["linkable"] is False
 
 
 def test_a_rooms_name_fits_the_ingest_limit() -> None:

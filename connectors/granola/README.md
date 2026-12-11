@@ -91,13 +91,13 @@ come oldest first, each summary before its transcript.
 | `metadata` | `kind` (`summary` or `transcript`), `note_id`, `thread` (`note:{id}`), `title`, `url`, `calendar_event_id`, `scheduled_start` and `scheduled_end`; a turn's `turn` number, `audio` (`microphone` or `speaker`) and `speaker`; `truncated` |
 
 **Who wrote a summary: Granola**, not the note's owner. It's one account,
-`{"id": "granola:notes", "name": "Granola", "person": false}`, for every note.
+`{"id": "granola:notes", "name": "Granola", "linkable": false}`, for every note.
 It isn't a bot, so memory about the meetings builds up on it, and nothing is
-read as if the owner had said what the summary says; `person: false` keeps it
+read as if the owner had said what the summary says; `linkable: false` keeps it
 from ever being linked with anyone's account. A transcript turn nobody can be named for is the
-meeting series' **room**, `{"id": "room:{series id}", "name": "{series name} (room)", "person": false}`:
+meeting series' **room**, `{"id": "room:{series id}", "name": "{series name} (room)", "linkable": false}`:
 one account per series, kept apart from the notes account. It isn't a bot, so
-memory about what was said in the meeting builds up on it, and `person: false`
+memory about what was said in the meeting builds up on it, and `linkable: false`
 means it's never linked with a person, even when someone in the room says
 which account is theirs. The meeting's people are its participants, each with a name
 and email; ingest keeps only a digest of the email, to suggest which accounts
