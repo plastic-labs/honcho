@@ -1,12 +1,16 @@
 """Graph rows become columns, and columns become an Arrow stream, with no database."""
 
+import asyncio
 from array import array
+from datetime import UTC, date, datetime
 from typing import Any, cast
 
 import pytest
 from arro3.core import DataType, Table
 from arro3.io import read_ipc_stream
+from sqlalchemy.dialects import postgresql
 
+from src import models
 from src.crud.graph import (
     DELETED,
     OUTSIDE,
@@ -16,10 +20,20 @@ from src.crud.graph import (
     ROW_SCOPE,
     UNKNOWN,
     GraphColumns,
+    GraphSlice,
+    _graph_statement,  # pyright: ignore[reportPrivateUsage]
     build_graph_columns,
+    summarize_days,
 )
 from src.exceptions import ValidationException
-from src.routers.graph import etag_matches
+from src.routers.graph import (
+    RETRY_AFTER_MAX,
+    BuildSlot,
+    GraphBusy,
+    described,
+    etag_matches,
+    retry_after,
+)
 from src.utils import graph_arrow
 from src.utils.graph_arrow import MEDIA_TYPE, encode_graph
 
@@ -230,3 +244,298 @@ def test_an_empty_graph_encodes():
 )
 def test_if_none_match_uses_weak_comparison(header: str | None, matches: bool):
     assert etag_matches(header, '"abc"') is matches
+
+
+def _node_query(
+    only: GraphSlice | None = None,
+    newest: int | None = None,
+    observer: str | None = "alice",
+    observed: str | None = "bob",
+) -> tuple[str, list[Any]]:
+    """The SQL that picks the graph's conclusions, and every bound value."""
+    compiled = _graph_statement("w", observer, observed, LIMIT, only, newest).compile(
+        dialect=postgresql.dialect()
+    )
+    sql = " ".join(str(compiled).split())
+    return sql[: sql.index(" l AS ")], list(compiled.params.values())
+
+
+def test_a_plain_graph_reads_one_row_past_the_limit_in_no_order():
+    sql, values = _node_query()
+    assert "ORDER BY" not in sql
+    assert "session_name IN" not in sql
+    assert "documents.created_at <" not in sql
+    assert "documents.created_at >=" not in sql
+    assert LIMIT + 1 in values
+
+
+def _ordered_read(sql: str) -> tuple[str, str]:
+    """The newest query's two levels: the ordered read of documents, and the rest."""
+    start = sql.index("FROM (SELECT")
+    end = sql.index(") AS recent")
+    return sql[start:end], sql[end:]
+
+
+def _index(name: str) -> Any:
+    return next(
+        index for index in models.Document.__table__.indexes if index.name == name
+    )
+
+
+def test_newest_reads_documents_in_the_order_of_the_recency_index():
+    """The ordered read must match ix_documents_workspace_recent, or Postgres sorts.
+
+    With the liveness filter beside the ORDER BY, Postgres expects an eighth of
+    the workspace to pass it and reads and sorts every row. So the liveness
+    filter stays outside the ordered read.
+    """
+    sql, values = _node_query(newest=3, observer=None, observed=None)
+    read, rest = _ordered_read(sql)
+
+    index = _index("ix_documents_workspace_recent")
+    columns = [column.name for column in index.columns]
+    assert columns == ["tenant_id", "workspace_name", "created_at", "id"]
+    assert str(index.dialect_options["postgresql"]["where"]) == "deleted_at IS NULL"
+    # equality on the index's leading columns, and its predicate
+    where = read[read.index(" WHERE ") : read.index(" ORDER BY ")]
+    assert where == (
+        " WHERE public.documents.tenant_id = %(tenant_id_1)s"
+        + " AND public.documents.workspace_name = %(workspace_name_1)s"
+        + " AND public.documents.deleted_at IS NULL"
+    )
+    # then its remaining columns, both descending, and nothing after them
+    assert read.endswith(
+        " ORDER BY public.documents.created_at DESC, public.documents.id DESC"
+        + " LIMIT ALL OFFSET 0"
+    )
+    # liveness and the cut come after the ordered read
+    assert "NOT IN" not in read and "EXISTS" not in read
+    assert rest.count("NOT IN") == 3
+    assert rest.endswith(
+        "ORDER BY recent.created_at DESC, recent.id DESC LIMIT %(param_3)s),"
+    )
+    assert 3 in values
+    assert LIMIT + 1 not in values
+
+
+def test_newest_of_one_perspective_reads_in_the_order_of_the_collection_index():
+    sql, _ = _node_query(newest=3)
+    read, rest = _ordered_read(sql)
+
+    columns = [c.name for c in _index("ix_documents_tenant_collection_created").columns]
+    assert columns == [
+        "tenant_id",
+        "observer",
+        "observed",
+        "workspace_name",
+        "created_at",
+    ]
+    where = read[read.index(" WHERE ") : read.index(" ORDER BY ")]
+    for column in columns[:4]:
+        assert f"public.documents.{column} = " in where
+    assert "NOT IN" not in read and "EXISTS" not in read
+    assert (
+        " ORDER BY public.documents.created_at DESC, public.documents.id DESC" in read
+    )
+    assert "recent.session_name NOT IN" in rest
+
+
+def test_newest_keeps_every_filter_inside_the_ordered_read():
+    end = datetime(2024, 2, 1, tzinfo=UTC)
+    only = GraphSlice(
+        sessions=["s1"], levels=["deductive"], created_before=end, created_after=end
+    )
+    read, _ = _ordered_read(
+        _node_query(only, newest=3, observer=None, observed=None)[0]
+    )
+    for condition in (
+        "public.documents.session_name IN",
+        "public.documents.level IN",
+        "public.documents.created_at >= ",
+        "public.documents.created_at < ",
+    ):
+        assert condition in read
+
+
+def test_sessions_narrow_the_conclusions_read():
+    sql, values = _node_query(GraphSlice(sessions=["s1", "s2"]))
+    assert "public.documents.session_name IN" in sql
+    assert ["s1", "s2"] in values
+
+
+def test_time_bounds_include_the_start_and_leave_out_the_end():
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    end = datetime(2024, 2, 1, tzinfo=UTC)
+    sql, values = _node_query(GraphSlice(created_after=start, created_before=end))
+    assert "public.documents.created_at >= " in sql
+    assert "public.documents.created_at < " in sql
+    assert "public.documents.created_at <= " not in sql
+    assert start in values and end in values
+
+    newest, _ = _node_query(GraphSlice(created_before=end), newest=3)
+    assert "public.documents.created_at < " in newest
+    assert "ORDER BY public.documents.created_at DESC" in newest
+
+
+def test_several_perspectives_are_read_as_pairs():
+    pairs = [("alice", "bob"), ("carol", "dave")]
+    sql, values = _node_query(
+        GraphSlice(perspectives=pairs), observer=None, observed=None
+    )
+    assert sql.count("public.documents.observer = ") == 2
+    assert sql.count("public.documents.observed = ") == 2
+    assert " OR " in sql
+    # a pair is matched whole: alice with dave is not asked for
+    assert {"alice", "bob", "carol", "dave"} <= {
+        v for v in values if isinstance(v, str)
+    }
+
+
+def test_one_perspective_reads_like_observer_and_observed():
+    by_pair, pair_values = _node_query(
+        GraphSlice(perspectives=[("alice", "bob"), ("alice", "bob")]),
+        observer=None,
+        observed=None,
+    )
+    plain, plain_values = _node_query()
+    assert by_pair == plain
+    assert pair_values == plain_values
+
+
+def test_levels_narrow_the_conclusions_read():
+    sql, values = _node_query(GraphSlice(levels=["deductive", "inductive"]))
+    assert "public.documents.level IN" in sql
+    assert ["deductive", "inductive"] in values
+    assert "public.documents.level IN" not in _node_query()[0]
+
+
+def test_days_fold_into_perspectives_in_the_order_given():
+    noon = datetime(2024, 1, 3, 12, tzinfo=UTC)
+    rows = [
+        ("alice", "bob", date(2024, 1, 1), 4, 3, datetime(2024, 1, 1, tzinfo=UTC)),
+        ("alice", "bob", date(2024, 1, 3), 2, 0, noon),
+        ("alice", "alice", date(2024, 1, 1), 1, 0, datetime(2024, 1, 1, tzinfo=UTC)),
+    ]
+
+    bob, me = summarize_days(rows)
+
+    assert (bob.observed, bob.conclusions, bob.derived, bob.newest_at) == (
+        "bob",
+        6,
+        3,
+        noon,
+    )
+    # (day, explicit, derived), and no row for the day with nothing
+    assert bob.days == [(date(2024, 1, 1), 1, 3), (date(2024, 1, 3), 2, 0)]
+    assert (me.observed, me.conclusions, me.days) == (
+        "alice",
+        1,
+        [(date(2024, 1, 1), 1, 0)],
+    )
+
+
+def test_headers_say_how_many_conclusions_and_from_when():
+    us = 1_704_067_200_000_000  # 2024-01-01T00:00:00Z
+    cols = build_graph_columns([_node("b" * 21, us + 1), _node("a" * 21, us)], LIMIT)
+
+    assert described(cols) == {
+        "Graph-Conclusions": "2",
+        "Graph-Created-First": "2024-01-01T00:00:00+00:00",
+        "Graph-Created-Last": "2024-01-01T00:00:00.000001+00:00",
+    }
+    assert described(build_graph_columns([], LIMIT)) == {"Graph-Conclusions": "0"}
+
+
+async def _hold(slot: BuildSlot, max_waiting: int, release: asyncio.Event) -> None:
+    async with slot.claim(max_waiting):
+        await release.wait()
+
+
+async def _settle() -> None:
+    # lets every task started so far run up to its next wait
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+async def test_a_free_slot_is_taken_without_waiting():
+    slot = BuildSlot()
+    async with slot.claim(0):
+        assert slot.waiting == 0
+    # and it is free again, even with no request allowed to wait
+    async with slot.claim(0):
+        pass
+
+
+async def test_requests_wait_up_to_the_bound_and_the_next_is_refused():
+    slot = BuildSlot()
+    release = asyncio.Event()
+    building = asyncio.create_task(_hold(slot, 2, release))
+    await _settle()
+    waiters = [asyncio.create_task(_hold(slot, 2, release)) for _ in range(2)]
+    await _settle()
+    assert slot.waiting == 2
+
+    with pytest.raises(GraphBusy) as refused:
+        async with slot.claim(2):
+            pass
+    assert refused.value.waiting == 2
+    # a refusal neither waits nor takes a place
+    assert slot.waiting == 2
+
+    release.set()
+    await asyncio.gather(building, *waiters)
+    assert slot.waiting == 0
+    async with slot.claim(0):
+        pass
+
+
+async def test_a_bound_of_zero_lets_no_request_wait():
+    slot = BuildSlot()
+    release = asyncio.Event()
+    building = asyncio.create_task(_hold(slot, 0, release))
+    await _settle()
+
+    with pytest.raises(GraphBusy):
+        async with slot.claim(0):
+            pass
+
+    release.set()
+    await building
+
+
+async def test_a_cancelled_wait_gives_its_place_back():
+    slot = BuildSlot()
+    release = asyncio.Event()
+    building = asyncio.create_task(_hold(slot, 1, release))
+    await _settle()
+    gone = asyncio.create_task(_hold(slot, 1, release))
+    await _settle()
+    assert slot.waiting == 1
+
+    gone.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await gone
+    assert slot.waiting == 0
+
+    # the place is free for another request, which gets the slot in its turn
+    after = asyncio.create_task(_hold(slot, 1, release))
+    await _settle()
+    assert slot.waiting == 1
+    release.set()
+    await asyncio.gather(building, after)
+    assert slot.waiting == 0
+
+
+async def test_a_build_that_fails_frees_the_slot():
+    slot = BuildSlot()
+    with pytest.raises(RuntimeError):
+        async with slot.claim(0):
+            raise RuntimeError("the build failed")
+    async with slot.claim(0):
+        pass
+
+
+def test_retry_after_counts_the_builds_ahead_and_is_capped():
+    assert retry_after(0) == 2
+    assert retry_after(4) == 10
+    assert retry_after(1_000) == RETRY_AFTER_MAX

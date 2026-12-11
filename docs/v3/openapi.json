@@ -6654,6 +6654,18 @@
               "type": "string",
               "title": "Workspace Id"
             }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Also return, for each perspective, its conclusions per UTC day as [day, explicit, derived] rows. Only days with a conclusion are listed.",
+              "default": false,
+              "title": "Days"
+            },
+            "description": "Also return, for each perspective, its conclusions per UTC day as [day, explicit, derived] rows. Only days with a conclusion are listed."
           }
         ],
         "responses": {
@@ -6734,6 +6746,132 @@
             }
           },
           {
+            "name": "perspective",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Several perspectives in one graph. Each value is a JSON array of an observer and an observed, such as [\"alice\",\"bob\"]. Repeat the parameter for several. Not allowed together with observer or observed.",
+              "title": "Perspective"
+            },
+            "description": "Several perspectives in one graph. Each value is a JSON array of an observer and an observed, such as [\"alice\",\"bob\"]. Repeat the parameter for several. Not allowed together with observer or observed."
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only conclusions saved under one of these sessions. Repeat the parameter for several. A conclusion with no session never matches.",
+              "title": "Session"
+            },
+            "description": "Only conclusions saved under one of these sessions. Repeat the parameter for several. A conclusion with no session never matches."
+          },
+          {
+            "name": "level",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "explicit",
+                      "deductive",
+                      "inductive",
+                      "contradiction"
+                    ],
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only conclusions of these levels. Repeat the parameter for several.",
+              "title": "Level"
+            },
+            "description": "Only conclusions of these levels. Repeat the parameter for several."
+          },
+          {
+            "name": "created_after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only conclusions created at or after this ISO 8601 time. A time with no offset is read as UTC.",
+              "title": "Created After"
+            },
+            "description": "Only conclusions created at or after this ISO 8601 time. A time with no offset is read as UTC."
+          },
+          {
+            "name": "created_before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only conclusions created before this ISO 8601 time, which is itself left out. A time with no offset is read as UTC.",
+              "title": "Created Before"
+            },
+            "description": "Only conclusions created before this ISO 8601 time, which is itself left out. A time with no offset is read as UTC."
+          },
+          {
+            "name": "newest",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Return only the newest conclusions, at most this many, and never refuse the graph for its size. At most GRAPH_MAX_CONCLUSIONS.",
+              "title": "Newest"
+            },
+            "description": "Return only the newest conclusions, at most this many, and never refuse the graph for its size. At most GRAPH_MAX_CONCLUSIONS."
+          },
+          {
             "name": "if-none-match",
             "in": "header",
             "required": false,
@@ -6764,6 +6902,9 @@
           },
           "304": {
             "description": "The graph matches the If-None-Match ETag."
+          },
+          "429": {
+            "description": "Too many graph requests are already waiting in this process. Retry-After says how many seconds to wait."
           },
           "422": {
             "description": "Validation Error",
