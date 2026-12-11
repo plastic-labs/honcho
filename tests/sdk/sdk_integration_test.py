@@ -13,6 +13,7 @@ sys.path.insert(0, str(sdk_src_path))
 from sdks.python.src.honcho.client import Honcho  # noqa: E402
 from sdks.python.src.honcho.peer import Peer  # noqa: E402
 from sdks.python.src.honcho.session import Session, SessionPeerConfig  # noqa: E402
+from tests.sdk.transport import AppTransport  # noqa: E402
 
 
 @pytest.fixture
@@ -21,7 +22,7 @@ def honcho_test_client(client: TestClient) -> Generator[Honcho]:
     Returns a Honcho SDK client configured to talk to the test API.
     """
     http_client = httpx.Client(
-        transport=client._transport,  # pyright: ignore
+        transport=AppTransport(client),
         base_url=str(client.base_url),
         headers=client.headers,
     )

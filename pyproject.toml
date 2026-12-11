@@ -31,7 +31,8 @@ dependencies = [
     "pypdf>=6.21.2",
     "typing-extensions>=4.11.0",
     "json-repair>=0.49.0",
-    "turbopuffer>=1.8.1",
+    "turbopuffer>=3.2.2",
+    "httpx2>=2.18.0",
     "redis>=8.0.1,<9.0.0",
     "cashews[redis]==7.5.0",
     "prometheus_client>=0.21.0",
@@ -82,7 +83,9 @@ dev = [
 
 [tool.uv]
 exclude-newer = "5 days"
-exclude-newer-package = { certifi = "2026-10-21T00:00:00Z" }
+# TODO: drop the turbopuffer and meteorjson entries once their releases clear
+# the cooldown (turbopuffer 3.2.2 on 2026-12-15), so later upgrades are not skipped.
+exclude-newer-package = { certifi = "2026-10-21T00:00:00Z", turbopuffer = "2026-12-11T00:00:00Z", meteorjson = "2026-12-11T00:00:00Z" }
 
 [tool.uv.workspace]
 members = [
