@@ -480,10 +480,12 @@ class HonchoSessionManager(
         return False
 
     def _async_writer_loop(self) -> None:
-        """Background daemon thread: drains the async write queue, retrying each batch once."""
+        """Background daemon thread: drains the async write queue, retrying each batch once. Idle, it blocks until
+        a batch or the shutdown sentinel arrives, with no periodic wake-up: a gateway keeps one writer per cached
+        agent, and each wake-up takes the GIL from its event loop (#1585)."""
         while True:
             try:
-                item = self._async_queue.get(timeout=5)
+                item = self._async_queue.get()
                 if item is _ASYNC_SHUTDOWN:
                     break
                 if not self._try_flush(
@@ -501,8 +503,6 @@ class HonchoSessionManager(
                         logging.ERROR,
                         "Honcho async write retry failed, dropping batch",
                     )
-            except queue.Empty:
-                continue
             except Exception as e:
                 logger.error("Honcho async writer error: %s", e)
 
@@ -589,15 +589,20 @@ class HonchoSessionManager(
     def _drain_async_queue(self, deadline: float | None = None) -> list[HonchoSession]:
         """Flush every queued session inline. Returns the sessions ``deadline`` left unflushed."""
         skipped: list[HonchoSession] = []
+        took_shutdown = False
         while not self._async_queue.empty():
             try:
                 item = self._async_queue.get_nowait()
             except queue.Empty:
                 break
-            if item is not _ASYNC_SHUTDOWN and not self._flush_session_before(
-                item, deadline
-            ):
+            if item is _ASYNC_SHUTDOWN:
+                took_shutdown = True
+            elif not self._flush_session_before(item, deadline):
                 skipped.append(item)
+        if took_shutdown:
+            # The writer may still be inside an upload the shutdown join gave up on. It blocks on the queue, so it
+            # needs the sentinel back to stop once that upload returns.
+            self._async_queue.put(_ASYNC_SHUTDOWN)
         return skipped
 
     def _ensure_async_writer_locked(self) -> None:

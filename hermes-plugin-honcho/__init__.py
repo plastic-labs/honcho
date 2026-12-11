@@ -22,8 +22,14 @@ from typing import Any
 from agent.coding_context import INTERACTIVE_CODING_PLATFORMS as _LOCAL_PLATFORMS
 from agent.memory_manager import sanitize_context
 from agent.memory_provider import MemoryProvider, is_trivial_prompt
-from agent.skill_commands import extract_user_instruction_from_skill_message
 from agent.turn_author import a2a_key
+
+# Hermes moved this to session_rules.turns; agent.skill_commands only re-exports it, and Hermes
+# keeps no shims for internal moves (#1615). New home first, old one for Hermes before the move.
+try:
+    from session_rules.turns import extract_user_instruction_from_skill_message
+except ImportError:
+    from agent.skill_commands import extract_user_instruction_from_skill_message
 from tools.registry import tool_error
 
 from .attribution import HONCHO_APP_URL, attribution_url
@@ -61,6 +67,8 @@ _INTERNAL_GATEWAY_TURN_RE = re.compile(
     r"\[IMPORTANT: Background process \d+ matched watch pattern[^\n]*|"
     r"\[(?:Group chat|Discussion):|"
     r"\[Heartbeat — recurring instruction|"
+    # Cron output Hermes admits into Bot Chat as an inbound turn, with no author (#1672).
+    r"\[Cronjob \"[^\n]*\" output\b[^\n]*scheduled job, not the user|"
     r"A background fan-out of \d+ subagent\(s\) you dispatched earlier has finished\.|"
     r"A background subagent you dispatched earlier has finished\."
     r")",
@@ -200,7 +208,7 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         self._turn_count = 0
         # Author of the turn in flight, refreshed by on_turn_start.
         self._turn_author: dict[str, Any] = {}
-        # (config path, mtime_ns, size) -> identity_signature() values.
+        # (config path, sha256 of its bytes) -> identity_signature() values.
         self._identity_signature_memo: dict[tuple, dict[str, Any]] = {}
         # Injection audit. Off unless the logging key enables it: the record holds what Honcho said about the user.
         self._injection_log_path: str | None = None
@@ -911,15 +919,16 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
     def identity_signature(self) -> dict[str, Any]:
         """Identity-mapping values from honcho.json that bust a cached gateway agent when they change.
 
-        Memoized on the file's mtime and size, so the per-message call is one stat. ``{}`` when the
-        config cannot be read."""
+        Memoized on a hash of the file's bytes, so the per-message call is one small read. Not on mtime
+        and size: a same-length edit within the timestamp granularity, or on a mount that keeps mtimes,
+        leaves both unchanged (#1600). ``{}`` when the config cannot be read."""
         try:
             path = resolve_config_path()
             try:
-                stat = path.stat()
-                memo_key = (str(path), stat.st_mtime_ns, stat.st_size)
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
             except OSError:
-                memo_key = (str(path), None, None)
+                digest = None
+            memo_key = (str(path), digest)
             cached = self._identity_signature_memo.get(memo_key)
             if cached is not None:
                 return dict(cached)
