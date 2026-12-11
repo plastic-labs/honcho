@@ -9,7 +9,7 @@ import pytest
 from arro3.core import Table
 from arro3.io import read_ipc_stream
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models
@@ -205,6 +205,132 @@ async def test_matching_etags_return_304(
     assert client.get(url, headers={"If-None-Match": '"other"'}).status_code == 200
 
 
+def _mine(model: Any) -> Any:
+    return model.tenant_id == models.scoped_tenant_id()
+
+
+async def _add_a_conclusion(db: AsyncSession, ws: str, me: str, _: dict[str, str]):
+    db.add(
+        models.Document(
+            workspace_name=ws,
+            observer=me,
+            observed="bob",
+            content="one more",
+            created_at=T0 + datetime.timedelta(minutes=9),
+        )
+    )
+
+
+async def _soft_delete_a_conclusion(
+    db: AsyncSession, _ws: str, _me: str, ids: dict[str, str]
+):
+    await db.execute(
+        update(models.Document)
+        .where(_mine(models.Document), models.Document.id == ids["lonely"])
+        .values(deleted_at=T0)
+    )
+
+
+async def _soft_delete_a_source(
+    db: AsyncSession, _ws: str, _me: str, ids: dict[str, str]
+):
+    # root stays a source of derived, and its class goes from resolved to deleted
+    await db.execute(
+        update(models.Document)
+        .where(_mine(models.Document), models.Document.id == ids["root"])
+        .values(deleted_at=T0)
+    )
+
+
+async def _hard_delete_a_deleted_source(
+    db: AsyncSession, _ws: str, _me: str, ids: dict[str, str]
+):
+    # partial's source goes from deleted to unknown
+    await db.execute(
+        delete(models.Document).where(
+            _mine(models.Document), models.Document.id == ids["deleted"]
+        )
+    )
+
+
+async def _add_a_source_link(db: AsyncSession, ws: str, _me: str, ids: dict[str, str]):
+    db.add(
+        models.DocumentSource(
+            derived_id=ids["lonely"],
+            source_id=ids["root"],
+            position=0,
+            workspace_name=ws,
+        )
+    )
+
+
+async def _change_times_derived(
+    db: AsyncSession, _ws: str, _me: str, ids: dict[str, str]
+):
+    await db.execute(
+        update(models.Document)
+        .where(_mine(models.Document), models.Document.id == ids["derived"])
+        .values(times_derived=3)
+    )
+
+
+async def _delete_a_peer(db: AsyncSession, ws: str, _me: str, _: dict[str, str]):
+    await db.execute(
+        update(models.Peer)
+        .where(
+            _mine(models.Peer),
+            models.Peer.workspace_name == ws,
+            models.Peer.name == TEAM,
+        )
+        .values(deleted_at=T0)
+    )
+
+
+async def _delete_a_session(db: AsyncSession, ws: str, _me: str, _: dict[str, str]):
+    await db.execute(
+        update(models.Session)
+        .where(
+            _mine(models.Session),
+            models.Session.workspace_name == ws,
+            models.Session.name == "s1",
+        )
+        .values(deleted_at=T0)
+    )
+
+
+ETAG_CHANGES = [
+    _add_a_conclusion,
+    _soft_delete_a_conclusion,
+    _soft_delete_a_source,
+    _hard_delete_a_deleted_source,
+    _add_a_source_link,
+    _change_times_derived,
+    _delete_a_peer,
+    _delete_a_session,
+]
+
+
+@pytest.mark.parametrize("change", ETAG_CHANGES, ids=lambda change: change.__name__)
+async def test_the_etag_changes_when_the_graph_would(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    change: Any,
+):
+    workspace, alice = sample_data
+    ids = await _seed(db_session, workspace, alice)
+    url = f"/v3/workspaces/{workspace.name}/graph"
+    before = client.get(url)
+    assert client.get(url).headers["etag"] == before.headers["etag"]
+
+    await change(db_session, workspace.name, alice.name, ids)
+    await db_session.commit()
+
+    after = client.get(url, headers={"If-None-Match": before.headers["etag"]})
+    assert after.status_code == 200
+    assert after.headers["etag"] != before.headers["etag"]
+
+
 async def test_a_graph_over_the_limit_is_refused(
     client: TestClient,
     db_session: AsyncSession,
@@ -302,7 +428,9 @@ async def test_text_returns_cited_messages_in_citation_order(
     await db_session.flush()
     cited = [messages[1].public_id, messages[0].public_id]
     root = await db_session.scalar(
-        select(models.Document).where(models.Document.id == ids["root"])
+        select(models.Document).where(
+            _mine(models.Document), models.Document.id == ids["root"]
+        )
     )
     assert root is not None
     root.source_message_ids = cited
