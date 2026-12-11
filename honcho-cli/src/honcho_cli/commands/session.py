@@ -1,4 +1,4 @@
-"""Session commands: list, inspect, view, context, summaries, peers, search, representation, metadata, exclude, include."""
+"""Session commands: list, inspect, view, context, summaries, receipt, peers, search, representation, metadata, exclude, include."""
 
 from __future__ import annotations
 
@@ -502,6 +502,52 @@ def summaries(
         print_result(result)
     except Exception as e:
         _handle_error(e, "session", sid)
+
+
+@app.command()
+def receipt(
+    receipt_id: str = typer.Argument(help="Receipt ID, from a written message"),
+    session_id: str | None = typer.Argument(
+        None, help="Session ID (uses default if omitted)"
+    ),
+    wait: float | None = typer.Option(
+        None,
+        "--wait",
+        help="Wait up to this many seconds for the work to end",
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    session: str | None = typer.Option(
+        None, "--session", "-s", help="Override session ID"
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
+) -> None:
+    """Show a message write's receipt: what its background work covers and how
+    each part ended. applied means stored, not necessarily searchable yet."""
+
+    handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
+    sid = _get_session_id(session_id)
+    client, _ = get_client()
+    # Read-only: client.session() is a get-or-create POST, which would recreate
+    # a deleted session and hide its receipts. Build the Session directly.
+    sess = Session(sid, client)
+    if not hasattr(sess, "get_receipt"):
+        print_error(
+            "SDK_TOO_OLD",
+            "Reading receipts needs a newer honcho-ai SDK; upgrade it",
+            {"receipt": receipt_id},
+        )
+        raise typer.Exit(1)
+
+    try:
+        if wait is None:
+            result = sess.get_receipt(receipt_id)
+        else:
+            result = sess.wait_for_receipt(receipt_id, timeout=wait)
+        print_result(result.model_dump(mode="json"))
+    except Exception as e:
+        _handle_error(e, "receipt", receipt_id)
 
 
 @app.command()

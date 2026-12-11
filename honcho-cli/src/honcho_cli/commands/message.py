@@ -159,6 +159,8 @@ def create_message(
                 "content": msg.content,
                 "token_count": msg.token_count,
                 "created_at": str(msg.created_at),
+                # Absent from SDKs older than write receipts.
+                "receipt_id": getattr(msg, "receipt_id", None),
             }
         )
     except Exception as e:

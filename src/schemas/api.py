@@ -523,10 +523,59 @@ class Message(MessageBase):
     created_at: datetime.datetime
     workspace_name: str = Field(serialization_alias="workspace_id")
     token_count: int
+    receipt_id: str | None = Field(
+        default=None,
+        description="The write receipt of the background work this message's "
+        + "write queued, read at GET /sessions/{session_id}/receipts/{receipt_id}. "
+        + "Set only in the response to the write that created the message.",
+    )
 
     model_config = ConfigDict(  # pyright: ignore
         from_attributes=True, populate_by_name=True
     )
+
+
+WriteReceiptStatus = Literal["pending", "applied", "failed", "erased"]
+
+
+class WriteReceiptEntry(BaseModel):
+    """One thing a write's queued work covers, and how it ended."""
+
+    kind: Literal["representation", "summary_short", "summary_long"] = Field(
+        ...,
+        description="A representation (one observer of one observed peer), or "
+        + "one tier of the session summary",
+    )
+    observer: str | None = Field(
+        default=None, description="The observing peer, for a representation"
+    )
+    observed: str | None = Field(
+        default=None, description="The observed peer, for a representation"
+    )
+    status: Literal["pending", "applied", "failed", "cancelled"] = Field(
+        ...,
+        description="pending until the work ends; applied once its result is "
+        + "stored (not necessarily searchable yet); failed if it ended without one",
+    )
+    error: str | None = Field(default=None, description="Why it failed")
+    completed_at: datetime.datetime | None = None
+    erased: bool = Field(
+        ..., description="The session was deleted; the entry will not change again"
+    )
+
+
+class WriteReceipt(BaseModel):
+    """What a message write's queued background work covers, and how it ended."""
+
+    id: str
+    created_at: datetime.datetime
+    status: WriteReceiptStatus = Field(
+        ...,
+        description="erased if the session was deleted; otherwise pending while "
+        + "any entry is, failed if any entry failed, else applied (also when the "
+        + "write queued nothing)",
+    )
+    entries: list[WriteReceiptEntry]
 
 
 class MessageBatchCreate(BaseModel):

@@ -131,12 +131,15 @@ async def _create_and_enqueue(
     messages: list[schemas.MessageCreate],
     configurations: Sequence[schemas.MessageConfiguration | None],
     internal_metadata: Sequence[dict[str, Any]] | None = None,
-) -> list[models.Message]:
+) -> tuple[list[models.Message], str | None]:
     """Insert messages and their queue rows in one transaction, then commit.
 
     A message is never saved without the work that derives it: if the queue
     insert fails, the whole write fails. A deadlock or serialization failure
     reruns the transaction from the start.
+
+    Returns:
+        The messages, and the id of the write receipt of their queued work.
     """
     # A message written through the regular routes ends an auto workspace's
     # dry run, in a transaction of its own, before its memory work is queued.
@@ -150,6 +153,7 @@ async def _create_and_enqueue(
     )
     auto_workspace_id = await end_dry_run(db, workspace_name)
     payloads: list[dict[str, Any]] = []
+    receipt_ids: list[str | None] = [None]
 
     async def stage() -> CreateMessagesResult:
         if auto_workspace_id is not None and not await still_the_workspace(
@@ -183,7 +187,7 @@ async def _create_and_enqueue(
                 result.messages, configurations, strict=True
             )
         ]
-        await stage_enqueue(db, payloads, session=result.session)
+        receipt_ids[0] = await stage_enqueue(db, payloads, session=result.session)
         return result
 
     result = await commit_with_retry(db, stage, retryable=is_retryable_conflict)
@@ -193,7 +197,19 @@ async def _create_and_enqueue(
     background_tasks.add_task(
         cancel_dreams_for_activity, payloads, tenant_id=tenant_context.get()
     )
-    return result.messages
+    return result.messages, receipt_ids[0]
+
+
+def _with_receipt(
+    messages: Sequence[models.Message], receipt_id: str | None
+) -> list[schemas.Message]:
+    """The response to a write: each message carries the write's receipt."""
+    return [
+        schemas.Message.model_validate(message).model_copy(
+            update={"receipt_id": receipt_id}
+        )
+        for message in messages
+    ]
 
 
 @router.post(
@@ -218,7 +234,7 @@ async def create_messages_for_session(
 ):
     """Add new message(s) to a session."""
     try:
-        created_messages = await _create_and_enqueue(
+        created_messages, receipt_id = await _create_and_enqueue(
             db,
             background_tasks,
             workspace_name=workspace_id,
@@ -258,7 +274,7 @@ async def create_messages_for_session(
                     len(created_messages),
                 )
 
-        return created_messages
+        return _with_receipt(created_messages, receipt_id)
     except ValueError as e:
         logger.warning(f"Failed to create messages for session {session_id}: {str(e)}")
         raise
@@ -297,7 +313,7 @@ async def create_messages_with_file(
 
     # Create messages, each carrying its file metadata in the same insert, and
     # queue them for processing in the same transaction
-    created_messages = await _create_and_enqueue(
+    created_messages, receipt_id = await _create_and_enqueue(
         db,
         background_tasks,
         workspace_name=workspace_id,
@@ -361,7 +377,7 @@ async def create_messages_with_file(
             )
         )
 
-    return created_messages
+    return _with_receipt(created_messages, receipt_id)
 
 
 @router.post(

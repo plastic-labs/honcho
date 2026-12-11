@@ -120,6 +120,7 @@ from .workspace import (
     get_workspace_uncached,
     update_workspace,
 )
+from .write_receipt import get_receipt
 
 __all__ = [
     "get_workspace_stats",
@@ -213,6 +214,7 @@ __all__ = [
     "SessionDeletionResult",
     "get_sessions",
     "get_or_create_session",
+    "get_receipt",
     "get_session",
     "update_session",
     "delete_session",

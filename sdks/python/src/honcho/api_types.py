@@ -455,6 +455,36 @@ class MessageResponse(BaseModel):
     created_at: datetime.datetime
     workspace_id: str
     token_count: int
+    receipt_id: str | None = None
+
+
+class WriteReceiptEntry(BaseModel):
+    """One thing a write's queued work covers, and how it ended."""
+
+    kind: str = Field(..., description="representation, summary_short or summary_long")
+    observer: str | None = None
+    observed: str | None = None
+    status: str = Field(
+        ...,
+        description="pending, applied (stored, not necessarily searchable yet) or failed",
+    )
+    error: str | None = None
+    completed_at: datetime.datetime | None = None
+    erased: bool = False
+
+
+class WriteReceipt(BaseModel):
+    """What a message write's queued background work covers, and how it ended.
+
+    ``status`` is ``pending`` while any entry is, then ``applied``, or ``failed``
+    if any entry failed; ``erased`` once the session was deleted. A write that
+    queued nothing reads ``applied`` with no entries.
+    """
+
+    id: str
+    created_at: datetime.datetime
+    status: str
+    entries: list[WriteReceiptEntry] = Field(default_factory=list)
 
 
 class MessageCreateParams(BaseModel):

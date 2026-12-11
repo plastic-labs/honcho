@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -16,6 +17,7 @@ from .api_types import (
     MessageResponse,
     PeerResponse,
     QueueStatusResponse,
+    WriteReceipt,
     RepresentationResponse,
     SessionConfiguration,
     SessionPeerConfig,
@@ -41,6 +43,10 @@ if TYPE_CHECKING:
     from .client import Honcho
 
 logger = logging.getLogger(__name__)
+
+# Session.wait_for_receipt's polling interval: doubled after each read.
+RECEIPT_POLL_INITIAL_SECONDS = 0.5
+RECEIPT_POLL_MAX_SECONDS = 5.0
 
 __all__ = ["Session", "SessionPeerConfig"]
 
@@ -1037,6 +1043,51 @@ class Session(SessionBase, MetadataConfigMixin):
             query=query,
         )
         return QueueStatusResponse.model_validate(data)
+
+    def get_receipt(self, receipt_id: str) -> WriteReceipt:
+        """Get the write receipt of a message write in this session.
+
+        Every message a write returns carries the write's ``receipt_id``.
+
+        Args:
+            receipt_id: The receipt's ID
+
+        Returns:
+            The receipt: its overall ``status`` and one entry per
+            representation and summary tier the write's work covers
+
+        Raises:
+            NotFoundError: No such receipt in this session, or it has expired
+        """
+        self._honcho._ensure_workspace()
+        data = self._honcho._http.get(
+            routes.session_receipt(self.workspace_id, self.id, receipt_id)
+        )
+        return WriteReceipt.model_validate(data)
+
+    def wait_for_receipt(self, receipt_id: str, timeout: float = 60.0) -> WriteReceipt:
+        """Wait until a write's background work has ended.
+
+        Polls the receipt, every 0.5 s at first and backing off to 5 s, until its
+        status is no longer ``pending``. ``applied`` means the work's result is
+        stored, not necessarily searchable yet.
+
+        Args:
+            receipt_id: The receipt's ID, from a message the write returned
+            timeout: Seconds to wait before giving up
+
+        Returns:
+            The last receipt read: still ``pending`` if the timeout passed first
+        """
+        deadline = time.monotonic() + timeout
+        delay = RECEIPT_POLL_INITIAL_SECONDS
+        while True:
+            receipt = self.get_receipt(receipt_id)
+            remaining = deadline - time.monotonic()
+            if receipt.status != "pending" or remaining <= 0:
+                return receipt
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2, RECEIPT_POLL_MAX_SECONDS)
 
     def get_message(self, message_id: str) -> Message:
         """Get a single message by ID from this session.

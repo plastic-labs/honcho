@@ -21,8 +21,10 @@ import type {
   SessionPeerConfigParams,
   SessionResponse,
   SessionSummariesResponse,
+  WriteReceipt,
+  WriteReceiptResponse,
 } from './types/api'
-import { resolveId, transformQueueStatus } from './utils'
+import { resolveId, transformQueueStatus, transformWriteReceipt } from './utils'
 import {
   ContextParamsSchema,
   FileUploadSchema,
@@ -51,6 +53,11 @@ import {
   sessionConfigFromApi,
   sessionConfigToApi,
 } from './validation'
+
+/** First gap between `waitForReceipt` polls; each gap doubles. */
+const RECEIPT_POLL_INITIAL_MS = 500
+/** Longest gap between `waitForReceipt` polls. */
+const RECEIPT_POLL_MAX_MS = 5000
 
 /**
  * Represents a session in the Honcho system.
@@ -400,6 +407,13 @@ export class Session {
     return this._http.get<QueueStatusResponse>(
       `/${API_VERSION}/workspaces/${this.workspaceId}/queue/status`,
       { query }
+    )
+  }
+
+  private async _getReceipt(receiptId: string): Promise<WriteReceiptResponse> {
+    await this._ensureWorkspace()
+    return this._http.get<WriteReceiptResponse>(
+      `/${API_VERSION}/workspaces/${this.workspaceId}/sessions/${this.id}/receipts/${receiptId}`
     )
   }
 
@@ -977,6 +991,68 @@ export class Session {
 
     const status = await this._getQueueStatus(queryParams)
     return transformQueueStatus(status)
+  }
+
+  /**
+   * Get the write receipt of a message write in this session.
+   *
+   * Every message a write creates carries the write's `receiptId`. The receipt
+   * lists what the write's background work covers (one entry per
+   * representation and summary tier) and how each part ended. Its `status` is
+   * `pending` until every part has ended, then `applied`, or `failed` if any
+   * part failed; `applied` means stored, not necessarily searchable yet. A
+   * receipt of a deleted session reads `erased`.
+   *
+   * @param receiptId - The `receiptId` of a message the write returned
+   * @returns Promise resolving to the write receipt
+   * @throws NotFoundError if the receipt is unknown, belongs to another
+   *   session, or was deleted by retention (some days after its write)
+   */
+  async getReceipt(receiptId: string): Promise<WriteReceipt> {
+    const response = await this._getReceipt(receiptId)
+    return transformWriteReceipt(response)
+  }
+
+  /**
+   * Wait for a message write's background work to end.
+   *
+   * Polls {@link Session.getReceipt} until the receipt's status is no longer
+   * `pending`, or until `timeout` seconds pass. Polls start 0.5 s apart and
+   * double up to 5 s, and never sleep past the deadline. On timeout it
+   * returns the last receipt it read, still `pending`, rather than throwing.
+   * Errors from `getReceipt`, such as a 404, propagate.
+   *
+   * @param receiptId - The `receiptId` of a message the write returned
+   * @param options.timeout - Seconds to wait. Default 60.
+   * @returns Promise resolving to the last receipt read
+   *
+   * @example
+   * ```typescript
+   * const [message] = await session.addMessages(user.message('Hello!'))
+   * if (message.receiptId) {
+   *   const receipt = await session.waitForReceipt(message.receiptId)
+   *   // receipt.status: 'applied', 'failed', 'erased', or still 'pending'
+   * }
+   * ```
+   */
+  async waitForReceipt(
+    receiptId: string,
+    options?: { timeout?: number }
+  ): Promise<WriteReceipt> {
+    const timeoutMs = (options?.timeout ?? 60) * 1000
+    const deadline = Date.now() + timeoutMs
+    let intervalMs = RECEIPT_POLL_INITIAL_MS
+    let receipt = await this.getReceipt(receiptId)
+    while (receipt.status === 'pending') {
+      const remainingMs = deadline - Date.now()
+      if (!(remainingMs > 0)) break
+      await new Promise((resolve) =>
+        setTimeout(resolve, Math.min(intervalMs, remainingMs))
+      )
+      intervalMs = Math.min(intervalMs * 2, RECEIPT_POLL_MAX_MS)
+      receipt = await this.getReceipt(receiptId)
+    }
+    return receipt
   }
 
   /**

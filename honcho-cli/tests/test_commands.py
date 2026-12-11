@@ -16,7 +16,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from honcho import Message, SessionContext, SessionSummaries, Summary
-from honcho.api_types import QueueStatusResponse, SessionQueueStatus
+from honcho.api_types import (
+    QueueStatusResponse,
+    SessionQueueStatus,
+    WriteReceipt,
+    WriteReceiptEntry,
+)
 from honcho_cli.commands.session import _next_page_command
 from honcho_cli.main import app
 from typer.testing import CliRunner
@@ -429,6 +434,33 @@ class TestJsonContract:
             "created_at": "2026-01-01T00:00:00Z",
         }
 
+    def test_message_create_prints_the_write_receipt(self, cfg, runner):
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
+        msg = MagicMock(
+            id="msg1",
+            peer_id="peer1",
+            content="hello",
+            token_count=7,
+            created_at="2026-01-01T00:00:00Z",
+            receipt_id="r1",
+        )
+        session = MagicMock()
+        session.add_messages.return_value = [msg]
+        client = MagicMock()
+        client.session.return_value = session
+        config = MagicMock(session_id="sess1", workspace_id="ws1")
+        with patch(
+            "honcho_cli.commands.message.get_client", return_value=(client, config)
+        ):
+            result = runner.invoke(
+                app,
+                ["message", "create", "hello", "-p", "peer1", "-s", "sess1", "--json"],
+            )
+        assert result.exit_code == 0, result.stderr
+        assert json.loads(result.stdout)["receipt_id"] == "r1"
+
     @pytest.mark.parametrize("last", ["0", "-5"])
     def test_message_list_rejects_non_positive_last(self, cfg, runner, last):
         """Non-positive --last silently returned an empty list via slice semantics."""
@@ -758,6 +790,50 @@ class TestJsonContract:
             "short_summary": _summary("short").model_dump(),
             "long_summary": None,
         }
+
+    def test_session_receipt_json_and_wait(self, cfg, runner):
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
+        receipt = WriteReceipt(
+            id="r1",
+            created_at=datetime(2026, 12, 10, tzinfo=UTC),
+            status="applied",
+            entries=[
+                WriteReceiptEntry(
+                    kind="representation",
+                    observer="alice",
+                    observed="alice",
+                    status="applied",
+                )
+            ],
+        )
+        sess = MagicMock()
+        sess.get_receipt.return_value = receipt
+        sess.wait_for_receipt.return_value = receipt
+        client = MagicMock()
+        config = MagicMock(session_id="sess1", workspace_id="ws1")
+        with (
+            patch(
+                "honcho_cli.commands.session.get_client",
+                return_value=(client, config),
+            ),
+            patch("honcho_cli.commands.session.Session", return_value=sess),
+        ):
+            result = runner.invoke(
+                app, ["session", "receipt", "r1", "sess1", "-w", "ws1", "--json"]
+            )
+            waited = runner.invoke(
+                app,
+                ["session", "receipt", "r1", "sess1", "--wait", "30", "--json"],
+            )
+        assert result.exit_code == 0, result.stderr
+        assert json.loads(result.stdout) == receipt.model_dump(mode="json")
+        sess.get_receipt.assert_called_once_with("r1")
+        assert waited.exit_code == 0, waited.stderr
+        sess.wait_for_receipt.assert_called_once_with("r1", timeout=30.0)
+        # Read-only: never the get-or-create that would recreate the session.
+        client.session.assert_not_called()
 
     def test_session_inspect_json_nests_summary_objects(self, cfg, runner):
         cfg.write_text(
