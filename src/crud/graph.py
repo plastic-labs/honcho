@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import (
     BigInteger,
     CompoundSelect,
+    Select,
     and_,
     any_,
     bindparam,
@@ -257,27 +258,33 @@ def summarize_days(
     return list(by_pair.values())
 
 
-def _live(
-    workspace_name: str,
+def _one_pair(
+    observer: str | None, observed: str | None, only: GraphSlice
+) -> tuple[str, str] | None:
+    """The perspective a request names, when it names exactly one."""
+    if observer is not None and observed is not None:
+        return (observer, observed)
+    pairs = list(dict.fromkeys(only.perspectives))
+    return pairs[0] if len(pairs) == 1 else None
+
+
+def _narrowed(
+    D: Any,
     observer: str | None,
     observed: str | None,
-    only: GraphSlice | None = None,
+    only: GraphSlice,
+    pair: tuple[str, str] | None,
 ) -> list[ColumnElement[bool]]:
-    # the conclusions list's liveness: hides rows under deleted peers and sessions
-    D = models.Document
-    only = only or GraphSlice()
-    pairs = list(dict.fromkeys(only.perspectives))
-    if observer is not None and observed is not None:
-        conds = [live_document_row(workspace_name, peer_pair=(observer, observed))]
-    elif len(pairs) == 1:
-        # one pair reads like observer and observed together, in index order
-        conds = [live_document_row(workspace_name, peer_pair=pairs[0])]
+    """What a request asks for, apart from liveness. D is Document or an alias."""
+    conds: list[ColumnElement[bool]] = []
+    if pair is not None:
+        conds += [D.observer == pair[0], D.observed == pair[1]]
     else:
-        conds = [live_document_row(workspace_name)]
         if observer is not None:
             conds.append(D.observer == observer)
         if observed is not None:
             conds.append(D.observed == observed)
+        pairs = list(dict.fromkeys(only.perspectives))
         if pairs:
             conds.append(
                 or_(*(and_(D.observer == o, D.observed == d) for o, d in pairs))
@@ -294,18 +301,38 @@ def _live(
     return conds
 
 
-def _graph_statement(
+def _live(
     workspace_name: str,
     observer: str | None,
     observed: str | None,
-    limit: int,
     only: GraphSlice | None = None,
-    newest: int | None = None,
-) -> CompoundSelect[Any]:
-    D, S = models.Document, models.DocumentSource
-    tenant = models.scoped_tenant_id()
+) -> list[ColumnElement[bool]]:
+    # the conclusions list's liveness: hides rows under deleted peers and sessions
+    only = only or GraphSlice()
+    pair = _one_pair(observer, observed, only)
+    if pair is not None:
+        # one pair is checked inside the liveness filter, in index order
+        return [
+            live_document_row(workspace_name, peer_pair=pair),
+            *_narrowed(models.Document, None, None, _without_pairs(only), None),
+        ]
+    return [
+        live_document_row(workspace_name),
+        *_narrowed(models.Document, observer, observed, only, None),
+    ]
 
-    picked = select(
+
+def _without_pairs(only: GraphSlice) -> GraphSlice:
+    return GraphSlice(
+        sessions=only.sessions,
+        levels=only.levels,
+        created_after=only.created_after,
+        created_before=only.created_before,
+    )
+
+
+def _node_columns(D: Any) -> list[Any]:
+    return [
         D.id,
         D.observer,
         D.observed,
@@ -317,13 +344,84 @@ def _graph_statement(
         .label("created_us"),
         D.times_derived,
         D.internal_metadata.has_key(COPIED_FROM_KEY).label("is_copy"),
-    ).where(*_live(workspace_name, observer, observed, only))
+    ]
+
+
+def _newest(
+    workspace_name: str,
+    observer: str | None,
+    observed: str | None,
+    only: GraphSlice,
+    newest: int,
+) -> Select[Any]:
+    """The newest conclusions, read newest first from an index until enough are live.
+
+    The liveness filter sits outside the ordered read on purpose. Postgres takes
+    each of its three NOT IN subqueries to keep half the rows, so with them beside
+    the ORDER BY it expects an eighth of the workspace to pass, concludes a large
+    LIMIT needs every row anyway, and sorts the whole workspace. Inside `recent`
+    are only conditions it estimates well, in the order of
+    ix_documents_workspace_recent (tenant_id, workspace_name, created_at, id
+    WHERE deleted_at IS NULL). OFFSET 0 keeps Postgres from merging the two levels.
+    """
+    D = models.Document
+    pair = _one_pair(observer, observed, only)
+    recent = (
+        select(
+            D.tenant_id,
+            D.workspace_name,
+            D.id,
+            D.observer,
+            D.observed,
+            D.level,
+            D.session_name,
+            D.internal_metadata,
+            D.created_at,
+            D.times_derived,
+            D.deleted_at,
+        )
+        .where(
+            D.tenant_id == models.scoped_tenant_id(),
+            D.workspace_name == workspace_name,
+            D.deleted_at.is_(None),
+            *_narrowed(D, observer, observed, only, pair),
+        )
+        # ties on created_at break on the ID, so the cut falls at a row
+        .order_by(D.created_at.desc(), D.id.desc())
+        .offset(literal_column("0"))
+        .subquery("recent")
+    )
+    R = aliased(D, recent, adapt_on_names=True)
+    return (
+        select(*_node_columns(R))
+        .where(live_document_row(workspace_name, R, peer_pair=pair))
+        .order_by(R.created_at.desc(), R.id.desc())
+        .limit(newest)
+    )
+
+
+def _graph_statement(
+    workspace_name: str,
+    observer: str | None,
+    observed: str | None,
+    limit: int,
+    only: GraphSlice | None = None,
+    newest: int | None = None,
+) -> CompoundSelect[Any]:
+    D, S = models.Document, models.DocumentSource
+    tenant = models.scoped_tenant_id()
+
     if newest is None:
         # one row past the limit tells build_graph_columns the graph is too large
-        picked = picked.limit(limit + 1)
+        picked = (
+            select(*_node_columns(D))
+            .where(*_live(workspace_name, observer, observed, only))
+            .limit(limit + 1)
+        )
     else:
-        # the newest conclusions, cut at a row: ties on created_at break on the ID
-        picked = picked.order_by(D.created_at.desc(), D.id.desc()).limit(newest)
+        picked = _newest(
+            workspace_name, observer, observed, only or GraphSlice(), newest
+        )
     n = picked.cte("n").prefix_with("MATERIALIZED")
     links = (
         select(S.derived_id, S.position, S.source_id)

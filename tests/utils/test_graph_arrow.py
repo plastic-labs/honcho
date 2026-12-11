@@ -10,6 +10,7 @@ from arro3.core import DataType, Table
 from arro3.io import read_ipc_stream
 from sqlalchemy.dialects import postgresql
 
+from src import models
 from src.crud.graph import (
     DELETED,
     OUTSIDE,
@@ -268,14 +269,92 @@ def test_a_plain_graph_reads_one_row_past_the_limit_in_no_order():
     assert LIMIT + 1 in values
 
 
-def test_newest_orders_by_creation_then_id_and_reads_that_many():
-    sql, values = _node_query(newest=3)
-    assert (
-        "ORDER BY public.documents.created_at DESC, public.documents.id DESC LIMIT"
-        in sql
+def _ordered_read(sql: str) -> tuple[str, str]:
+    """The newest query's two levels: the ordered read of documents, and the rest."""
+    start = sql.index("FROM (SELECT")
+    end = sql.index(") AS recent")
+    return sql[start:end], sql[end:]
+
+
+def _index(name: str) -> Any:
+    return next(
+        index for index in models.Document.__table__.indexes if index.name == name
+    )
+
+
+def test_newest_reads_documents_in_the_order_of_the_recency_index():
+    """The ordered read must match ix_documents_workspace_recent, or Postgres sorts.
+
+    With the liveness filter beside the ORDER BY, Postgres expects an eighth of
+    the workspace to pass it and reads and sorts every row. So the liveness
+    filter stays outside the ordered read.
+    """
+    sql, values = _node_query(newest=3, observer=None, observed=None)
+    read, rest = _ordered_read(sql)
+
+    index = _index("ix_documents_workspace_recent")
+    columns = [column.name for column in index.columns]
+    assert columns == ["tenant_id", "workspace_name", "created_at", "id"]
+    assert str(index.dialect_options["postgresql"]["where"]) == "deleted_at IS NULL"
+    # equality on the index's leading columns, and its predicate
+    where = read[read.index(" WHERE ") : read.index(" ORDER BY ")]
+    assert where == (
+        " WHERE public.documents.tenant_id = %(tenant_id_1)s"
+        + " AND public.documents.workspace_name = %(workspace_name_1)s"
+        + " AND public.documents.deleted_at IS NULL"
+    )
+    # then its remaining columns, both descending, and nothing after them
+    assert read.endswith(
+        " ORDER BY public.documents.created_at DESC, public.documents.id DESC"
+        + " LIMIT ALL OFFSET 0"
+    )
+    # liveness and the cut come after the ordered read
+    assert "NOT IN" not in read and "EXISTS" not in read
+    assert rest.count("NOT IN") == 3
+    assert rest.endswith(
+        "ORDER BY recent.created_at DESC, recent.id DESC LIMIT %(param_3)s),"
     )
     assert 3 in values
     assert LIMIT + 1 not in values
+
+
+def test_newest_of_one_perspective_reads_in_the_order_of_the_collection_index():
+    sql, _ = _node_query(newest=3)
+    read, rest = _ordered_read(sql)
+
+    columns = [c.name for c in _index("ix_documents_tenant_collection_created").columns]
+    assert columns == [
+        "tenant_id",
+        "observer",
+        "observed",
+        "workspace_name",
+        "created_at",
+    ]
+    where = read[read.index(" WHERE ") : read.index(" ORDER BY ")]
+    for column in columns[:4]:
+        assert f"public.documents.{column} = " in where
+    assert "NOT IN" not in read and "EXISTS" not in read
+    assert (
+        " ORDER BY public.documents.created_at DESC, public.documents.id DESC" in read
+    )
+    assert "recent.session_name NOT IN" in rest
+
+
+def test_newest_keeps_every_filter_inside_the_ordered_read():
+    end = datetime(2024, 2, 1, tzinfo=UTC)
+    only = GraphSlice(
+        sessions=["s1"], levels=["deductive"], created_before=end, created_after=end
+    )
+    read, _ = _ordered_read(
+        _node_query(only, newest=3, observer=None, observed=None)[0]
+    )
+    for condition in (
+        "public.documents.session_name IN",
+        "public.documents.level IN",
+        "public.documents.created_at >= ",
+        "public.documents.created_at < ",
+    ):
+        assert condition in read
 
 
 def test_sessions_narrow_the_conclusions_read():
