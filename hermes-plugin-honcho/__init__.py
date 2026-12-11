@@ -244,6 +244,8 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         )
         # An API-server session waits for its first turn to learn who the user is (_adopt_api_author).
         self._api_author_pending = False
+        # An API-server session files its callers as ``api:<id>`` (see _adopt_api_author), reads and writes alike.
+        self._api_server = False
         # What the one-time move to the new config changed that the user chose, told once by the model.
         self._migration_notices: list[str] = []
         # What it changed that the user only needs to see, not act on: shown on the CLI, never told by the model.
@@ -379,7 +381,8 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             self._session_key = self._resolve_session_key(cfg, session_id, **kwargs)
             # Hermes opens every API-server session as user "api", so every caller would share one peer and
             # one memory (#1627). The first turn's author decides instead; until it arrives, init waits.
-            self._api_author_pending = platform == "api_server"
+            self._api_server = platform == "api_server"
+            self._api_author_pending = self._api_server
 
             # Session creation can block on Honcho/DB outages, so startup fails open in a background thread.
             self._start_session_init_background(wait_timeout=0.1)
@@ -1209,9 +1212,14 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             author_peer_id = None
         else:
             session_key = self._session_key
+            author_id = author.get("id")
+            if self._api_server and str(author_id or "").strip():
+                # The session's user is api:<id> (_adopt_api_author); the writes use the same id, so the
+                # caller's word can't match a userPeerAliases key or the owner's id here either.
+                author_id = f"api:{str(author_id).strip()}"
             # Resolved before the thread starts so a following turn cannot retag a queued write.
             author_peer_id = self._manager.resolve_author_peer_id(
-                session_key, author.get("id"), author.get("name")
+                session_key, author_id, author.get("name")
             )
 
         def _sync():

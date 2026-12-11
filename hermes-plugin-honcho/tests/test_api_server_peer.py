@@ -121,3 +121,51 @@ def test_other_platforms_start_at_initialize(started):
     provider, manager_cls = started("telegram")
 
     assert _user_peer_name(provider, manager_cls) == "api"
+
+
+@pytest.mark.parametrize(
+    "author_id",
+    ["uid:1000", "7654321", "alice"],
+    ids=["owner-id", "alias-key", "plain"],
+)
+def test_sync_turn_files_an_api_caller_under_the_same_id_as_the_session(
+    author_id, monkeypatch
+):
+    """The write path must agree with the session's user (api:<id>): the raw id would hit the alias or owner
+    lookup in resolve_author_peer_id and save the caller's messages under the owner's peer."""
+    from hermes_plugin_honcho import session_peers
+    from hermes_plugin_honcho.session import HonchoSessionManager
+
+    monkeypatch.setattr(session_peers, "machine_owner_id", lambda: "uid:1000")
+    cfg = HonchoClientConfig(
+        api_key="k",
+        enabled=True,
+        peer_name="owner",
+        user_peer_aliases={"7654321": "owner"},
+    )
+    mgr = HonchoSessionManager(
+        honcho=MagicMock(), config=cfg, runtime_user_peer_name=f"api:{author_id}"
+    )
+    written = []
+    session = MagicMock()
+    session.add_message.side_effect = lambda role, text, author_peer_id=None: (
+        written.append((role, author_peer_id))
+    )
+    monkeypatch.setattr(mgr, "get_or_create", lambda *a, **k: session)
+    monkeypatch.setattr(mgr, "save", lambda s: None)
+
+    provider = HonchoMemoryProvider()
+    provider._config = cfg
+    provider._manager = mgr
+    provider._session_key = "api-session-1"
+    provider._session_initialized = True
+    provider._api_server = True
+
+    provider.sync_turn(
+        "hello there", "hi", turn_author={"id": author_id, "name": "Mallory"}
+    )
+    provider._sync_thread.join(timeout=5)
+
+    # The caller is the session's own user: no per-message author, so never the owner's peer.
+    assert written[0] == ("user", None)
+    assert mgr._resolve_user_peer_id("api-session-1") not in {"owner", "7654321"}
