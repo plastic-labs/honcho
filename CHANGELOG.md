@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 - Queue status counted a work unit that ended in an error as completed, so a backlog that failed looked finished. `failed_work_units`, in the response and in each session's breakdown, now counts those units, and `completed_work_units` counts only units that finished without an error. `total_work_units` is the sum of the four. Failed units stay in the count for `DERIVER_QUEUE_ERROR_RETENTION_SECONDS` (30 days by default) (#1236, #1702)
 
+### Changed
+
+- The pair dialectic's prompt states the goal, the reasons and what a good answer looks like, in place of a fixed seven-step workflow, `MANDATORY` verification and deduplication tables, an instruction to write out reasoning before answering, and capitalized `CRITICAL`/`ALWAYS`/`NEVER` emphasis. It keeps the same rules: complete, de-duplicated counts, the latest value for updates, contradictions reported, abstaining when memory is empty. The workspace dialectic prompt is unchanged (#1696)
+
 ## [3.8.0] - 2026-12-04
 
 ### Added
