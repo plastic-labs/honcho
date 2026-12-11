@@ -1,6 +1,7 @@
 """The conclusion graph routes answer for the caller's workspace."""
 
 import datetime
+import json
 from typing import Any, cast
 from unittest.mock import MagicMock
 
@@ -421,6 +422,116 @@ async def test_sessions_narrow_the_graph_and_its_size_check(
     assert client.get(url, params={"session": ["s1", "s2"]}).status_code == 422
     newest = client.get(url, params={"session": ["s1", "s2"], "newest": 1})
     assert _decode(newest.content)["session"] == ["s2"]
+
+
+async def test_time_bounds_include_the_start_and_leave_out_the_end(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    workspace, alice = sample_data
+    ids = await _seed(db_session, workspace, alice)
+    url = f"/v3/workspaces/{workspace.name}/graph"
+
+    def at(minutes: int) -> str:
+        return (T0 + datetime.timedelta(minutes=minutes)).isoformat()
+
+    def names(**params: Any) -> list[str]:
+        response = client.get(url, params=params)
+        assert response.status_code == 200, response.text
+        return _names(_decode(response.content), ids)
+
+    assert names(created_after=at(3), created_before=at(5)) == ["derived", "partial"]
+    # a time with no offset is UTC
+    assert names(created_after="2024-01-01T00:03:00", created_before=at(5)) == [
+        "derived",
+        "partial",
+    ]
+    # two windows that meet share no conclusion and miss none
+    assert names(created_before=at(3)) == ["root", "other"]
+    assert names(created_after=at(3)) == ["derived", "partial", "lonely", "copy"]
+    # the newest conclusions before a time
+    assert names(created_before=at(5), newest=1) == ["partial"]
+
+    window = _decode(
+        client.get(
+            url, params={"created_after": at(3), "created_before": at(5)}
+        ).content
+    )
+    # derived's sources are live but older than the window
+    assert window["unresolved_outside"][0] == 2
+
+    # the size check counts the window: six conclusions, two of them in it
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 2)
+    assert client.get(url).status_code == 422
+    assert names(created_after=at(3), created_before=at(5)) == ["derived", "partial"]
+
+
+def test_time_bounds_that_hold_nothing_or_do_not_parse_are_422(
+    client: TestClient, sample_data: tuple[Workspace, Peer]
+):
+    workspace, _ = sample_data
+    url = f"/v3/workspaces/{workspace.name}/graph"
+    t = T0.isoformat()
+
+    backwards = client.get(url, params={"created_after": t, "created_before": t})
+    assert backwards.status_code == 422
+    assert "earlier than created_before" in backwards.json()["detail"]
+    assert client.get(url, params={"created_before": "yesterday"}).status_code == 422
+
+
+async def test_several_perspectives_come_back_as_one_graph(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    workspace, alice = sample_data
+    ids = await _seed(db_session, workspace, alice)
+    url = f"/v3/workspaces/{workspace.name}/graph"
+    me = alice.name
+    both = [json.dumps([me, "bob"]), json.dumps([me, me])]
+
+    graph = _decode(client.get(url, params={"perspective": both}).content)
+    order = _names(graph, ids)
+    assert order == ["root", "other", "derived", "partial", "lonely"]
+    # a source in the other perspective is in the same graph, so it resolves
+    d = order.index("derived")
+    assert graph["sources"][d] == [order.index("root"), order.index("other")]
+    assert graph["lineage"][d] == "complete"
+
+    one = client.get(url, params={"perspective": json.dumps([me, me])})
+    assert _names(_decode(one.content), ids) == ["other"]
+
+    # the limit is on the total: five conclusions across the two
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 4)
+    assert client.get(url, params={"perspective": both}).status_code == 422
+    newest = client.get(url, params={"perspective": both, "newest": 2})
+    assert _names(_decode(newest.content), ids) == ["partial", "lonely"]
+
+
+def test_a_perspective_is_checked_before_any_graph_is_built(
+    client: TestClient, sample_data: tuple[Workspace, Peer]
+):
+    workspace, alice = sample_data
+    url = f"/v3/workspaces/{workspace.name}/graph"
+    me = alice.name
+    pair = json.dumps([me, me])
+
+    for malformed in (f"{me}:{me}", json.dumps([me]), json.dumps([me, ""]), "{}"):
+        response = client.get(url, params={"perspective": malformed})
+        assert response.status_code == 422, malformed
+        assert "JSON array of two peer names" in response.json()["detail"]
+
+    for position in ("observer", "observed"):
+        response = client.get(url, params={"perspective": pair, position: me})
+        assert response.status_code == 422, position
+        assert "not both" in response.json()["detail"]
+
+    missing = client.get(url, params={"perspective": json.dumps([me, "no-such-peer"])})
+    assert missing.status_code == 404
+    assert "no-such-peer" in missing.json()["detail"]
 
 
 def test_a_missing_session_is_404(

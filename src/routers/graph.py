@@ -1,7 +1,10 @@
 import asyncio
+import datetime
 import hashlib
+import json
 import logging
 import time
+from typing import cast
 
 from fastapi import APIRouter, Body, Depends, Header, Path, Query
 from fastapi.responses import Response
@@ -10,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.config import settings
 from src.crud.graph import (
     GraphColumns,
+    GraphSlice,
     build_graph_columns,
     get_graph_overview,
     get_graph_rows,
@@ -75,6 +79,39 @@ def etag_matches(if_none_match: str | None, etag: str) -> bool:
 _build_slot = asyncio.Semaphore(1)
 
 
+def _perspectives(values: list[str] | None) -> list[tuple[str, str]]:
+    """Read each perspective value, a JSON array of an observer and an observed.
+
+    A peer name has no reserved character to split on, so the pair is JSON.
+    """
+    pairs: list[tuple[str, str]] = []
+    for value in values or ():
+        try:
+            pair: object = json.loads(value)
+        except ValueError:
+            pair = None
+        if (
+            not isinstance(pair, list)
+            or len(cast("list[object]", pair)) != 2
+            or not all(
+                isinstance(name, str) and name for name in cast("list[object]", pair)
+            )
+        ):
+            raise ValidationException(
+                'Each perspective must be a JSON array of two peer names, such as ["alice","bob"].'
+            )
+        observer, observed = cast("list[str]", pair)
+        pairs.append((observer, observed))
+    return pairs
+
+
+def _utc(moment: datetime.datetime | None) -> datetime.datetime | None:
+    # the filters read a time with no offset as UTC, and so does this
+    if moment is not None and moment.tzinfo is None:
+        return moment.replace(tzinfo=datetime.UTC)
+    return moment
+
+
 def _encode(cols: GraphColumns) -> tuple[bytes, str]:
     body = encode_graph(cols)
     return body, '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
@@ -95,10 +132,26 @@ async def graph(
     workspace_id: str = Path(...),
     observer: str | None = Query(None),
     observed: str | None = Query(None),
+    perspective: list[str] | None = Query(
+        None,
+        description="Several perspectives in one graph. Each value is a JSON array "
+        + 'of an observer and an observed, such as ["alice","bob"]. Repeat the '
+        + "parameter for several. Not allowed together with observer or observed.",
+    ),
     session: list[str] | None = Query(
         None,
         description="Only conclusions saved under one of these sessions. "
         + "Repeat the parameter for several. A conclusion with no session never matches.",
+    ),
+    created_after: datetime.datetime | None = Query(
+        None,
+        description="Only conclusions created at or after this ISO 8601 time. "
+        + "A time with no offset is read as UTC.",
+    ),
+    created_before: datetime.datetime | None = Query(
+        None,
+        description="Only conclusions created before this ISO 8601 time, which is "
+        + "itself left out. A time with no offset is read as UTC.",
     ),
     newest: int | None = Query(
         None,
@@ -112,12 +165,31 @@ async def graph(
     limit = settings.GRAPH.MAX_CONCLUSIONS
     if newest is not None and newest > limit:
         raise ValidationException(f"newest can be at most {limit:,}.")
+    pairs = _perspectives(perspective)
+    if pairs and (observer is not None or observed is not None):
+        raise ValidationException(
+            "Send perspective, or observer and observed, not both."
+        )
+    created_after, created_before = _utc(created_after), _utc(created_before)
+    if (
+        created_after is not None
+        and created_before is not None
+        and created_after >= created_before
+    ):
+        raise ValidationException("created_after must be earlier than created_before.")
+    only = GraphSlice(
+        perspectives=pairs,
+        sessions=session or (),
+        created_after=created_after,
+        created_before=created_before,
+    )
+    names = (observer, observed, *(name for pair in pairs for name in pair))
     started = time.perf_counter()
     async with tracked_db("graph", read_only=True) as db:
-        await require_graph_names(db, workspace_id, (observer, observed), session)
+        await require_graph_names(db, workspace_id, names, session)
         # newest cuts the graph to size, so only a request without it can be refused
         if newest is None and await graph_exceeds(
-            db, workspace_id, observer, observed, limit, session
+            db, workspace_id, observer, observed, limit, only
         ):
             prometheus_metrics.record_graph_refused()
             raise graph_too_large(limit)
@@ -127,7 +199,7 @@ async def graph(
         # the connection goes back to the pool before the CPU work below
         async with tracked_db("graph", read_only=True) as db:
             rows = await get_graph_rows(
-                db, workspace_id, observer, observed, limit, session, newest
+                db, workspace_id, observer, observed, limit, only, newest
             )
         queried = time.perf_counter()
         try:

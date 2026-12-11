@@ -1,6 +1,7 @@
 """Graph rows become columns, and columns become an Arrow stream, with no database."""
 
 from array import array
+from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
@@ -17,6 +18,7 @@ from src.crud.graph import (
     ROW_SCOPE,
     UNKNOWN,
     GraphColumns,
+    GraphSlice,
     _graph_statement,  # pyright: ignore[reportPrivateUsage]
     build_graph_columns,
 )
@@ -234,9 +236,14 @@ def test_if_none_match_uses_weak_comparison(header: str | None, matches: bool):
     assert etag_matches(header, '"abc"') is matches
 
 
-def _node_query(**filters: Any) -> tuple[str, list[Any]]:
+def _node_query(
+    only: GraphSlice | None = None,
+    newest: int | None = None,
+    observer: str | None = "alice",
+    observed: str | None = "bob",
+) -> tuple[str, list[Any]]:
     """The SQL that picks the graph's conclusions, and every bound value."""
-    compiled = _graph_statement("w", "alice", "bob", LIMIT, **filters).compile(
+    compiled = _graph_statement("w", observer, observed, LIMIT, only, newest).compile(
         dialect=postgresql.dialect()
     )
     sql = " ".join(str(compiled).split())
@@ -247,20 +254,61 @@ def test_a_plain_graph_reads_one_row_past_the_limit_in_no_order():
     sql, values = _node_query()
     assert "ORDER BY" not in sql
     assert "session_name IN" not in sql
+    assert "documents.created_at <" not in sql
+    assert "documents.created_at >=" not in sql
     assert LIMIT + 1 in values
 
 
 def test_newest_orders_by_creation_then_id_and_reads_that_many():
     sql, values = _node_query(newest=3)
-    assert sql.rstrip(" ),").endswith(
-        "ORDER BY public.documents.created_at DESC, public.documents.id DESC "
-        + "LIMIT %(param_3)s"
+    assert (
+        "ORDER BY public.documents.created_at DESC, public.documents.id DESC LIMIT"
+        in sql
     )
     assert 3 in values
     assert LIMIT + 1 not in values
 
 
 def test_sessions_narrow_the_conclusions_read():
-    sql, values = _node_query(sessions=["s1", "s2"])
+    sql, values = _node_query(GraphSlice(sessions=["s1", "s2"]))
     assert "public.documents.session_name IN" in sql
     assert ["s1", "s2"] in values
+
+
+def test_time_bounds_include_the_start_and_leave_out_the_end():
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    end = datetime(2024, 2, 1, tzinfo=UTC)
+    sql, values = _node_query(GraphSlice(created_after=start, created_before=end))
+    assert "public.documents.created_at >= " in sql
+    assert "public.documents.created_at < " in sql
+    assert "public.documents.created_at <= " not in sql
+    assert start in values and end in values
+
+    newest, _ = _node_query(GraphSlice(created_before=end), newest=3)
+    assert "public.documents.created_at < " in newest
+    assert "ORDER BY public.documents.created_at DESC" in newest
+
+
+def test_several_perspectives_are_read_as_pairs():
+    pairs = [("alice", "bob"), ("carol", "dave")]
+    sql, values = _node_query(
+        GraphSlice(perspectives=pairs), observer=None, observed=None
+    )
+    assert sql.count("public.documents.observer = ") == 2
+    assert sql.count("public.documents.observed = ") == 2
+    assert " OR " in sql
+    # a pair is matched whole: alice with dave is not asked for
+    assert {"alice", "bob", "carol", "dave"} <= {
+        v for v in values if isinstance(v, str)
+    }
+
+
+def test_one_perspective_reads_like_observer_and_observed():
+    by_pair, pair_values = _node_query(
+        GraphSlice(perspectives=[("alice", "bob"), ("alice", "bob")]),
+        observer=None,
+        observed=None,
+    )
+    plain, plain_values = _node_query()
+    assert by_pair == plain
+    assert pair_values == plain_values

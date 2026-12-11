@@ -17,6 +17,7 @@ from sqlalchemy import (
     func,
     literal,
     null,
+    or_,
     select,
     union_all,
 )
@@ -62,6 +63,19 @@ class GraphOverview:
     workspace: str
     conclusions: int
     perspectives: list[PerspectiveSummary]
+
+
+@dataclass(frozen=True)
+class GraphSlice:
+    """What narrows a graph besides observer and observed. Empty means no narrowing."""
+
+    # (observer, observed) pairs; a conclusion of any one of them is kept
+    perspectives: Sequence[tuple[str, str]] = ()
+    sessions: Sequence[str] = ()
+    # created_after is inclusive and created_before exclusive, so [a, b) and [b, c)
+    # share no conclusion and miss none
+    created_after: datetime | None = None
+    created_before: datetime | None = None
 
 
 @dataclass
@@ -177,21 +191,34 @@ def _live(
     workspace_name: str,
     observer: str | None,
     observed: str | None,
-    sessions: Sequence[str] | None = None,
+    only: GraphSlice | None = None,
 ) -> list[ColumnElement[bool]]:
     # the conclusions list's liveness: hides rows under deleted peers and sessions
     D = models.Document
+    only = only or GraphSlice()
+    pairs = list(dict.fromkeys(only.perspectives))
     if observer is not None and observed is not None:
         conds = [live_document_row(workspace_name, peer_pair=(observer, observed))]
+    elif len(pairs) == 1:
+        # one pair reads like observer and observed together, in index order
+        conds = [live_document_row(workspace_name, peer_pair=pairs[0])]
     else:
         conds = [live_document_row(workspace_name)]
         if observer is not None:
             conds.append(D.observer == observer)
         if observed is not None:
             conds.append(D.observed == observed)
+        if pairs:
+            conds.append(
+                or_(*(and_(D.observer == o, D.observed == d) for o, d in pairs))
+            )
     # a conclusion saved without a session matches no session filter
-    if sessions:
-        conds.append(D.session_name.in_(sessions))
+    if only.sessions:
+        conds.append(D.session_name.in_(only.sessions))
+    if only.created_after is not None:
+        conds.append(D.created_at >= only.created_after)
+    if only.created_before is not None:
+        conds.append(D.created_at < only.created_before)
     return conds
 
 
@@ -200,7 +227,7 @@ def _graph_statement(
     observer: str | None,
     observed: str | None,
     limit: int,
-    sessions: Sequence[str] | None = None,
+    only: GraphSlice | None = None,
     newest: int | None = None,
 ) -> CompoundSelect[Any]:
     D, S = models.Document, models.DocumentSource
@@ -218,7 +245,7 @@ def _graph_statement(
         .label("created_us"),
         D.times_derived,
         D.internal_metadata.has_key(COPIED_FROM_KEY).label("is_copy"),
-    ).where(*_live(workspace_name, observer, observed, sessions))
+    ).where(*_live(workspace_name, observer, observed, only))
     if newest is None:
         # one row past the limit tells build_graph_columns the graph is too large
         picked = picked.limit(limit + 1)
@@ -318,8 +345,8 @@ def _graph_statement(
 def graph_too_large(max_conclusions: int) -> ValidationException:
     return ValidationException(
         f"This graph has more than {max_conclusions:,} conclusions. "
-        + "Filter by observer, observed or session to request a smaller one, "
-        + "or pass newest to get its newest conclusions."
+        + "Filter by observer, observed, session or creation time to request a "
+        + "smaller one, or pass newest to get its newest conclusions."
     )
 
 
@@ -329,13 +356,13 @@ async def graph_exceeds(
     observer: str | None,
     observed: str | None,
     max_conclusions: int,
-    sessions: Sequence[str] | None = None,
+    only: GraphSlice | None = None,
 ) -> bool:
     """Whether the graph is over max_conclusions, checked without loading it."""
     D = models.Document
     over = await db.scalar(
         select(D.id)
-        .where(*_live(workspace_name, observer, observed, sessions))
+        .where(*_live(workspace_name, observer, observed, only))
         .offset(max_conclusions)
         .limit(1)
     )
@@ -429,14 +456,14 @@ async def get_graph_rows(
     observer: str | None,
     observed: str | None,
     max_conclusions: int,
-    sessions: Sequence[str] | None = None,
+    only: GraphSlice | None = None,
     newest: int | None = None,
 ) -> Sequence[Sequence[Any]]:
     # one statement, so nodes, links and source classes share a snapshot under the
     # autocommit read engine, which never opens the transaction a server-side cursor
     # would need
     statement = _graph_statement(
-        workspace_name, observer, observed, max_conclusions, sessions, newest
+        workspace_name, observer, observed, max_conclusions, only, newest
     )
     result = await db.execute(statement)
     return result.tuples().all()
