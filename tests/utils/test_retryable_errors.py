@@ -134,11 +134,20 @@ def test_transport_classification(exc: BaseException, expected: bool):
 _TPUF_REQUEST = httpx2.Request("POST", "https://tpuf.example/v2/namespaces/ns/query")
 
 
+def _tpuf_error(
+    wrapper: type[turbopuffer.APIConnectionError], cause: BaseException
+) -> turbopuffer.APIConnectionError:
+    """Build the error the 3.x SDK raises: a wrapper chained ``from err``."""
+    error = wrapper(request=_TPUF_REQUEST)
+    error.__cause__ = cause
+    return error
+
+
 @pytest.mark.parametrize(
     "exc",
     [
-        turbopuffer.APIConnectionError(request=_TPUF_REQUEST),
-        turbopuffer.APITimeoutError(request=_TPUF_REQUEST),
+        _tpuf_error(turbopuffer.APIConnectionError, httpx2.ConnectError("refused")),
+        _tpuf_error(turbopuffer.APIConnectionError, httpx2.ReadError("reset")),
     ],
 )
 def test_turbopuffer_transport_errors_are_retryable(exc: BaseException):
@@ -148,6 +157,25 @@ def test_turbopuffer_transport_errors_are_retryable(exc: BaseException):
     wrapper = RuntimeError("semantic dedup lookup failed")
     wrapper.__cause__ = exc
     assert is_retryable_error(wrapper)
+
+
+def test_turbopuffer_timeout_is_retryable():
+    exc = turbopuffer.APITimeoutError(request=_TPUF_REQUEST)
+    exc.__cause__ = httpx2.ReadTimeout("timed out")
+    assert is_retryable_error(exc)
+
+
+@pytest.mark.parametrize(
+    "cause",
+    [
+        RuntimeError("Cannot send a request, as the client has been closed."),
+        ValueError("certificate verify failed"),
+    ],
+)
+def test_turbopuffer_wrapped_non_transport_errors_are_terminal(cause: Exception):
+    """The SDK wraps any send failure as APIConnectionError; only transport
+    causes can clear up on a retry."""
+    assert not is_retryable_error(_tpuf_error(turbopuffer.APIConnectionError, cause))
 
 
 def test_transport_error_nested_in_cause_chain():
