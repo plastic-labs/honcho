@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Fixed
 
+- Deleting a session or a workspace erases the write receipts of the sessions it removed: each entry gets `erased_at`, whatever its status, which it keeps, and loses its error text. A completion that comes later leaves an erased entry as it is. Before, an entry whose work a deletion removed stayed pending until retention deleted its receipt. Migration `10852279f897` indexes `write_receipts` by tenant, workspace and session (#1714)
 - Queue status counted a work unit that ended in an error as completed, so a backlog that failed looked finished. `failed_work_units`, in the response and in each session's breakdown, now counts those units, and `completed_work_units` counts only units that finished without an error. `total_work_units` is the sum of the four. Failed units stay in the count for `DERIVER_QUEUE_ERROR_RETENTION_SECONDS` (30 days by default) (#1236, #1702)
 
 ## [3.8.0] - 2026-12-04
