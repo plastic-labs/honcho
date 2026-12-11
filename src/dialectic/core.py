@@ -5,6 +5,7 @@ This agent uses tools to gather context from the memory system
 and synthesize responses to queries about a peer.
 """
 
+import datetime
 import logging
 import time
 from collections.abc import AsyncIterator, Callable
@@ -76,6 +77,10 @@ def _get_dialectic_level_model_config(
     reasoning_level: ReasoningLevel,
 ) -> ConfiguredModelSettings:
     return settings.DIALECTIC.LEVELS[reasoning_level].MODEL_CONFIG
+
+
+def _utc_now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.UTC)
 
 
 class DialecticAgent:
@@ -457,9 +462,12 @@ class DialecticAgent:
 
         prefetched_observations = await self._prefetch_relevant_observations(query)
 
+        # Today's date, so "this week" or "the most recent" mean now. It goes
+        # with the query, not in the system prompt, which is the cached prefix.
+        asked = f"Query: {query}\nToday's date: {_utc_now():%Y-%m-%d} (UTC)"
         if prefetched_observations:
             user_content = (
-                f"Query: {query}\n\n"
+                f"{asked}\n\n"
                 f"## {self._prefetch_heading()}\n"
                 f"{self._prefetch_intro()}\n\n"
                 f"{prefetched_observations}"
@@ -468,7 +476,7 @@ class DialecticAgent:
                 task_name, "prefetched_observations", prefetched_observations, "blob"
             )
         else:
-            user_content = f"Query: {query}"
+            user_content = asked
 
         brief = await self._pair_brief()
         if brief:
