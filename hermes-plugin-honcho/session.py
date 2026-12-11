@@ -185,25 +185,29 @@ class HonchoSessionManager(
         self, session_id: str, user_peer: Any, assistant_peer: Any, *, existing: bool
     ) -> bool:
         """Join both peers to the session observing only themselves: each peer's memory is its own view, and
-        nobody observes the other. A session that already had messages may hold older flags (the AI peer used
-        to observe the user), and joining keeps stored flags, so those are set explicitly. False when auth died
-        mid-way (already recorded by _authed_call)."""
+        nobody observes the other. With ``observeAi: false`` the agent's peer is not observed at all (#1707): a
+        session-level flag overrides the peer's own on the server, so this is the only place it can be turned
+        off. A session that already had messages may hold older flags (the AI peer used to observe the user),
+        and joining keeps stored flags, so those are set explicitly. False when auth died mid-way (already
+        recorded by _authed_call)."""
         try:
-            peers = (user_peer, assistant_peer)
+            observe_ai = getattr(self._config, "observe_ai", True) is not False
+            joins = (
+                (user_peer, observe_self()),
+                (assistant_peer, observe_self(observe_me=observe_ai)),
+            )
             self._authed_call(
                 "session peer setup",
-                lambda: self._sdk_session(session_id).add_peers(
-                    [(peer, observe_self()) for peer in peers]
-                ),
+                lambda: self._sdk_session(session_id).add_peers(list(joins)),
             )
             if existing:
                 self._authed_call(
                     "session peer configuration",
                     lambda: [
                         self._sdk_session(session_id).set_peer_configuration(
-                            peer, observe_self()
+                            peer, config
                         )
-                        for peer in peers
+                        for peer, config in joins
                     ],
                 )
         except HonchoAuthError:

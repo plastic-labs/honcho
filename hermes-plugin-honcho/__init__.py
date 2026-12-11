@@ -242,6 +242,8 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         self._cron_skipped = (
             False  # cron and flush contexts disable the plugin entirely
         )
+        # An API-server session waits for its first turn to learn who the user is (_adopt_api_author).
+        self._api_author_pending = False
         # What the one-time move to the new config changed that the user chose, told once by the model.
         self._migration_notices: list[str] = []
         # What it changed that the user only needs to see, not act on: shown on the CLI, never told by the model.
@@ -375,6 +377,9 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             self._lazy_init_kwargs = dict(kwargs)
             self._lazy_init_session_id = session_id
             self._session_key = self._resolve_session_key(cfg, session_id, **kwargs)
+            # Hermes opens every API-server session as user "api", so every caller would share one peer and
+            # one memory (#1627). The first turn's author decides instead; until it arrives, init waits.
+            self._api_author_pending = platform == "api_server"
 
             # Session creation can block on Honcho/DB outages, so startup fails open in a background thread.
             self._start_session_init_background(wait_timeout=0.1)
@@ -402,10 +407,33 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
 
     def _can_start_init(self) -> bool:
         return (
-            not (self._cron_skipped or self._session_initialized)
+            not (
+                self._cron_skipped
+                or self._session_initialized
+                or self._api_author_pending
+            )
             and bool(self._config)
             and self._lazy_init_kwargs is not None
         )
+
+    def _adopt_api_author(self) -> None:
+        """An API-server session takes its first turn's human author as its user (#1627): ``/v1/runs`` can name
+        one, and the session, recall and writes are then filed under that person. With no author, or a bot,
+        it keeps the "api" identity Hermes opened it with, so a single-user API setup keeps its memory. Then
+        init may start."""
+        self._api_author_pending = False
+        author_id = str(self._turn_author.get("id") or "").strip()
+        if (
+            author_id
+            and not self._turn_author.get("is_bot")
+            and self._lazy_init_kwargs is not None
+        ):
+            self._lazy_init_kwargs = {
+                **self._lazy_init_kwargs,
+                "user_id": author_id,
+                "user_id_alt": None,
+            }
+        self._start_session_init_background()
 
     def _run_session_init(self, label: str) -> bool:
         """Run _do_session_init with the deferred kwargs; on failure discard the manager
@@ -960,6 +988,8 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             "name": kwargs.get("author_name") or None,
             "is_bot": bool(kwargs.get("author_is_bot")),
         }
+        if self._api_author_pending:
+            self._adopt_api_author()
         if self._first_turn_seen is None:
             self._first_turn_seen = turn_number
         self._refresh_agent_model_header(kwargs.get("model"))

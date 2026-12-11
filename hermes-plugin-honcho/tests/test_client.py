@@ -378,14 +378,41 @@ class TestGetHonchoClient:
     @pytest.mark.skipif(
         not importlib.util.find_spec("honcho"), reason="honcho SDK not installed"
     )
-    def test_local_base_url_without_host_key_uses_placeholder(self):
-        """Without an explicit apiKey anywhere in honcho.json, a local
-        base_url gets the SDK's non-empty placeholder instead of the (likely
-        cloud, env-sourced) resolved key."""
+    @pytest.mark.parametrize(
+        "base_url", ["http://localhost:8000", "http://192.168.1.20:8000"]
+    )
+    def test_local_base_url_gets_the_key_from_the_environment(self, base_url):
+        """Regression for #1719: a key from HONCHO_API_KEY (not in honcho.json) reaches an authenticated
+        server on loopback or the LAN. It used to be swapped for the 'local' placeholder, so every
+        request 401'd while the same key in honcho.json worked."""
         fake_honcho = MagicMock(name="Honcho")
         cfg = HonchoClientConfig(
-            api_key="cloud-root-key",
-            base_url="http://localhost:8000",
+            api_key="env-sourced-key",
+            base_url=base_url,
+            host="hermes",
+            workspace_id="hermes",
+            raw={},
+        )
+
+        with patch("honcho.Honcho", return_value=fake_honcho) as mock_honcho:
+            get_honcho_client(cfg)
+
+        assert mock_honcho.call_args.kwargs["api_key"] == "env-sourced-key"
+
+    @pytest.mark.skipif(
+        not importlib.util.find_spec("honcho"), reason="honcho SDK not installed"
+    )
+    @pytest.mark.parametrize(
+        "base_url", ["http://honcho:8000", "https://honcho.example.com"]
+    )
+    def test_no_key_sends_the_placeholder_to_any_server(self, base_url, monkeypatch):
+        """With no key resolved, the SDK gets 'local', never None: given None it reads
+        HONCHO_API_KEY from the process environment itself, past the profile's secret scope."""
+        monkeypatch.setenv("HONCHO_API_KEY", "process-wide-key")
+        fake_honcho = MagicMock(name="Honcho")
+        cfg = HonchoClientConfig(
+            api_key=None,
+            base_url=base_url,
             host="hermes",
             workspace_id="hermes",
             raw={},
