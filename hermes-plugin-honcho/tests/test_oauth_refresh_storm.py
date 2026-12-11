@@ -113,15 +113,22 @@ def test_a_grant_stored_before_grant_ids_keys_on_its_client(tmp_path):
 
 @pytest.mark.parametrize(
     "age, carried, want_exchanges",
-    [(10, False, 0), (10, True, 1), (120, False, 1), (None, False, 1)],
-    ids=["10s", "10s-and-carried", "120s", "unknown"],
+    [
+        (10, False, 0),
+        (10, True, 1),
+        (120, False, 1),
+        (None, False, 1),
+        (-3600, False, 1),
+    ],
+    ids=["10s", "10s-and-carried", "120s", "unknown", "clock-stepped-back"],
 )
 def test_a_forced_refresh_adopts_a_token_issued_in_the_last_minute(
     tmp_path, exchanges, age, carried, want_exchanges
 ):
     """The 401 came from a request that did not carry a token that new; another exchange would only log
     every sibling out. Older tokens, and grants stored before issuedAt, still exchange, and so does a token
-    the failed request did carry: that one is known dead."""
+    the failed request did carry: that one is known dead. So does one whose issuedAt is in the future, as
+    when the local clock stepped backwards after it was issued."""
     path = tmp_path / "honcho.json"
     cred = _login(path)
     cred.issued_at = 0 if age is None else time.time() - age

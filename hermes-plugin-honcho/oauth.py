@@ -589,7 +589,9 @@ def force_refresh_token(
         if (
             cred.issued_at
             and cred.access_token != failed_access_token
-            and now - cred.issued_at < _ROTATION_ADOPT_SECONDS
+            # issuedAt is local wall clock: a clock stepped backwards makes the age negative, which must not read
+            # as "just issued" until the token expires.
+            and 0 <= now - cred.issued_at < _ROTATION_ADOPT_SECONDS
             and not cred.is_expired(now=now)
         ):
             _cache_token(key, path, cred)
