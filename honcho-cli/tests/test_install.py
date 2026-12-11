@@ -115,3 +115,26 @@ def test_every_catalog_agent_is_detected():
         for name in re.findall(r'name: "([^"]+)"', section)
     }
     assert names <= {a.name for a in AGENTS}
+
+
+def test_peer_name_is_merged_into_the_file_as_it_is_after_the_prompt(
+    machine, monkeypatch
+):
+    """A plugin that writes its block while the prompt waits keeps its change."""
+    config = machine / ".honcho" / "config.json"
+
+    def prompt(*_a, **_k):
+        config.write_text(
+            json.dumps({"apiKey": KEY, "hosts": {"codex": {"apiKey": "late"}}})
+        )
+        return "Ada"
+
+    monkeypatch.setattr("honcho_cli.commands.install.typer.prompt", prompt)
+    from honcho_cli.commands.install import _ensure_peer_name
+
+    _ensure_peer_name(interactive=True)
+    assert json.loads(config.read_text()) == {
+        "apiKey": KEY,
+        "hosts": {"codex": {"apiKey": "late"}},
+        "peerName": "Ada",
+    }

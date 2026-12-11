@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - `honcho ingest derive` shows the estimate and asks `Derive N records (T tokens)?` before releasing anything, warning while the dry run is on that any derive ends it for the whole workspace. It releases only what the estimate counted, so records arriving while you read it wait for the next derive. `--yes` skips the question; with `--json` or without a terminal it is required (`CONFIRMATION_REQUIRED` otherwise), so a script that ran `honcho ingest derive` adds `--yes`. Experimental commands may change like this
 - `honcho ingest status` says `First import: T tokens to derive` with the tokens that will be modeled, from the estimate, instead of every waiting token. Against a server without the estimate it shows the old line
 
+### Fixed
+
+- `honcho init`, `honcho install` and a token refresh no longer overwrite `~/.honcho/config.json` when it isn't valid JSON. The file also holds every Honcho plugin's settings and credentials (`hosts.*`), and the CLI used to read a broken file as empty and write its own keys over it, which erased them. `init` and `install` now exit 1 with a `config_unreadable` error naming the line and column, and change nothing. A token refresh warns and keeps the new token for the current command only. The CLI also writes the file through a temp file and a rename, so a crash can't leave it half-written
+
 ## [0.7.0] - 2026-12-04
 
 ### Added
