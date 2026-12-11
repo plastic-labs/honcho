@@ -1,8 +1,9 @@
 import logging
 import random
 import time
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
+from typing import NamedTuple
 
 import sqlalchemy as sa
 from alembic import op
@@ -17,6 +18,10 @@ logger = logging.getLogger("alembic")
 BUILD_TIMEOUT = "60min"
 # In-place retries of one short-lock statement (ON ONLY, ATTACH, a partitioned DROP).
 SHORT_LOCK_ATTEMPTS = 5
+# The statement_timeout of one ANALYZE (a partition, or a plain table).
+ANALYZE_TIMEOUT = "10min"
+# pg_statistic_ext.stxkind code of each statistics kind.
+STATISTICS_KIND_CODES = {"ndistinct": "d", "dependencies": "f", "mcv": "m"}
 
 
 def get_schema() -> str:
@@ -458,3 +463,196 @@ def drop_index_online(name: str, table: str) -> None:
         return
     with op.get_context().autocommit_block(), build_timeouts():
         op.execute(f'DROP INDEX CONCURRENTLY IF EXISTS "{schema}"."{name}"')
+
+
+class StatisticsSpec(NamedTuple):
+    """One extended statistics object: its name, its columns and its kinds.
+
+    `kinds` are keys of STATISTICS_KIND_CODES. On a partitioned table `name` is
+    the base of each partition's object name (_statistics_name).
+    """
+
+    name: str
+    columns: tuple[str, ...]
+    kinds: tuple[str, ...]
+
+
+# (schema of the relation, relation, columns, kind codes) of a statistics object.
+type _StatisticsDefinition = tuple[str, str, frozenset[str], frozenset[str]]
+
+
+def _quote(identifier: str) -> str:
+    """The identifier in double quotes, with each embedded double quote doubled."""
+    return '"' + identifier.replace('"', '""') + '"'
+
+
+def _statistics_relations(table: str) -> list[str]:
+    """The relations that hold the table's rows: its partitions, or the table."""
+    return _partitions(table) if _is_partitioned(table) else [table]
+
+
+def _statistics_name(name: str, table: str, relation: str) -> str:
+    full = name if relation == table else f"{name}_{relation.removeprefix(table + '_')}"
+    if len(full.encode()) > 63:
+        raise ValueError(f"statistics name {full} is longer than 63 bytes")
+    return full
+
+
+def _statistics_definition(name: str) -> _StatisticsDefinition | None:
+    """The definition of the statistics object with this name in the schema, or None.
+
+    The lookup is by the object's own schema and name. Its relation can be in
+    another schema, and the definition says so.
+    """
+    row = (
+        op.get_bind()
+        .execute(
+            sa.text(
+                "SELECT cn.nspname, c.relname,"
+                + " ARRAY(SELECT a.attname FROM unnest(s.stxkeys) AS k(attnum)"
+                + " JOIN pg_attribute a"
+                + " ON a.attrelid = s.stxrelid AND a.attnum = k.attnum),"
+                + " s.stxkind::text[]"
+                + " FROM pg_statistic_ext s"
+                + " JOIN pg_namespace n ON n.oid = s.stxnamespace"
+                + " JOIN pg_class c ON c.oid = s.stxrelid"
+                + " JOIN pg_namespace cn ON cn.oid = c.relnamespace"
+                + " WHERE s.stxname = :name AND n.nspname = :schema"
+            ),
+            {"name": name, "schema": get_schema()},
+        )
+        .first()
+    )
+    if row is None:
+        return None
+    return row[0], row[1], frozenset(row[2]), frozenset(row[3])
+
+
+def _wanted_statistics(spec: StatisticsSpec, relation: str) -> _StatisticsDefinition:
+    unknown = set(spec.kinds) - set(STATISTICS_KIND_CODES)
+    if unknown or not spec.kinds:
+        raise ValueError(f"statistics kinds of {spec.name} are not valid: {spec.kinds}")
+    return (
+        get_schema(),
+        relation,
+        frozenset(spec.columns),
+        frozenset(STATISTICS_KIND_CODES[kind] for kind in spec.kinds),
+    )
+
+
+def _require_own_transaction(what: str) -> None:
+    """Raise when env.py runs in a transaction that the caller opened.
+
+    There each statement would hold its lock until the caller commits, and a
+    failed statement would abort the work that is done. Nothing in this repo
+    takes that branch.
+    """
+    if caller_owns_transaction():
+        raise RuntimeError(
+            f"{what} needs env.py to own the transaction; it does not run in a"
+            + " transaction that the caller opened"
+        )
+
+
+@contextmanager
+def analyze_timeout(timeout: str = ANALYZE_TIMEOUT) -> Generator[None]:
+    """A longer statement_timeout for one ANALYZE. The lock_timeout stays as it is."""
+    connection = op.get_bind()
+    statement_timeout = connection.scalar(sa.text("SHOW statement_timeout"))
+    connection.execute(sa.text(f"SET statement_timeout = '{timeout}'"))
+    try:
+        yield
+    finally:
+        # ai: a dropped connection can't be restored; let the ANALYZE's own error surface.
+        if not connection.invalidated:
+            try:
+                connection.execute(
+                    sa.text("SELECT set_config('statement_timeout', :value, false)"),
+                    {"value": statement_timeout},
+                )
+            except DBAPIError:
+                if not connection.invalidated:
+                    raise
+
+
+def ensure_statistics(table: str, specs: Sequence[StatisticsSpec]) -> None:
+    """Create extended statistics on a plain or a partitioned table, then ANALYZE.
+
+    Postgres multiplies the selectivities of the columns in a WHERE clause.
+    Columns that depend on each other (a workspace is in one tenant) then get a
+    row estimate that is much too low. A statistics object holds the most common
+    combinations of its columns and how much one column determines another, and
+    the planner uses them for equality predicates on those columns.
+
+    The planner prunes a tenant's read to one partition and reads the statistics
+    of that partition. Thus a partitioned table gets one object on each
+    partition, named `name` plus the partition's suffix, and none on the parent.
+    Autovacuum's ANALYZE keeps the objects current after this.
+
+    An object holds no data until ANALYZE runs. This function runs ANALYZE one
+    time on each relation, after all the objects of that relation exist.
+
+    CREATE STATISTICS and ANALYZE take SHARE UPDATE EXCLUSIVE on the relation.
+    Reads and writes continue. A VACUUM, an ANALYZE or DDL on the same relation
+    conflicts, so each statement keeps the migration's lock_timeout and retries
+    in place (_execute_short_lock). Each statement is its own transaction, thus
+    a failure keeps the relations that are done.
+
+    It is safe to run again: an object with the same relation, columns and kinds
+    is kept, a missing one is created, and each relation is analyzed again. An
+    object that has the name but a different definition raises.
+
+    It raises in the caller-owned branch (env.py in the caller's transaction).
+    """
+    _require_own_transaction("ensure_statistics")
+    schema = _quote(get_schema())
+    with op.get_context().autocommit_block():
+        for relation in _statistics_relations(table):
+            target = f"{schema}.{_quote(relation)}"
+            for spec in specs:
+                name = _statistics_name(spec.name, table, relation)
+                wanted = _wanted_statistics(spec, relation)
+                existing = _statistics_definition(name)
+                if existing is None:
+                    columns = ", ".join(_quote(column) for column in spec.columns)
+                    _execute_short_lock(
+                        f"CREATE STATISTICS {schema}.{_quote(name)}"
+                        + f" ({', '.join(spec.kinds)}) ON {columns} FROM {target}"
+                    )
+                elif existing != wanted:
+                    raise RuntimeError(
+                        f"statistics {name} exists with another definition:"
+                        + f" {existing}, expected {wanted}"
+                    )
+            started = time.monotonic()
+            with analyze_timeout():
+                _execute_short_lock(f"ANALYZE {target}")
+            logger.info("Analyzed %s in %.1fs", relation, time.monotonic() - started)
+
+
+def drop_statistics(table: str, specs: Sequence[StatisticsSpec]) -> None:
+    """Drop the statistics objects that ensure_statistics made.
+
+    An absent object is skipped. An object that has the name but a different
+    definition is not this revision's: it stays, with a warning. The single-column
+    statistics that ANALYZE refreshed stay as they are.
+
+    It raises in the caller-owned branch (env.py in the caller's transaction).
+    """
+    _require_own_transaction("drop_statistics")
+    schema = _quote(get_schema())
+    with op.get_context().autocommit_block():
+        for relation in _statistics_relations(table):
+            for spec in specs:
+                name = _statistics_name(spec.name, table, relation)
+                existing = _statistics_definition(name)
+                if existing is None:
+                    continue
+                if existing != _wanted_statistics(spec, relation):
+                    logger.warning(
+                        "statistics %s has another definition (%s); not dropped",
+                        name,
+                        existing,
+                    )
+                    continue
+                _execute_short_lock(f"DROP STATISTICS {schema}.{_quote(name)}")
