@@ -6,11 +6,12 @@ from typing import Any
 from honcho_granola.mapping import (
     GRANOLA,
     MAX_CONTENT,
-    UNATTRIBUTED,
+    MAX_NAME,
     delete_records,
     note_records,
     participants_of,
     person_id,
+    room_of,
     series_key,
     series_of,
     summary_record,
@@ -44,7 +45,15 @@ def test_the_summary_is_written_by_granola_not_the_owner() -> None:
     series = series_of(WEEKLY_1)
     record = summary_record(WEEKLY_1, series, INSTANCE)
 
-    assert record["author"] == GRANOLA == {"id": "granola:notes", "name": "Granola"}
+    assert (
+        record["author"]
+        == GRANOLA
+        == {
+            "id": "granola:notes",
+            "name": "Granola",
+            "linkable": False,
+        }
+    )
     assert record["source"] == "granola"
     assert record["source_instance"] == INSTANCE
     assert record["source_id"] == "not_weekly00000001"
@@ -189,7 +198,7 @@ def test_a_shared_accounts_microphone_is_not_credited_to_it() -> None:
     )
     assert all(t["author"] != _person(ALEX) for t in turns)
     mic = turns[0]
-    assert mic["author"] == UNATTRIBUTED
+    assert mic["author"] == room_of(series_of(WEEKLY_1))
     assert mic["metadata"]["speaker"] == "microphone"
     assert "Morning all." in mic["content"]
     # A named speaker is still the attendee with that name.
@@ -208,9 +217,9 @@ def test_a_named_speaker_is_the_attendee_with_that_name() -> None:
     assert second["content"] == "Morning."
 
 
-def test_any_other_speaker_is_granola_with_the_label_it_gave() -> None:
+def test_any_other_speaker_is_the_meetings_room_with_the_label_granola_gave() -> None:
     turns = _turns()
-    by_granola = [t for t in turns if t["author"] == UNATTRIBUTED]
+    by_granola = [t for t in turns if t["author"] == room_of(series_of(WEEKLY_1))]
     # A diarization label, a bare "them", and a name that's no attendee's:
     # each its own turn, never guessed to be a person.
     assert [t["metadata"]["speaker"] for t in by_granola] == [
@@ -291,12 +300,42 @@ def test_a_name_two_attendees_share_is_never_guessed() -> None:
     [turn] = transcript_records(
         meeting, series_of(meeting), INSTANCE, meeting["transcript"]
     )
-    assert turn["author"] == UNATTRIBUTED
+    assert turn["author"] == room_of(series_of(meeting))
     assert turn["metadata"]["speaker"] == "Sam Roe"
 
 
-def test_unattributed_turns_are_not_the_notes_account() -> None:
-    # The notes account is modeled; a voice nobody can name must not feed it.
-    assert UNATTRIBUTED["bot"] is True
+def test_a_room_is_modeled_and_belongs_to_one_series() -> None:
+    # What nobody can be named for builds memory about the meeting series, on
+    # an account that is no person: no email to link it to one, not a bot.
+    weekly = room_of(series_of(WEEKLY_1))
+    # One account per series; its name follows the note, as the container's does.
+    assert weekly["id"] == room_of(series_of(WEEKLY_2))["id"]
+    assert weekly["name"] == f"{series_of(WEEKLY_1).name} (room)"
+    assert "bot" not in weekly
+    assert weekly["linkable"] is False  # never linked with anyone
+    assert "email" not in weekly
+    assert weekly["id"] != GRANOLA["id"]
+    assert room_of(series_of(CUSTOMER))["id"] != weekly["id"]
+
+
+def test_the_notes_account_is_modeled_but_unlinkable() -> None:
     assert "bot" not in GRANOLA
-    assert UNATTRIBUTED["id"] != GRANOLA["id"]
+    assert GRANOLA["linkable"] is False
+
+
+def test_a_rooms_name_fits_the_ingest_limit() -> None:
+    long = note(
+        "not_longtitle0001",
+        "2026-11-05T10:00:00Z",
+        "2026-11-05T11:00:00Z",
+        title="x" * MAX_NAME,
+    )
+    room = room_of(series_of(long))
+    assert len(room["name"]) <= MAX_NAME
+    assert room["name"].endswith(" (room)")
+
+
+def test_an_untitled_notes_room_is_its_own() -> None:
+    room = room_of(series_of(UNTITLED))
+    assert room["id"] == f"room:{series_of(UNTITLED).id}"
+    assert room["name"].endswith(" (room)")
