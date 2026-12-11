@@ -62,6 +62,11 @@ export interface PeerResponse {
   metadata: Record<string, unknown>
   configuration: Record<string, unknown>
   created_at: string
+  /**
+   * In an auto workspace, the ID of the peer this peer was linked into as the
+   * same person; null for every other peer. Absent on servers that predate it.
+   */
+  merged_into?: string | null
 }
 
 export interface PeerCreateParams {
