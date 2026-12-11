@@ -89,7 +89,7 @@ def test_deduction_prompt_asks_for_card_upkeep_with_edits() -> None:
     specialist = DeductionSpecialist()
     prompt = specialist.build_system_prompt("alice", peer_card_enabled=True)
     assert "Peer Card Upkeep" in prompt
-    assert "including when the card is long or full" in prompt
+    assert "including when the card is empty, long or full" in prompt
     assert "edit_peer_card" in prompt
 
     user = specialist.build_user_prompt(
@@ -101,6 +101,30 @@ def test_deduction_prompt_asks_for_card_upkeep_with_edits() -> None:
     # With the card tools off, the checklist does not ask for card changes.
     disabled = specialist.build_user_prompt("alice", None)
     assert "edit_peer_card" not in disabled
+
+
+@pytest.mark.parametrize("empty_card", [None, []])
+def test_deduction_prompt_shows_an_empty_card(empty_card: list[str] | None) -> None:
+    """An empty or missing card still gets a section that asks deduction to build it.
+
+    Leaving the section out told the model nothing about the card, and a card
+    cleared to `[]` stayed empty across omni dreams (DEV-3588).
+    """
+    specialist = DeductionSpecialist()
+    user = specialist.build_user_prompt(
+        "alice", None, peer_card=empty_card, peer_card_enabled=True
+    )
+    assert "## CURRENT PEER CARD (empty, 0 of 40 entries)" in user
+    assert "no peer card yet" in user
+    assert "edit_peer_card" in user
+    # Building is conditional on evidence, so a peer with none keeps an empty
+    # card rather than one that restates its id.
+    assert "When nothing supports an entry, leave the card empty" in user
+    assert "only restates the target observee's id" in user
+
+    # With the card tools off there is no card to build, so no section.
+    disabled = specialist.build_user_prompt("alice", None, peer_card=empty_card)
+    assert "CURRENT PEER CARD" not in disabled
 
 
 @pytest.mark.asyncio
