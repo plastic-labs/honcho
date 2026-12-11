@@ -6903,6 +6903,9 @@
           "304": {
             "description": "The graph matches the If-None-Match ETag."
           },
+          "429": {
+            "description": "Too many graph requests are already waiting in this process. Retry-After says how many seconds to wait."
+          },
           "422": {
             "description": "Validation Error",
             "content": {

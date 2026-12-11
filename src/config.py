@@ -1397,6 +1397,10 @@ class GraphSettings(HonchoSettings):
     # Above this, GET /graph asks the caller to filter by observer or observed.
     MAX_CONCLUSIONS: Annotated[int, Field(gt=0)] = 150_000
 
+    # How many GET /graph requests may wait in one process for the graph being
+    # built. One more is answered 429. 0 lets none wait.
+    MAX_WAITING: Annotated[int, Field(ge=0)] = 4
+
 
 ExperimentalFeature = Literal["auto_workspaces"]
 

@@ -1,13 +1,15 @@
 import asyncio
+import contextlib
 import datetime
 import hashlib
 import json
 import logging
 import time
+from collections.abc import AsyncGenerator
 from typing import cast
 
 from fastapi import APIRouter, Body, Depends, Header, Path, Query
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import settings
@@ -92,9 +94,62 @@ def etag_matches(if_none_match: str | None, etag: str) -> bool:
     )
 
 
-# a build holds about 1 KB per conclusion, so one at a time keeps the process
-# inside its memory limit; the lock is per process, so shared-pool tenants share it
-_build_slot = asyncio.Semaphore(1)
+class GraphBusy(Exception):
+    """Too many requests already wait for a graph build in this process."""
+
+    def __init__(self, waiting: int):
+        super().__init__(f"{waiting} graph requests are already waiting")
+        self.waiting: int = waiting
+
+
+# What one graph build is taken to last when telling a refused caller how long to
+# wait. A build of 140,000 conclusions took about 1.9 s on staging.
+BUILD_SECONDS = 2
+RETRY_AFTER_MAX = 30
+
+
+def retry_after(waiting: int) -> int:
+    """Seconds until the build under way and those waiting for it should be done."""
+    return min(RETRY_AFTER_MAX, BUILD_SECONDS * (waiting + 1))
+
+
+class BuildSlot:
+    """One graph build at a time in this process, and a bound on how many wait.
+
+    A build holds about 1 KB per conclusion, so one at a time keeps the process
+    inside its memory limit. The slot is per process, so shared-pool tenants share it.
+    """
+
+    def __init__(self) -> None:
+        self._slot: asyncio.Semaphore = asyncio.Semaphore(1)
+        self.waiting: int = 0
+
+    @contextlib.asynccontextmanager
+    async def claim(self, max_waiting: int) -> AsyncGenerator[None]:
+        """Hold the slot, waiting for it when at most max_waiting others already do.
+
+        Raises:
+            GraphBusy: If max_waiting requests are already waiting.
+        """
+        # a free slot is taken without yielding to the loop, so it never counts
+        if self._slot.locked():
+            if self.waiting >= max_waiting:
+                raise GraphBusy(self.waiting)
+            self.waiting += 1
+            try:
+                await self._slot.acquire()
+            finally:
+                # also runs when the wait is cancelled, as when the caller goes away
+                self.waiting -= 1
+        else:
+            await self._slot.acquire()
+        try:
+            yield
+        finally:
+            self._slot.release()
+
+
+_build_slot = BuildSlot()
 
 
 def _perspectives(values: list[str] | None) -> list[tuple[str, str]]:
@@ -163,6 +218,10 @@ def _encode(cols: GraphColumns) -> tuple[bytes, str]:
             "content": {MEDIA_TYPE: {"schema": {"type": "string", "format": "binary"}}},
         },
         304: {"description": "The graph matches the If-None-Match ETag."},
+        429: {
+            "description": "Too many graph requests are already waiting in this "
+            + "process. Retry-After says how many seconds to wait.",
+        },
     },
 )
 async def graph(
@@ -236,26 +295,38 @@ async def graph(
             prometheus_metrics.record_graph_refused()
             raise graph_too_large(limit)
     probed = time.perf_counter()
-    async with _build_slot:
-        claimed = time.perf_counter()
-        # the connection goes back to the pool before the CPU work below
-        async with tracked_db("graph", read_only=True) as db:
-            rows = await get_graph_rows(
-                db, workspace_id, observer, observed, limit, only, newest
-            )
-        queried = time.perf_counter()
-        try:
-            # the thread keeps the loop from blocking outright, but the build holds the
-            # GIL, so other requests on this process mostly wait until it finishes
-            cols = await asyncio.to_thread(build_graph_columns, rows, limit)
-        except ValidationException:
-            prometheus_metrics.record_graph_refused()
-            raise
-        # the rows are the largest object; free them before encoding
-        del rows
-        built = time.perf_counter()
-        body, etag = await asyncio.to_thread(_encode, cols)
-        encoded = time.perf_counter()
+    try:
+        async with _build_slot.claim(settings.GRAPH.MAX_WAITING):
+            claimed = time.perf_counter()
+            # the connection goes back to the pool before the CPU work below
+            async with tracked_db("graph", read_only=True) as db:
+                rows = await get_graph_rows(
+                    db, workspace_id, observer, observed, limit, only, newest
+                )
+            queried = time.perf_counter()
+            try:
+                # the thread keeps the loop from blocking outright, but the build holds the
+                # GIL, so other requests on this process mostly wait until it finishes
+                cols = await asyncio.to_thread(build_graph_columns, rows, limit)
+            except ValidationException:
+                prometheus_metrics.record_graph_refused()
+                raise
+            # the rows are the largest object; free them before encoding
+            del rows
+            built = time.perf_counter()
+            body, etag = await asyncio.to_thread(_encode, cols)
+            encoded = time.perf_counter()
+    except GraphBusy as busy:
+        prometheus_metrics.record_graph_busy()
+        seconds = retry_after(busy.waiting)
+        return JSONResponse(
+            status_code=429,
+            content={
+                "detail": "Too many graphs are waiting to be built. "
+                + f"Try again in {seconds} seconds."
+            },
+            headers={"Retry-After": str(seconds)},
+        )
     stages = {
         "probe": probed - started,
         "wait": claimed - probed,

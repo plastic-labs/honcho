@@ -1,5 +1,6 @@
 """Graph rows become columns, and columns become an Arrow stream, with no database."""
 
+import asyncio
 from array import array
 from datetime import UTC, date, datetime
 from typing import Any, cast
@@ -24,7 +25,14 @@ from src.crud.graph import (
     summarize_days,
 )
 from src.exceptions import ValidationException
-from src.routers.graph import described, etag_matches
+from src.routers.graph import (
+    RETRY_AFTER_MAX,
+    BuildSlot,
+    GraphBusy,
+    described,
+    etag_matches,
+    retry_after,
+)
 from src.utils import graph_arrow
 from src.utils.graph_arrow import MEDIA_TYPE, encode_graph
 
@@ -357,3 +365,98 @@ def test_headers_say_how_many_conclusions_and_from_when():
         "Graph-Created-Last": "2024-01-01T00:00:00.000001+00:00",
     }
     assert described(build_graph_columns([], LIMIT)) == {"Graph-Conclusions": "0"}
+
+
+async def _hold(slot: BuildSlot, max_waiting: int, release: asyncio.Event) -> None:
+    async with slot.claim(max_waiting):
+        await release.wait()
+
+
+async def _settle() -> None:
+    # lets every task started so far run up to its next wait
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+async def test_a_free_slot_is_taken_without_waiting():
+    slot = BuildSlot()
+    async with slot.claim(0):
+        assert slot.waiting == 0
+    # and it is free again, even with no request allowed to wait
+    async with slot.claim(0):
+        pass
+
+
+async def test_requests_wait_up_to_the_bound_and_the_next_is_refused():
+    slot = BuildSlot()
+    release = asyncio.Event()
+    building = asyncio.create_task(_hold(slot, 2, release))
+    await _settle()
+    waiters = [asyncio.create_task(_hold(slot, 2, release)) for _ in range(2)]
+    await _settle()
+    assert slot.waiting == 2
+
+    with pytest.raises(GraphBusy) as refused:
+        async with slot.claim(2):
+            pass
+    assert refused.value.waiting == 2
+    # a refusal neither waits nor takes a place
+    assert slot.waiting == 2
+
+    release.set()
+    await asyncio.gather(building, *waiters)
+    assert slot.waiting == 0
+    async with slot.claim(0):
+        pass
+
+
+async def test_a_bound_of_zero_lets_no_request_wait():
+    slot = BuildSlot()
+    release = asyncio.Event()
+    building = asyncio.create_task(_hold(slot, 0, release))
+    await _settle()
+
+    with pytest.raises(GraphBusy):
+        async with slot.claim(0):
+            pass
+
+    release.set()
+    await building
+
+
+async def test_a_cancelled_wait_gives_its_place_back():
+    slot = BuildSlot()
+    release = asyncio.Event()
+    building = asyncio.create_task(_hold(slot, 1, release))
+    await _settle()
+    gone = asyncio.create_task(_hold(slot, 1, release))
+    await _settle()
+    assert slot.waiting == 1
+
+    gone.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await gone
+    assert slot.waiting == 0
+
+    # the place is free for another request, which gets the slot in its turn
+    after = asyncio.create_task(_hold(slot, 1, release))
+    await _settle()
+    assert slot.waiting == 1
+    release.set()
+    await asyncio.gather(building, after)
+    assert slot.waiting == 0
+
+
+async def test_a_build_that_fails_frees_the_slot():
+    slot = BuildSlot()
+    with pytest.raises(RuntimeError):
+        async with slot.claim(0):
+            raise RuntimeError("the build failed")
+    async with slot.claim(0):
+        pass
+
+
+def test_retry_after_counts_the_builds_ahead_and_is_capped():
+    assert retry_after(0) == 2
+    assert retry_after(4) == 10
+    assert retry_after(1_000) == RETRY_AFTER_MAX

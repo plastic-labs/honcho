@@ -1,5 +1,6 @@
 """The conclusion graph routes answer for the caller's workspace."""
 
+import asyncio
 import datetime
 import json
 from typing import Any, cast
@@ -15,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src import models
 from src.config import settings
 from src.models import Peer, Workspace
+from src.routers import graph as graph_router
 from src.security import JWTParams, create_jwt
 from src.telemetry import prometheus_metrics
 from src.utils.graph_arrow import MEDIA_TYPE
@@ -753,6 +755,57 @@ async def test_headers_say_what_the_graph_holds(
     assert empty.status_code == 200
     assert empty.headers["graph-conclusions"] == "0"
     assert "graph-created-first" not in empty.headers
+
+
+async def test_a_request_past_the_waiting_bound_is_429(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    workspace, alice = sample_data
+    await _seed(db_session, workspace, alice)
+    url = f"/v3/workspaces/{workspace.name}/graph"
+    busy, built = MagicMock(), MagicMock()
+    monkeypatch.setattr(prometheus_metrics, "record_graph_busy", busy)
+    monkeypatch.setattr(prometheus_metrics, "record_graph_built", built)
+
+    # a slot another request holds, with two more waiting for it
+    slot = graph_router.BuildSlot()
+    slot._slot = asyncio.Semaphore(0)  # pyright: ignore[reportPrivateUsage]
+    slot.waiting = 2
+    monkeypatch.setattr(graph_router, "_build_slot", slot)
+    monkeypatch.setattr(settings.GRAPH, "MAX_WAITING", 2)
+
+    response = client.get(url)
+    assert response.status_code == 429
+    # the build under way and the two waiting, at two seconds each
+    assert response.headers["retry-after"] == "6"
+    assert "Try again in 6 seconds" in response.json()["detail"]
+    busy.assert_called_once_with()
+    built.assert_not_called()
+
+    # the cheap refusals still come first, and are not counted as busy
+    assert client.get(url, params={"observer": "no-such-peer"}).status_code == 404
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 5)
+    assert client.get(url).status_code == 422
+    busy.assert_called_once_with()
+
+
+async def test_a_free_slot_serves_the_graph_whatever_the_waiting_bound(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    workspace, alice = sample_data
+    await _seed(db_session, workspace, alice)
+    monkeypatch.setattr(graph_router, "_build_slot", graph_router.BuildSlot())
+    monkeypatch.setattr(settings.GRAPH, "MAX_WAITING", 0)
+
+    url = f"/v3/workspaces/{workspace.name}/graph"
+    assert client.get(url).status_code == 200
+    assert client.get(url).status_code == 200
 
 
 def test_a_missing_session_is_404(
