@@ -1,7 +1,7 @@
 """Graph rows become columns, and columns become an Arrow stream, with no database."""
 
 from array import array
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any, cast
 
 import pytest
@@ -21,9 +21,10 @@ from src.crud.graph import (
     GraphSlice,
     _graph_statement,  # pyright: ignore[reportPrivateUsage]
     build_graph_columns,
+    summarize_days,
 )
 from src.exceptions import ValidationException
-from src.routers.graph import etag_matches
+from src.routers.graph import described, etag_matches
 from src.utils import graph_arrow
 from src.utils.graph_arrow import MEDIA_TYPE, encode_graph
 
@@ -312,3 +313,47 @@ def test_one_perspective_reads_like_observer_and_observed():
     plain, plain_values = _node_query()
     assert by_pair == plain
     assert pair_values == plain_values
+
+
+def test_levels_narrow_the_conclusions_read():
+    sql, values = _node_query(GraphSlice(levels=["deductive", "inductive"]))
+    assert "public.documents.level IN" in sql
+    assert ["deductive", "inductive"] in values
+    assert "public.documents.level IN" not in _node_query()[0]
+
+
+def test_days_fold_into_perspectives_in_the_order_given():
+    noon = datetime(2024, 1, 3, 12, tzinfo=UTC)
+    rows = [
+        ("alice", "bob", date(2024, 1, 1), 4, 3, datetime(2024, 1, 1, tzinfo=UTC)),
+        ("alice", "bob", date(2024, 1, 3), 2, 0, noon),
+        ("alice", "alice", date(2024, 1, 1), 1, 0, datetime(2024, 1, 1, tzinfo=UTC)),
+    ]
+
+    bob, me = summarize_days(rows)
+
+    assert (bob.observed, bob.conclusions, bob.derived, bob.newest_at) == (
+        "bob",
+        6,
+        3,
+        noon,
+    )
+    # (day, explicit, derived), and no row for the day with nothing
+    assert bob.days == [(date(2024, 1, 1), 1, 3), (date(2024, 1, 3), 2, 0)]
+    assert (me.observed, me.conclusions, me.days) == (
+        "alice",
+        1,
+        [(date(2024, 1, 1), 1, 0)],
+    )
+
+
+def test_headers_say_how_many_conclusions_and_from_when():
+    us = 1_704_067_200_000_000  # 2024-01-01T00:00:00Z
+    cols = build_graph_columns([_node("b" * 21, us + 1), _node("a" * 21, us)], LIMIT)
+
+    assert described(cols) == {
+        "Graph-Conclusions": "2",
+        "Graph-Created-First": "2024-01-01T00:00:00+00:00",
+        "Graph-Created-Last": "2024-01-01T00:00:00.000001+00:00",
+    }
+    assert described(build_graph_columns([], LIMIT)) == {"Graph-Conclusions": "0"}

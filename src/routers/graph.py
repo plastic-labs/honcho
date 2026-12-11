@@ -27,6 +27,7 @@ from src.exceptions import ValidationException
 from src.security import require_auth
 from src.telemetry import prometheus_metrics
 from src.utils.graph_arrow import MEDIA_TYPE, encode_graph
+from src.utils.types import DocumentLevel
 
 logger = logging.getLogger(__name__)
 
@@ -40,14 +41,21 @@ router = APIRouter(
 @router.get("/overview")
 async def graph_overview(
     workspace_id: str = Path(...),
+    days: bool = Query(
+        False,
+        description="Also return, for each perspective, its conclusions per UTC day "
+        + "as [day, explicit, derived] rows. Only days with a conclusion are listed.",
+    ),
     db: AsyncSession = read_db,
 ):
     """Perspectives and conclusion counts for a workspace graph. Experimental."""
     await require_graph_names(db, workspace_id, ())
-    overview = await get_graph_overview(db, workspace_id)
+    overview = await get_graph_overview(db, workspace_id, days)
     return {
         "workspace": overview.workspace,
         "conclusions": overview.conclusions,
+        # the most conclusions GET /graph returns in one graph
+        "max_conclusions": settings.GRAPH.MAX_CONCLUSIONS,
         "perspectives": [
             {
                 "observer": p.observer,
@@ -57,6 +65,16 @@ async def graph_overview(
                 "derived": p.derived,
                 "newest_at": p.newest_at.isoformat() if p.newest_at else None,
             }
+            | (
+                {}
+                if p.days is None
+                else {
+                    "days": [
+                        [day.isoformat(), explicit, derived]
+                        for day, explicit, derived in p.days
+                    ]
+                }
+            )
             for p in overview.perspectives
         ],
     }
@@ -112,6 +130,25 @@ def _utc(moment: datetime.datetime | None) -> datetime.datetime | None:
     return moment
 
 
+_EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
+
+
+def described(cols: GraphColumns) -> dict[str, str]:
+    """Headers that say what the graph holds, so a caller that asked for part of
+    one can tell which part came back without decoding the body."""
+    headers = {"Graph-Conclusions": str(len(cols.ids))}
+    if cols.ids:
+        # the columns are ordered by creation time
+        first, last = cols.created_us[0], cols.created_us[-1]
+        headers["Graph-Created-First"] = (
+            _EPOCH + datetime.timedelta(microseconds=first)
+        ).isoformat()
+        headers["Graph-Created-Last"] = (
+            _EPOCH + datetime.timedelta(microseconds=last)
+        ).isoformat()
+    return headers
+
+
 def _encode(cols: GraphColumns) -> tuple[bytes, str]:
     body = encode_graph(cols)
     return body, '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
@@ -142,6 +179,10 @@ async def graph(
         None,
         description="Only conclusions saved under one of these sessions. "
         + "Repeat the parameter for several. A conclusion with no session never matches.",
+    ),
+    level: list[DocumentLevel] | None = Query(
+        None,
+        description="Only conclusions of these levels. Repeat the parameter for several.",
     ),
     created_after: datetime.datetime | None = Query(
         None,
@@ -180,6 +221,7 @@ async def graph(
     only = GraphSlice(
         perspectives=pairs,
         sessions=session or (),
+        levels=level or (),
         created_after=created_after,
         created_before=created_before,
     )
@@ -229,6 +271,7 @@ async def graph(
         "ETag": etag,
         "Cache-Control": "private, no-cache",
         "Server-Timing": timing,
+        **described(cols),
     }
     logger.info(
         "Built a conclusion graph: %d conclusions, %d links, %d bytes (%s)",

@@ -534,6 +534,99 @@ def test_a_perspective_is_checked_before_any_graph_is_built(
     assert "no-such-peer" in missing.json()["detail"]
 
 
+async def test_levels_narrow_the_graph_and_its_size_check(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    workspace, alice = sample_data
+    ids = await _seed(db_session, workspace, alice)
+    url = f"/v3/workspaces/{workspace.name}/graph"
+
+    one = _decode(client.get(url, params={"level": "deductive"}).content)
+    assert _names(one, ids) == ["derived", "lonely"]
+    # derived's sources are explicit, which the filter leaves out
+    assert one["unresolved_outside"][0] == 2
+
+    two = client.get(url, params={"level": ["deductive", "inductive"]})
+    assert _names(_decode(two.content), ids) == ["derived", "partial", "lonely"]
+    assert client.get(url, params={"level": "implicit"}).status_code == 422
+
+    # six conclusions, two of them deductive
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 2)
+    assert client.get(url).status_code == 422
+    assert client.get(url, params={"level": "deductive"}).status_code == 200
+    newest = client.get(url, params={"level": ["deductive", "inductive"], "newest": 1})
+    assert _names(_decode(newest.content), ids) == ["lonely"]
+
+
+async def test_overview_lists_the_limit_and_days_when_asked(
+    client: TestClient, db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, alice = sample_data
+    await _seed(db_session, workspace, alice)
+    db_session.add(
+        models.Document(
+            workspace_name=workspace.name,
+            observer=alice.name,
+            observed="bob",
+            content="two days on",
+            created_at=T0 + datetime.timedelta(days=2, hours=23),
+        )
+    )
+    await db_session.commit()
+    url = f"/v3/workspaces/{workspace.name}/graph/overview"
+
+    plain = client.get(url).json()
+    assert plain["max_conclusions"] == settings.GRAPH.MAX_CONCLUSIONS
+    assert all("days" not in p for p in plain["perspectives"])
+
+    body = client.get(url, params={"days": "true"}).json()
+    assert body["conclusions"] == 7
+    assert [(p["observer"], p["observed"]) for p in body["perspectives"]] == [
+        (p["observer"], p["observed"]) for p in plain["perspectives"]
+    ]
+    days = {(p["observer"], p["observed"]): p["days"] for p in body["perspectives"]}
+    assert days == {
+        (alice.name, "bob"): [["2024-01-01", 1, 3], ["2024-01-03", 1, 0]],
+        (alice.name, alice.name): [["2024-01-01", 1, 0]],
+        (TEAM, "bob"): [["2024-01-01", 1, 0]],
+    }
+    top = body["perspectives"][0]
+    assert (top["conclusions"], top["derived"]) == (5, 3)
+    assert top["newest_at"] == plain["perspectives"][0]["newest_at"]
+
+
+async def test_headers_say_what_the_graph_holds(
+    client: TestClient, db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, alice = sample_data
+    await _seed(db_session, workspace, alice)
+    url = f"/v3/workspaces/{workspace.name}/graph"
+
+    def at(minutes: int) -> str:
+        return (T0 + datetime.timedelta(minutes=minutes)).isoformat()
+
+    whole = client.get(url)
+    assert whole.headers["graph-conclusions"] == "6"
+    assert whole.headers["graph-created-first"] == at(0)
+    assert whole.headers["graph-created-last"] == at(6)
+
+    cut = client.get(url, params={"newest": 2})
+    assert cut.headers["graph-conclusions"] == "2"
+    assert cut.headers["graph-created-first"] == at(5)
+
+    unchanged = client.get(url, headers={"If-None-Match": whole.headers["etag"]})
+    assert unchanged.status_code == 304
+    assert unchanged.headers["graph-conclusions"] == "6"
+
+    empty = client.get(url, params={"created_after": at(60)})
+    assert empty.status_code == 200
+    assert empty.headers["graph-conclusions"] == "0"
+    assert "graph-created-first" not in empty.headers
+
+
 def test_a_missing_session_is_404(
     client: TestClient, sample_data: tuple[Workspace, Peer]
 ):

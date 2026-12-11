@@ -1,7 +1,7 @@
 from array import array
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from itertools import accumulate
 from operator import itemgetter
 from typing import Any
@@ -16,6 +16,7 @@ from sqlalchemy import (
     extract,
     func,
     literal,
+    literal_column,
     null,
     or_,
     select,
@@ -56,6 +57,9 @@ class PerspectiveSummary:
     conclusions: int
     derived: int
     newest_at: datetime | None
+    # (UTC day, explicit, derived) for each day with a conclusion, oldest first;
+    # None when the days were not asked for
+    days: list[tuple[date, int, int]] | None = None
 
 
 @dataclass
@@ -72,6 +76,7 @@ class GraphSlice:
     # (observer, observed) pairs; a conclusion of any one of them is kept
     perspectives: Sequence[tuple[str, str]] = ()
     sessions: Sequence[str] = ()
+    levels: Sequence[str] = ()
     # created_after is inclusive and created_before exclusive, so [a, b) and [b, c)
     # share no conclusion and miss none
     created_after: datetime | None = None
@@ -153,38 +158,103 @@ async def require_graph_names(
             )
 
 
-async def get_graph_overview(db: AsyncSession, workspace_name: str) -> GraphOverview:
+async def get_graph_overview(
+    db: AsyncSession, workspace_name: str, days: bool = False
+) -> GraphOverview:
+    """Conclusion counts per perspective, largest first, and per UTC day when asked."""
     D = models.Document
     n = func.count()
-    rows = (
-        await db.execute(
-            select(
-                D.observer,
-                D.observed,
-                n.label("n"),
-                func.count().filter(D.level != "explicit").label("derived"),
-                func.max(D.created_at).label("newest"),
+    derived = func.count().filter(D.level != "explicit")
+    newest = func.max(D.created_at)
+    if not days:
+        rows = (
+            await db.execute(
+                select(
+                    D.observer,
+                    D.observed,
+                    n.label("n"),
+                    derived.label("derived"),
+                    newest.label("newest"),
+                )
+                .where(live_document_row(workspace_name))
+                .group_by(D.observer, D.observed)
+                .order_by(n.desc(), D.observer, D.observed)
             )
-            .where(live_document_row(workspace_name))
-            .group_by(D.observer, D.observed)
-            .order_by(n.desc(), D.observer, D.observed)
+        ).all()
+        perspectives = [
+            PerspectiveSummary(
+                observer=r.observer,
+                observed=r.observed,
+                conclusions=r.n,
+                derived=r.derived,
+                newest_at=r.newest,
+            )
+            for r in rows
+        ]
+    else:
+        # one scan, grouped a level finer: the totals are summed from the days
+        # a literal, not a bound value: the day must be the same expression in the
+        # select list, GROUP BY and ORDER BY
+        day = func.date(func.timezone(literal_column("'UTC'"), D.created_at))
+        rows = (
+            await db.execute(
+                select(
+                    D.observer,
+                    D.observed,
+                    day.label("day"),
+                    n.label("n"),
+                    derived.label("derived"),
+                    newest.label("newest"),
+                )
+                .where(live_document_row(workspace_name))
+                .group_by(D.observer, D.observed, day)
+                # the perspective order of the plain overview, decided by the
+                # database so that ties sort the same way in both
+                .order_by(
+                    func.sum(n).over(partition_by=(D.observer, D.observed)).desc(),
+                    D.observer,
+                    D.observed,
+                    day,
+                )
+            )
+        ).all()
+        perspectives = summarize_days(
+            (r.observer, r.observed, r.day, r.n, r.derived, r.newest) for r in rows
         )
-    ).all()
-    perspectives = [
-        PerspectiveSummary(
-            observer=r.observer,
-            observed=r.observed,
-            conclusions=r.n,
-            derived=r.derived,
-            newest_at=r.newest,
-        )
-        for r in rows
-    ]
     return GraphOverview(
         workspace=workspace_name,
         conclusions=sum(p.conclusions for p in perspectives),
         perspectives=perspectives,
     )
+
+
+def summarize_days(
+    rows: Iterable[tuple[str, str, date, int, int, datetime | None]],
+) -> list[PerspectiveSummary]:
+    """Fold (observer, observed, day, count, derived, newest) rows into perspectives.
+
+    The perspectives keep the order their first rows came in, and a perspective's
+    days the order of its rows.
+    """
+    by_pair: dict[tuple[str, str], PerspectiveSummary] = {}
+    for observer, observed, day, count, derived, newest in rows:
+        p = by_pair.get((observer, observed))
+        if p is None:
+            p = by_pair[(observer, observed)] = PerspectiveSummary(
+                observer=observer,
+                observed=observed,
+                conclusions=0,
+                derived=0,
+                newest_at=None,
+                days=[],
+            )
+        p.conclusions += count
+        p.derived += derived
+        if newest is not None and (p.newest_at is None or newest > p.newest_at):
+            p.newest_at = newest
+        if p.days is not None:
+            p.days.append((day, count - derived, derived))
+    return list(by_pair.values())
 
 
 def _live(
@@ -215,6 +285,8 @@ def _live(
     # a conclusion saved without a session matches no session filter
     if only.sessions:
         conds.append(D.session_name.in_(only.sessions))
+    if only.levels:
+        conds.append(D.level.in_(only.levels))
     if only.created_after is not None:
         conds.append(D.created_at >= only.created_after)
     if only.created_before is not None:
