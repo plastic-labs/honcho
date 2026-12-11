@@ -83,6 +83,8 @@ from .api_types import (
     ScopeBackfillJob,
     ScopeResponse,
     ScopeStatusResponse,
+    WriteReceipt,
+    WriteReceiptEntry,
 )
 from .base import PeerBase, ScopeBase, SessionBase
 from .bot_records import BotRecords, filter_bot_records
@@ -156,6 +158,8 @@ __all__ = [
     "SessionBase",
     # Response types
     "DreamConclusionRef",
+    "WriteReceipt",
+    "WriteReceiptEntry",
     "DreamCreatedConclusion",
     "DreamPeerCardChange",
     "DreamRemovedConclusion",

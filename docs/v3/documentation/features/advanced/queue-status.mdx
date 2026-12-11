@@ -135,7 +135,7 @@ export const QueueStatusOptionsSchema = z.object({
 Additionally, there are queue status methods available on the session objects in each of the SDKs.
 
 <Warning>
-**Do not wait for the queue to be empty.** The queue is a continuous processing system—new messages may arrive at any time, and "completion" is not a meaningful state. Design your application to work without assuming the queue will ever be fully drained. Use `queueStatus()` for observability and debugging, not for synchronization.
+**Do not wait for the queue to be empty.** The queue is a continuous processing system—new messages may arrive at any time, and "completion" is not a meaningful state. Design your application to work without assuming the queue will ever be fully drained. Use `queueStatus()` for observability and debugging, not for synchronization. To wait for the work of one write of your own, use its [write receipt](/v3/documentation/features/advanced/write-receipts).
 </Warning>
 
 Below are the function signatures for the session level queue status method:

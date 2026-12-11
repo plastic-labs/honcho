@@ -192,7 +192,7 @@ export function register(server: McpServer, ctx: ToolContext) {
       },
       description: [
         'Get the current processing queue status for background tasks (message derivation, dreams).',
-        'Use this to check if Honcho is still processing messages before querying for insights.',
+        "It covers all of the workspace's background work, including dreams and other clients' writes. To check whether your own add_messages_to_session write has been processed, get_receipt with the receipt_id it returned is the precise check.",
         'Returns work unit counts: total, completed, failed, in-progress, and pending.',
         'Processing has finished when pending and in-progress are both 0. Failed units',
         'never count as completed, so completed can stay below total.',

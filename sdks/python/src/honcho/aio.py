@@ -21,8 +21,10 @@ Example:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import time
 import warnings
 from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
 from datetime import datetime
@@ -61,6 +63,7 @@ from .api_types import (
     PeerContextResponse,
     PeerResponse,
     QueueStatusResponse,
+    WriteReceipt,
     RepresentationResponse,
     ScopeBackfillJob,
     ScopeResponse,
@@ -113,7 +116,11 @@ from .peer import (
     serialize_response_format,
 )
 from .scope import Scope
-from .session import Session
+from .session import (
+    RECEIPT_POLL_INITIAL_SECONDS,
+    RECEIPT_POLL_MAX_SECONDS,
+    Session,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -2413,6 +2420,42 @@ class SessionAio(AsyncMetadataConfigMixin):
             query=query,
         )
         return QueueStatusResponse.model_validate(data)
+
+    async def get_receipt(self, receipt_id: str) -> WriteReceipt:
+        """Get the write receipt of a message write in this session asynchronously.
+
+        Args:
+            receipt_id: The receipt's ID, from a message the write returned
+
+        Raises:
+            NotFoundError: No such receipt in this session, or it has expired
+        """
+        await self._session._honcho._ensure_workspace_async()
+        data = await self._session._honcho._async_http_client.get(
+            routes.session_receipt(
+                self._session.workspace_id, self._session.id, receipt_id
+            )
+        )
+        return WriteReceipt.model_validate(data)
+
+    async def wait_for_receipt(
+        self, receipt_id: str, timeout: float = 60.0
+    ) -> WriteReceipt:
+        """Wait until a write's background work has ended, asynchronously.
+
+        Same as Session.wait_for_receipt: polls until the status is no longer
+        ``pending`` and returns the last receipt read, still ``pending`` if the
+        timeout passed first.
+        """
+        deadline = time.monotonic() + timeout
+        delay = RECEIPT_POLL_INITIAL_SECONDS
+        while True:
+            receipt = await self.get_receipt(receipt_id)
+            remaining = deadline - time.monotonic()
+            if receipt.status != "pending" or remaining <= 0:
+                return receipt
+            await asyncio.sleep(min(delay, remaining))
+            delay = min(delay * 2, RECEIPT_POLL_MAX_SECONDS)
 
     async def get_message(self, message_id: str) -> Message:
         """Get a single message by ID from this session asynchronously.

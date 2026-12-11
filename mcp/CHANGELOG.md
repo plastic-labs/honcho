@@ -9,8 +9,22 @@ This package versions independently of the Honcho API, `@honcho-ai/sdk`, and hos
 
 ## [Unreleased]
 
+### Added
+
+- `get_receipt` reads the write receipt of an `add_messages_to_session` call:
+  one entry per representation and session-summary tier the write queued, each
+  with its status, and an overall `pending`, `applied`, `failed` or `erased`.
+  `applied` means stored, not necessarily searchable yet. Needs a Honcho server
+  with write receipts
+- `add_messages_to_session` returns the write's `receipt_id` to pass to
+  `get_receipt`, next to its result. Surfaces once `@honcho-ai/sdk` carries
+  `Message.receiptId`; earlier SDKs report null
+
 ### Changed
 
+- `get_queue_status` says that it covers all of the workspace's background
+  work, dreams included, and that `get_receipt` is the precise check for one's
+  own write
 - `get_queue_status` says that failed work units are counted apart from completed ones, and that processing has finished when pending and in-progress are both 0 (#1702)
 
 ## [3.4.0] - 2026-11-10

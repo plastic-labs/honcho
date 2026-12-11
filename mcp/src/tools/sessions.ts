@@ -1,3 +1,4 @@
+import type { Message } from '@honcho-ai/sdk'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import type { ToolContext } from '../types.js'
@@ -9,6 +10,41 @@ import {
   textResult,
   workspaceIdSchema,
 } from '../types.js'
+
+/** The receipt the get_receipt route returns, as the server sends it. */
+interface WriteReceiptResponse {
+  id: string
+  created_at: string
+  status: 'pending' | 'applied' | 'failed' | 'erased'
+  entries: {
+    kind: 'representation' | 'summary_short' | 'summary_long'
+    observer: string | null
+    observed: string | null
+    status: 'pending' | 'applied' | 'failed' | 'cancelled'
+    error: string | null
+    completed_at: string | null
+    erased: boolean
+  }[]
+}
+
+/** Session and receipt ids go into the route path, so only id characters pass. */
+const resourceIdSchema = z
+  .string()
+  .min(1)
+  .regex(/^[A-Za-z0-9_-]+$/, 'Only letters, numbers, underscores, and hyphens')
+
+const RECEIPT_HINT =
+  "Pass receipt_id to get_receipt to check whether this write's background work has been stored."
+
+/**
+ * The receipt id of one write: every message it created carries the same one.
+ * Read structurally so this compiles against SDKs that predate the field,
+ * which report null.
+ */
+export function writeReceiptId(messages: Message[]): string | null {
+  const [first] = messages as (Message & { receiptId?: string | null })[]
+  return first?.receiptId ?? null
+}
 
 export function register(server: McpServer, ctx: ToolContext) {
   // ── create_session ──────────────────────────────────────────────────
@@ -346,6 +382,7 @@ export function register(server: McpServer, ctx: ToolContext) {
       description: [
         'Add messages to a session from specific peers.',
         'Use this to record conversation turns. Each message must specify the peer_id of the author.',
+        'Returns receipt_id, the write receipt of the background work this write queued: pass it to get_receipt to check whether that work has been stored. receipt_id is null when the server or the Honcho SDK this server runs predates receipts.',
       ].join('\n'),
       inputSchema: {
         workspace_id: workspaceIdSchema(ctx),
@@ -385,10 +422,53 @@ export function register(server: McpServer, ctx: ToolContext) {
               : peer.message(msg.content)
           )
         }
-        await session.addMessages(sessionMessages)
-        return textResult('Messages added to session successfully')
+        const added = await session.addMessages(sessionMessages)
+        const receiptId = writeReceiptId(added)
+        return textResult({
+          result: 'Messages added to session successfully',
+          receipt_id: receiptId,
+          ...(receiptId ? { next: RECEIPT_HINT } : {}),
+        })
       } catch (e) {
         return failedResult(ctx, `Failed to add messages`, e)
+      }
+    }
+  )
+
+  // ── get_receipt ─────────────────────────────────────────────────────
+  server.registerTool(
+    'get_receipt',
+    {
+      annotations: {
+        title: 'Get Write Receipt',
+        readOnlyHint: true,
+      },
+      description: [
+        'Get the write receipt of an add_messages_to_session call: what background work the write queued, and how each part ended.',
+        'Use this to check whether Honcho has stored what it learned from your own write, rather than polling get_queue_status.',
+        'Returns status, one entry per representation (observer and observed peer) and per session-summary tier, each with its own status, error, and completed_at.',
+        'status is `pending` while any part is pending, then `applied`, or `failed` if any part failed. `applied` means the result is stored, not necessarily searchable yet. `erased` means the session was deleted.',
+        'Receipts are deleted some days after their write; an unknown or expired receipt is an error (404).',
+      ].join('\n'),
+      inputSchema: {
+        workspace_id: workspaceIdSchema(ctx),
+        session_id: resourceIdSchema.describe(
+          'The session the messages were written to.'
+        ),
+        receipt_id: resourceIdSchema
+          .max(64)
+          .describe('The receipt_id add_messages_to_session returned.'),
+      },
+    },
+    async ({ workspace_id, session_id, receipt_id }) => {
+      try {
+        const honcho = ctx.clientFor(workspace_id)
+        const receipt = await honcho.http.get<WriteReceiptResponse>(
+          `/v3/workspaces/${honcho.workspaceId}/sessions/${session_id}/receipts/${receipt_id}`
+        )
+        return textResult(receipt)
+      } catch (e) {
+        return failedResult(ctx, `Failed to get receipt ${receipt_id}`, e)
       }
     }
   )

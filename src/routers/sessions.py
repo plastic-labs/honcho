@@ -752,6 +752,44 @@ async def get_session_peers(
 
 
 @router.get(
+    "/{session_id}/receipts/{receipt_id}",
+    response_model=schemas.WriteReceipt,
+    dependencies=[
+        Depends(
+            require_auth(
+                workspace_name="workspace_id",
+                session_name="session_id",
+                allow_member_read=True,
+                allow_scope=True,
+            )
+        )
+    ],
+)
+async def get_receipt(
+    workspace_id: str = Path(...),
+    session_id: str = Path(...),
+    receipt_id: str = Path(..., max_length=64),
+    db: AsyncSession = read_db,
+):
+    """Get the write receipt of a message write: what its background work
+    covers, and how each part ended.
+
+    A write's response carries the receipt's id on each message it created
+    (`receipt_id`). `status` is `pending` until every part of the work has
+    ended, then `applied`, or `failed` if any part failed; `applied` means
+    stored, not necessarily searchable yet. A receipt of a deleted session
+    reads `erased`. Receipts are deleted some days after their write
+    (`DERIVER_RECEIPT_RETENTION_SECONDS`), and then read as 404.
+    """
+    return await crud.get_receipt(
+        db,
+        workspace_name=workspace_id,
+        session_name=session_id,
+        receipt_id=receipt_id,
+    )
+
+
+@router.get(
     "/{session_id}/context",
     response_model=schemas.SessionContext,
 )

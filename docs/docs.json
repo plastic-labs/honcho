@@ -323,6 +323,7 @@
                   "v3/documentation/features/advanced/scopes",
                   "v3/documentation/features/advanced/dreaming",
                   "v3/documentation/features/advanced/queue-status",
+                  "v3/documentation/features/advanced/write-receipts",
                   "v3/documentation/features/advanced/webhooks",
                   "v3/documentation/features/advanced/search",
                   "v3/documentation/features/advanced/using-filters",
@@ -500,6 +501,7 @@
               "v3/api-reference/endpoint/sessions/set-peer-config",
               "v3/api-reference/endpoint/sessions/get-session-context",
               "v3/api-reference/endpoint/sessions/get-session-summaries",
+              "v3/api-reference/endpoint/sessions/get-receipt",
               "v3/api-reference/endpoint/sessions/search-session"
             ]
           },

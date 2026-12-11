@@ -2440,6 +2440,73 @@
         }
       }
     },
+    "/v3/workspaces/{workspace_id}/sessions/{session_id}/receipts/{receipt_id}": {
+      "get": {
+        "tags": [
+          "sessions"
+        ],
+        "summary": "Get Receipt",
+        "description": "Get the write receipt of a message write: what its background work\ncovers, and how each part ended.\n\nA write's response carries the receipt's id on each message it created\n(`receipt_id`). `status` is `pending` until every part of the work has\nended, then `applied`, or `failed` if any part failed; `applied` means\nstored, not necessarily searchable yet. A receipt of a deleted session\nreads `erased`. Receipts are deleted some days after their write\n(`DERIVER_RECEIPT_RETENTION_SECONDS`), and then read as 404.",
+        "operationId": "get_receipt_v3_workspaces__workspace_id__sessions__session_id__receipts__receipt_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "receipt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Receipt Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteReceipt"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v3/workspaces/{workspace_id}/sessions/{session_id}/context": {
       "get": {
         "tags": [
@@ -11369,6 +11436,18 @@
           "token_count": {
             "type": "integer",
             "title": "Token Count"
+          },
+          "receipt_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receipt Id",
+            "description": "The write receipt of the background work this message's write queued, read at GET /sessions/{session_id}/receipts/{receipt_id}. Set only in the response to the write that created the message."
           }
         },
         "type": "object",
@@ -14126,6 +14205,132 @@
         },
         "type": "object",
         "title": "WorkspaceUpdate"
+      },
+      "WriteReceipt": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "applied",
+              "failed",
+              "erased"
+            ],
+            "title": "Status",
+            "description": "erased if the session was deleted; otherwise pending while any entry is, failed if any entry failed, else applied (also when the write queued nothing)"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/WriteReceiptEntry"
+            },
+            "type": "array",
+            "title": "Entries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "created_at",
+          "status",
+          "entries"
+        ],
+        "title": "WriteReceipt",
+        "description": "What a message write's queued background work covers, and how it ended."
+      },
+      "WriteReceiptEntry": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "representation",
+              "summary_short",
+              "summary_long"
+            ],
+            "title": "Kind",
+            "description": "A representation (one observer of one observed peer), or one tier of the session summary"
+          },
+          "observer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observer",
+            "description": "The observing peer, for a representation"
+          },
+          "observed": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed",
+            "description": "The observed peer, for a representation"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "applied",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "description": "pending until the work ends; applied once its result is stored (not necessarily searchable yet); failed if it ended without one"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "Why it failed"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "erased": {
+            "type": "boolean",
+            "title": "Erased",
+            "description": "The session was deleted; the entry will not change again"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "status",
+          "erased"
+        ],
+        "title": "WriteReceiptEntry",
+        "description": "One thing a write's queued work covers, and how it ended."
       },
       "Evidence": {
         "description": "What the dialectic agent read and did while answering.\n\nCollated from the agent's own reads rather than reported by the model, so\nit is deterministic but over-reports: it lists what the agent accessed,\nwhich is not necessarily what the answer relied on.\n\nMeant for auditing and analytics -- inspecting why an answer looks the way\nit does, or measuring what recall actually reaches the agent. It is not a\nread API: conclusions carry their text because that text is the thing being\naudited and the deriver keeps it short, while messages carry identity alone\n(see `EvidenceMessageRef`).",
