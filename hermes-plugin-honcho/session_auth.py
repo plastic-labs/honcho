@@ -174,9 +174,7 @@ class SessionAuthMixin:
                 # SDK shape changed: rebuild the client and drop objects holding the old transport.
                 reset_honcho_client()
                 with self._cache_lock:
-                    self._client_generation += 1
-                    self._peers_cache.clear()
-                    self._sessions_cache.clear()
+                    self._drop_sdk_objects_locked()
             return True
         except Exception:
             logger.warning("Honcho post-401 token refresh failed", exc_info=True)
@@ -191,6 +189,9 @@ class SessionAuthMixin:
             self._record_auth_failure(exc)
             raise exc
         # Snapshot the bearer first: after a 401 the client's api_key may already hold a sibling's rotation.
+        # Reading self.honcho also drops peers/sessions cached on a replaced client, so the operation
+        # resolves them on this client and this is the bearer its request carries: a newer one would
+        # match disk and make force_refresh_token spend a rotation instead of adopting the sibling's.
         try:
             failed_token = getattr(getattr(self.honcho, "_http", None), "api_key", None)
         except Exception:

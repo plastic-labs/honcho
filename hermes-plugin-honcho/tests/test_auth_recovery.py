@@ -1329,6 +1329,33 @@ class TestClientGenerationGuard:
         assert mgr._sessions_cache["s"] is fresh_session
         assert resolutions == ["stale", "fresh"]
 
+    def test_scoped_session_resolved_across_rebuild_is_not_cached(self, monkeypatch):
+        """The scopes call stores its session too; one built on the client a rebuild discarded must not
+        replace the fresh one, or every later write sends the old bearer."""
+        from hermes_plugin_honcho import session as session_mod
+
+        cfg = HonchoClientConfig(host="hermes", api_key="hch-at-x", enabled=True)
+        mgr = HonchoSessionManager(config=cfg, scopes=["machine:m"])
+        mgr._session_has_messages = lambda session_id: False
+        mgr._configure_session_peers = lambda *a, **k: True
+        stale_session, fresh_session = object(), object()
+
+        class _Client:
+            def session(self, sid, scopes=None):
+                if scopes is None:
+                    return fresh_session
+                # The client is rebuilt while the scoped get-or-create is in flight.
+                with mgr._cache_lock:
+                    mgr._client_generation += 1
+                    mgr._sessions_cache.clear()
+                return stale_session
+
+        client = _Client()
+        monkeypatch.setattr(session_mod, "get_honcho_client", lambda *a, **k: client)
+        got = mgr._get_or_create_honcho_session("s", object(), object())
+        assert got is fresh_session
+        assert mgr._sessions_cache["s"] is fresh_session
+
     def test_dead_grant_check_fast_path_skips_path_resolution(self, monkeypatch):
         """With no dead grants, _reauth_required must not resolve the config
         path at all (it runs before every SDK call)."""

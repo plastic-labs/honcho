@@ -99,9 +99,11 @@ class HonchoSessionManager(
         self._joined_author_peers: dict[str, set[str]] = {}
         self._sessions_cache: dict[str, Any] = {}
         self._last_idle_sweep_ts: float = 0.0
-        # Bumped (under _cache_lock) whenever _force_reauth rebuilds the client, so an
+        # Bumped (under _cache_lock) whenever the client changes (see _drop_sdk_objects_locked), so an
         # in-flight resolver never stores an object bound to the discarded client.
         self._client_generation = 0
+        # The client the cached peers/sessions were built from: the last one ``honcho`` returned.
+        self._cache_client: Honcho | None = None
 
         # Set when a call still fails auth after a forced token refresh; cleared on the next success.
         self._auth_failure: str | None = None
@@ -126,12 +128,26 @@ class HonchoSessionManager(
         1h access token, and daemon threads can't see the ambient ContextVar profile, so a bare
         ``get_honcho_client()`` would migrate them onto the first-built profile.
 
+        A different client than last time (its slot was evicted, reset or rebuilt) drops the cached peers
+        and sessions: each keeps the client it was built from, and with it a bearer no later refresh reaches.
+
         See #69123, #74065.
         """
-        self._honcho = get_honcho_client(self._config)
-        return self._honcho
+        client = get_honcho_client(self._config)
+        with self._cache_lock:
+            if self._cache_client is not None and client is not self._cache_client:
+                self._drop_sdk_objects_locked()
+            self._honcho = self._cache_client = client
+        return client
 
     # ----- SDK object caches (generation-guarded against client rebuilds) -----
+
+    def _drop_sdk_objects_locked(self) -> None:
+        """Forget the SDK objects bound to a replaced client; resolvers in flight won't store theirs.
+        Caller holds _cache_lock."""
+        self._client_generation += 1
+        self._peers_cache.clear()
+        self._sessions_cache.clear()
 
     def _cached_sdk_object(self, cache: dict[str, Any], key: str, fetch: Any) -> Any:
         """Get-or-fetch from ``cache``; a fetch that straddles a client rebuild is not cached."""
@@ -243,11 +259,15 @@ class HonchoSessionManager(
         existing = self._session_has_messages(session_id)
         if self._scopes and not existing:
             scopes = list(self._scopes)
+            with self._cache_lock:
+                generation = self._client_generation
             created = self._authed_call(
                 "session scopes", lambda: self.honcho.session(session_id, scopes=scopes)
             )
             with self._cache_lock:
-                self._sessions_cache[session_id] = created
+                # Not across a client change: the object would keep the discarded client's bearer.
+                if self._client_generation == generation:
+                    self._sessions_cache[session_id] = created
         if self._configure_session_peers(
             session_id, user_peer, assistant_peer, existing=existing
         ):
