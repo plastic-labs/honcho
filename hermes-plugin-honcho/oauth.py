@@ -584,9 +584,11 @@ def force_refresh_token(
             _cache_token(key, path, cred)
             return cred.access_token
         # A token issued this recently is adopted, not exchanged again: the 401 came from a request that did not
-        # carry it, and every exchange logs out each sibling sharing the grant.
+        # carry it, and every exchange logs out each sibling sharing the grant. Not when the failed token IS the
+        # one on disk: that request did carry it, so the token is dead and adopting it only fails again.
         if (
             cred.issued_at
+            and cred.access_token != failed_access_token
             and now - cred.issued_at < _ROTATION_ADOPT_SECONDS
             and not cred.is_expired(now=now)
         ):

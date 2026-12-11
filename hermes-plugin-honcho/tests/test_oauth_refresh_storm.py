@@ -112,21 +112,24 @@ def test_a_grant_stored_before_grant_ids_keys_on_its_client(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "age, want_exchanges",
-    [(10, 0), (120, 1), (None, 1)],
-    ids=["10s", "120s", "unknown"],
+    "age, carried, want_exchanges",
+    [(10, False, 0), (10, True, 1), (120, False, 1), (None, False, 1)],
+    ids=["10s", "10s-and-carried", "120s", "unknown"],
 )
 def test_a_forced_refresh_adopts_a_token_issued_in_the_last_minute(
-    tmp_path, exchanges, age, want_exchanges
+    tmp_path, exchanges, age, carried, want_exchanges
 ):
     """The 401 came from a request that did not carry a token that new; another exchange would only log
-    every sibling out. Older tokens, and grants stored before issuedAt, still exchange."""
+    every sibling out. Older tokens, and grants stored before issuedAt, still exchange, and so does a token
+    the failed request did carry: that one is known dead."""
     path = tmp_path / "honcho.json"
     cred = _login(path)
     cred.issued_at = 0 if age is None else time.time() - age
     oauth._persist_credential(path, HOST, cred)
 
-    token = oauth.force_refresh_token(path, HOST, failed_access_token=cred.access_token)
+    token = oauth.force_refresh_token(
+        path, HOST, failed_access_token=cred.access_token if carried else None
+    )
 
     assert len(exchanges) == want_exchanges
     assert token == (cred.access_token if want_exchanges == 0 else "hch-at-rotated-101")
