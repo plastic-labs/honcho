@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 - Queue status counted a work unit that ended in an error as completed, so a backlog that failed looked finished. `failed_work_units`, in the response and in each session's breakdown, now counts those units, and `completed_work_units` counts only units that finished without an error. `total_work_units` is the sum of the four. Failed units stay in the count for `DERIVER_QUEUE_ERROR_RETENTION_SECONDS` (30 days by default) (#1236, #1702)
 
+### Fixed
+
+- The server now requires `sentry-sdk` below 3.0. Version 3.0 removed `sentry_sdk.ai.monitoring`, so Honcho crashed at import when an install outside the lockfile picked it up (#1643)
+
 ## [3.8.0] - 2026-12-04
 
 ### Added
