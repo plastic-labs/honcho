@@ -19,7 +19,6 @@ from src.crud.graph import (
     GraphFingerprint,
     GraphSlice,
     build_graph_columns,
-    fingerprint_rows,
     get_graph_fingerprint,
     get_graph_overview,
     get_graph_rows,
@@ -27,6 +26,7 @@ from src.crud.graph import (
     graph_exceeds,
     graph_too_large,
     require_graph_names,
+    take_fingerprint,
 )
 from src.dependencies import read_db, tracked_db
 from src.exceptions import ValidationException
@@ -228,7 +228,7 @@ def etag_of(fingerprint: GraphFingerprint, request: str) -> str:
 def _build(
     rows: Sequence[Sequence[Any]], limit: int
 ) -> tuple[GraphColumns, GraphFingerprint]:
-    return build_graph_columns(rows, limit), fingerprint_rows(rows)
+    return build_graph_columns(rows, limit), take_fingerprint(rows)
 
 
 @router.get(

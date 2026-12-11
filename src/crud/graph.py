@@ -42,6 +42,8 @@ from src.exceptions import ResourceNotFoundException, ValidationException
 
 # Row kinds of the graph statement.
 ROW_NODE, ROW_LINK, ROW_MISSING, ROW_SCOPE = 0, 1, 2, 3
+# The row that fingerprints the others. The graph statement itself has none.
+ROW_FINGERPRINT = 4
 
 # Classes of a source that is not a conclusion in the response.
 OUTSIDE, DELETED, UNKNOWN = 0, 1, 2
@@ -580,7 +582,14 @@ def build_graph_columns(
     links: list[Sequence[Any]] = []
     missing: list[Sequence[Any]] = []
     scopes: list[Sequence[Any]] = []
-    by_kind = (nodes.append, links.append, missing.append, scopes.append)
+    fingerprints: list[Sequence[Any]] = []
+    by_kind = (
+        nodes.append,
+        links.append,
+        missing.append,
+        scopes.append,
+        fingerprints.append,
+    )
     for row in rows:
         by_kind[row[0]](row)
     if len(nodes) > max_conclusions:
@@ -641,46 +650,71 @@ def build_graph_columns(
     return cols
 
 
-def _fingerprinted(statement: CompoundSelect[Any]) -> Select[Any]:
-    """The graph statement's rows, each with two 64-bit hashes of itself added.
+def _fingerprint_row(g: Any) -> Select[Any]:
+    """One row that fingerprints every row of g, the graph statement's rows.
 
-    Postgres hashes every row, so the API can either add the hashes up from the
-    rows it fetched or ask Postgres for the sums alone, and get the same numbers.
+    Each row is hashed twice in Postgres, and the row count and the two sums of
+    those hashes identify the rows. The numbers travel as text in the columns the
+    statement already has, so this row can sit beside the rows it describes.
     """
-    g = statement.subquery("g")
     # A row's text form, as Postgres writes a record: no two different rows share
     # one. OFFSET 0 has it written once per row, not once per hash.
     h = (
-        select(*g.c, cast(literal_column("g"), TEXT).label("row_text"))
+        select(
+            g.c.kind,
+            g.c.created_us,
+            cast(literal_column(g.name), TEXT).label("row_text"),
+        )
         .offset(literal_column("0"))
         .subquery("h")
     )
+    is_node = h.c.kind == ROW_NODE
+
+    def as_text(value: Any) -> ColumnElement[str]:
+        return cast(value, TEXT)
+
     return select(
-        *[h.c[column.name] for column in g.c],  # pyright: ignore[reportUnknownArgumentType]
-        func.hashtextextended(h.c.row_text, 0).label("high"),
-        func.hashtextextended(h.c.row_text, 1).label("low"),
+        literal(ROW_FINGERPRINT),
+        as_text(func.count()),
+        as_text(func.coalesce(func.sum(func.hashtextextended(h.c.row_text, 0)), 0)),
+        as_text(func.coalesce(func.sum(func.hashtextextended(h.c.row_text, 1)), 0)),
+        as_text(func.count().filter(is_node)),
+        as_text(func.min(h.c.created_us).filter(is_node)),
+        as_text(func.max(h.c.created_us).filter(is_node)),
+        null(),
+        null(),
+        null(),
     )
 
 
-# Where a fetched row carries its two hashes
-_HIGH, _LOW = 10, 11
+def _with_fingerprint(statement: CompoundSelect[Any]) -> CompoundSelect[Any]:
+    """The graph statement's rows, and after them the row that fingerprints them.
+
+    Both come from one materialized set of rows, so the fingerprint is of exactly
+    the rows returned.
+    """
+    g = statement.cte("g").prefix_with("MATERIALIZED")
+    return union_all(select(*g.c), _fingerprint_row(g))
 
 
-def fingerprint_rows(rows: Iterable[Sequence[Any]]) -> GraphFingerprint:
-    """The fingerprint of rows already fetched, equal to get_graph_fingerprint's."""
-    count = high = low = conclusions = 0
-    first: int | None = None
-    last: int | None = None
-    for row in rows:
-        count += 1
-        high += row[_HIGH]
-        low += row[_LOW]
-        if row[0] == ROW_NODE:
-            conclusions += 1
-            created = row[7]
-            first = created if first is None or created < first else first
-            last = created if last is None or created > last else last
-    return GraphFingerprint(count, high, low, conclusions, first, last)
+def read_fingerprint(row: Sequence[Any]) -> GraphFingerprint:
+    return GraphFingerprint(
+        rows=int(row[1]),
+        high=int(row[2]),
+        low=int(row[3]),
+        conclusions=int(row[4]),
+        first_us=None if row[5] is None else int(row[5]),
+        last_us=None if row[6] is None else int(row[6]),
+    )
+
+
+def take_fingerprint(rows: Sequence[Sequence[Any]]) -> GraphFingerprint:
+    """The fingerprint that came with fetched rows, equal to get_graph_fingerprint's."""
+    # Postgres returns it last, though nothing promises that
+    for row in reversed(rows):
+        if row[0] == ROW_FINGERPRINT:
+            return read_fingerprint(row)
+    raise ValueError("The graph rows carry no fingerprint")
 
 
 async def get_graph_fingerprint(
@@ -693,27 +727,10 @@ async def get_graph_fingerprint(
     newest: int | None = None,
 ) -> GraphFingerprint:
     """The fingerprint of the graph's rows, summed in Postgres. No row is fetched."""
-    f = _fingerprinted(
-        _graph_statement(
-            workspace_name, observer, observed, max_conclusions, only, newest
-        )
-    ).subquery("f")
-    is_node = f.c.kind == ROW_NODE
-    row = (
-        await db.execute(
-            select(
-                func.count(),
-                func.coalesce(func.sum(f.c.high), 0),
-                func.coalesce(func.sum(f.c.low), 0),
-                func.count().filter(is_node),
-                func.min(f.c.created_us).filter(is_node),
-                func.max(f.c.created_us).filter(is_node),
-            )
-        )
-    ).one()
-    return GraphFingerprint(
-        int(row[0]), int(row[1]), int(row[2]), int(row[3]), row[4], row[5]
-    )
+    g = _graph_statement(
+        workspace_name, observer, observed, max_conclusions, only, newest
+    ).subquery("g")
+    return read_fingerprint((await db.execute(_fingerprint_row(g))).one())
 
 
 async def get_graph_rows(
@@ -728,7 +745,7 @@ async def get_graph_rows(
     # one statement, so nodes, links and source classes share a snapshot under the
     # autocommit read engine, which never opens the transaction a server-side cursor
     # would need
-    statement = _fingerprinted(
+    statement = _with_fingerprint(
         _graph_statement(
             workspace_name, observer, observed, max_conclusions, only, newest
         )

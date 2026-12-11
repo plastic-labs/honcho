@@ -14,6 +14,7 @@ from src import models
 from src.crud.graph import (
     DELETED,
     OUTSIDE,
+    ROW_FINGERPRINT,
     ROW_LINK,
     ROW_MISSING,
     ROW_NODE,
@@ -22,11 +23,11 @@ from src.crud.graph import (
     GraphColumns,
     GraphFingerprint,
     GraphSlice,
-    _fingerprinted,  # pyright: ignore[reportPrivateUsage]
     _graph_statement,  # pyright: ignore[reportPrivateUsage]
+    _with_fingerprint,  # pyright: ignore[reportPrivateUsage]
     build_graph_columns,
-    fingerprint_rows,
     summarize_days,
+    take_fingerprint,
 )
 from src.exceptions import ValidationException
 from src.routers import graph as graph_router
@@ -452,49 +453,48 @@ def test_headers_say_how_many_conclusions_and_from_when():
     }
 
 
-def test_the_fingerprint_statement_hashes_every_column_of_every_row():
+def test_the_fingerprint_hashes_the_whole_of_every_row_of_the_statement():
     statement = _graph_statement("w", None, None, LIMIT)
-    compiled = _fingerprinted(statement).compile(dialect=postgresql.dialect())
+    compiled = _with_fingerprint(statement).compile(dialect=postgresql.dialect())
     sql = " ".join(str(compiled).split())
 
-    # the whole row is hashed, so a column added to the statement is covered too
-    assert "CAST(g AS TEXT) AS row_text" in sql
-    assert ") AS g LIMIT ALL OFFSET 0) AS h" in sql
-    names = [column.name for column in statement.selected_columns]
-    assert names == [
-        "kind",
-        "id",
-        "observer",
-        "observed",
-        "level",
-        "session_name",
-        "ref",
-        "created_us",
-        "num",
-        "flag",
-    ]
-    selected = sql[: sql.index(" FROM (SELECT g.")]
-    assert selected.endswith(
-        "hashtextextended(h.row_text, %(hashtextextended_1)s) AS high, "
-        + "hashtextextended(h.row_text, %(hashtextextended_2)s) AS low"
-    )
+    # the rows are produced once, returned, and hashed
+    assert ", g AS MATERIALIZED (" in sql
+    rows, fingerprint = sql[sql.index(") SELECT g.kind") :].split(" UNION ALL ")
+    assert rows.endswith("FROM g")
+    # a row is hashed whole, so a column added to the statement is covered too
+    assert "CAST(g AS TEXT) AS row_text FROM g LIMIT ALL OFFSET 0) AS h" in fingerprint
+    for seed in (1, 2):
+        assert f"sum(hashtextextended(h.row_text, %(hashtextextended_{seed})s))" in (
+            fingerprint
+        )
     assert [compiled.params[f"hashtextextended_{k}"] for k in (1, 2)] == [0, 1]
+    assert fingerprint.count("AS TEXT)") == 7
+    # ten columns, like the rows beside it
+    assert len(statement.selected_columns) == 10
+    assert len(_with_fingerprint(statement).selected_columns) == 10
+    assert fingerprint.count("NULL AS ") == 3
 
 
-def test_fetched_rows_add_up_to_their_fingerprint():
-    def row(kind: int, created: int | None, high: int, low: int) -> tuple[Any, ...]:
-        return (kind, "x", None, None, None, None, None, created, None, None, high, low)
-
+def test_the_fingerprint_is_read_from_its_row_among_the_fetched_rows():
+    us = 1_704_067_200_000_000
+    big = str(2**64 + 5)
+    fingerprint = (ROW_FINGERPRINT, "3", big, "-7", "2", str(us), str(us + 9))
     rows = [
-        row(ROW_NODE, 30, 2**62, -5),
-        row(ROW_NODE, 10, 2**62, 7),
-        row(ROW_LINK, None, -1, 2**63 - 1),
-        row(ROW_MISSING, None, 3, 2**63 - 1),
+        _node("a" * 21, us),
+        _node("b" * 21, us + 9),
+        _link("b" * 21, 0, "a" * 21),
+        (*fingerprint, None, None, None),
     ]
 
-    # the sums pass 64 bits, as Postgres's numeric sums do
-    assert fingerprint_rows(rows) == GraphFingerprint(4, 2**63 + 2, 2**64, 2, 10, 30)
-    assert fingerprint_rows([]) == GraphFingerprint(0, 0, 0, 0, None, None)
+    assert take_fingerprint(rows) == GraphFingerprint(3, 2**64 + 5, -7, 2, us, us + 9)
+    # the build takes the same rows and leaves the fingerprint row out
+    assert build_graph_columns(rows, LIMIT).ids == ["a" * 21, "b" * 21]
+
+    empty = [(ROW_FINGERPRINT, "0", "0", "0", "0", None, None, None, None, None)]
+    assert take_fingerprint(empty) == GraphFingerprint(0, 0, 0, 0, None, None)
+    with pytest.raises(ValueError):
+        take_fingerprint(rows[:3])
 
 
 def test_the_etag_changes_with_the_rows_the_request_and_either_version(
