@@ -205,6 +205,20 @@ class _HostLookup:
         return {k: v for k, v in pairs if k and v}
 
 
+def _coerce_string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        if value is not None:
+            logger.warning(
+                "Honcho config: expected a list of strings for observationOptOutPhrases"
+            )
+        return []
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
+def _parse_string_list(host_obj: dict, root_obj: dict, key: str) -> list[str]:
+    return _coerce_string_list(host_obj[key] if key in host_obj else root_obj.get(key))
+
+
 def _env_base_url() -> str | None:
     """HONCHO_BASE_URL / HONCHO_URL (the SDK's own var). A self-hosted URL varies per profile, so it is
     read through the secret scope: the scoped HONCHO_API_KEY beside it must not be sent to the default
@@ -261,6 +275,9 @@ def _connection_fields(look: _HostLookup, host: str) -> dict[str, Any]:
 def _behavior_fields(look: _HostLookup) -> dict[str, Any]:
     """Resolve the user peer and the gateway identity settings (host block -> defaults)."""
     return {
+        "observation_opt_out_phrases": _coerce_string_list(
+            look.present("observationOptOutPhrases")
+        ),
         "peer_name": look.pick("peerName"),
         # pinUserPeer is the clearer name; the original pinPeerName stays accepted.
         "pin_peer_name": look.flag("pinUserPeer", "pinPeerName", default=False),
@@ -342,6 +359,7 @@ class HonchoClientConfig:
     a2a_sessions: bool = True
     # Whether Honcho models the agent's own peer from its messages (observeAi). Off, only the user is modelled.
     observe_ai: bool = True
+    observation_opt_out_phrases: list[str] = field(default_factory=list)
     # The automatic per-turn chat injection: off leaves Honcho to its tools; its level and every how many turns.
     auto_recall: bool = True
     dialectic_reasoning_level: str = "medium"

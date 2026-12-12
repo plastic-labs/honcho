@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .client import resolve_active_host, resolve_config_path
+from .client import _coerce_string_list, resolve_active_host, resolve_config_path
 from .config_schema import CONFIG_SCHEMA
 from .host_config import apply_patch, effective_block, locked_config, migrated_block
 from .oauth import ACCESS_TOKEN_PREFIX
@@ -22,6 +22,9 @@ def read_fields() -> dict[str, Any]:
     block = effective_block(resolve_config_path(), host)
     values: dict[str, Any] = {}
     for field in CONFIG_SCHEMA.fields:
+        if field.key == "observationOptOutPhrases":
+            values[field.key] = _coerce_string_list(block.get(field.key))
+            continue
         stored = next(
             (block[k] for k in (field.key, *field.aliases) if block.get(k) is not None),
             None,
