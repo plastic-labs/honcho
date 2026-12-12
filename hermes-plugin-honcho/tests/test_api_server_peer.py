@@ -148,8 +148,10 @@ def test_sync_turn_files_an_api_caller_under_the_same_id_as_the_session(
     )
     written = []
     session = MagicMock()
-    session.add_message.side_effect = lambda role, text, author_peer_id=None: (
-        written.append((role, author_peer_id))
+    session.add_message.side_effect = (
+        lambda role, text, author_peer_id=None, no_observe=False: written.append(
+            (role, author_peer_id, no_observe)
+        )
     )
     monkeypatch.setattr(mgr, "get_or_create", lambda *a, **k: session)
     monkeypatch.setattr(mgr, "save", lambda s: None)
@@ -167,5 +169,5 @@ def test_sync_turn_files_an_api_caller_under_the_same_id_as_the_session(
     provider._sync_thread.join(timeout=5)
 
     # The caller is the session's own user: no per-message author, so never the owner's peer.
-    assert written[0] == ("user", None)
+    assert written == [("user", None, False), ("assistant", None, False)]
     assert mgr._resolve_user_peer_id("api-session-1") not in {"owner", "7654321"}

@@ -190,6 +190,7 @@ def _provider(
     provider._MESSAGE_MAX_CHARS = limit
     provider._session_key = "telegram:123"
     provider._turn_author = {}
+    provider._api_server = False
     provider._sync_thread = None
     provider._manager = MagicMock()
     provider._manager.resolve_author_peer_id.return_value = None
