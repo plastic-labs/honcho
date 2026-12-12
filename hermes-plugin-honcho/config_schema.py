@@ -130,7 +130,6 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             placeholder='["off the record"]',
             group="Observation",
         ),
-
         # — Recall —
         _field(
             "autoRecall",
