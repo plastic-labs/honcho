@@ -431,6 +431,7 @@ async def get_or_create_peers(
     ttl=f"{settings.CACHE.DEFAULT_TTL_SECONDS}s",
     prefix=cache_prefix_namespace(),
     condition=NOT_NONE,
+    protected=False,  # in-flight task keys omit the tenant prefix the backend middleware adds
 )
 @cache.locked(
     key=PEER_CACHE_KEY_TEMPLATE,
