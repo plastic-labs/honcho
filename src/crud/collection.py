@@ -51,6 +51,7 @@ def collection_cache_key(workspace_name: str, observer: str, observed: str) -> s
     ttl=f"{settings.CACHE.DEFAULT_TTL_SECONDS}s",
     prefix=cache_prefix_namespace(),
     condition=NOT_NONE,
+    protected=False,  # in-flight task keys omit the tenant prefix the backend middleware adds
 )
 @cache.locked(
     key=COLLECTION_CACHE_KEY_TEMPLATE,

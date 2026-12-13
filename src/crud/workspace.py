@@ -102,6 +102,7 @@ def _cached_row(workspace: models.Workspace) -> dict[str, Any]:
     ttl=f"{settings.CACHE.DEFAULT_TTL_SECONDS}s",
     prefix=cache_prefix_namespace(),
     condition=NOT_NONE,
+    protected=False,  # in-flight task keys omit the tenant prefix the backend middleware adds
 )
 async def _fetch_auto_enabled_at(
     db: AsyncSession, workspace_name: str, workspace_id: str
@@ -146,6 +147,7 @@ def workspace_cache_key(workspace_name: str) -> str:
     ttl=f"{settings.CACHE.DEFAULT_TTL_SECONDS}s",
     prefix=cache_prefix_namespace(),
     condition=NOT_NONE,
+    protected=False,  # in-flight task keys omit the tenant prefix the backend middleware adds
 )
 @cache.locked(
     key=WORKSPACE_CACHE_KEY_TEMPLATE,
