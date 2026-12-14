@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The `embedding.call.completed` CloudEvents of a deriver batch carry the batch's `run_id`, the one its `representation.completed` and `llm.call.completed` events carry (their `embedding.call.traced` events carry it as `trace_id`, `parent_span_id` and `run_id`), so the cost of embedding a batch's conclusions can be joined to the batch. Before, `run_id` was null on these events and each traced one was its own trace. With `TELEMETRY_HIGH_VOLUME_SAMPLE_RATE` below 1.0, these embedding events are now sampled per run, so they are kept or dropped with the batch's LLM-call events. Embedding calls outside a run (the reconciler's re-embeds, search through the API) still carry no `run_id`
+
 ## [3.9.0] - 2026-12-14
 
 ### Added
