@@ -51,7 +51,7 @@ A receipt has one entry for each thing the write's work covers: each representat
 | --- | --- |
 | `pending` | Some of the work hasn't ended yet. A failure that will be retried keeps it pending. |
 | `applied` | All of it ended and its results are stored. A write that queued no work reads `applied` at once. |
-| `failed` | At least one entry ended without a result. Each failed entry has an `error`. |
+| `failed` | At least one entry ended without a result. Each failed entry has an `error` naming the failure's type; the details stay in Honcho's logs. |
 | `erased` | The session was deleted. The entries won't change again, and carry only their kind and status: no peer names or error text. |
 
 <Note>

@@ -14327,7 +14327,7 @@
               }
             ],
             "title": "Error",
-            "description": "Why it failed"
+            "description": "The type of failure, without its details"
           },
           "completed_at": {
             "anyOf": [

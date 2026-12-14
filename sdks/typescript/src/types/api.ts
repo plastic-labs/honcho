@@ -455,7 +455,7 @@ export interface WriteReceiptEntry {
    * necessarily searchable yet); `failed` if it ended without one.
    */
   status: 'pending' | 'applied' | 'failed' | 'cancelled'
-  /** Why it failed. */
+  /** The type of failure, without its details. */
   error: string | null
   /** ISO 8601 timestamp for when the work ended. */
   completedAt: string | null

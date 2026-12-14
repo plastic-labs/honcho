@@ -30,6 +30,7 @@ its receipts (``_hold_receipts``), which is what retention and erasure
 coordinate with.
 """
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, cast
@@ -166,6 +167,28 @@ def _error(text: str) -> str:
     # surrogate, which Postgres rejects, and the failed UPDATE would roll back
     # the queue mark it shares a transaction with.
     return escape_unstorable(text)[:_MAX_ERROR_CHARS]
+
+
+_SAFE_ERRORS = frozenset(
+    {
+        "the batch with this message didn't derive for this observer",
+        "no summary was saved for this message",
+    }
+)
+_EXCEPTION_CLASS = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*(?=:|$)")
+
+
+def public_error(text: str | None) -> str | None:
+    """The part of a stored failure a client may read.
+
+    The queue manager stores ``"<ExceptionClass>: <message>"``, and the message
+    can carry provider responses, SQL or internal identifiers. A client gets the
+    class name only; the full text stays in the row and the logs.
+    """
+    if text is None or text in _SAFE_ERRORS:
+        return text
+    match = _EXCEPTION_CLASS.match(text)
+    return match.group(0) if match else "the work failed"
 
 
 async def _hold_receipts(
@@ -560,7 +583,7 @@ async def get_receipt(
                 "status": row.status,
                 "error": None
                 if row.erased_at is not None or session_deleted
-                else row.error,
+                else public_error(row.error),
                 "completed_at": row.completed_at,
                 "erased": row.erased_at is not None or session_deleted,
             }

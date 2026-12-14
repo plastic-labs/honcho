@@ -581,7 +581,9 @@ class WriteReceiptEntry(BaseModel):
         description="pending until the work ends; applied once its result is "
         + "stored (not necessarily searchable yet); failed if it ended without one",
     )
-    error: str | None = Field(default=None, description="Why it failed")
+    error: str | None = Field(
+        default=None, description="The type of failure, without its details"
+    )
     completed_at: datetime.datetime | None = None
     erased: bool = Field(
         ..., description="The session was deleted; the entry will not change again"

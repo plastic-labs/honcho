@@ -1013,10 +1013,27 @@ async def test_a_receipt_with_a_failed_entry_reads_failed(
 
     body = _receipt(client, workspace, session, receipt_id).json()
     assert body["status"] == "failed"
+    # The route names the exception class only; the message stays internal.
     assert [(e["observer"], e["status"], e["error"]) for e in body["entries"]] == [
         ("alice", "applied", None),
-        ("bob", "failed", "RuntimeError: disk full"),
+        ("bob", "failed", "RuntimeError"),
     ]
+
+
+def test_public_error_keeps_only_the_exception_class() -> None:
+    from src.crud.write_receipt import public_error
+
+    assert public_error(None) is None
+    assert public_error("OperationalError: SELECT secret FROM t") == "OperationalError"
+    assert public_error("httpx.HTTPStatusError: 401 key sk-123") == (
+        "httpx.HTTPStatusError"
+    )
+    assert public_error("boom") == "boom"
+    assert public_error("no summary was saved for this message") == (
+        "no summary was saved for this message"
+    )
+    assert public_error("something the message said: x") == "the work failed"
+    assert public_error("") == "the work failed"
 
 
 @pytest.mark.asyncio
