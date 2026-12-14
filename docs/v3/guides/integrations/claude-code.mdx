@@ -9,261 +9,147 @@ Give Claude Code long-term memory that survives context wipes, session restarts,
 
 Already using claude-mem? See [how claude-mem and Honcho compare](https://honcho.dev/vs/claude-mem).
 
+<Note>
+This page describes plugin v0.4.1. Version 0.4 removed many settings from earlier versions, including `saveMessages`, `enabled`, `redactPatterns`, `injection` and `sessionStrategy`. If your config still has them, see [Upgrading from earlier versions](#upgrading-from-earlier-versions).
+</Note>
 
 <Tip>
 Setting up more than one agent? `uvx honcho-cli install` finds the agents on this machine and adds Honcho to the ones you pick, this plugin included. The steps below do the same for Claude Code by hand.
 </Tip>
 
+## Prerequisites
+
+- Claude Code v2.1.287 or later (for older versions, see [Older Claude Code versions](#older-claude-code-versions))
+- [Node.js](https://nodejs.org) on your PATH
+- A Honcho account at [app.honcho.dev](https://app.honcho.dev)
+
 ## Quick Start
 
-### Step 1: Get Your Honcho API Key
-
-1. Go to **[app.honcho.dev](https://app.honcho.dev)**
-2. Sign up or log in
-3. Copy your API key (starts with `hch-`)
-
-### Step 2: Set Environment Variables
-
-Add these to your shell config (`~/.zshrc`, `~/.bashrc`, or `~/.profile`):
-
-```bash
-# Required
-export HONCHO_API_KEY="hch-your-api-key-here"
-
-# Optional (defaults shown)
-export HONCHO_PEER_NAME="$USER"           # Your name/identity
-```
-
-Then reload your shell:
-
-```bash
-source ~/.zshrc  # or ~/.bashrc
-```
-
-### Step 3: Install the Plugin
-
-<Note>
-This plugin requires [Node.js](https://nodejs.org) on your PATH.
-</Note>
+### Step 1: Install the Plugin
 
 Open Claude Code and run:
 
 ```
 /plugin marketplace add plastic-labs/claude-honcho
-```
-
-Then install:
-
-```
 /plugin install honcho@honcho
 ```
 
-### Step 4: Restart Claude Code
+Then run `/reload-plugins`, or restart Claude Code.
 
-```bash
-# Exit Claude Code (ctrl+c or /exit)
-# Start it again
-claude
-```
+### Step 2: Connect Honcho
 
-**That's it!** You should see the Honcho pixel art and memory loading on startup.
+Click `○ honcho · set up` in the prompt footer, or run `/honcho setup`. Sign in with your browser, or paste an API key from [app.honcho.dev](https://app.honcho.dev). Setup then asks what Honcho should call you. Your sign-in and key stay in the pane; they never go to Claude.
 
-### Step 5: (Optional) Kickstart with an Interview
+### Step 3: Start a New Session
+
+Run `/clear` or restart Claude Code. Memory loads at the start of each session, and `● honcho` in the footer opens the Honcho pane.
+
+### Step 4: (Optional) Teach Honcho About You
 
 ```
 /honcho:interview
 ```
 
-Claude will interview you about your personal preferences to kickstart a representation of you. What it learns will be saved in Honcho and remembered forever. The interview is specific to the peer name you chose — it carries across different projects!
+Claude interviews you about your preferences and saves what it learns as conclusions. The interview is tied to your peer name, so it carries across projects.
+
+To add your past Claude Code sessions, run `/honcho import`. Chats the plugin already saved are skipped.
 
 ## What You Get
 
-- **Persistent Memory** — Claude remembers your preferences, projects, and context across sessions
-- **Survives Context Wipes** — Even when Claude's context window resets, memory persists
-- **Configurable Memory Injection** — Choose exactly what context is injected at session start and per turn
-- **Git Awareness** — Detects branch switches, commits, and changes made outside Claude
-- **Flexible Sessions** — Map sessions per directory, per git branch, or per chat instance
-- **AI Self-Awareness** — Claude knows what it was working on, even after restarts
-- **Secret Redaction** — Built-in patterns (plus your own) scrub secrets from tool summaries before upload
-- **Team Support** — Multiple people can share a workspace and build context together
-- **MCP Tools** — Search memory, query knowledge about you, and save insights
+- **Persistent Memory**: Claude remembers your preferences, projects, and context across sessions
+- **Survives Context Wipes**: memory is injected again at session start, including after compaction
+- **One Session per Chat**: each Claude Code chat maps to its own Honcho session
+- **Repo and Machine Scopes**: ask about memory from just one project or one machine
+- **AI Self-Awareness**: Claude knows what it was working on, even after restarts
+- **Team Support**: multiple people can share a workspace and build context together
+- **MCP Tools**: search memory and ask Honcho about you, a project scope, or the whole workspace
+
+## What the Plugin Saves
+
+The plugin uploads two things to Honcho:
+
+- **Your prompts**: the text you type, saved when you submit it.
+- **Claude's replies**: the text of Claude's responses, saved when each turn ends.
+
+Messages are uploaded as written. There is no redaction step, so don't paste secrets into prompts you don't want stored in Honcho.
+
+The plugin does not upload tool calls or their output (file contents, command output, diffs), git events, or slash commands. Messages injected by the harness, such as system reminders and sub-agent hand-backs, are not saved as your words.
+
+### Turning It Off
+
+There is no setting to pause saving. To stop the plugin, disable it in Claude Code's `/plugin` menu, and enable it again when you're done. To remove it for good, uninstall it:
+
+```
+/plugin uninstall honcho@honcho
+```
+
+The `saveMessages` and `enabled` settings and the `HONCHO_SAVE_MESSAGES` and `HONCHO_ENABLED` environment variables from earlier versions are no longer read.
+
+## How It Works
+
+The plugin hooks into Claude Code's lifecycle events:
+
+| Hook | What it does |
+| --- | --- |
+| `SessionStart` | Joins this chat's session to its repo and machine scopes, and injects the memory directives and your peer card |
+| `UserPromptSubmit` | Saves your prompt. Nothing is retrieved per turn |
+| `Stop` | Saves Claude's reply |
+| `SessionEnd` | Clears local per-chat state |
+
+### Memory Injection
+
+At session start the plugin injects two things:
+
+- **Directives**: how to use Honcho memory. Treat it as background, recall with the `chat` tool (naming this chat's repo and machine scopes), and save insights with `create_conclusion`.
+- **Your peer card**: a structured identity and attribute list.
+
+Nothing is injected per prompt. Claude recalls memory when it needs it by calling `chat`:
+
+- **About you** (default): an answer from everything Honcho knows about you.
+- **Within a scope**: pass `scope` (for example the repo name) to answer only from that scope's sessions.
+- **Across the workspace**: pass `workspace: true` to ask about every peer in the workspace.
+
+What is injected isn't configurable.
+
+### Sessions
+
+Each Claude Code chat maps to one Honcho session whose id is the Claude Code session id. Resuming a chat continues its session; `/clear` and new chats start a new one. Memory about you still carries across every chat in the workspace.
+
+New sessions also join two Honcho scopes: one named after the git repository (worktrees share the main repo's name; outside git, the directory name) and one named after the machine's hostname. Use them to ask about memory from just one project or one machine.
+
+This mapping isn't configurable. If you want a different session layout, connect to Honcho through the [Honcho MCP server](https://mcp.honcho.dev) and manage sessions yourself.
 
 ## Configuration
 
-All configuration lives in a single global file at `~/.honcho/config.json`. You can edit it directly, use the `/honcho:config` skill interactively, or use the `set_config` MCP tool. Environment variables work for initial setup but the config file takes precedence once it exists.
+All configuration lives in `~/.honcho/config.json`, which the plugin shares with other Honcho tools. You can edit it directly, use `/honcho set <field> <value>`, or use the `set_config` MCP tool. Environment variables override the file.
+
+Each tool keeps its settings in its own block under `hosts`, and the plugin reads only `hosts.claude_code`. Nothing at the top level is read.
 
 ```jsonc
 {
-  // Required
-  "apiKey": "hch-v2-...",
-
-  // Identity
-  "peerName": "alice",              // Your name (default: $USER)
-
-  // Host-specific settings — each tool gets its own workspace and AI peer
+  "schemaVersion": 2,
   "hosts": {
     "claude_code": {
-      "workspace": "claude_code",   // Workspace for Claude Code sessions
-      "aiPeer": "claude"            // AI identity in this workspace
-    },
-    "cursor": {
-      "workspace": "cursor",
-      "aiPeer": "cursor"
+      // Written by /honcho setup: either "oauth" (browser sign-in) or "apiKey"
+      "oauth": { "accessToken": "…", "refreshToken": "…", "accessExpiresAt": 1794263473, "clientId": "claude-honcho", "scope": "write" },
+      "peerName": "alice",             // Your identity, asked during /honcho setup
+      "workspace": "claude_code",      // Workspace for Claude Code sessions
+      "aiPeer": "claude"               // AI identity in this workspace
+      // "baseUrl": "http://localhost:8000"   // Self-hosted Honcho (default: Honcho cloud)
+      // "logging": false                      // Turn off logs in ~/.honcho/
     }
-  },
-
-  // Session mapping
-  "sessionStrategy": "per-directory", // "per-directory" | "git-branch" | "chat-instance"
-  "sessionPeerPrefix": true,          // Prefix session names with peerName (default: true)
-
-  // Message handling
-  "saveMessages": true,
-  "saveToolUse": false,               // Save [Tool] action summaries (default: false)
-  "saveGitEvents": false,             // Save [Git External] state-change events (default: false)
-  "messageUpload": {
-    "maxUserTokens": null,            // Truncate user messages (null = no limit)
-    "maxAssistantTokens": null,       // Truncate assistant messages (null = no limit)
-    "summarizeAssistant": false       // Summarize instead of sending full assistant text
-  },
-
-  // Context retrieval
-  "contextRefresh": {
-    "messageThreshold": 30,           // Refresh context every N messages
-    "ttlSeconds": 300,                // Cache TTL for context
-    "skipDialectic": false            // Skip dialectic chat() calls in user-prompt hook
-  },
-  "reasoningLevel": "medium",         // Default dialectic reasoning tier: "minimal" | "low" | "medium" | "high" | "max"
-
-  // Memory injection (see "Memory Injection" below)
-  "injection": {
-    "sessionStart": ["directives", "summary", "peerCard"],
-    "perTurn": ["userContext"]
-  },
-
-  // On-demand recall tool (see "The honcho_remember Tool" below)
-  "rememberTool": false,
-
-  // Observation mode
-  "observationMode": "unified",       // "unified" (default) | "directional"
-
-  // Endpoint
-  "endpoint": {
-    "environment": "production"       // "production" | "local"
-    // or: "baseUrl": "http://your-server:8000/v3"
-  },
-
-  // Miscellaneous
-  "redactPatterns": [],               // Extra regexes redacted from tool summaries (additive to built-in secret patterns)
-  "statusline": "on",                 // Memory statusline visibility: "on" | "off"
-  "enabled": true,
-  "logging": true,
-
-  // Advanced: force all hosts to use the same workspace
-  "globalOverride": false
-}
-```
-
-## Memory Injection
-
-The `injection` config block controls exactly what memory is injected into Claude's context, on two surfaces: **once at session start** and **per prompt**. Each surface selects zero or more components; retrieval knobs shape what those components emit.
-
-Configure it interactively with `/honcho:config` (under the memory injection settings), by asking Claude to use `set_config`, or by editing `~/.honcho/config.json` directly.
-
-### Session-Start Components
-
-Injected once when a session opens. Default: `["directives", "summary", "peerCard"]`.
-
-| Component | What it injects |
-| --- | --- |
-| `directives` | Static memory-usage guidance — tells Claude to treat injected memory as background, use `chat`/`search` for recall, and save insights with `create_conclusion` |
-| `summary` | The session's long summary narrative (skipped on a fresh session) |
-| `peerCard` | Your peer card — a structured identity/attribute list |
-| `peerRepresentation` | Your full derived representation, injected at full length |
-| `briefing` | A nudge for Claude to call the `get_briefing` MCP tool instead of injecting the summary and peer card inline. The tool call renders as an expandable row in the UI, so you can see exactly what was loaded. Use it *in place of* `summary`/`peerCard`, not alongside them |
-
-```json
-{ "injection": { "sessionStart": ["directives", "briefing"] } }
-```
-
-### Per-Turn Components
-
-Injected with each non-trivial prompt. Default: `["userContext"]`.
-
-| Component | What it injects |
-| --- | --- |
-| `userContext` | A fresh, prompt-scoped context fetch for *you* — conclusions selected by semantic search over your representation, shaped by the retrieval knobs below |
-| `assistantContext` | The same context fetch, but for the AI peer — what Honcho has derived about the assistant itself |
-| `sessionContext` | Recent raw messages from the currently mapped Honcho session, which can span other Claude instances sharing the session name |
-| `dialectic` | A reasoned `chat()` answer over your representation, seeded from `dialecticTemplate`. Off by default — it is much slower than a context fetch, so it runs on its own time budget |
-
-### Retrieval Knobs
-
-| Field | Default | Description |
-| --- | --- | --- |
-| `searchTopK` | `10` | Top-K conclusions pulled by the context fetch's semantic search |
-| `maxConclusions` | `15` | Max conclusions injected per context fetch |
-| `searchMaxDistance` | `0.6` | Max cosine distance for the semantic search — lower is stricter |
-| `searchQuerySource` | `"prompt"` | What drives the per-turn search: the raw `"prompt"` or extracted `"topics"` |
-| `sessionContextTokens` | `1500` | Token budget for the `sessionContext` message fetch |
-| `dialecticTemplate` | compact factual recall | Query template for the `dialectic` component; the user's prompt is substituted into `%{user_query}` |
-| `dialecticReasoning` | `"medium"` | Reasoning tier for the per-turn `dialectic` call — kept separate from the top-level `reasoningLevel` so per-turn dialectic can stay cheap |
-
-If injected context feels off-topic, lower `searchMaxDistance` (stricter relevance); if it feels too sparse, raise it or bump `searchTopK`.
-
-### Injection Visibility
-
-By default, per-turn components report a one-line summary in the terminal instead of printing their full contents. To see exactly what a component injects, list it in `showContents`:
-
-```json
-{ "injection": { "showContents": ["userContext", "sessionContext"] } }
-```
-
-Components not listed still inject — they just stay quiet about it.
-
-## The `honcho_remember` Tool
-
-An experimental on-demand recall tool. When enabled, Claude gets a `honcho_remember` MCP tool that fans out up to 5 parallel dialectic queries about you and returns per-question answers — useful before starting a task, when catching up ("where were we?"), or whenever your history could shape the response.
-
-To enable it, just ask Claude: *"Set my Honcho rememberTool config to true"* (it uses the `set_config` tool). Or set it in `~/.honcho/config.json`:
-
-```json
-{
-  "hosts": {
-    "claude_code": { "rememberTool": true }
   }
 }
 ```
 
-Then restart Claude Code — MCP tools register at startup.
+`/honcho setup` writes one of two credentials:
 
-When it's on, the injected session-start directives steer Claude to use it proactively as the primary recall path.
+- `oauth`: "Sign in with your browser". Your Claude Code sign-in to Honcho cloud, refreshed automatically. Other Honcho plugins keep their own.
+- `apiKey`: "Use an API key", for a key from app.honcho.dev or a self-hosted Honcho. Browser sign-in is cloud-only.
 
-## Session Strategies
+`HONCHO_API_KEY` overrides both.
 
-Session strategy controls how Honcho maps your conversations to sessions:
-
-| Strategy | Behavior | Best for |
-| --- | --- | --- |
-| `per-directory` (default) | One session per project directory. Stable across restarts. | Most users — each project accumulates its own memory |
-| `git-branch` | Session name includes the current git branch. Switching branches switches sessions. | Feature-branch workflows where context per branch matters |
-| `chat-instance` | Each Claude Code chat gets its own session. No continuity between restarts. | Ephemeral usage or when you want a clean slate each time |
-
-Session names are prefixed with your `peerName` by default (e.g., `alice-my-project`). Set `sessionPeerPrefix: false` if you're the only user and want shorter names.
-
-Linked git worktrees resolve to their main repository's session, so a worktree shares memory with the repo it belongs to.
-
-## Observation Mode
-
-Controls how Honcho stores and retrieves conclusions about you. Change it via `set_config` or edit `config.json` directly. Requires a Claude Code restart.
-
-| Mode | Behavior | Best for |
-| --- | --- | --- |
-| `unified` (default) | All agents write to your self-observation collection (`observer=you, observed=you`). Conclusions are portable — switch between agents without losing memory. | Most users — a unified context hub across agents |
-| `directional` | Each AI peer keeps its own separate view of you (`observer=aiPeer, observed=you`). | Multi-peer workspaces where you want isolated per-agent representations |
-
-Switching modes doesn't automatically migrate existing conclusions — each mode reads from a different collection. The [plugin repository](https://github.com/plastic-labs/claude-honcho) ships a `migrate-observations.py` script to copy conclusions between collections.
-
-## Host-Aware Configuration
+### Host-Aware Configuration
 
 The plugin auto-detects which tool is running it (Claude Code, Cursor, etc.) and reads the matching block from `hosts`. Each host gets its own workspace and AI peer name, so data stays separated by default.
 
@@ -273,36 +159,43 @@ The plugin auto-detects which tool is running it (Claude Code, Cursor, etc.) and
 3. `CURSOR_PROJECT_DIR` env var (Cursor child process)
 4. Default: `claude_code`
 
-Each host block can also carry its own `apiKey` (useful when different tools authenticate against different Honcho orgs) and override most settings — `sessionStrategy`, `injection`, `rememberTool`, `observationMode`, and more.
+### Environment Variables
 
-### Global Override
+Environment variables override `hosts.claude_code` in `~/.honcho/config.json`.
 
-If you want all hosts to share a single workspace (instead of per-host isolation), set `globalOverride: true` and a flat `workspace` field:
+| Variable | Required | Default | Description |
+| -------- | -------- | ------- | ----------- |
+| `HONCHO_API_KEY` | No, if you ran `/honcho setup` | — | Your Honcho API key from [app.honcho.dev](https://app.honcho.dev) |
+| `HONCHO_PEER_NAME` | No | `$USER` | Your identity in the memory system |
+| `HONCHO_WORKSPACE` | No | `claude_code` | Workspace name |
+| `HONCHO_AI_PEER` | No | `claude` | AI peer name (the old `HONCHO_CLAUDE_PEER` still works in an env-only setup) |
+| `HONCHO_HOST` | No | auto-detected | Force host detection: `claude_code`, `cursor`, or `obsidian` |
+| `HONCHO_BASE_URL` | No | Honcho cloud | Honcho API URL (the old `HONCHO_ENDPOINT` still works in an env-only setup, with no key or sign-in in the config file) |
+| `HONCHO_LOGGING` | No | `true` | Set to `false` to turn off file logging to `~/.honcho/` |
 
-```jsonc
-{
-  "globalOverride": true,
-  "workspace": "shared",
-  "hosts": {
-    "claude_code": { "aiPeer": "claude" },
-    "cursor": { "aiPeer": "cursor" }
-  }
-}
+### Using a Local Honcho Instance
+
+Via config file:
+```json
+{ "hosts": { "claude_code": { "baseUrl": "http://localhost:8000" } } }
 ```
 
-All tools will read and write to the `shared` workspace. Each tool still uses its own AI peer name.
+Or via env var:
+```bash
+export HONCHO_BASE_URL="http://localhost:8000"
+```
 
 ## Building with Teammates
 
-Multiple people can share context by pointing to the same workspace. Each person uses their own `peerName` as identity, and sessions are automatically prefixed with it to avoid collisions.
+Multiple people can share context by pointing to the same workspace. Each person uses their own `peerName` as identity.
 
 **Person A** (`~/.honcho/config.json`):
 ```json
 {
-  "apiKey": "hch-v2-team-key...",
-  "peerName": "alice",
   "hosts": {
     "claude_code": {
+      "apiKey": "hch-v2-team-key...",
+      "peerName": "alice",
       "workspace": "team-acme",
       "aiPeer": "claude"
     }
@@ -313,10 +206,10 @@ Multiple people can share context by pointing to the same workspace. Each person
 **Person B** (`~/.honcho/config.json`):
 ```json
 {
-  "apiKey": "hch-v2-team-key...",
-  "peerName": "bob",
   "hosts": {
     "claude_code": {
+      "apiKey": "hch-v2-team-key...",
+      "peerName": "bob",
       "workspace": "team-acme",
       "aiPeer": "claude"
     }
@@ -324,19 +217,7 @@ Multiple people can share context by pointing to the same workspace. Each person
 }
 ```
 
-Both Alice and Bob write to the `team-acme` workspace. Their sessions are namespaced (e.g., `alice-my-project`, `bob-my-project`) so data doesn't collide, but Honcho's dialectic reasoning can draw on context from both users.
-
-## Secret Redaction
-
-Tool-capture summaries are scrubbed against built-in secret patterns (API keys, tokens, credentials) before upload. Add your own patterns with `redactPatterns` — an array of regexes applied on top of the defaults:
-
-```json
-{ "redactPatterns": ["internal-[a-z0-9]+", "ACME_SECRET_\\w+"] }
-```
-
-## Logging
-
-The plugin logs activity to `~/.honcho/` and to Claude Code's verbose mode, so you can see exactly how Honcho is being used — what context is loaded at session start, what messages are saved, and what context is injected into Claude's prompts. Set `logging` to `false` in your config (or `HONCHO_LOGGING=false`) to disable file logging.
+Both Alice and Bob write to the `team-acme` workspace. Each chat has its own session, so data doesn't collide, but Honcho's dialectic reasoning can draw on context from both users.
 
 ## MCP Tools
 
@@ -344,74 +225,83 @@ The plugin provides these tools via MCP:
 
 | Tool | Description |
 |------|-------------|
-| `search` | Semantic search across session messages and saved conclusions |
-| `chat` | Query Honcho's knowledge about the user (dialectic reasoning) |
+| `search` | Semantic search across messages (all sessions, or `scope: "session"` for this chat) and derived conclusions |
+| `chat` | Ask Honcho about the user, optionally limited to a `scope`, or about the whole workspace (`workspace: true`) |
 | `create_conclusion` | Save insights about the user to memory |
-| `list_conclusions` | List saved conclusions |
-| `query_conclusions` | Semantic search over saved conclusions |
+| `list_conclusions` | List derived conclusions (explicit ones are excluded) |
+| `query_conclusions` | Semantic search over derived conclusions |
 | `delete_conclusion` | Delete a conclusion by ID |
-| `get_briefing` | Load the session briefing: session summary + peer card |
-| `get_context` | Retrieve the full context object (representation + peer card) |
-| `get_representation` | Retrieve the user's representation string |
 | `get_config` | View current configuration and status |
 | `set_config` | Change any configuration field programmatically |
-| `honcho_remember` | Fan-out dialectic recall (only registered when `rememberTool: true`) |
 
-## Skills (Slash Commands)
+## Commands and Skills
 
 | Command | Description |
 | ------- | ----------- |
-| `/honcho:status` | Show current memory status and connection info |
-| `/honcho:config` | Interactive configuration menu (including memory injection settings) |
-| `/honcho:setup` | First-time setup — validate API key and create config |
+| `/honcho` | Opens the Honcho pane, with a link to this chat's session in Honcho, your dream history and your peer card |
+| `/honcho setup` | Sign in with your browser or enter an API key |
+| `/honcho status` | Show connection state, workspace, and session info |
+| `/honcho config` | Show the current configuration |
+| `/honcho set <field> <value>` | Change a configuration field |
+| `/honcho import` | Backfill past Claude Code sessions (`--yes` to upload) |
 | `/honcho:interview` | Interview to capture stable, cross-project user preferences |
-| `/honcho:briefing` | Load the session briefing via a visible tool call |
-| `/honcho:import` | Backfill past Claude Code sessions into Honcho memory |
 | `/honcho:insights` | Distill memory into CLAUDE.md edits, style rules, and skill ideas |
+
+The `/honcho` commands answer at once, without a Claude turn.
 
 ### The Interview
 
 The `/honcho:interview` skill conducts a short interview to learn stable, cross-project aspects about you:
 
-- **Communication style** — Concise answers, detailed explanations, or a mix
-- **Tone** — Direct and professional or conversational
-- **Structure** — Bullet points, step-by-step, or narrative
-- **Technical depth** — Beginner, intermediate, or expert
-- **Code quality focus** — Clarity, performance, tests, or minimal changes
-- **Collaboration style** — Make changes directly, propose options, or ask first
+- **Communication style**: concise answers, detailed explanations, or a mix
+- **Tone**: direct and professional or conversational
+- **Structure**: bullet points, step-by-step, or narrative
+- **Technical depth**: beginner, intermediate, or expert
+- **Code quality focus**: clarity, performance, tests, or minimal changes
+- **Collaboration style**: make changes directly, propose options, or ask first
 
 Each answer is saved as a conclusion in Honcho memory and persists across all your projects.
 
-## Environment Variables
+## Logging
 
-Environment variables work for initial bootstrap (before a config file exists). Once `~/.honcho/config.json` is written, the config file takes precedence for host-specific fields like `workspace`.
+The plugin logs activity to `~/.honcho/activity.log` and to Claude Code's verbose mode, so you can see what context is loaded at session start and what messages are saved. Set `logging` to `false` in your config (or `HONCHO_LOGGING=false`) to turn off file logging.
 
-| Variable | Required | Default | Description |
-| -------- | -------- | ------- | ----------- |
-| `HONCHO_API_KEY` | **Yes** | — | Your Honcho API key from [app.honcho.dev](https://app.honcho.dev) |
-| `HONCHO_PEER_NAME` | No | `$USER` | Your identity in the memory system |
-| `HONCHO_WORKSPACE` | No | `claude_code` | Workspace name (used only when no config file exists) |
-| `HONCHO_AI_PEER` | No | `claude` | AI peer name |
-| `HONCHO_HOST` | No | auto-detected | Force host detection: `claude_code`, `cursor`, or `obsidian` |
-| `HONCHO_ENDPOINT` | No | `production` | `production`, `local`, or a full URL |
-| `HONCHO_ENABLED` | No | `true` | Set to `false` to disable |
-| `HONCHO_SAVE_MESSAGES` | No | `true` | Set to `false` to stop saving messages |
-| `HONCHO_SAVE_TOOL_USE` | No | `false` | Set to `true` to save tool action summaries |
-| `HONCHO_SAVE_GIT_EVENTS` | No | `false` | Set to `true` to save external git state-change events |
-| `HONCHO_LOGGING` | No | `true` | Set to `false` to disable file logging to `~/.honcho/` |
+## Upgrading from Earlier Versions
 
-### Using a local Honcho instance
+At session start, the plugin copies top-level settings and old key names (such as `endpoint`) into `hosts.claude_code` and says so once. It leaves the top level and other tools' blocks alone. The settings below are no longer read; the upgrade removes them from `hosts.claude_code`.
 
-Via config file:
-```json
-{ "endpoint": { "environment": "local" } }
-```
+| Removed | What to do instead |
+| --- | --- |
+| `saveMessages`, `HONCHO_SAVE_MESSAGES`, `enabled`, `HONCHO_ENABLED` | Every message is saved. To stop, disable the plugin in `/plugin` or uninstall it |
+| `saveToolUse`, `HONCHO_SAVE_TOOL_USE`, `redactPatterns` | Tool use is no longer captured, so there is nothing to redact |
+| `saveGitEvents`, `HONCHO_SAVE_GIT_EVENTS` | Git events are no longer captured |
+| `injection`, `contextRefresh`, `messageUpload` | Session start always injects the directives and your peer card; nothing is injected per prompt |
+| `sessionStrategy`, `sessionPeerPrefix` | Each chat is its own session (see [Sessions](#sessions)) |
+| `reasoningLevel` | `chat` defaults to `medium`; Claude can pass `reasoning_level` per call |
+| `rememberTool`, `honcho_remember` | Use `chat`; Claude can call it several times in parallel |
+| `observationMode` | Recall always reads your own view (what was `unified`) |
+| `globalOverride` | Each tool uses the `workspace` in its own block. The upgrade copies a top-level `workspace` and `aiPeer` into `hosts.claude_code` |
+| `endpoint`, `HONCHO_ENDPOINT` | Use `baseUrl` or `HONCHO_BASE_URL` |
+| `statusline` | The honcho button in the footer replaces the old status line |
+| `get_briefing`, `get_context`, `get_representation`, `/honcho:briefing` | Use `chat` |
+| `/honcho:status`, `/honcho:config`, `/honcho:setup`, `/honcho:import` | Use `/honcho status`, `/honcho config`, `/honcho setup`, `/honcho import` |
 
-Or via env var:
+If you see an old `◇ honcho ↗` in the status line, delete the `"statusLine"` entry that points at `honcho-statusline.sh` from `~/.claude/settings.json`, then delete `~/.honcho/honcho-statusline.sh`.
+
+## Older Claude Code Versions
+
+Older Claude Code versions don't load the plugin's mod, so there is no `/honcho` command or Honcho pane. Memory still works once a key is set in your environment:
+
 ```bash
-export HONCHO_ENDPOINT="local"  # Uses http://localhost:8000/v3
+# Required
+export HONCHO_API_KEY="hch-your-api-key-here"
+
+# Optional (defaults shown)
+export HONCHO_PEER_NAME="$USER"           # Your name/identity
+export HONCHO_WORKSPACE="claude_code"     # Workspace name
 ```
 
+Add these to your shell config (`~/.zshrc`, `~/.bashrc`, or `~/.profile`), reload your shell, then install the plugin and restart Claude Code.
 
 ---
 
