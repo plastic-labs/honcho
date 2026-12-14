@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - `honcho ingest derive` shows the estimate and asks `Derive N records (T tokens)?` before releasing anything, warning while the dry run is on that any derive ends it for the whole workspace. It releases only what the estimate counted, so records arriving while you read it wait for the next derive. `--yes` skips the question; with `--json` or without a terminal it is required (`CONFIRMATION_REQUIRED` otherwise), so a script that ran `honcho ingest derive` adds `--yes`. Experimental commands may change like this
 - `honcho ingest status` says `First import: T tokens to derive` with the tokens that will be modeled, from the estimate, instead of every waiting token. Against a server without the estimate it shows the old line
 
+### Fixed
+
+- `honcho workspace delete` no longer creates a workspace that does not exist, which it did before asking for confirmation and on `--dry-run`. A missing workspace is a `WORKSPACE_NOT_FOUND` error and nothing is created. With a key that cannot list workspaces, the dry run says it could not confirm the workspace exists (#1685)
+
 ## [0.7.0] - 2026-12-04
 
 ### Added
