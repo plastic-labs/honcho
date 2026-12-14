@@ -7,7 +7,7 @@ import shlex
 from typing import Any
 
 import typer
-from honcho import HonchoError
+from honcho import HonchoError, Session
 
 from honcho_cli._help import HonchoTyperGroup
 from honcho_cli.commands.ingest import set_session_modeled
