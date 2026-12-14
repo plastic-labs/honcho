@@ -26,6 +26,7 @@ from . import (
     test_647b773f05ac_index_tenant_reads,
     test_920fda077c7e_add_write_receipts,
     test_917195d9b5e9_add_messageembedding_table,
+    test_10852279f897_index_write_receipts_by_session,
     test_a1b2c3d4e5f6_initial_schema,
     test_a1e7ce5396d5_message_text_matches_function,
     test_a3f9c2e81d47_index_the_reconciler_pending_claim,
@@ -118,4 +119,5 @@ __all__ = [
     "test_192cbdb1cbc1_hold_new_accounts",
     "test_ed4b1eb79741_add_tenant_purge",
     "test_17ff5ef73df5_link_ingest_records_to_receipts",
+    "test_10852279f897_index_write_receipts_by_session",
 ]

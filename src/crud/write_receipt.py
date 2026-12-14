@@ -19,12 +19,15 @@ set once:
 A transient failure that will be retried marks nothing, so the entry stays
 ``pending``. An entry with ``erased_at`` set is never completed.
 
-Session and workspace deletion don't touch receipts: an entry whose work a
-deletion removed stays ``pending`` until retention deletes its receipt.
+Deleting a session or a workspace erases the receipts of the sessions it
+removed (``erase_deleted_session_receipts``): every entry gets ``erased_at``,
+whatever its status, and loses its error text. The receipt and its entries stay
+until retention deletes them.
 
 Entries are written in the lock order of CLAUDE.md: after the parent rows and
 the documents, before the queue rows. Every completion first key-share locks
-its receipts (``_hold_receipts``), which is what retention coordinates with.
+its receipts (``_hold_receipts``), which is what retention and erasure
+coordinate with.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
@@ -383,6 +386,88 @@ async def apply_summary_entry(
         )
         .values(status=APPLIED, completed_at=func.now())
     )
+
+
+_ERASE_BATCH = 1000
+
+
+async def erase_deleted_session_receipts(
+    db: AsyncSession,
+    *,
+    workspace_name: str,
+    session_ids: Sequence[str] | None = None,
+) -> int:
+    """Erase the receipts of the workspace's sessions that no longer exist.
+
+    Limited to ``session_ids`` when given. Every entry not yet erased gets
+    ``erased_at`` and loses its error text; its status is kept. Uses the bound
+    tenant. Commits, a batch of receipts per transaction.
+
+    Run after the deletion that removed the sessions has committed. A write
+    commits its receipt with its messages, and a session can't be deleted while
+    a write into it is uncommitted (its messages hold the session's key), so
+    every receipt of a deleted session is visible by then. Each batch locks its
+    receipts FOR UPDATE in id order before touching an entry and holds nothing
+    else, so it waits for a completion already holding one of them and never
+    the other way round; a completion that comes after finds its entries erased
+    and leaves them.
+
+    Returns:
+        How many entries it erased.
+    """
+    tenant_id = models.scoped_tenant_id()
+    receipt = models.WriteReceipt
+    entry = models.WriteReceiptEntry
+    session = models.Session
+    to_erase = [
+        receipt.tenant_id == tenant_id,
+        receipt.workspace_name == workspace_name,
+        ~select(session.id)
+        .where(session.tenant_id == receipt.tenant_id, session.id == receipt.session_id)
+        .exists(),
+        select(entry.id)
+        .where(
+            entry.tenant_id == receipt.tenant_id,
+            entry.receipt_id == receipt.id,
+            entry.erased_at.is_(None),
+        )
+        .exists(),
+    ]
+    if session_ids is not None:
+        to_erase.append(receipt.session_id.in_(sorted(set(session_ids))))
+
+    # One ordered pass finds them; each batch then locks only its own. A batch
+    # query that searched again would rescan every receipt already erased.
+    receipt_ids = list(
+        (
+            await db.scalars(select(receipt.id).where(*to_erase).order_by(receipt.id))
+        ).all()
+    )
+    await db.commit()
+    erased = 0
+    for start in range(0, len(receipt_ids), _ERASE_BATCH):
+        batch = receipt_ids[start : start + _ERASE_BATCH]
+        await db.execute(
+            select(receipt.id)
+            .where(receipt.tenant_id == tenant_id, receipt.id.in_(batch))
+            .order_by(receipt.id)
+            .with_for_update()
+        )
+        result = cast(
+            CursorResult[Any],
+            await db.execute(
+                update(entry)
+                .where(
+                    entry.tenant_id == tenant_id,
+                    entry.receipt_id.in_(batch),
+                    entry.erased_at.is_(None),
+                )
+                .values(erased_at=func.now(), error=None)
+            ),
+        )
+        await db.commit()
+        erased += result.rowcount
+    return erased
 
 
 async def delete_expired_receipts(
