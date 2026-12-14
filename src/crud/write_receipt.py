@@ -21,8 +21,9 @@ A transient failure that will be retried marks nothing, so the entry stays
 
 Deleting a session or a workspace erases the receipts of the sessions it
 removed (``erase_deleted_session_receipts``): every entry gets ``erased_at``,
-whatever its status, and loses its error text. The receipt and its entries stay
-until retention deletes them.
+whatever its status, and loses its error text. That step is best effort; the
+queue cleanup erases whatever it left (``erase_orphaned_receipts``). The receipt
+and its entries stay until retention deletes them.
 
 Entries are written in the lock order of CLAUDE.md: after the parent rows and
 the documents, before the queue rows. Every completion first key-share locks
@@ -33,6 +34,7 @@ coordinate with.
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
+from itertools import groupby
 from typing import Any, cast
 
 from nanoid import generate as generate_nanoid
@@ -415,6 +417,63 @@ async def apply_summary_entry(
 _ERASE_BATCH = 1000
 
 
+def _unerased_of_deleted_session() -> list[Any]:
+    """Row-wise filter on receipts: the session is gone, and an entry isn't erased."""
+    receipt = models.WriteReceipt
+    entry = models.WriteReceiptEntry
+    session = models.Session
+    return [
+        ~select(session.id)
+        .where(session.tenant_id == receipt.tenant_id, session.id == receipt.session_id)
+        .exists(),
+        select(entry.id)
+        .where(
+            entry.tenant_id == receipt.tenant_id,
+            entry.receipt_id == receipt.id,
+            entry.erased_at.is_(None),
+        )
+        .exists(),
+    ]
+
+
+async def _erase_entries(
+    db: AsyncSession, tenant_id: str, receipt_ids: Sequence[str], *, skip_locked: bool
+) -> int:
+    """Lock these receipts FOR UPDATE in id order, then erase their entries.
+
+    With ``skip_locked``, a receipt another transaction holds is left as it is.
+    Does not commit.
+
+    Returns:
+        How many entries it erased.
+    """
+    receipt = models.WriteReceipt
+    entry = models.WriteReceiptEntry
+    held = (
+        await db.scalars(
+            select(receipt.id)
+            .where(receipt.tenant_id == tenant_id, receipt.id.in_(receipt_ids))
+            .order_by(receipt.id)
+            .with_for_update(skip_locked=skip_locked)
+        )
+    ).all()
+    if not held:
+        return 0
+    result = cast(
+        CursorResult[Any],
+        await db.execute(
+            update(entry)
+            .where(
+                entry.tenant_id == tenant_id,
+                entry.receipt_id.in_(held),
+                entry.erased_at.is_(None),
+            )
+            .values(erased_at=func.now(), error=None)
+        ),
+    )
+    return result.rowcount
+
+
 async def erase_deleted_session_receipts(
     db: AsyncSession,
     *,
@@ -441,21 +500,10 @@ async def erase_deleted_session_receipts(
     """
     tenant_id = models.scoped_tenant_id()
     receipt = models.WriteReceipt
-    entry = models.WriteReceiptEntry
-    session = models.Session
     to_erase = [
         receipt.tenant_id == tenant_id,
         receipt.workspace_name == workspace_name,
-        ~select(session.id)
-        .where(session.tenant_id == receipt.tenant_id, session.id == receipt.session_id)
-        .exists(),
-        select(entry.id)
-        .where(
-            entry.tenant_id == receipt.tenant_id,
-            entry.receipt_id == receipt.id,
-            entry.erased_at.is_(None),
-        )
-        .exists(),
+        *_unerased_of_deleted_session(),
     ]
     if session_ids is not None:
         to_erase.append(receipt.session_id.in_(sorted(set(session_ids))))
@@ -471,27 +519,49 @@ async def erase_deleted_session_receipts(
     erased = 0
     for start in range(0, len(receipt_ids), _ERASE_BATCH):
         batch = receipt_ids[start : start + _ERASE_BATCH]
-        await db.execute(
-            select(receipt.id)
-            .where(receipt.tenant_id == tenant_id, receipt.id.in_(batch))
-            .order_by(receipt.id)
-            .with_for_update()
-        )
-        result = cast(
-            CursorResult[Any],
-            await db.execute(
-                update(entry)
-                .where(
-                    entry.tenant_id == tenant_id,
-                    entry.receipt_id.in_(batch),
-                    entry.erased_at.is_(None),
-                )
-                .values(erased_at=func.now(), error=None)
-            ),
-        )
+        erased += await _erase_entries(db, tenant_id, batch, skip_locked=False)
         await db.commit()
-        erased += result.rowcount
     return erased
+
+
+async def erase_orphaned_receipts(
+    db: AsyncSession, *, after: tuple[str, str] | None, limit: int
+) -> tuple[int, tuple[str, str] | None]:
+    """Erase receipts whose session no longer exists, across tenants.
+
+    Takes up to ``limit`` such receipts that still have an entry not erased, in
+    (tenant, id) order after ``after``, and erases their entries the way
+    ``erase_deleted_session_receipts`` does. Skips a receipt another
+    transaction holds, so it never waits on a completion, on retention or on a
+    deletion's own erasure; a skipped receipt is found again by a later run.
+    Does not commit.
+
+    A write commits its receipt with or after its session, and a statement sees
+    one snapshot, so a receipt found without a session is one whose session was
+    deleted, never one whose session is still to come.
+
+    Returns:
+        How many entries it erased, and the key to continue after, or None once
+        no such receipt is left.
+    """
+    receipt = models.WriteReceipt
+    page = select(receipt.tenant_id, receipt.id).where(*_unerased_of_deleted_session())
+    if after is not None:
+        page = page.where(tuple_(receipt.tenant_id, receipt.id) > after)
+    keys = (
+        (await db.execute(page.order_by(receipt.tenant_id, receipt.id).limit(limit)))
+        .tuples()
+        .all()
+    )
+    erased = 0
+    for tenant_id, group in groupby(keys, key=lambda key: key[0]):
+        erased += await _erase_entries(
+            db, tenant_id, [receipt_id for _, receipt_id in group], skip_locked=True
+        )
+    if len(keys) < limit:
+        return erased, None
+    last_tenant, last_id = keys[-1]
+    return erased, (last_tenant, last_id)
 
 
 async def get_receipt(

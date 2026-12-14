@@ -641,8 +641,8 @@ async def delete_workspace(
         await db.commit()
 
         # After the commit, in transactions of their own (see the helper). Best
-        # effort: the workspace is gone either way, and a receipt left unerased
-        # is deleted by retention.
+        # effort: the workspace is gone either way, and the queue cleanup erases
+        # a receipt left unerased.
         try:
             await erase_deleted_session_receipts(db, workspace_name=workspace_name)
         except Exception:
