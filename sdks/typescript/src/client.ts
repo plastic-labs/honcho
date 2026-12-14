@@ -64,6 +64,7 @@ import type {
 } from './types/api'
 import { resolveId, transformQueueStatus } from './utils'
 import {
+  AsOfSchema,
   FilterSchema,
   type Filters,
   type HonchoConfig,
@@ -1370,6 +1371,11 @@ export class Honcho {
    *                                 Evidence is collated from the agent's own reads rather
    *                                 than reported by the model, so it is broader than a
    *                                 citation list.
+   * @param options.asOf - Optional time the question is asked from, as a Date or an
+   *                       ISO 8601 string. The answer treats its date as today, so
+   *                       "this week" or "the most recent" count back from it. A time
+   *                       without a timezone is UTC. Defaults to the current time. It
+   *                       does not limit which messages or conclusions are read.
    * @returns Promise resolving to the response string, or null if no relevant information.
    *          With includeEvidence, a ChatResponse wrapping that content plus its evidence.
    *
@@ -1390,6 +1396,7 @@ export class Honcho {
       responseFormat?: Record<string, unknown>
       scope?: string | string[]
       includeEvidence: true
+      asOf?: Date | string
     }
   ): Promise<ChatResponse<string>>
   async chat(
@@ -1400,6 +1407,7 @@ export class Honcho {
       responseFormat?: Record<string, unknown>
       scope?: string | string[]
       includeEvidence?: false
+      asOf?: Date | string
     }
   ): Promise<string | null>
   async chat(
@@ -1410,6 +1418,7 @@ export class Honcho {
       responseFormat?: Record<string, unknown>
       scope?: string | string[]
       includeEvidence?: boolean
+      asOf?: Date | string
     }
   ): Promise<ChatResponse<string> | string | null> {
     const validatedQuery = SearchQuerySchema.parse(query)
@@ -1425,6 +1434,7 @@ export class Honcho {
       response_format: options?.responseFormat,
       scope: options?.scope,
       include_evidence: options?.includeEvidence ? true : undefined,
+      as_of: AsOfSchema.optional().parse(options?.asOf),
     })
     const content = response.content || null
     if (!options?.includeEvidence) {
@@ -1452,6 +1462,7 @@ export class Honcho {
    *                                 populated once it has been fully consumed. It cannot
    *                                 be known before then, so the server sends it on the
    *                                 terminal chunk.
+   * @param options.asOf - Optional time the question is asked from. See {@link Honcho.chat}.
    * @returns Promise resolving to a DialecticStreamResponse that can be iterated over
    *
    * @example
@@ -1470,6 +1481,7 @@ export class Honcho {
       responseFormat?: Record<string, unknown>
       scope?: string | string[]
       includeEvidence?: boolean
+      asOf?: Date | string
     }
   ): Promise<DialecticStreamResponse> {
     const validatedQuery = SearchQuerySchema.parse(query)
@@ -1484,6 +1496,7 @@ export class Honcho {
       response_format: options?.responseFormat,
       scope: options?.scope,
       include_evidence: options?.includeEvidence ? true : undefined,
+      as_of: AsOfSchema.optional().parse(options?.asOf),
     })
 
     return createDialecticStream(response)

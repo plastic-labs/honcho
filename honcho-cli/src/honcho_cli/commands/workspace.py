@@ -73,6 +73,30 @@ def _raw_list(page) -> list[Any]:
     return items
 
 
+def _workspace_exists(client: Honcho) -> bool | None:
+    """Whether the client's workspace exists, without creating it.
+
+    Looks the workspace up in the workspace list, which needs an admin key.
+    Every other SDK read on a workspace goes through a get-or-create, so it
+    cannot answer this.
+
+    Returns:
+        True or False, or None when the key cannot list workspaces and the
+        answer is unknown.
+    """
+    try:
+        page = client.workspaces(
+            filters={"id": client.workspace_id}, size=replay_lib.PAGE_SIZE
+        )
+        while page is not None:
+            if any(w.id == client.workspace_id for w in page._raw_items):
+                return True
+            page = page.get_next_page()
+    except (AuthenticationError, PermissionDeniedError):
+        return None
+    return False
+
+
 @app.command("list")
 def list_workspaces(
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
@@ -225,26 +249,46 @@ def delete(
     client, config = get_client(require_workspace=False)
     ws_client = _with_workspace(client, workspace_id)
 
-    # Verify workspace exists before prompting for confirmation
+    # Check that the workspace exists before prompting for confirmation. Every
+    # other SDK read runs a get-or-create first, so it would create a missing
+    # workspace, even on a dry run.
     try:
-        ws_client.get_metadata()
+        exists = _workspace_exists(ws_client)
     except Exception as e:
         _handle_error(e, "workspace", workspace_id)
-        return
+    if exists is False:
+        _handle_error(
+            NotFoundError(f"Workspace '{workspace_id}' not found"),
+            "workspace",
+            workspace_id,
+        )
 
     # Always fetch sessions for dry-run or cascade
-    raw_sessions = _raw_list(ws_client.sessions()) if (dry_run or cascade) else []
+    try:
+        with replay_lib.read_only(ws_client):
+            raw_sessions = (
+                _raw_list(ws_client.sessions()) if (dry_run or cascade) else []
+            )
+    except replay_lib.ReadOnlyUnsupported as e:
+        print_error("SDK_UNSUPPORTED", str(e), {})
+        raise typer.Exit(1) from e
+    except Exception as e:
+        _handle_error(e, "workspace", workspace_id)
 
     if dry_run:
-        print_result(
-            {
-                "dry_run": True,
-                "workspace_id": workspace_id,
-                "sessions_to_delete": len(raw_sessions),
-                "session_ids": [s.id for s in raw_sessions],
-                "warning": "This action cannot be undone.",
-            }
-        )
+        plan: dict[str, object] = {
+            "dry_run": True,
+            "workspace_id": workspace_id,
+            "sessions_to_delete": len(raw_sessions),
+            "session_ids": [s.id for s in raw_sessions],
+            "warning": "This action cannot be undone.",
+        }
+        if exists is None:
+            plan["note"] = (
+                "This API key cannot list workspaces, so the dry run could not "
+                "confirm that the workspace exists. Nothing was created."
+            )
+        print_result(plan)
         return
 
     if not yes:
@@ -261,11 +305,14 @@ def delete(
     try:
         deleted_sessions: list[str] = []
         if cascade and raw_sessions:
-            for s in raw_sessions:
-                ws_client.session(s.id).delete()
-                deleted_sessions.append(s.id)
-                status(f"Deleted session '{s.id}'")
+            with replay_lib.read_only(ws_client):
+                for s in raw_sessions:
+                    ws_client.session(s.id).delete()
+                    deleted_sessions.append(s.id)
+                    status(f"Deleted session '{s.id}'")
 
+        # A missing workspace makes this a 404, so a key that cannot list
+        # workspaces still gets a not-found error and nothing is created.
         ws_client.delete_workspace(workspace_id)
         status(
             f"Workspace '{workspace_id}' deletion accepted (processing in background)"

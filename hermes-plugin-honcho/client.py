@@ -9,7 +9,6 @@ from __future__ import annotations
 import atexit
 import contextlib
 import hashlib
-import ipaddress
 import json
 import logging
 import os
@@ -26,7 +25,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
 
 from agent.memory_provider import spawn_context_thread as _spawn_context_thread
 from agent.secret_scope import get_secret
@@ -207,29 +205,6 @@ class _HostLookup:
         return {k: v for k, v in pairs if k and v}
 
 
-def _is_local_base_url(base_url: str | None) -> bool:
-    """True for loopback/RFC1918/link-local/ULA/CGNAT self-hosted Honcho URLs. Local
-    deployments can run without auth but the SDK needs a non-empty api_key, so LAN/VPN
-    URLs get the same placeholder-key treatment as localhost."""
-    if not base_url:
-        return False
-    try:
-        host = (urlparse(base_url).hostname or "").strip().lower()
-    except Exception:
-        host = ""
-    if host in {"localhost", "127.0.0.1", "::1"}:
-        return True
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    # Tailscale/other VPN setups often sit in carrier-grade NAT space (100.64.0.0/10).
-    cgnat = ip.version == 4 and ipaddress.ip_address(
-        "100.64.0.0"
-    ) <= ip <= ipaddress.ip_address("100.127.255.255")
-    return ip.is_loopback or ip.is_private or ip.is_link_local or cgnat
-
-
 def _env_base_url() -> str | None:
     """HONCHO_BASE_URL / HONCHO_URL (the SDK's own var). A self-hosted URL varies per profile, so it is
     read through the secret scope: the scoped HONCHO_API_KEY beside it must not be sent to the default
@@ -292,8 +267,17 @@ def _behavior_fields(look: _HostLookup) -> dict[str, Any]:
         "user_peer_aliases": look.string_map("userPeerAliases"),
         "runtime_peer_prefix": look.string("runtimePeerPrefix"),
         "a2a_sessions": look.flag("a2aSessions", default=True),
+        "observe_ai": _setting_on(look, "observeAi"),
         **recall_fields(look),
     }
+
+
+def _setting_on(look: _HostLookup, key: str) -> bool:
+    """An on-by-default switch: off only when set false, including as text ("false", "off", "0", "no")."""
+    value = look.pick_set(key)
+    if isinstance(value, str):
+        return value.strip().lower() not in {"0", "false", "no", "off"}
+    return True if value is None else bool(value)
 
 
 REASONING_LEVELS = ("minimal", "low", "medium", "high", "max")
@@ -356,6 +340,8 @@ class HonchoClientConfig:
     enabled: bool = False
     # Bot-authored DMs write into their own session per sender bot.
     a2a_sessions: bool = True
+    # Whether Honcho models the agent's own peer from its messages (observeAi). Off, only the user is modelled.
+    observe_ai: bool = True
     # The automatic per-turn chat injection: off leaves Honcho to its tools; its level and every how many turns.
     auto_recall: bool = True
     dialectic_reasoning_level: str = "medium"
@@ -740,14 +726,11 @@ def _build_client(config: HonchoClientConfig) -> Honcho:
             config.environment,
         )
 
-    # Local instances need no key but the SDK wants a non-empty string: honor a
-    # key set EXPLICITLY in honcho.json (host block or root) and treat an
-    # env-sourced key as likely-cloud, substituting the placeholder.
-    raw = config.raw or {}
-    explicit_key = _host_block(raw, config.host).get("apiKey") or raw.get("apiKey")
-    api_key = (
-        "local" if _is_local_base_url(base_url) and not explicit_key else config.api_key
-    )
+    # The key this profile resolved (honcho.json, then HONCHO_API_KEY) goes wherever base_url points, a local
+    # server's included: one with auth on needs it, one with auth off never reads the header (#1719). With no
+    # key, a placeholder: given none, the SDK reads HONCHO_API_KEY from the process environment itself, past
+    # the profile's secret scope, and an empty string doesn't stop it.
+    api_key = config.api_key or "local"
     kwargs: dict = {
         "workspace_id": config.workspace_id,
         "api_key": api_key,

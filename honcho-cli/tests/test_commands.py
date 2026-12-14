@@ -14,9 +14,16 @@ from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 from honcho import Message, SessionContext, SessionSummaries, Summary
-from honcho.api_types import PeerResponse, QueueStatusResponse, SessionQueueStatus
+from honcho.api_types import (
+    PeerResponse,
+    QueueStatusResponse,
+    SessionQueueStatus,
+    WriteReceipt,
+    WriteReceiptEntry,
+)
 from honcho_cli.commands.session import _next_page_command
 from honcho_cli.main import app
 from typer.testing import CliRunner
@@ -86,7 +93,10 @@ def _patch_view(session: MagicMock, *, peer_id: str = ""):
     config = MagicMock(session_id="sess1", workspace_id="ws1", peer_id=peer_id)
     return _nested(
         patch("honcho_cli.commands.session.get_client", return_value=(client, config)),
-        patch("honcho_cli.commands.session.Session", return_value=session),
+        patch(
+            "honcho_cli.commands.session.existing_session",
+            return_value=(session, True),
+        ),
     )
 
 
@@ -171,26 +181,169 @@ class TestInit:
 # 2. Destructive-confirm guards
 
 
+class WorkspaceServer:
+    """A Honcho API in memory, as an httpx transport, for `workspace delete`.
+
+    Serves the workspace list, the session list and the deletes, and records
+    every request. A get-or-create of the workspace (``POST /v3/workspaces``)
+    is what the delete command must never send: it would create a missing
+    workspace.
+    """
+
+    def __init__(
+        self,
+        workspace_id: str,
+        *,
+        exists: bool = True,
+        sessions: tuple[str, ...] = (),
+        scoped_key: bool = False,
+    ) -> None:
+        self.workspace_id = workspace_id
+        self.exists = exists
+        self.sessions = list(sessions)
+        self.scoped_key = scoped_key  # the key cannot list workspaces
+        self.requests: list[str] = []
+
+    def client(self):
+        """The real SDK client, talking to this server."""
+        import honcho
+
+        url = "http://honcho.test"
+        return honcho.Honcho(
+            base_url=url,
+            api_key="k",
+            workspace_id=self.workspace_id,
+            http_client=httpx.Client(transport=httpx.MockTransport(self), base_url=url),
+        )
+
+    def _page(self, items: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"items": items, "total": len(items), "page": 1, "size": 100, "pages": 1}
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        self.requests.append(f"{request.method} {path}")
+        ws_path = f"/v3/workspaces/{self.workspace_id}"
+        if path == "/v3/workspaces/list":
+            if self.scoped_key:
+                return httpx.Response(401, json={"detail": "admin key required"})
+            items = (
+                [
+                    {
+                        "id": self.workspace_id,
+                        "metadata": {},
+                        "configuration": {},
+                        "created_at": "2026-01-01T00:00:00Z",
+                    }
+                ]
+                if self.exists
+                else []
+            )
+            return httpx.Response(200, json=self._page(items))
+        if path == f"{ws_path}/sessions/list":
+            items = [
+                {
+                    "id": sid,
+                    "workspace_id": self.workspace_id,
+                    "is_active": True,
+                    "metadata": {},
+                    "configuration": {},
+                    "created_at": "2026-01-01T00:00:00Z",
+                }
+                for sid in (self.sessions if self.exists else [])
+            ]
+            return httpx.Response(200, json=self._page(items))
+        if path == f"{ws_path}/sessions":  # session get-or-create, as a read
+            sid = json.loads(request.content)["id"]
+            return httpx.Response(
+                200,
+                json={
+                    "id": sid,
+                    "workspace_id": self.workspace_id,
+                    "is_active": True,
+                    "metadata": {},
+                    "configuration": {},
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+            )
+        if request.method == "DELETE" and path.startswith(ws_path):
+            if not self.exists:
+                return httpx.Response(404, json={"detail": "Workspace not found"})
+            return httpx.Response(202, json={"message": "accepted"})
+        return httpx.Response(
+            500, json={"detail": f"unexpected {request.method} {path}"}
+        )
+
+    @property
+    def created_workspace(self) -> bool:
+        return "POST /v3/workspaces" in self.requests
+
+
 class TestDestructiveConfirm:
-    def test_workspace_delete_aborts_on_no(self, cfg, runner):
-        """`workspace delete` without --yes: 'n' at prompt → no API call, non-zero exit."""
-        cfg.write_text(
-            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
-        )
-        fake = MagicMock()
-        fake.sessions.return_value = MagicMock(
-            has_next_page=lambda: False, _raw_items=[]
-        )
+    def _delete(self, server: WorkspaceServer, *args: str, input: str | None = None):
+        client = server.client()
         with (
             patch(
                 "honcho_cli.commands.workspace.get_client",
-                return_value=(fake, MagicMock()),
+                return_value=(client, MagicMock()),
             ),
-            patch("honcho_cli.commands.workspace._with_workspace", return_value=fake),
+            patch("honcho_cli.commands.workspace._with_workspace", return_value=client),
         ):
-            result = runner.invoke(app, ["workspace", "delete", "ws1"], input="n\n")
+            return CliRunner().invoke(
+                app, ["workspace", "delete", server.workspace_id, *args], input=input
+            )
+
+    def test_workspace_delete_aborts_on_no(self, cfg):
+        """`workspace delete` without --yes: 'n' at prompt → no delete, non-zero exit."""
+        server = WorkspaceServer("ws1")
+        result = self._delete(server, input="n\n")
         assert result.exit_code != 0
-        fake.delete_workspace.assert_not_called()
+        assert server.requests == ["POST /v3/workspaces/list"]
+
+    @pytest.mark.parametrize(
+        "args", [(), ("--yes",), ("--dry-run",), ("--cascade", "--yes")]
+    )
+    def test_workspace_delete_missing_is_not_found_and_creates_nothing(self, cfg, args):
+        """A missing workspace fails before the prompt, and is never created."""
+        server = WorkspaceServer("missing", exists=False)
+        result = self._delete(server, *args)
+        assert result.exit_code == 1
+        assert "WORKSPACE_NOT_FOUND" in result.output
+        assert server.requests == ["POST /v3/workspaces/list"]
+
+    def test_workspace_delete_dry_run_lists_sessions_without_creating(self, cfg):
+        server = WorkspaceServer("ws1", sessions=("s1", "s2"))
+        result = self._delete(server, "--dry-run")
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["session_ids"] == ["s1", "s2"]
+        assert "note" not in data
+        assert not server.created_workspace
+        assert not any(r.startswith("DELETE") for r in server.requests)
+
+    def test_workspace_delete_existing_with_yes_deletes(self, cfg):
+        server = WorkspaceServer("ws1", sessions=("s1",))
+        result = self._delete(server, "--cascade", "--yes")
+        assert result.exit_code == 0, result.output
+        assert not server.created_workspace
+        assert server.requests[-2:] == [
+            "DELETE /v3/workspaces/ws1/sessions/s1",
+            "DELETE /v3/workspaces/ws1",
+        ]
+
+    def test_workspace_delete_scoped_key_missing_is_not_found(self, cfg):
+        """A key that cannot list workspaces gets the delete's own 404."""
+        server = WorkspaceServer("missing", exists=False, scoped_key=True)
+        result = self._delete(server, "--yes")
+        assert result.exit_code == 1
+        assert "WORKSPACE_NOT_FOUND" in result.output
+        assert not server.created_workspace
+
+    def test_workspace_delete_scoped_key_dry_run_says_unverified(self, cfg):
+        server = WorkspaceServer("missing", exists=False, scoped_key=True)
+        result = self._delete(server, "--dry-run")
+        assert result.exit_code == 0, result.output
+        assert "could not confirm" in json.loads(result.output)["note"]
+        assert not server.created_workspace
 
     def test_session_delete_aborts_on_no(self, cfg, runner):
         cfg.write_text(
@@ -206,6 +359,228 @@ class TestDestructiveConfirm:
             result = runner.invoke(app, ["session", "delete", "s1"], input="n\n")
         assert result.exit_code != 0
         session.delete.assert_not_called()
+
+
+class ResourceServer:
+    """A Honcho API in memory, as an httpx transport, holding sessions and peers.
+
+    Answers the workspace get-or-create, the session and peer lists, and
+    session deletes, and records every request. Any other request gets a 500.
+    ``POST .../sessions`` and ``POST .../peers`` are the get-or-create calls a
+    read or a delete must never send.
+    """
+
+    WS = "ws1"
+    T0 = "2026-01-01T00:00:00Z"
+
+    def __init__(
+        self,
+        *,
+        sessions: dict[str, dict[str, Any]] | None = None,
+        peers: dict[str, dict[str, Any]] | None = None,
+        scoped_key: bool = False,
+    ) -> None:
+        self.sessions = dict(sessions or {})  # id -> metadata
+        self.peers = dict(peers or {})
+        self.scoped_key = scoped_key  # the key cannot list sessions or peers
+        self.requests: list[str] = []
+
+    def client(self):
+        """The real SDK client, talking to this server."""
+        import honcho
+
+        url = "http://honcho.test"
+        return honcho.Honcho(
+            base_url=url,
+            api_key="k",
+            workspace_id=self.WS,
+            http_client=httpx.Client(transport=httpx.MockTransport(self), base_url=url),
+        )
+
+    def _session(self, sid: str, metadata: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": sid,
+            "workspace_id": self.WS,
+            "is_active": True,
+            "metadata": metadata,
+            "configuration": {},
+            "created_at": self.T0,
+        }
+
+    def _peer(self, pid: str, metadata: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": pid,
+            "workspace_id": self.WS,
+            "metadata": metadata,
+            "configuration": {},
+            "created_at": self.T0,
+        }
+
+    @staticmethod
+    def _page(items: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"items": items, "total": len(items), "page": 1, "size": 50, "pages": 1}
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        self.requests.append(f"{request.method} {path}")
+        base = f"/v3/workspaces/{self.WS}"
+        body = json.loads(request.content) if request.content else {}
+        wanted = (body.get("filters") or {}).get("id")
+        if path == "/v3/workspaces":
+            return httpx.Response(
+                200,
+                json={
+                    "id": self.WS,
+                    "metadata": {},
+                    "configuration": {},
+                    "created_at": self.T0,
+                },
+            )
+        if path in (f"{base}/sessions/list", f"{base}/peers/list"):
+            if self.scoped_key:
+                return httpx.Response(403, json={"detail": "workspace key required"})
+            if path.endswith("sessions/list"):
+                items = [self._session(k, v) for k, v in self.sessions.items()]
+            else:
+                items = [self._peer(k, v) for k, v in self.peers.items()]
+            return httpx.Response(
+                200, json=self._page([i for i in items if wanted in (None, i["id"])])
+            )
+        if path == f"{base}/sessions":  # get-or-create
+            sid = body["id"]
+            return httpx.Response(
+                200, json=self._session(sid, self.sessions.setdefault(sid, {}))
+            )
+        if path == f"{base}/peers":  # get-or-create
+            pid = body["id"]
+            return httpx.Response(
+                200, json=self._peer(pid, self.peers.setdefault(pid, {}))
+            )
+        if request.method == "DELETE" and path.startswith(f"{base}/sessions/"):
+            sid = path.rsplit("/", 1)[1]
+            if self.sessions.pop(sid, None) is None:
+                return httpx.Response(404, json={"detail": "Session not found"})
+            return httpx.Response(202, json={"message": "accepted"})
+        return httpx.Response(
+            500, json={"detail": f"unexpected {request.method} {path}"}
+        )
+
+    @property
+    def created(self) -> list[str]:
+        """The session and peer get-or-create requests this server received."""
+        base = f"POST /v3/workspaces/{self.WS}"
+        return [r for r in self.requests if r in (f"{base}/sessions", f"{base}/peers")]
+
+
+@pytest.mark.real_lookup
+class TestReadsDoNotCreate:
+    """Read-only session and peer commands, and `session delete`, never create.
+
+    They used ``client.session(id)``/``client.peer(id)`` and ``get_metadata()``,
+    which are get-or-create calls: asking about a mistyped ID created it.
+    """
+
+    def _run(self, server: ResourceServer, *args: str, input: str | None = None):
+        client = server.client()
+        config = MagicMock(workspace_id=server.WS, session_id="", peer_id="")
+        with (
+            patch(
+                "honcho_cli.commands.session.get_client", return_value=(client, config)
+            ),
+            patch("honcho_cli.commands.peer.get_client", return_value=(client, config)),
+        ):
+            return CliRunner().invoke(app, list(args), input=input)
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["session", "inspect", "ghost"],
+            ["session", "view", "ghost"],
+            ["session", "context", "ghost"],
+            ["session", "summaries", "ghost"],
+            ["session", "peers", "ghost"],
+            ["session", "search", "q", "ghost"],
+            ["session", "representation", "alice", "ghost"],
+            ["session", "get-metadata", "ghost"],
+            ["session", "delete", "ghost", "--yes"],
+            ["session", "delete", "ghost"],
+        ],
+    )
+    def test_missing_session_is_not_found(self, cfg, args):
+        server = ResourceServer(sessions={"s1": {}})
+        result = self._run(server, *args, input="y\n")
+        assert result.exit_code == 1, result.output
+        assert "SESSION_NOT_FOUND" in result.output
+        assert server.created == []
+        assert not any(r.startswith("DELETE") for r in server.requests)
+        assert "ghost" not in server.sessions
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["peer", "inspect", "ghost"],
+            ["peer", "card", "ghost"],
+            ["peer", "chat", "q", "-p", "ghost"],
+            ["peer", "search", "q", "-p", "ghost"],
+            ["peer", "get-metadata", "ghost"],
+            ["peer", "representation", "ghost"],
+        ],
+    )
+    def test_missing_peer_is_not_found(self, cfg, args):
+        server = ResourceServer(peers={"alice": {}})
+        result = self._run(server, *args)
+        assert result.exit_code == 1, result.output
+        # `peer chat` reports NOT_FOUND through its own chat error handler.
+        assert "NOT_FOUND" in result.output
+        assert server.created == []
+        assert "ghost" not in server.peers
+
+    def test_session_list_for_a_missing_peer_is_not_found(self, cfg):
+        server = ResourceServer(peers={"alice": {}})
+        result = self._run(server, "session", "list", "--peer", "ghost")
+        assert result.exit_code == 1, result.output
+        assert "PEER_NOT_FOUND" in result.output
+        assert server.created == []
+
+    def test_get_metadata_reads_existing_without_get_or_create(self, cfg):
+        server = ResourceServer(sessions={"s1": {"k": "v"}}, peers={"alice": {"a": 1}})
+        result = self._run(server, "session", "get-metadata", "s1")
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["metadata"] == {"k": "v"}
+        result = self._run(server, "peer", "get-metadata", "alice")
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["metadata"] == {"a": 1}
+        assert server.created == []
+
+    def test_scope_peer_is_not_looked_up(self, cfg):
+        """Scope peers are left out of the peer list, so they skip the lookup."""
+        from honcho_cli.lookup import existing_peer
+
+        server = ResourceServer(peers={"alice": {}})
+        peer, checked = existing_peer(server.client(), "scope.team")
+        assert (peer.id, checked) == ("scope.team", False)
+        assert server.requests == []
+
+    def test_session_delete_existing_deletes(self, cfg):
+        server = ResourceServer(sessions={"s1": {}})
+        result = self._run(server, "session", "delete", "s1", "--yes")
+        assert result.exit_code == 0, result.output
+        assert server.created == []
+        assert server.requests[-1] == f"DELETE /v3/workspaces/{server.WS}/sessions/s1"
+
+    def test_scoped_key_falls_back_to_the_server(self, cfg):
+        """A key that cannot list sessions reads metadata as before."""
+        server = ResourceServer(sessions={"s1": {"k": "v"}}, scoped_key=True)
+        result = self._run(server, "session", "get-metadata", "s1")
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["metadata"] == {"k": "v"}
+
+    def test_scoped_key_delete_of_missing_session_is_the_servers_404(self, cfg):
+        server = ResourceServer(scoped_key=True)
+        result = self._run(server, "session", "delete", "ghost", "--yes")
+        assert result.exit_code == 1, result.output
+        assert "SESSION_NOT_FOUND" in result.output
+        assert server.created == []
 
 
 # --------------------------------------------------------------------------- #
@@ -429,6 +804,33 @@ class TestJsonContract:
             "created_at": "2026-01-01T00:00:00Z",
         }
 
+    def test_message_create_prints_the_write_receipt(self, cfg, runner):
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
+        msg = MagicMock(
+            id="msg1",
+            peer_id="peer1",
+            content="hello",
+            token_count=7,
+            created_at="2026-01-01T00:00:00Z",
+            receipt_id="r1",
+        )
+        session = MagicMock()
+        session.add_messages.return_value = [msg]
+        client = MagicMock()
+        client.session.return_value = session
+        config = MagicMock(session_id="sess1", workspace_id="ws1")
+        with patch(
+            "honcho_cli.commands.message.get_client", return_value=(client, config)
+        ):
+            result = runner.invoke(
+                app,
+                ["message", "create", "hello", "-p", "peer1", "-s", "sess1", "--json"],
+            )
+        assert result.exit_code == 0, result.stderr
+        assert json.loads(result.stdout)["receipt_id"] == "r1"
+
     @pytest.mark.parametrize("last", ["0", "-5"])
     def test_message_list_rejects_non_positive_last(self, cfg, runner, last):
         """Non-positive --last silently returned an empty list via slice semantics."""
@@ -621,8 +1023,9 @@ class TestJsonContract:
                 "honcho_cli.commands.session.get_client", return_value=(client, config)
             ),
             patch(
-                "honcho_cli.commands.session.Session", return_value=session
-            ) as session_cls,
+                "honcho_cli.commands.session.existing_session",
+                return_value=(session, True),
+            ) as lookup,
         ):
             result = runner.invoke(
                 app, ["session", "view", "sess1", "-w", "ws1", "--json"]
@@ -630,7 +1033,7 @@ class TestJsonContract:
 
         assert result.exit_code == 0, result.stderr
         client.session.assert_not_called()
-        session_cls.assert_called_once_with("sess1", client)
+        lookup.assert_called_once_with(client, "sess1")
 
     @pytest.mark.parametrize(
         ("kwargs", "expected"),
@@ -758,6 +1161,50 @@ class TestJsonContract:
             "short_summary": _summary("short").model_dump(),
             "long_summary": None,
         }
+
+    def test_session_receipt_json_and_wait(self, cfg, runner):
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
+        receipt = WriteReceipt(
+            id="r1",
+            created_at=datetime(2026, 12, 10, tzinfo=UTC),
+            status="applied",
+            entries=[
+                WriteReceiptEntry(
+                    kind="representation",
+                    observer="alice",
+                    observed="alice",
+                    status="applied",
+                )
+            ],
+        )
+        sess = MagicMock()
+        sess.get_receipt.return_value = receipt
+        sess.wait_for_receipt.return_value = receipt
+        client = MagicMock()
+        config = MagicMock(session_id="sess1", workspace_id="ws1")
+        with (
+            patch(
+                "honcho_cli.commands.session.get_client",
+                return_value=(client, config),
+            ),
+            patch("honcho_cli.commands.session.Session", return_value=sess),
+        ):
+            result = runner.invoke(
+                app, ["session", "receipt", "r1", "sess1", "-w", "ws1", "--json"]
+            )
+            waited = runner.invoke(
+                app,
+                ["session", "receipt", "r1", "sess1", "--wait", "30", "--json"],
+            )
+        assert result.exit_code == 0, result.stderr
+        assert json.loads(result.stdout) == receipt.model_dump(mode="json")
+        sess.get_receipt.assert_called_once_with("r1")
+        assert waited.exit_code == 0, waited.stderr
+        sess.wait_for_receipt.assert_called_once_with("r1", timeout=30.0)
+        # Read-only: never the get-or-create that would recreate the session.
+        client.session.assert_not_called()
 
     def test_session_inspect_json_nests_summary_objects(self, cfg, runner):
         cfg.write_text(

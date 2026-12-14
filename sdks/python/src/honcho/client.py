@@ -932,6 +932,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         response_format: type[BaseModel] | dict[str, Any] | None = None,
         scope: str | list[str] | None = None,
         include_evidence: bool = False,
+        as_of: datetime.datetime | None = None,
     ) -> ChatResponse[Any] | BaseModel | str | None:
         """
         Query the entire workspace with a natural language question.
@@ -955,6 +956,11 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
                    Evidence is collated from the agent's own reads rather than
                    reported by the model, so it is broader than a citation
                    list.
+            as_of: Optional time the question is asked from. The answer treats
+                   its date as today, so "this week" or "the most recent" count
+                   back from it. A time without a timezone is UTC. Defaults to
+                   the current time. It does not limit which messages or
+                   conclusions are read.
 
         Returns:
             The synthesized answer, or None if no relevant information. With
@@ -975,6 +981,8 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             body["response_format"] = response_format_schema
         if include_evidence:
             body["include_evidence"] = True
+        if as_of is not None:
+            body["as_of"] = as_of.isoformat()
 
         data = self._http.post(
             routes.workspace_chat(self.workspace_id),
@@ -993,6 +1001,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         response_format: type[BaseModel] | dict[str, Any] | None = None,
         scope: str | list[str] | None = None,
         include_evidence: bool = False,
+        as_of: datetime.datetime | None = None,
     ) -> DialecticStreamResponse:
         """Streaming variant of :meth:`chat`. See chat() for argument docs.
 
@@ -1013,6 +1022,8 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             body["response_format"] = response_format_schema
         if include_evidence:
             body["include_evidence"] = True
+        if as_of is not None:
+            body["as_of"] = as_of.isoformat()
 
         # The parser holds the evidence that arrives on the final event, so it
         # has to outlive the generator that drains the stream.

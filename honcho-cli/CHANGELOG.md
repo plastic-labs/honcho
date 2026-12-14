@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
+- `honcho session receipt RECEIPT_ID [SESSION_ID]` shows a message write's receipt: its overall status (`pending`, `applied`, `failed` or `erased`) and how each representation and summary tier its work covers ended. `--wait SECONDS` waits for the work to end first, and prints the receipt as last read, still `pending` if the time ran out. `applied` means stored, not necessarily searchable yet. A receipt the session doesn't have, or one past retention, is a `RECEIPT_NOT_FOUND` error (#1720)
+- `honcho message create` prints the write's `receipt_id`, for `honcho session receipt` (#1720)
 - `honcho ingest decisions --record ID` lists the decisions about the account that wrote one record, which say why it is on its person. An ID that isn't in the workspace is a `RECORD_NOT_FOUND` error. The log shows `promoted` and `dropped` entries, and a dropped link shows the person its accounts went back to
 - `honcho ingest estimate` shows the tokens deriving will use, per source: the first import (records and tokens waiting to be derived) and tokens per month at the pace of the last 7 and 30 days (`--days` to change the windows), marked `*` when a source has less history than the window. Only what will be modeled is counted. `--source` and `--source-instance` narrow it; `--json` prints the server's response
 - `honcho ingest derive --source NAME` (with `--source-instance`) derives one source: every session holding its waiting records, whole
@@ -22,6 +24,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 - `honcho ingest derive` shows the estimate and asks `Derive N records (T tokens)?` before releasing anything, warning while the dry run is on that any derive ends it for the whole workspace. It releases only what the estimate counted, so records arriving while you read it wait for the next derive. `--yes` skips the question; with `--json` or without a terminal it is required (`CONFIRMATION_REQUIRED` otherwise), so a script that ran `honcho ingest derive` adds `--yes`. Experimental commands may change like this
 - `honcho ingest status` says `First import: T tokens to derive` with the tokens that will be modeled, from the estimate, instead of every waiting token. Against a server without the estimate it shows the old line
+
+### Fixed
+
+- `honcho session delete` and the read-only session and peer commands (`session inspect`, `view`, `context`, `summaries`, `peers`, `search`, `representation`, `get-metadata`, `session list --peer`, and `peer inspect`, `card`, `chat`, `search`, `get-metadata`, `representation`) no longer create a session or peer that does not exist. A missing one is a not-found error (`SESSION_NOT_FOUND`, `PEER_NOT_FOUND`), raised before `session delete` asks for confirmation. A key scoped to a peer or session, which cannot list them, is not checked and gets the server's answer
+- `honcho workspace delete` no longer creates a workspace that does not exist, which it did before asking for confirmation and on `--dry-run`. A missing workspace is a `WORKSPACE_NOT_FOUND` error and nothing is created. With a key that cannot list workspaces, the dry run says it could not confirm the workspace exists (#1685)
 
 ## [0.7.0] - 2026-12-04
 

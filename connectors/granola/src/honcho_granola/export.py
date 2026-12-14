@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, final
 
+import httpx
 from honcho import BotRecords, filter_bot_records
 
 from honcho_granola.client import GranolaClient, GranolaError
@@ -378,6 +379,35 @@ class IngestError(Exception):
     """The ingest API refused records."""
 
 
+def _check_linkable_support(base_url: str) -> None:
+    """Refuse to send rooms where `linkable: false` would be lost or rejected.
+
+    The room and the notes account are sent `linkable: false`. An SDK without
+    `IngestParticipant.linkable` rejects every record, and a server without it
+    drops the flag silently, so a room could then be linked with a person: stop
+    before sending anything. The server is read from its OpenAPI schema; one
+    that doesn't publish it (or can't be reached here) is taken to be current.
+    """
+    from honcho.api_types import IngestParticipant
+
+    if "linkable" not in IngestParticipant.model_fields:
+        raise IngestError(
+            "The installed honcho-ai doesn't support linkable accounts: upgrade it"
+        )
+    try:
+        schema = httpx.get(
+            base_url.rstrip("/") + "/openapi.json", timeout=10, follow_redirects=True
+        ).json()
+        properties = schema["components"]["schemas"]["IngestParticipant"]["properties"]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return
+    if isinstance(properties, dict) and "linkable" not in properties:
+        raise IngestError(
+            "This Honcho server doesn't support linkable accounts: upgrade it "
+            + "before importing meetings"
+        )
+
+
 class _Ingester(Protocol):
     def ingest(self, records: Iterable[Any], *, derive: Any = ...) -> Any: ...
 
@@ -408,6 +438,7 @@ class IngestSink:
         if client is None:
             from honcho import Honcho
 
+            _check_linkable_support(base_url)
             client = Honcho(
                 base_url=base_url, api_key=api_key, workspace_id=workspace, auto=True
             )

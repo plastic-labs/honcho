@@ -2,6 +2,7 @@
 into its agent-cache key, read from honcho.json without touching the network."""
 
 import json
+import os
 
 import pytest
 from hermes_plugin_honcho import HonchoMemoryProvider
@@ -51,6 +52,22 @@ def test_signature_tracks_edits_to_the_file(honcho_json):
 
     honcho_json(peerName="eri", pinUserPeer=False)
     assert provider.identity_signature()["pin_user_identity"] is False
+
+
+def test_signature_tracks_a_same_size_edit_that_keeps_the_mtime(honcho_json):
+    """A peer renamed to one of the same length, written within the filesystem's timestamp
+    granularity (or on a mount that keeps mtimes), leaves size and mtime unchanged (#1600)."""
+    provider = HonchoMemoryProvider()
+    path = honcho_json(peerName="alice")
+    before = path.stat()
+    assert provider.identity_signature()["user_identity"] == "alice"
+
+    honcho_json(peerName="bobby")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = path.stat()
+    assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+
+    assert provider.identity_signature()["user_identity"] == "bobby"
 
 
 def test_signature_never_touches_the_network(honcho_json, network_attempts):

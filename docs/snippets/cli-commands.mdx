@@ -896,6 +896,20 @@ honcho session peers [<session_id>]
 
 <ParamField path="session_id" type="string" />
 </Accordion>
+<Accordion title="receipt">
+Show a message write's receipt: what its background work covers and how
+each part ended. applied means stored, not necessarily searchable yet.
+
+```bash
+honcho session receipt <receipt_id> [<session_id>]
+```
+
+<ParamField path="receipt_id" type="string" required />
+<ParamField path="session_id" type="string" />
+<ParamField path="--wait" type="number">
+  Wait up to this many seconds for the work to end.
+</ParamField>
+</Accordion>
 <Accordion title="remove-peers">
 Remove peers from a session.
 

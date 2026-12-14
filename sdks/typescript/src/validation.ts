@@ -679,6 +679,14 @@ function scopeExclusivityIssues(
 }
 
 /**
+ * Schema for a chat request's `asOf`: a Date, sent as its ISO 8601 string, or
+ * a string, sent as given.
+ */
+export const AsOfSchema = z
+  .union([z.date(), z.string()])
+  .transform((val) => (typeof val === 'string' ? val : val.toISOString()))
+
+/**
  * Schema for chat query parameters.
  */
 export const ChatQuerySchema = z
@@ -707,6 +715,7 @@ export const ChatQuerySchema = z
       .union([z.instanceof(z.ZodType), z.record(z.string(), z.unknown())])
       .optional(),
     includeEvidence: z.boolean().optional(),
+    asOf: AsOfSchema.optional(),
   })
   .strict()
   .superRefine(scopeExclusivityIssues)

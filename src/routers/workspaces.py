@@ -406,6 +406,7 @@ async def chat(
                     response_model=response_model,
                     session_allowlist=session_allowlist,
                     evidence=evidence,
+                    as_of=options.as_of,
                 ),
                 evidence,
             ),
@@ -420,6 +421,7 @@ async def chat(
         response_model=response_model,
         session_allowlist=session_allowlist,
         evidence=evidence,
+        as_of=options.as_of,
     )
     return schemas.DialecticResponse(
         content=response if response else None,

@@ -369,6 +369,40 @@ def test_honcho_sync_turn_skips_anchored_gateway_notifications():
         assert manager_calls == [], f"wrapper not suppressed: {wrapper[:60]!r}"
 
 
+@pytest.mark.parametrize("job_name", ["daily-digest", 'say "hi" daily'])
+def test_honcho_sync_turn_skips_cron_output_delivered_to_bot_chat(job_name):
+    """Hermes admits a cron job's output into Bot Chat as an inbound turn with no author. It is the
+    job's output, not the user's words, so it must not land on the user peer (#1672). Built with
+    Hermes' own formatter so a wording change there fails here."""
+    from cron.scheduler_delivery import bot_chat_message
+
+    turn = bot_chat_message({"name": job_name}, "3 PRs merged overnight.")
+    provider = HonchoMemoryProvider()
+    manager_calls = []
+
+    class Manager:
+        def get_or_create(self, session_key, **kwargs):
+            manager_calls.append(session_key)
+            return SimpleNamespace(add_message=lambda *a, **k: None)
+
+        def resolve_author_peer_id(self, *args, **kwargs):
+            return None
+
+        def save(self, session):
+            pass
+
+    provider._config = _configured_config()
+    provider._manager = Manager()
+    provider._session_key = "test-session"
+    provider._session_initialized = True
+
+    provider.sync_turn(turn, "Summary: three PRs merged.")
+    if provider._sync_thread is not None:
+        provider._sync_thread.join(timeout=5)
+
+    assert manager_calls == [], f"cron output was written: {turn[:80]!r}"
+
+
 @pytest.mark.parametrize(
     "harness",
     [
@@ -495,6 +529,8 @@ def test_honcho_sync_turn_does_not_suppress_genuine_user_messages():
         "Can we have a discussion with the other bots tomorrow?",
         'the log line [dIsCuSsIoN: "Skill Handoff"] showed up mid-sentence in my notes',
         "[Discussion] Can you explain how hosted rooms work?",
+        "[Cronjob] how do I make a job deliver to Bot Chat?",
+        'my [Cronjob "daily-digest" output] looked wrong this morning',
     )
 
     for msg in genuine:
