@@ -46,6 +46,7 @@ from . import (
     test_c4d9e1a7b2f6_ingest_live_sync,
     test_c4e8a2b91d57_queue_workspace_reconciler_check,
     test_c7d3e9a1f5b2_page_message_text_matches,
+    test_c9e2f4a7b1d3_extended_statistics_for_tenant_workspace,
     test_c3828084f472_add_indexes_for_messages_and_,
     test_d4b8e2f7a913_tenant_scope_message_text_indexes,
     test_d8c4f6a2b901_add_primitive_tombstones,
@@ -118,4 +119,5 @@ __all__ = [
     "test_192cbdb1cbc1_hold_new_accounts",
     "test_ed4b1eb79741_add_tenant_purge",
     "test_17ff5ef73df5_link_ingest_records_to_receipts",
+    "test_c9e2f4a7b1d3_extended_statistics_for_tenant_workspace",
 ]
