@@ -192,7 +192,11 @@ class OolongRunner(BaseRunner[TestResult]):
         )
 
     async def _add_messages_to_session(
-        self, session: Session, user_peer: Any, messages: list[dict[str, Any]]
+        self,
+        ctx: ItemContext,
+        session: Session,
+        user_peer: Any,
+        messages: list[dict[str, Any]],
     ) -> None:
         honcho_messages: list[MessageCreateParams] = []
         for msg in messages:
@@ -205,7 +209,7 @@ class OolongRunner(BaseRunner[TestResult]):
 
         for i in range(0, len(honcho_messages), 100):
             batch = honcho_messages[i : i + 100]
-            await session.aio.add_messages(batch)
+            await ctx.add_messages(session, batch)
 
     async def ingest_messages(self, ctx: ItemContext, item: Any) -> int:
         context_text = item["context_window_text"]
@@ -221,7 +225,7 @@ class OolongRunner(BaseRunner[TestResult]):
         if self.merge_sessions:
             if ctx.session is None:
                 raise ValueError("Merged mode requires a configured session")
-            await self._add_messages_to_session(ctx.session, user_peer, messages)
+            await self._add_messages_to_session(ctx, ctx.session, user_peer, messages)
             return len(messages)
 
         chunk_size = 200
@@ -235,7 +239,7 @@ class OolongRunner(BaseRunner[TestResult]):
             await session.aio.add_peers(
                 [(user_peer, SessionPeerConfig(observe_me=True, observe_others=False))]
             )
-            await self._add_messages_to_session(session, user_peer, chunk)
+            await self._add_messages_to_session(ctx, session, user_peer, chunk)
             session_ids.append(session_id)
 
         ctx.peers["_session_ids"] = session_ids
