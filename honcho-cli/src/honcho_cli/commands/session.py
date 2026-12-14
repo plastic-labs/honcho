@@ -7,7 +7,7 @@ import shlex
 from typing import Any
 
 import typer
-from honcho import HonchoError, Session
+from honcho import HonchoError
 
 from honcho_cli._help import HonchoTyperGroup
 from honcho_cli.commands.ingest import set_session_modeled
@@ -20,6 +20,7 @@ from honcho_cli.common import (
     handle_cmd_flags,
 )
 from honcho_cli.experimental import experimental
+from honcho_cli.lookup import existing_peer, existing_session
 from honcho_cli.output import (
     print_error,
     print_result,
@@ -78,9 +79,15 @@ def list_sessions(
     handle_cmd_flags(json_output=json_output, workspace=workspace)
     client, config = get_client()
 
+    peer = None
+    if peer_id:
+        try:
+            peer, _ = existing_peer(client, peer_id)
+        except Exception as e:
+            _handle_error(e, "peer", peer_id)
+
     try:
-        if peer_id:
-            peer = client.peer(peer_id)
+        if peer is not None:
             raw_sessions = _raw_list(peer.sessions())
         else:
             raw_sessions = _raw_list(client.sessions())
@@ -166,13 +173,13 @@ def inspect(
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
     client, config = get_client()
-    sess = client.session(sid)
 
     try:
+        sess, checked = existing_session(client, sid)
         peers = sess.peers()
         msg_page = sess.messages()
         summaries = sess.summaries()
-        sess_config = sess.get_configuration()
+        sess_config = sess.configuration if checked else sess.get_configuration()
 
         result = {
             "session_id": sid,
@@ -369,10 +376,10 @@ def view(
     page_size = size if size is not None else DEFAULT_PAGE_SIZE
 
     client, config = get_client()
-    # Read-only: client.session() is a get-or-create POST, so build the Session directly.
-    sess = Session(sid, client)
 
     try:
+        # Read-only: client.session() is a get-or-create POST.
+        sess, _ = existing_session(client, sid)
         filters: dict[str, object] | None = (
             {"peer_id": config.peer_id} if config.peer_id else None
         )
@@ -455,9 +462,9 @@ def context(
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
     client, config = get_client()
-    sess = client.session(sid)
 
     try:
+        sess, _ = existing_session(client, sid)
         ctx = sess.context(tokens=tokens, summary=summary)
         print_result(
             {
@@ -490,9 +497,9 @@ def summaries(
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
     client, config = get_client()
-    sess = client.session(sid)
 
     try:
+        sess, _ = existing_session(client, sid)
         s = sess.summaries()
         result = {
             "session_id": sid,
@@ -523,7 +530,12 @@ def delete(
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
     client, config = get_client()
-    sess = client.session(sid)
+    # Before the prompt, and without creating it: client.session() would
+    # create a missing session only to delete it.
+    try:
+        sess, _ = existing_session(client, sid)
+    except Exception as e:
+        _handle_error(e, "session", sid)
 
     if not yes:
         # Show a short preview so the user knows what's about to disappear.
@@ -574,9 +586,9 @@ def session_peers(
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
     client, config = get_client()
-    sess = client.session(sid)
 
     try:
+        sess, _ = existing_session(client, sid)
         peers = sess.peers()
         items = [{"id": p.id} for p in peers]
         print_result(items, columns=["id"], title=f"Session peers ({sid})")
@@ -650,9 +662,9 @@ def search(
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
     client, config = get_client()
-    sess = client.session(sid)
 
     try:
+        sess, _ = existing_session(client, sid)
         results = sess.search(query, limit=limit)
         items = [
             {
@@ -700,9 +712,9 @@ def representation(
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
     client, config = get_client()
-    sess = client.session(sid)
 
     try:
+        sess, _ = existing_session(client, sid)
         result = sess.representation(
             peer_id,
             target=target,
@@ -739,10 +751,10 @@ def get_metadata(
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
     client, config = get_client()
-    sess = client.session(sid)
 
     try:
-        result = sess.get_metadata()
+        sess, checked = existing_session(client, sid)
+        result = (sess.metadata or {}) if checked else sess.get_metadata()
         print_result({"session_id": sid, "metadata": result})
     except Exception as e:
         _handle_error(e, "session", sid)

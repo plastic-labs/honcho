@@ -25,6 +25,7 @@ from honcho_cli.common import (
     handle_cmd_flags,
 )
 from honcho_cli.experimental import experimental
+from honcho_cli.lookup import existing_peer
 from honcho_cli.output import print_error, print_result, use_json
 from honcho_cli.recall import (
     parse_csv_repeatable,
@@ -112,11 +113,11 @@ def inspect(
     handle_cmd_flags(json_output=json_output, workspace=workspace, peer=peer)
     pid = _get_peer_id(peer_id)
     client, config = get_client()
-    p = client.peer(pid)
 
     try:
+        p, checked = existing_peer(client, pid)
         card = p.get_card()
-        peer_config = p.get_configuration()
+        peer_config = p.configuration if checked else p.get_configuration()
         # First page only; SyncPage.total (when the server supplies it) is
         # authoritative for counts without walking every page.
         session_page = p.sessions()
@@ -165,9 +166,9 @@ def card(
     handle_cmd_flags(json_output=json_output, workspace=workspace, peer=peer)
     pid = _get_peer_id(peer_id)
     client, config = get_client()
-    p = client.peer(pid)
 
     try:
+        p, _ = existing_peer(client, pid)
         result = p.get_card(target=target)
         print_result({"peer_id": pid, "target": target, "card": result})
     except Exception as e:
@@ -247,7 +248,7 @@ def chat(
         chat_kwargs["sessions"] = session_allowlist
 
     try:
-        p = client.peer(pid)
+        p, _ = existing_peer(client, pid)
         if not evidence:
             response = p.chat(query, **chat_kwargs)
             print_result({"peer_id": pid, "query": query, "response": response})
@@ -280,9 +281,9 @@ def search(
     handle_cmd_flags(json_output=json_output, workspace=workspace, peer=peer)
     pid = _get_peer_id(None)
     client, config = get_client()
-    p = client.peer(pid)
 
     try:
+        p, _ = existing_peer(client, pid)
         results = p.search(query, limit=limit)
         items = [
             {
@@ -364,10 +365,10 @@ def get_metadata(
     handle_cmd_flags(json_output=json_output, workspace=workspace, peer=peer)
     pid = _get_peer_id(peer_id)
     client, config = get_client()
-    p = client.peer(pid)
 
     try:
-        result = p.get_metadata()
+        p, checked = existing_peer(client, pid)
+        result = (p.metadata or {}) if checked else p.get_metadata()
         print_result({"peer_id": pid, "metadata": result})
     except Exception as e:
         _handle_error(e, "peer", pid)
@@ -437,9 +438,9 @@ def representation(
     )
     pid = _get_peer_id(peer_id)
     client, config = get_client()
-    p = client.peer(pid)
 
     try:
+        p, _ = existing_peer(client, pid)
         result = p.representation(
             target=target,
             session=config.session_id or None,
