@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
+- `asOf` on `peer.chat()`, `peer.chatStream()`, `honcho.chat()` and `honcho.chatStream()`: the time the question is asked from, a `Date` (sent as its ISO string) or an ISO 8601 string (sent as given). The answer treats its date as today, so "this week" or "the most recent" count back from it. A time without a timezone is UTC; omitted, it is the current time. It does not limit which messages or conclusions are read. `PeerChatParams` and `WorkspaceChatParams` gain `as_of`
 - Ingest (experimental): an author or participant can carry `linkable: false` for an account that must never be linked with another one (a meeting room's voices), which the server still models. Needs a server that knows the field; an older one ignores it
 - Ingest (experimental): `ingestDecisions({ recordId })` lists the decisions about the account that wrote one record, by the `recordId` an ingest result gave it, and `IngestDecisionAction` gains `'promoted'` and `'dropped'`
 - Ingest (experimental): `ingestEstimate({ days, source, sourceInstance })` returns the tokens an import will derive, per source instance: the first import (`firstImport`) and tokens per month at each window's pace (`pace`), with `asOf` and `dryRun`. `ingestDerive` takes `{ source, sourceInstance, createdBefore }`, sent on every call of its loop; without them it releases everything, as before

@@ -17,6 +17,7 @@ Design carried over from plastic-labs/honcho#373 (Dan), re-grown on the
 current DialecticAgent seams instead of a base-class extraction.
 """
 
+import datetime
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -58,6 +59,7 @@ class WorkspaceDialecticAgent(DialecticAgent):
         session_allowlist: list[str] | None = None,
         evidence: EvidenceAccumulator | None = None,
         instructions: ResolvedDialecticConfiguration | None = None,
+        as_of: datetime.datetime | None = None,
     ) -> None:
         super().__init__(
             workspace_name=workspace_name,
@@ -70,6 +72,7 @@ class WorkspaceDialecticAgent(DialecticAgent):
             session_allowlist=session_allowlist,
             evidence=evidence,
             instructions=instructions,
+            as_of=as_of,
         )
         # Replace the pair-oriented system prompt with the workspace one.
         self.messages[0] = {

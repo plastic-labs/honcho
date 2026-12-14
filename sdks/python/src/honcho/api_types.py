@@ -1318,6 +1318,12 @@ class DialecticParams(BaseModel):
     reasoning_level: ReasoningLevel = "low"
     response_format: dict[str, Any] | None = None
     include_evidence: bool = False
+    as_of: datetime.datetime | None = None
+    """The time the question is asked from; its date is the answer's today.
+
+    A time without a timezone is UTC. None means the current time. It does not
+    limit which messages or conclusions are read.
+    """
 
 
 class EvidenceObservation(BaseModel):
