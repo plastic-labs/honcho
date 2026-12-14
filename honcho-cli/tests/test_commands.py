@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 from honcho import Message, SessionContext, SessionSummaries, Summary
 from honcho.api_types import PeerResponse, QueueStatusResponse, SessionQueueStatus
@@ -171,26 +172,169 @@ class TestInit:
 # 2. Destructive-confirm guards
 
 
+class WorkspaceServer:
+    """A Honcho API in memory, as an httpx transport, for `workspace delete`.
+
+    Serves the workspace list, the session list and the deletes, and records
+    every request. A get-or-create of the workspace (``POST /v3/workspaces``)
+    is what the delete command must never send: it would create a missing
+    workspace.
+    """
+
+    def __init__(
+        self,
+        workspace_id: str,
+        *,
+        exists: bool = True,
+        sessions: tuple[str, ...] = (),
+        scoped_key: bool = False,
+    ) -> None:
+        self.workspace_id = workspace_id
+        self.exists = exists
+        self.sessions = list(sessions)
+        self.scoped_key = scoped_key  # the key cannot list workspaces
+        self.requests: list[str] = []
+
+    def client(self):
+        """The real SDK client, talking to this server."""
+        import honcho
+
+        url = "http://honcho.test"
+        return honcho.Honcho(
+            base_url=url,
+            api_key="k",
+            workspace_id=self.workspace_id,
+            http_client=httpx.Client(transport=httpx.MockTransport(self), base_url=url),
+        )
+
+    def _page(self, items: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"items": items, "total": len(items), "page": 1, "size": 100, "pages": 1}
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        self.requests.append(f"{request.method} {path}")
+        ws_path = f"/v3/workspaces/{self.workspace_id}"
+        if path == "/v3/workspaces/list":
+            if self.scoped_key:
+                return httpx.Response(401, json={"detail": "admin key required"})
+            items = (
+                [
+                    {
+                        "id": self.workspace_id,
+                        "metadata": {},
+                        "configuration": {},
+                        "created_at": "2026-01-01T00:00:00Z",
+                    }
+                ]
+                if self.exists
+                else []
+            )
+            return httpx.Response(200, json=self._page(items))
+        if path == f"{ws_path}/sessions/list":
+            items = [
+                {
+                    "id": sid,
+                    "workspace_id": self.workspace_id,
+                    "is_active": True,
+                    "metadata": {},
+                    "configuration": {},
+                    "created_at": "2026-01-01T00:00:00Z",
+                }
+                for sid in (self.sessions if self.exists else [])
+            ]
+            return httpx.Response(200, json=self._page(items))
+        if path == f"{ws_path}/sessions":  # session get-or-create, as a read
+            sid = json.loads(request.content)["id"]
+            return httpx.Response(
+                200,
+                json={
+                    "id": sid,
+                    "workspace_id": self.workspace_id,
+                    "is_active": True,
+                    "metadata": {},
+                    "configuration": {},
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+            )
+        if request.method == "DELETE" and path.startswith(ws_path):
+            if not self.exists:
+                return httpx.Response(404, json={"detail": "Workspace not found"})
+            return httpx.Response(202, json={"message": "accepted"})
+        return httpx.Response(
+            500, json={"detail": f"unexpected {request.method} {path}"}
+        )
+
+    @property
+    def created_workspace(self) -> bool:
+        return "POST /v3/workspaces" in self.requests
+
+
 class TestDestructiveConfirm:
-    def test_workspace_delete_aborts_on_no(self, cfg, runner):
-        """`workspace delete` without --yes: 'n' at prompt → no API call, non-zero exit."""
-        cfg.write_text(
-            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
-        )
-        fake = MagicMock()
-        fake.sessions.return_value = MagicMock(
-            has_next_page=lambda: False, _raw_items=[]
-        )
+    def _delete(self, server: WorkspaceServer, *args: str, input: str | None = None):
+        client = server.client()
         with (
             patch(
                 "honcho_cli.commands.workspace.get_client",
-                return_value=(fake, MagicMock()),
+                return_value=(client, MagicMock()),
             ),
-            patch("honcho_cli.commands.workspace._with_workspace", return_value=fake),
+            patch("honcho_cli.commands.workspace._with_workspace", return_value=client),
         ):
-            result = runner.invoke(app, ["workspace", "delete", "ws1"], input="n\n")
+            return CliRunner().invoke(
+                app, ["workspace", "delete", server.workspace_id, *args], input=input
+            )
+
+    def test_workspace_delete_aborts_on_no(self, cfg):
+        """`workspace delete` without --yes: 'n' at prompt → no delete, non-zero exit."""
+        server = WorkspaceServer("ws1")
+        result = self._delete(server, input="n\n")
         assert result.exit_code != 0
-        fake.delete_workspace.assert_not_called()
+        assert server.requests == ["POST /v3/workspaces/list"]
+
+    @pytest.mark.parametrize(
+        "args", [(), ("--yes",), ("--dry-run",), ("--cascade", "--yes")]
+    )
+    def test_workspace_delete_missing_is_not_found_and_creates_nothing(self, cfg, args):
+        """A missing workspace fails before the prompt, and is never created."""
+        server = WorkspaceServer("missing", exists=False)
+        result = self._delete(server, *args)
+        assert result.exit_code == 1
+        assert "WORKSPACE_NOT_FOUND" in result.output
+        assert server.requests == ["POST /v3/workspaces/list"]
+
+    def test_workspace_delete_dry_run_lists_sessions_without_creating(self, cfg):
+        server = WorkspaceServer("ws1", sessions=("s1", "s2"))
+        result = self._delete(server, "--dry-run")
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["session_ids"] == ["s1", "s2"]
+        assert "note" not in data
+        assert not server.created_workspace
+        assert not any(r.startswith("DELETE") for r in server.requests)
+
+    def test_workspace_delete_existing_with_yes_deletes(self, cfg):
+        server = WorkspaceServer("ws1", sessions=("s1",))
+        result = self._delete(server, "--cascade", "--yes")
+        assert result.exit_code == 0, result.output
+        assert not server.created_workspace
+        assert server.requests[-2:] == [
+            "DELETE /v3/workspaces/ws1/sessions/s1",
+            "DELETE /v3/workspaces/ws1",
+        ]
+
+    def test_workspace_delete_scoped_key_missing_is_not_found(self, cfg):
+        """A key that cannot list workspaces gets the delete's own 404."""
+        server = WorkspaceServer("missing", exists=False, scoped_key=True)
+        result = self._delete(server, "--yes")
+        assert result.exit_code == 1
+        assert "WORKSPACE_NOT_FOUND" in result.output
+        assert not server.created_workspace
+
+    def test_workspace_delete_scoped_key_dry_run_says_unverified(self, cfg):
+        server = WorkspaceServer("missing", exists=False, scoped_key=True)
+        result = self._delete(server, "--dry-run")
+        assert result.exit_code == 0, result.output
+        assert "could not confirm" in json.loads(result.output)["note"]
+        assert not server.created_workspace
 
     def test_session_delete_aborts_on_no(self, cfg, runner):
         cfg.write_text(
