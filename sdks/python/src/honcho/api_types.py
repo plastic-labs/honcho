@@ -238,6 +238,9 @@ class PeerResponse(BaseModel):
     created_at: datetime.datetime
     metadata: dict[str, Any] = Field(default_factory=dict)
     configuration: PeerConfig = Field(default_factory=PeerConfig)
+    merged_into: str | None = None
+    """In an auto workspace, the ID of the peer this peer was linked into as the
+    same person; ``None`` for every other peer and on servers that predate it."""
 
 
 class PeerCreateParams(BaseModel):
@@ -712,6 +715,10 @@ class IngestParticipant(BaseModel):
     bot: bool = False
     """The source marks this account as a bot. Its peer is created with
     ``observe_me`` off, so nothing is derived about it."""
+    linkable: bool = True
+    """False for an account that must never be linked with another one, such as
+    a meeting room's voices. Unlike a bot it is still modeled, so memory builds
+    up on it, but the server never links it or suggests it as a bot."""
 
 
 class IngestContainer(BaseModel):

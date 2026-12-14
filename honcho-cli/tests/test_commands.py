@@ -16,7 +16,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from honcho import Message, SessionContext, SessionSummaries, Summary
-from honcho.api_types import QueueStatusResponse, SessionQueueStatus
+from honcho.api_types import PeerResponse, QueueStatusResponse, SessionQueueStatus
 from honcho_cli.commands.session import _next_page_command
 from honcho_cli.main import app
 from typer.testing import CliRunner
@@ -1070,3 +1070,79 @@ class TestScopeCommands:
         assert err["code"] == "SCOPE_NOT_FOUND"
         assert "honcho scope create therapy" in err["message"]
         client.scope.assert_not_called()
+
+
+# --------------------------------------------------------------------------- #
+# Peers linked into another peer (auto workspaces)
+
+
+class TestPeerMergedInto:
+    @staticmethod
+    def _peers() -> list[PeerResponse]:
+        created = "2026-01-01T00:00:00Z"
+        return [
+            PeerResponse.model_validate(
+                {"id": "alex", "workspace_id": "ws1", "created_at": created}
+            ),
+            PeerResponse.model_validate(
+                {
+                    "id": "alexdev",
+                    "workspace_id": "ws1",
+                    "created_at": created,
+                    "merged_into": "alex",
+                }
+            ),
+        ]
+
+    def _list(self, cfg, runner, peers: list[PeerResponse], *args: str):
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
+        client = MagicMock()
+        client.peers.return_value = MagicMock(
+            has_next_page=lambda: False, _raw_items=peers
+        )
+        config = MagicMock(workspace_id="ws1", session_id="")
+        with patch(
+            "honcho_cli.commands.peer.get_client", return_value=(client, config)
+        ):
+            return runner.invoke(app, ["peer", "list", "-w", "ws1", *args])
+
+    def test_peer_list_json_shows_merged_into(self, cfg, runner):
+        result = self._list(cfg, runner, self._peers(), "--json")
+        assert result.exit_code == 0, result.stderr
+        assert {p["id"]: p["merged_into"] for p in json.loads(result.stdout)} == {
+            "alex": None,
+            "alexdev": "alex",
+        }
+
+    def test_peer_list_table_shows_merged_into_only_when_a_peer_is_merged(
+        self, cfg, runner
+    ):
+        with patch("honcho_cli.commands.peer.print_result") as printed:
+            self._list(cfg, runner, self._peers())
+            self._list(cfg, runner, self._peers()[:1])
+        merged, plain = (c.kwargs["columns"] for c in printed.call_args_list)
+        assert merged == ["id", "metadata", "merged_into", "created_at"]
+        assert plain == ["id", "metadata", "created_at"]
+
+    def test_peer_inspect_shows_merged_into(self, cfg, runner):
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
+        client = MagicMock()
+        peer = client.peer.return_value
+        peer.merged_into = "alex"
+        peer.get_card.return_value = None
+        peer.get_configuration.return_value = None
+        peer.sessions.return_value = _fake_page([], total=0)
+        peer.conclusions.list.return_value = _fake_page([], total=0)
+        config = MagicMock(peer_id="alexdev", session_id="", workspace_id="ws1")
+        with patch(
+            "honcho_cli.commands.peer.get_client", return_value=(client, config)
+        ):
+            result = runner.invoke(
+                app, ["peer", "inspect", "alexdev", "-w", "ws1", "--json"]
+            )
+        assert result.exit_code == 0, result.stderr
+        assert json.loads(result.stdout)["merged_into"] == "alex"

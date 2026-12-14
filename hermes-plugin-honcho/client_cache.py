@@ -32,19 +32,29 @@ _client_slots_lock = threading.Lock()
 
 
 def _fingerprint_basis(block: dict, key_fn) -> str:
-    """OAuth grants hash the REFRESH token (stable across access-token rotation,
-    changes on re-auth/account switch); static keys hash the key itself."""
+    """OAuth grants hash the grant: its ``grantId``, minted at login and kept across refreshes, else (a grant
+    stored before it existed) its client, clientId + tokenEndpoint. Static keys hash the key itself. Not the
+    refresh token: every refresh issues a new one, so sessions that loaded their config on either side of a
+    rotation would get different keys and evict each other's client."""
     oauth_block = block.get("oauth")
     if isinstance(oauth_block, dict) and oauth_block.get("refreshToken"):
-        return f"oauth:{oauth_block['refreshToken']}"
+        if grant_id := oauth_block.get("grantId"):
+            return f"oauth-grant:{grant_id}"
+        client_id, endpoint = (
+            oauth_block.get("clientId"),
+            oauth_block.get("tokenEndpoint"),
+        )
+        if client_id and endpoint:
+            return f"oauth:{client_id}:{endpoint}"
     key = key_fn()
     return f"key:{key}" if key else ""
 
 
 def _credential_fingerprint(config: HonchoClientConfig | None) -> str:
-    """Stable identity for the credential a client will be built with, or ''. Must NOT change
-    on in-place access-token rotation, but must change on account switch so
-    'hermes honcho setup' yields a NEW cache identity."""
+    """Stable identity for the credential a client will be built with, or ''. Must NOT change on
+    token rotation (the shared client's bearer is rotated in place), but must change on a new login or
+    key, so 'hermes honcho setup' yields a NEW cache identity, in this process and in every long-running
+    one that reads the file afterwards."""
     from .client import _host_block
 
     try:
@@ -89,8 +99,8 @@ def _ambient_host_block() -> tuple[dict | None, dict]:
 
 def _client_cache_key(config: HonchoClientConfig | None) -> tuple:
     """Cache identity for a Honcho client build. Explicit configs key on connection identity,
-    provenance paths, effective timeout, and the credential fingerprint (the access token itself
-    is NOT in the key — in-place rotation must stay within one slot). Ambient callers
+    provenance paths, effective timeout, and the credential fingerprint (no OAuth token is in the
+    key — a rotation must stay within one slot). Ambient callers
     (config=None) key on what from_global_config() would resolve."""
     from .client import resolve_active_host, resolve_config_path
 
@@ -180,7 +190,8 @@ def _refresh_oauth(
 ) -> None:
     """Refresh a near-expiry OAuth grant. Pre-build (``client=None``): point ``config.api_key`` at the
     fresh token so a new client doesn't 401 an hour in. Cached (``client`` given): rotate its Bearer in
-    place; if the in-place rotation can't apply (SDK shape change) reset ``slot`` so the next acquisition
+    place whenever the token differs from it, whoever refreshed it (this process, or a sibling sharing the
+    grant, which ``ensure_fresh_token`` notices from the file's mtime); if the in-place rotation can't apply (SDK shape change) reset ``slot`` so the next acquisition
     rebuilds. No-op for static keys or on failure (the first 401 triggers session.py's forced rotation).
     Refreshes against the config's BOUND path: the ambient resolver on daemon threads lands on the
     default profile."""
@@ -193,13 +204,13 @@ def _refresh_oauth(
             host, path = config.host, config.bound_config_path()
         else:
             host, path = resolve_active_host(), resolve_config_path()
-        token, refreshed = oauth.ensure_fresh_token(path, host)
+        token, _ = oauth.ensure_fresh_token(path, host)
         if client is None:
             if token:
                 config.api_key = token
         elif (
-            refreshed
-            and token
+            token
+            and token != getattr(getattr(client, "_http", None), "api_key", None)
             and not oauth.apply_token_to_client(client, token)
             and slot is not None
         ):

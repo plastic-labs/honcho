@@ -525,7 +525,8 @@ export class Session {
           peerConfigFromApi(peer.configuration) ?? undefined,
           () => this._ensureWorkspace(),
           peer.created_at,
-          peer.uid
+          peer.uid,
+          peer.merged_into ?? undefined
         )
     )
   }

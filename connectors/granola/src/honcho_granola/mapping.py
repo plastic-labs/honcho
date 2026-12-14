@@ -10,8 +10,9 @@ participants are the meeting's people (attendees, the owner, calendar
 invitees), with their emails, so ingest's identity rules can tie them to the
 same people in other sources. With transcripts, each speaker turn is a record
 after the summary, written by the person who spoke when Granola says who that
-is, else by an unidentified speaker (a bot, never modeled) with the label
-Granola gave.
+is, else by the meeting series' room with the label Granola gave: the voices
+nobody can name, so memory about what was said in the meeting builds up on the
+room, never on a person.
 
 Notes with the same meeting title (the calendar event's, else the note's) are
 one container, so one session: a recurring meeting's notes read as one
@@ -35,18 +36,14 @@ MAX_PARTICIPANTS = 100
 Json = Mapping[str, Any]
 Person = dict[str, Any]
 
-GRANOLA: Person = {"id": "granola:notes", "name": "Granola"}
+GRANOLA: Person = {"id": "granola:notes", "name": "Granola", "linkable": False}
 """Who writes every summary: Granola's notes, one account for every note, never
 the note's owner. It isn't a bot, so memory about the meetings builds up on it,
-and nothing is read as if the owner had said what the summary says."""
+and nothing is read as if the owner had said what the summary says. It is sent
+unlinkable (`linkable: false`), so it is never linked with anyone's account."""
 
-UNATTRIBUTED: Person = {
-    "id": "bot:granola-speaker",
-    "name": "Unidentified speaker",
-    "bot": True,
-}
-"""Who said a transcript turn Granola can't attribute: kept apart from the notes
-account, and a bot, so nothing is derived from a voice nobody can name."""
+ROOM_SUFFIX = " (room)"
+
 
 _BLANK_RUNS = re.compile(r"\n{3,}")
 _EDGE_PUNCTUATION = re.compile(r"^[\W_]+|[\W_]+$")
@@ -184,6 +181,19 @@ class Series:
         return {"id": self.id, "name": self.name}
 
 
+def room_of(series: Series) -> Person:
+    """Who said a transcript turn Granola can't attribute: the series' room.
+
+    One account per series, for every voice nobody can name in it (a shared
+    account's microphone, a speaker Granola has no name for). It isn't a bot,
+    so memory about what was said in the meeting builds up on it, and it is
+    sent unlinkable (`linkable: false`), so it is never credited to, or linked
+    with, anyone. The series name is cut so the whole name fits the ingest limit.
+    """
+    name = series.name[: MAX_NAME - len(ROOM_SUFFIX)].rstrip()
+    return {"id": f"room:{series.id}", "name": name + ROOM_SUFFIX, "linkable": False}
+
+
 def meeting_title(note: Json) -> str | None:
     """The title a series is known by: the calendar event's, else the note's."""
     return clean_name(obj(note.get("calendar_event")).get("event_title")) or clean_name(
@@ -281,14 +291,14 @@ def _shared(owner: Person, shared_accounts: Collection[str]) -> bool:
 
 
 def _speaker(
-    line: Json, owner: Person | None, by_name: Mapping[str, Person]
+    line: Json, owner: Person | None, by_name: Mapping[str, Person], room: Person
 ) -> tuple[Person, str | None]:
     """Who said a line, and the label Granola gave when that isn't a person.
 
     The microphone (or `attribution: me`) is the note's owner (when it isn't a
     shared account, which has no owner here); a speaker Granola
-    names is the attendee with that name; anyone else is the unidentified
-    speaker, labeled as Granola labeled them. Nobody is guessed.
+    names is the attendee with that name; anyone else is the meeting's room,
+    labeled as Granola labeled them. Nobody is guessed.
     """
     speaker = obj(line.get("speaker"))
     source = speaker.get("source")
@@ -307,7 +317,7 @@ def _speaker(
         or clean_name(source)
         or "unknown"
     )
-    return UNATTRIBUTED, label
+    return room, label
 
 
 @dataclass
@@ -361,13 +371,13 @@ def transcript_records(
     """A note's transcript as one record per speaker turn, in time order.
 
     Consecutive lines by the same speaker are one turn, as long as it fits the
-    ingest limit. A turn Granola can't attribute is the unidentified speaker's, its text opened
+    ingest limit. A turn Granola can't attribute is the series' room's, its text opened
     with Granola's label (`[Speaker B] ...`) and the label in
     `metadata.speaker`.
 
     `shared_accounts` are emails of room or shared accounts: when one owns the
     note, its microphone picks up the whole room, so those lines are not
-    credited to it but are unidentified, like any speaker Granola can't name.
+    credited to it but to the room, like any speaker Granola can't name.
     """
     owner = owner_of(note)
     if owner is not None and _shared(owner, shared_accounts):
@@ -386,13 +396,14 @@ def transcript_records(
         del by_name[key]
     fallback = meeting_time(note)
     revised = _utc_or_none(note.get("updated_at"))
+    room = room_of(series)
 
     turns: list[_Turn] = []
     for line in lines:
         text = clean(line.get("text"))
         if not text:
             continue
-        author, label = _speaker(line, owner, by_name)
+        author, label = _speaker(line, owner, by_name, room)
         last = turns[-1] if turns else None
         if (
             last is not None

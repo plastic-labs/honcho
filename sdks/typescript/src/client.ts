@@ -496,12 +496,16 @@ export class Honcho {
       size?: number
       cursor?: string
       reverse?: boolean
+      excludeMerged?: boolean
     }
   ): Promise<PageResponse<PeerResponse>> {
     return this._http.post<PageResponse<PeerResponse>>(
       `/${API_VERSION}/workspaces/${workspaceId}/peers/list`,
       {
-        body: { filters: params?.filters },
+        body: {
+          filters: params?.filters,
+          exclude_merged: params?.excludeMerged ? true : undefined,
+        },
         query: {
           page: params?.page,
           size: params?.size,
@@ -729,7 +733,8 @@ export class Honcho {
       peerConfigFromApi(peerData.configuration) ?? undefined,
       () => this._ensureWorkspace(),
       peerData.created_at,
-      peerData.uid
+      peerData.uid,
+      peerData.merged_into ?? undefined
     )
   }
 
@@ -740,8 +745,11 @@ export class Honcho {
    * within the current workspace. Returns a paginated result.
    *
    * @param options - Either a legacy raw filter object or an options object with
-   *                  `filters`, `page`, `size`, and `reverse`. See
+   *                  `filters`, `page`, `size`, `reverse`, and `excludeMerged`. See
    *                  [search filters documentation](https://honcho.dev/docs/v3/documentation/core-concepts/features/using-filters).
+   *                  `excludeMerged` leaves out peers linked into another peer
+   *                  (those whose `mergedInto` is set); experimental, it may
+   *                  change or stop working without notice.
    * @returns Promise resolving to a Page of Peer objects representing all peers in the workspace
    */
   async peers(
@@ -752,6 +760,7 @@ export class Honcho {
           page?: number
           size?: number
           reverse?: boolean
+          excludeMerged?: boolean
         }
   ): Promise<Page<Peer, PeerResponse>> {
     await this._ensureWorkspace()
@@ -760,16 +769,19 @@ export class Honcho {
       'page',
       'size',
       'reverse',
+      'excludeMerged',
     ])
     const validatedFilter = normalizedOptions.filters
       ? FilterSchema.parse(normalizedOptions.filters)
       : undefined
     const reverse = normalizedOptions.reverse
+    const excludeMerged = normalizedOptions.excludeMerged
     const peersPage = await this._listPeers(this.workspaceId, {
       filters: validatedFilter,
       page: normalizedOptions.page,
       size: normalizedOptions.size,
       reverse,
+      excludeMerged,
     })
 
     const fetchNextPage = async (
@@ -781,6 +793,7 @@ export class Honcho {
         page,
         size,
         reverse,
+        excludeMerged,
       })
     }
 
@@ -793,6 +806,7 @@ export class Honcho {
         cursor,
         size,
         reverse,
+        excludeMerged,
       })
     }
 
@@ -807,7 +821,8 @@ export class Honcho {
           peerConfigFromApi(peer.configuration) ?? undefined,
           () => this._ensureWorkspace(),
           peer.created_at,
-          peer.uid
+          peer.uid,
+          peer.merged_into ?? undefined
         ),
       fetchNextPage,
       fetchByCursor

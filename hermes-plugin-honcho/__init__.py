@@ -22,8 +22,14 @@ from typing import Any
 from agent.coding_context import INTERACTIVE_CODING_PLATFORMS as _LOCAL_PLATFORMS
 from agent.memory_manager import sanitize_context
 from agent.memory_provider import MemoryProvider, is_trivial_prompt
-from agent.skill_commands import extract_user_instruction_from_skill_message
 from agent.turn_author import a2a_key
+
+# Hermes moved this to session_rules.turns; agent.skill_commands only re-exports it, and Hermes
+# keeps no shims for internal moves (#1615). New home first, old one for Hermes before the move.
+try:
+    from session_rules.turns import extract_user_instruction_from_skill_message
+except ImportError:
+    from agent.skill_commands import extract_user_instruction_from_skill_message
 from tools.registry import tool_error
 
 from .attribution import HONCHO_APP_URL, attribution_url
@@ -61,6 +67,8 @@ _INTERNAL_GATEWAY_TURN_RE = re.compile(
     r"\[IMPORTANT: Background process \d+ matched watch pattern[^\n]*|"
     r"\[(?:Group chat|Discussion):|"
     r"\[Heartbeat — recurring instruction|"
+    # Cron output Hermes admits into Bot Chat as an inbound turn, with no author (#1672).
+    r"\[Cronjob \"[^\n]*\" output\b[^\n]*scheduled job, not the user|"
     r"A background fan-out of \d+ subagent\(s\) you dispatched earlier has finished\.|"
     r"A background subagent you dispatched earlier has finished\."
     r")",
@@ -200,7 +208,7 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         self._turn_count = 0
         # Author of the turn in flight, refreshed by on_turn_start.
         self._turn_author: dict[str, Any] = {}
-        # (config path, mtime_ns, size) -> identity_signature() values.
+        # (config path, sha256 of its bytes) -> identity_signature() values.
         self._identity_signature_memo: dict[tuple, dict[str, Any]] = {}
         # Injection audit. Off unless the logging key enables it: the record holds what Honcho said about the user.
         self._injection_log_path: str | None = None
@@ -234,6 +242,10 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         self._cron_skipped = (
             False  # cron and flush contexts disable the plugin entirely
         )
+        # An API-server session waits for its first turn to learn who the user is (_adopt_api_author).
+        self._api_author_pending = False
+        # An API-server session files its callers as ``api:<id>`` (see _adopt_api_author), reads and writes alike.
+        self._api_server = False
         # What the one-time move to the new config changed that the user chose, told once by the model.
         self._migration_notices: list[str] = []
         # What it changed that the user only needs to see, not act on: shown on the CLI, never told by the model.
@@ -367,6 +379,10 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             self._lazy_init_kwargs = dict(kwargs)
             self._lazy_init_session_id = session_id
             self._session_key = self._resolve_session_key(cfg, session_id, **kwargs)
+            # Hermes opens every API-server session as user "api", so every caller would share one peer and
+            # one memory (#1627). The first turn's author decides instead; until it arrives, init waits.
+            self._api_server = platform == "api_server"
+            self._api_author_pending = self._api_server
 
             # Session creation can block on Honcho/DB outages, so startup fails open in a background thread.
             self._start_session_init_background(wait_timeout=0.1)
@@ -394,10 +410,37 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
 
     def _can_start_init(self) -> bool:
         return (
-            not (self._cron_skipped or self._session_initialized)
+            not (
+                self._cron_skipped
+                or self._session_initialized
+                or self._api_author_pending
+            )
             and bool(self._config)
             and self._lazy_init_kwargs is not None
         )
+
+    def _adopt_api_author(self) -> None:
+        """An API-server session takes its first turn's human author as its user (#1627): ``/v1/runs`` can name
+        one, and the session, recall and writes are then filed under that person. With no author, or a bot,
+        it keeps the "api" identity Hermes opened it with, so a single-user API setup keeps its memory. Then
+        init may start.
+
+        The id is the caller's word, so it is filed as ``api:<id>``: unprefixed, an id equal to a
+        userPeerAliases key or to the machine owner's id would read and write the owner's memory. An operator
+        who wants an API caller on a known peer aliases its ``api:<id>``."""
+        self._api_author_pending = False
+        author_id = str(self._turn_author.get("id") or "").strip()
+        if (
+            author_id
+            and not self._turn_author.get("is_bot")
+            and self._lazy_init_kwargs is not None
+        ):
+            self._lazy_init_kwargs = {
+                **self._lazy_init_kwargs,
+                "user_id": f"api:{author_id}",
+                "user_id_alt": None,
+            }
+        self._start_session_init_background()
 
     def _run_session_init(self, label: str) -> bool:
         """Run _do_session_init with the deferred kwargs; on failure discard the manager
@@ -911,15 +954,16 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
     def identity_signature(self) -> dict[str, Any]:
         """Identity-mapping values from honcho.json that bust a cached gateway agent when they change.
 
-        Memoized on the file's mtime and size, so the per-message call is one stat. ``{}`` when the
-        config cannot be read."""
+        Memoized on a hash of the file's bytes, so the per-message call is one small read. Not on mtime
+        and size: a same-length edit within the timestamp granularity, or on a mount that keeps mtimes,
+        leaves both unchanged (#1600). ``{}`` when the config cannot be read."""
         try:
             path = resolve_config_path()
             try:
-                stat = path.stat()
-                memo_key = (str(path), stat.st_mtime_ns, stat.st_size)
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
             except OSError:
-                memo_key = (str(path), None, None)
+                digest = None
+            memo_key = (str(path), digest)
             cached = self._identity_signature_memo.get(memo_key)
             if cached is not None:
                 return dict(cached)
@@ -951,6 +995,8 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             "name": kwargs.get("author_name") or None,
             "is_bot": bool(kwargs.get("author_is_bot")),
         }
+        if self._api_author_pending:
+            self._adopt_api_author()
         if self._first_turn_seen is None:
             self._first_turn_seen = turn_number
         self._refresh_agent_model_header(kwargs.get("model"))
@@ -1166,9 +1212,14 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             author_peer_id = None
         else:
             session_key = self._session_key
+            author_id = author.get("id")
+            if self._api_server and str(author_id or "").strip():
+                # The session's user is api:<id> (_adopt_api_author); the writes use the same id, so the
+                # caller's word can't match a userPeerAliases key or the owner's id here either.
+                author_id = f"api:{str(author_id).strip()}"
             # Resolved before the thread starts so a following turn cannot retag a queued write.
             author_peer_id = self._manager.resolve_author_peer_id(
-                session_key, author.get("id"), author.get("name")
+                session_key, author_id, author.get("name")
             )
 
         def _sync():

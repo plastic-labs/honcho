@@ -49,7 +49,7 @@ def add_content_options(parser: argparse.ArgumentParser) -> None:
         metavar="EMAIL",
         help="A room or shared account's email, repeatable. Its microphone hears"
         + " the whole room, so on its notes those transcript lines aren't"
-        + " credited to it: they stay unidentified",
+        + " credited to it but to the meeting's room",
     )
 
 

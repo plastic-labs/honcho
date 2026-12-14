@@ -433,6 +433,9 @@ export const IngestParticipantSchema = z
     // The server ignores a value that isn't an address.
     email: z.string().nullish(),
     bot: z.boolean().nullish(),
+    // False for an account that must never be linked with another one (a
+    // meeting room's voices): the server still models it.
+    linkable: z.boolean().nullish(),
   })
   .strict()
 
@@ -518,6 +521,7 @@ export function ingestRecordToApi(
     aliases: p.aliases ?? undefined,
     email: p.email ?? undefined,
     bot: p.bot ?? undefined,
+    linkable: p.linkable ?? undefined,
   })
   return {
     source: r.source,

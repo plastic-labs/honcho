@@ -23,12 +23,13 @@ def sanitize_peer_id(id_str: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_-]", "-", id_str)
 
 
-def observe_self() -> Any:
+def observe_self(observe_me: bool = True) -> Any:
     """How every peer joins a session: it observes itself and nobody else, so each peer's memory is its own
-    view. Reads therefore go to the peer itself, never to another peer's view of it."""
+    view. Reads therefore go to the peer itself, never to another peer's view of it. ``observe_me=False`` (the
+    agent's peer under ``observeAi: false``) leaves the peer unmodelled: nobody reasons about its messages."""
     from honcho.session import SessionPeerConfig
 
-    return SessionPeerConfig(observe_me=True, observe_others=False)
+    return SessionPeerConfig(observe_me=observe_me, observe_others=False)
 
 
 def assistant_peer_id_for(config: Any) -> str:
