@@ -906,7 +906,7 @@ class DeductionSpecialist(BaseSpecialist):
 
     name: str = "deduction"
     peer_card_update_instruction: str = "Change this with `edit_peer_card` when the conclusions you review add a durable fact it lacks, or show that an entry is wrong or has ended. See the PEER CARD section in the system prompt for the allowed entry kinds and rules."
-    empty_peer_card_instruction: str = "When the conclusions you review support durable facts about the target observee, start the card with `edit_peer_card` before DONE; a search or two with `search_memory` for the allowed entry kinds may turn up more. When nothing supports an entry, leave the card empty: an entry that only restates the target observee's id adds nothing. See the PEER CARD section in the system prompt for the allowed entry kinds and rules."
+    empty_peer_card_instruction: str = "Use `search_memory` to look for durable facts of each allowed entry kind, since the conclusions you review may not cover them, and start the card with `edit_peer_card` before DONE when the evidence supports entries. When nothing supports an entry, leave the card empty: an entry that only restates the target observee's id adds nothing. See the PEER CARD section in the system prompt for the allowed entry kinds and rules."
 
     def get_tools(self, *, peer_card_enabled: bool = True) -> list[dict[str, Any]]:
         if peer_card_enabled:

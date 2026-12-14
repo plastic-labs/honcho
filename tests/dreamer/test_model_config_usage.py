@@ -117,6 +117,10 @@ def test_deduction_prompt_shows_an_empty_card(empty_card: list[str] | None) -> N
     assert "## CURRENT PEER CARD (empty, 0 of 40 entries)" in user
     assert "no peer card yet" in user
     assert "edit_peer_card" in user
+    assert (
+        "Use `search_memory` to look for durable facts of each allowed entry kind"
+        in user
+    )
     # Building is conditional on evidence, so a peer with none keeps an empty
     # card rather than one that restates its id.
     assert "When nothing supports an entry, leave the card empty" in user
