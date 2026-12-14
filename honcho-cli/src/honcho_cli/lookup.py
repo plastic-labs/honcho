@@ -20,6 +20,9 @@ from honcho import (
     Session,
 )
 
+# The server's reserved prefix for scope peers (src/utils/scopes.py).
+SCOPE_PEER_PREFIX = "scope."
+
 
 def _find(page: Any, resource_id: str) -> Any | None:
     """The item with ``resource_id`` in ``page`` or the pages after it."""
@@ -55,11 +58,16 @@ def existing_session(client: Honcho, session_id: str) -> tuple[Session, bool]:
 def existing_peer(client: Honcho, peer_id: str) -> tuple[Peer, bool]:
     """A handle on an existing peer, and whether its existence was checked.
 
-    Like ``existing_session``, for peers.
+    Like ``existing_session``, for peers. A scope peer (its ID starts with
+    ``scope.``) is left out of the peer list, so it is not checked either.
+    Nothing can create one by mistake: peer IDs sent to the API may not
+    contain ``.``, so a get-or-create of a missing one fails.
 
     Raises:
         NotFoundError: the peer does not exist.
     """
+    if peer_id.startswith(SCOPE_PEER_PREFIX):
+        return Peer(peer_id, client), False
     try:
         found = _find(client.peers(filters={"id": peer_id}), peer_id)
     except (AuthenticationError, PermissionDeniedError):

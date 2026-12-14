@@ -546,6 +546,15 @@ class TestReadsDoNotCreate:
         assert json.loads(result.output)["metadata"] == {"a": 1}
         assert server.created == []
 
+    def test_scope_peer_is_not_looked_up(self, cfg):
+        """Scope peers are left out of the peer list, so they skip the lookup."""
+        from honcho_cli.lookup import existing_peer
+
+        server = ResourceServer(peers={"alice": {}})
+        peer, checked = existing_peer(server.client(), "scope.team")
+        assert (peer.id, checked) == ("scope.team", False)
+        assert server.requests == []
+
     def test_session_delete_existing_deletes(self, cfg):
         server = ResourceServer(sessions={"s1": {}})
         result = self._run(server, "session", "delete", "s1", "--yes")
