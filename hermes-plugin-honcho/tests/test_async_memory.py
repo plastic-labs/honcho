@@ -8,6 +8,7 @@ Covers:
 """
 
 import logging
+import queue
 import threading
 import time
 from unittest.mock import MagicMock, patch
@@ -198,6 +199,54 @@ class TestAsyncWriterThread:
         mgr = make_manager()
         mgr.shutdown()
         assert mgr._async_thread is None
+
+    def test_idle_writer_blocks_until_work_or_shutdown(self, make_manager):
+        """An idle writer makes no periodic wake-ups: a gateway keeps one per cached agent, and each
+        wake-up takes the GIL from the event loop (#1585)."""
+        mgr = make_manager()
+        waits = []
+        waiting = threading.Event()
+
+        class RecordingQueue(queue.Queue):
+            def get(self, block=True, timeout=None):
+                waits.append((block, timeout))
+                waiting.set()
+                return super().get(block, timeout)
+
+        mgr._async_queue = RecordingQueue()
+        mgr._ensure_async_writer_locked()
+        assert waiting.wait(timeout=5), "writer never waited on the queue"
+
+        mgr.shutdown()
+
+        assert not mgr._async_thread.is_alive()
+        assert waits and all(wait == (True, None) for wait in waits), waits
+
+    def test_writer_still_uploading_when_the_join_times_out_stops_afterwards(
+        self, make_manager
+    ):
+        """The shutdown drain can take the sentinel while the writer is inside an upload the join gave
+        up on. The writer must still stop once that upload returns, not wait on the queue forever."""
+        mgr = make_manager()
+        uploading, release = threading.Event(), threading.Event()
+
+        def slow_flush(session):
+            uploading.set()
+            release.wait(timeout=10)
+            return True
+
+        mgr._flush_session = slow_flush
+        mgr._ensure_async_writer_locked()
+        writer = mgr._async_thread
+        mgr._async_queue.put(_make_session(key="slow"))
+        assert uploading.wait(timeout=5), "writer never started the upload"
+
+        mgr._stop_async_writer_before(time.monotonic() + 0.05)
+        assert writer.is_alive()  # still inside the upload
+        release.set()
+        writer.join(timeout=5)
+
+        assert not writer.is_alive()
 
 
 # ---------------------------------------------------------------------------

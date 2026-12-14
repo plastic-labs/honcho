@@ -238,6 +238,9 @@ class PeerResponse(BaseModel):
     created_at: datetime.datetime
     metadata: dict[str, Any] = Field(default_factory=dict)
     configuration: PeerConfig = Field(default_factory=PeerConfig)
+    merged_into: str | None = None
+    """In an auto workspace, the ID of the peer this peer was linked into as the
+    same person; ``None`` for every other peer and on servers that predate it."""
 
 
 class PeerCreateParams(BaseModel):
@@ -455,6 +458,36 @@ class MessageResponse(BaseModel):
     created_at: datetime.datetime
     workspace_id: str
     token_count: int
+    receipt_id: str | None = None
+
+
+class WriteReceiptEntry(BaseModel):
+    """One thing a write's queued work covers, and how it ended."""
+
+    kind: str = Field(..., description="representation, summary_short or summary_long")
+    observer: str | None = None
+    observed: str | None = None
+    status: str = Field(
+        ...,
+        description="pending, applied (stored, not necessarily searchable yet) or failed",
+    )
+    error: str | None = None
+    completed_at: datetime.datetime | None = None
+    erased: bool = False
+
+
+class WriteReceipt(BaseModel):
+    """What a message write's queued background work covers, and how it ended.
+
+    ``status`` is ``pending`` while any entry is, then ``applied``, or ``failed``
+    if any entry failed; ``erased`` once the session was deleted. A write that
+    queued nothing reads ``applied`` with no entries.
+    """
+
+    id: str
+    created_at: datetime.datetime
+    status: str
+    entries: list[WriteReceiptEntry] = Field(default_factory=list)
 
 
 class MessageCreateParams(BaseModel):
@@ -712,6 +745,10 @@ class IngestParticipant(BaseModel):
     bot: bool = False
     """The source marks this account as a bot. Its peer is created with
     ``observe_me`` off, so nothing is derived about it."""
+    linkable: bool = True
+    """False for an account that must never be linked with another one, such as
+    a meeting room's voices. Unlike a bot it is still modeled, so memory builds
+    up on it, but the server never links it or suggests it as a bot."""
 
 
 class IngestContainer(BaseModel):
@@ -1311,6 +1348,12 @@ class DialecticParams(BaseModel):
     reasoning_level: ReasoningLevel = "low"
     response_format: dict[str, Any] | None = None
     include_evidence: bool = False
+    as_of: datetime.datetime | None = None
+    """The time the question is asked from; its date is the answer's today.
+
+    A time without a timezone is UTC. None means the current time. It does not
+    limit which messages or conclusions are read.
+    """
 
 
 class EvidenceObservation(BaseModel):

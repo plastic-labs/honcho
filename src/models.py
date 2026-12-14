@@ -2130,6 +2130,13 @@ class WriteReceipt(Base, TenantPartitioned):
         PrimaryKeyConstraint("tenant_id", "id"),
         # Retention, which runs across tenants.
         Index("ix_write_receipts_created_at", "created_at"),
+        # Erasure, which finds the receipts of a deleted session or workspace.
+        Index(
+            "ix_write_receipts_tenant_workspace_session",
+            "tenant_id",
+            "workspace_name",
+            "session_id",
+        ),
         {"postgresql_partition_by": "HASH (tenant_id)"},
     )
 
@@ -2146,7 +2153,9 @@ class WriteReceiptEntry(Base, TenantPartitioned):
 
     `status` starts `pending` and is set once, to `applied` or `failed` (see
     crud.write_receipt for when). A transient failure that will be retried
-    leaves it `pending`. An entry with `erased_at` set is never completed.
+    leaves it `pending`. Deleting the receipt's session sets `erased_at` and
+    clears `error`, whatever the status; an entry with `erased_at` set is never
+    completed.
     """
 
     __tablename__: str = "write_receipt_entries"

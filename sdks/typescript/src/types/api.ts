@@ -62,6 +62,11 @@ export interface PeerResponse {
   metadata: Record<string, unknown>
   configuration: Record<string, unknown>
   created_at: string
+  /**
+   * In an auto workspace, the ID of the peer this peer was linked into as the
+   * same person; null for every other peer. Absent on servers that predate it.
+   */
+  merged_into?: string | null
 }
 
 export interface PeerCreateParams {
@@ -90,6 +95,12 @@ export interface PeerChatParams {
   reasoning_level?: 'minimal' | 'low' | 'medium' | 'high' | 'max'
   response_format?: Record<string, unknown>
   include_evidence?: boolean
+  /**
+   * The time the question is asked from, as an ISO 8601 string. The answer
+   * treats its date as today. A time without a timezone is UTC; omitted means
+   * the current time. It does not limit which messages or conclusions are read.
+   */
+  as_of?: string
 }
 
 /** A conclusion the dialectic read while answering. */
@@ -217,6 +228,12 @@ export interface WorkspaceChatParams {
   response_format?: Record<string, unknown>
   scope?: string | string[]
   include_evidence?: boolean
+  /**
+   * The time the question is asked from, as an ISO 8601 string. The answer
+   * treats its date as today. A time without a timezone is UTC; omitted means
+   * the current time. It does not limit which messages or conclusions are read.
+   */
+  as_of?: string
 }
 
 export interface WorkspaceChatResponse {
@@ -401,6 +418,82 @@ export interface MessageResponse {
   metadata: Record<string, unknown>
   created_at: string
   token_count: number
+  /**
+   * The write receipt of the background work this message's write queued.
+   * Set only in the response to the write that created the message; null on
+   * messages read any other way, and absent from servers that predate receipts.
+   */
+  receipt_id?: string | null
+}
+
+// =============================================================================
+// Write Receipt Types
+// =============================================================================
+
+/** Raw API response for one entry of a write receipt (snake_case). */
+export interface WriteReceiptEntryResponse {
+  kind: 'representation' | 'summary_short' | 'summary_long'
+  observer?: string | null
+  observed?: string | null
+  status: 'pending' | 'applied' | 'failed' | 'cancelled'
+  error?: string | null
+  completed_at?: string | null
+  erased: boolean
+}
+
+/** Raw API response for a write receipt (snake_case). */
+export interface WriteReceiptResponse {
+  id: string
+  created_at: string
+  status: 'pending' | 'applied' | 'failed' | 'erased'
+  entries: WriteReceiptEntryResponse[]
+}
+
+/**
+ * One thing a message write's queued work covers, and how it ended.
+ */
+export interface WriteReceiptEntry {
+  /**
+   * A representation (one observer of one observed peer), or one tier of the
+   * session summary.
+   */
+  kind: 'representation' | 'summary_short' | 'summary_long'
+  /** The observing peer, for a representation; null for a summary. */
+  observer: string | null
+  /** The observed peer, for a representation; null for a summary. */
+  observed: string | null
+  /**
+   * `pending` until the work ends; `applied` once its result is stored (not
+   * necessarily searchable yet); `failed` if it ended without one.
+   */
+  status: 'pending' | 'applied' | 'failed' | 'cancelled'
+  /** The type of failure, without its details. */
+  error: string | null
+  /** ISO 8601 timestamp for when the work ended. */
+  completedAt: string | null
+  /** The session was deleted; the entry will not change again. */
+  erased: boolean
+}
+
+/**
+ * What a message write's queued background work covers, and how it ended.
+ *
+ * Every message one write creates carries the same `receiptId`. Read the
+ * receipt with `session.getReceipt()`, or wait for it with
+ * `session.waitForReceipt()`.
+ */
+export interface WriteReceipt {
+  id: string
+  /** ISO 8601 timestamp for when the write was made. */
+  createdAt: string
+  /**
+   * `erased` if the session was deleted; otherwise `pending` while any entry
+   * is pending, `failed` if any entry failed, else `applied`. `applied` means
+   * stored, not necessarily searchable yet. A write that queued nothing reads
+   * `applied`, with no entries.
+   */
+  status: 'pending' | 'applied' | 'failed' | 'erased'
+  entries: WriteReceiptEntry[]
 }
 
 export interface MessageCreateParams {

@@ -14,6 +14,7 @@ import tiktoken
 from pydantic import (
     AfterValidator,
     AliasChoices,
+    AliasPath,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -358,6 +359,13 @@ class PeerGet(PeerBase):
             "(scope peers are excluded). 'scope': scope peers only. 'all': every peer."
         ),
     )
+    exclude_merged: bool = Field(
+        default=False,
+        description=(
+            "Experimental. Leave out peers that were linked into another peer "
+            "(those whose `merged_into` is set). By default they are listed."
+        ),
+    )
 
 
 class PeerUpdate(PeerBase):
@@ -380,10 +388,26 @@ class Peer(PeerBase):
         default_factory=dict, serialization_alias="metadata"
     )
     configuration: dict[str, Any] = Field(default_factory=dict)
+    merged_into: str | None = Field(
+        default=None,
+        validation_alias=AliasPath("internal_metadata", "ingest", "merged_into"),
+        description=(
+            "Experimental. In an auto workspace, the ID of the peer this peer "
+            "was linked into as the same person: its imported records and session memberships "
+            "moved there, and ingest refuses records sent to this peer's ID. "
+            "Null for every other peer."
+        ),
+    )
 
     model_config = ConfigDict(  # pyright: ignore
         from_attributes=True, populate_by_name=True
     )
+
+    @field_validator("merged_into", mode="before")
+    @classmethod
+    def _merged_into_name(cls, value: Any) -> str | None:
+        """Read only a peer name; anything else in the marker reads as unmerged."""
+        return value if isinstance(value, str) else None
 
 
 class PeerRepresentationGet(BaseModel):
@@ -523,10 +547,61 @@ class Message(MessageBase):
     created_at: datetime.datetime
     workspace_name: str = Field(serialization_alias="workspace_id")
     token_count: int
+    receipt_id: str | None = Field(
+        default=None,
+        description="The write receipt of the background work this message's "
+        + "write queued, read at GET /sessions/{session_id}/receipts/{receipt_id}. "
+        + "Set only in the response to the write that created the message.",
+    )
 
     model_config = ConfigDict(  # pyright: ignore
         from_attributes=True, populate_by_name=True
     )
+
+
+WriteReceiptStatus = Literal["pending", "applied", "failed", "erased"]
+
+
+class WriteReceiptEntry(BaseModel):
+    """One thing a write's queued work covers, and how it ended."""
+
+    kind: Literal["representation", "summary_short", "summary_long"] = Field(
+        ...,
+        description="A representation (one observer of one observed peer), or "
+        + "one tier of the session summary",
+    )
+    observer: str | None = Field(
+        default=None, description="The observing peer, for a representation"
+    )
+    observed: str | None = Field(
+        default=None, description="The observed peer, for a representation"
+    )
+    status: Literal["pending", "applied", "failed", "cancelled"] = Field(
+        ...,
+        description="pending until the work ends; applied once its result is "
+        + "stored (not necessarily searchable yet); failed if it ended without one",
+    )
+    error: str | None = Field(
+        default=None, description="The type of failure, without its details"
+    )
+    completed_at: datetime.datetime | None = None
+    erased: bool = Field(
+        ..., description="The session was deleted; the entry will not change again"
+    )
+
+
+class WriteReceipt(BaseModel):
+    """What a message write's queued background work covers, and how it ended."""
+
+    id: str
+    created_at: datetime.datetime
+    status: WriteReceiptStatus = Field(
+        ...,
+        description="erased if the session was deleted; otherwise pending while "
+        + "any entry is, failed if any entry failed, else applied (also when the "
+        + "write queued nothing)",
+    )
+    entries: list[WriteReceiptEntry]
 
 
 class MessageBatchCreate(BaseModel):
@@ -613,6 +688,13 @@ class IngestParticipant(BaseModel):
         description="The source marks this account as a bot or an integration. "
         + "Ingest creates its peer with `observe_me` off, so nothing is derived "
         + "about it; its messages are still stored and read as context.",
+    )
+    linkable: bool = Field(
+        default=True,
+        description="False for an account that must never be linked with another"
+        + " one, such as a meeting room's voices or a notes service. Unlike a bot it"
+        + " is still modeled, so memory builds up on it; the organizer never links"
+        + " it, never suggests a link for it, and never suggests it as a bot.",
     )
 
 
@@ -1891,6 +1973,15 @@ _INCLUDE_EVIDENCE_DESCRIPTION = (
 )
 
 
+_AS_OF_DESCRIPTION = (
+    "The time the question is asked from. The answer treats its date as today, "
+    "so 'this week' or 'the most recent' count back from it: use it when the "
+    "workspace's data is from the past, or to replay a question asked earlier. "
+    "A time without a timezone is UTC. Defaults to the current time. It does not "
+    "limit which messages or conclusions are read."
+)
+
+
 class DialecticOptions(BaseModel):
     session_id: str | None = Field(
         None, description="ID of the session to scope the representation to"
@@ -1957,6 +2048,9 @@ class DialecticOptions(BaseModel):
     include_evidence: bool = Field(
         default=False, description=_INCLUDE_EVIDENCE_DESCRIPTION
     )
+    as_of: datetime.datetime | None = Field(
+        default=None, description=_AS_OF_DESCRIPTION
+    )
 
 
 class WorkspaceChatOptions(BaseModel):
@@ -2001,6 +2095,9 @@ class WorkspaceChatOptions(BaseModel):
     )
     include_evidence: bool = Field(
         default=False, description=_INCLUDE_EVIDENCE_DESCRIPTION
+    )
+    as_of: datetime.datetime | None = Field(
+        default=None, description=_AS_OF_DESCRIPTION
     )
 
 

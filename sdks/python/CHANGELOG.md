@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
+- `as_of` on `peer.chat()`, `peer.chat_stream()`, `Honcho.chat()` and `Honcho.chat_stream()` (sync and async), and on `DialecticParams`: the time the question is asked from, sent as an ISO 8601 string. The answer treats its date as today, so "this week" or "the most recent" count back from it. A time without a timezone is UTC; omitted, it is the current time. It does not limit which messages or conclusions are read
+- `IngestParticipant.linkable`: `False` for an account that must never be linked with another one (a meeting room's voices), which the server still models. Needs a server that knows the field; an older one ignores it.
+- Write receipts: each `Message` a write returns carries `receipt_id`, and `session.get_receipt(id)` reads the receipt (`WriteReceipt`: an overall `status` of `pending`, `applied`, `failed` or `erased`, and one entry per representation and summary tier the write's work covers). `session.wait_for_receipt(id, timeout=60)` polls it, every 0.5 s backing off to 5 s, until it is no longer pending, and returns the last receipt read, still `pending` if the timeout passed first. `applied` means stored, not necessarily searchable yet. `receipt_id` is `None` on messages read any other way and from a server without receipts. Sync and async (#1720)
 - `QueueStatusResponse.failed_work_units` (and on each session's status): work units that ended in an error, which the server no longer counts as completed. It is 0 from a server that doesn't report it (#1702)
 
 ### Fixed
@@ -20,6 +23,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - Ingest (experimental): `ingest_decisions(record_id=...)` lists the decisions about the account that wrote one record, by the `record_id` an ingest result gave it, and `IngestDecision.action` can be `promoted` or `dropped`. Sync and async
 - Ingest (experimental): `ingest_estimate(days=..., source=..., source_instance=...)` returns the tokens an import will derive, per source instance: the first import (`first_import`) and tokens per month at each window's pace (`pace`), with `as_of` and `dry_run`. `ingest_derive` takes `source`, `source_instance` and `created_before`, sent on every call of its loop; without them it releases everything, as before (sync and async)
 - Ingest (experimental): `ingest_release(peers)` and `ingest_discard(peers)` (sync and async) write or drop the records of people held for review after the dry run, returning `IngestHoldResult`. `IngestRecordCounts.held` and `.discarded`, `IngestStatusResponse.held_tokens` and `.people_held`, and `IngestPerson.held` count them, and `IngestDecision.action` can be `released` or `discarded`. `OrganizerConfiguration.hold_new_accounts` and `.hold_minutes` set the workspace's hold policy.
+- Ingest (experimental): `Peer.merged_into` (and `PeerResponse.merged_into`) is the ID of the peer a link merged this one into, else `None`, and `peers(exclude_merged=True)` leaves those peers out. Sync and async. `None` on servers that predate it
 
 ## [2.11.0] - 2026-12-04
 

@@ -510,3 +510,48 @@ def test_an_empty_key_file_is_refused(tmp_path: Path) -> None:
     with pytest.raises(SystemExit) as raised:
         SOURCE.main(["--key-file", str(empty)], _CliSink())
     assert "empty" in str(raised.value)
+
+
+def _openapi(monkeypatch: pytest.MonkeyPatch, participant: Any) -> None:
+    schema = {"components": {"schemas": {"IngestParticipant": participant}}}
+
+    def get(url: str, **kwargs: Any) -> httpx.Response:
+        del url, kwargs
+        return httpx.Response(200, json=schema)
+
+    monkeypatch.setattr(httpx, "get", get)
+
+
+def test_a_server_without_linkable_is_refused_before_anything_is_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _openapi(monkeypatch, {"properties": {"name": {}, "bot": {}}})
+    with pytest.raises(IngestError, match="server"):
+        IngestSink("http://x", "acme")
+
+
+def test_a_server_with_linkable_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    _openapi(monkeypatch, {"properties": {"name": {}, "linkable": {}}})
+    IngestSink("http://x", "acme")
+
+
+def test_a_server_that_publishes_no_schema_is_taken_to_be_current(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse(url: str, **kwargs: Any) -> httpx.Response:
+        del url, kwargs
+        raise httpx.ConnectError("no route")
+
+    monkeypatch.setattr(httpx, "get", refuse)
+    IngestSink("http://x", "acme")
+
+
+def test_an_sdk_without_linkable_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    from honcho.api_types import IngestParticipant
+
+    fields = {
+        k: v for k, v in IngestParticipant.model_fields.items() if k != "linkable"
+    }
+    monkeypatch.setattr(IngestParticipant, "model_fields", fields)
+    with pytest.raises(IngestError, match="honcho-ai"):
+        IngestSink("http://x", "acme")

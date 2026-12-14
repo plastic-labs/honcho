@@ -290,6 +290,7 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
             handle=handle if isinstance(handle, str) else None,
             email_digest=digest if isinstance(digest, str) else None,
             bot=profile.get("bot") is True,
+            linkable=profile.get("linkable") is not False,
             peer=b.peer_name,
         )
         accounts.append(account)
@@ -727,6 +728,12 @@ async def open_high_pairs(
     return await _same_person_pairs(
         db, workspace_name, table.status == "open", table.confidence == "high"
     )
+
+
+async def open_pairs(db: AsyncSession, workspace_name: str) -> list[tuple[str, str]]:
+    """The account pairs of the workspace's open suggestions."""
+    table = models.IngestSuggestion
+    return await _same_person_pairs(db, workspace_name, table.status == "open")
 
 
 async def applied_pairs(

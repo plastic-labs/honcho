@@ -64,6 +64,7 @@ import type {
 } from './types/api'
 import { resolveId, transformQueueStatus } from './utils'
 import {
+  AsOfSchema,
   FilterSchema,
   type Filters,
   type HonchoConfig,
@@ -495,12 +496,16 @@ export class Honcho {
       size?: number
       cursor?: string
       reverse?: boolean
+      excludeMerged?: boolean
     }
   ): Promise<PageResponse<PeerResponse>> {
     return this._http.post<PageResponse<PeerResponse>>(
       `/${API_VERSION}/workspaces/${workspaceId}/peers/list`,
       {
-        body: { filters: params?.filters },
+        body: {
+          filters: params?.filters,
+          exclude_merged: params?.excludeMerged ? true : undefined,
+        },
         query: {
           page: params?.page,
           size: params?.size,
@@ -728,7 +733,8 @@ export class Honcho {
       peerConfigFromApi(peerData.configuration) ?? undefined,
       () => this._ensureWorkspace(),
       peerData.created_at,
-      peerData.uid
+      peerData.uid,
+      peerData.merged_into ?? undefined
     )
   }
 
@@ -739,8 +745,11 @@ export class Honcho {
    * within the current workspace. Returns a paginated result.
    *
    * @param options - Either a legacy raw filter object or an options object with
-   *                  `filters`, `page`, `size`, and `reverse`. See
+   *                  `filters`, `page`, `size`, `reverse`, and `excludeMerged`. See
    *                  [search filters documentation](https://honcho.dev/docs/v3/documentation/core-concepts/features/using-filters).
+   *                  `excludeMerged` leaves out peers linked into another peer
+   *                  (those whose `mergedInto` is set); experimental, it may
+   *                  change or stop working without notice.
    * @returns Promise resolving to a Page of Peer objects representing all peers in the workspace
    */
   async peers(
@@ -751,6 +760,7 @@ export class Honcho {
           page?: number
           size?: number
           reverse?: boolean
+          excludeMerged?: boolean
         }
   ): Promise<Page<Peer, PeerResponse>> {
     await this._ensureWorkspace()
@@ -759,16 +769,19 @@ export class Honcho {
       'page',
       'size',
       'reverse',
+      'excludeMerged',
     ])
     const validatedFilter = normalizedOptions.filters
       ? FilterSchema.parse(normalizedOptions.filters)
       : undefined
     const reverse = normalizedOptions.reverse
+    const excludeMerged = normalizedOptions.excludeMerged
     const peersPage = await this._listPeers(this.workspaceId, {
       filters: validatedFilter,
       page: normalizedOptions.page,
       size: normalizedOptions.size,
       reverse,
+      excludeMerged,
     })
 
     const fetchNextPage = async (
@@ -780,6 +793,7 @@ export class Honcho {
         page,
         size,
         reverse,
+        excludeMerged,
       })
     }
 
@@ -792,6 +806,7 @@ export class Honcho {
         cursor,
         size,
         reverse,
+        excludeMerged,
       })
     }
 
@@ -806,7 +821,8 @@ export class Honcho {
           peerConfigFromApi(peer.configuration) ?? undefined,
           () => this._ensureWorkspace(),
           peer.created_at,
-          peer.uid
+          peer.uid,
+          peer.merged_into ?? undefined
         ),
       fetchNextPage,
       fetchByCursor
@@ -1355,6 +1371,11 @@ export class Honcho {
    *                                 Evidence is collated from the agent's own reads rather
    *                                 than reported by the model, so it is broader than a
    *                                 citation list.
+   * @param options.asOf - Optional time the question is asked from, as a Date or an
+   *                       ISO 8601 string. The answer treats its date as today, so
+   *                       "this week" or "the most recent" count back from it. A time
+   *                       without a timezone is UTC. Defaults to the current time. It
+   *                       does not limit which messages or conclusions are read.
    * @returns Promise resolving to the response string, or null if no relevant information.
    *          With includeEvidence, a ChatResponse wrapping that content plus its evidence.
    *
@@ -1375,6 +1396,7 @@ export class Honcho {
       responseFormat?: Record<string, unknown>
       scope?: string | string[]
       includeEvidence: true
+      asOf?: Date | string
     }
   ): Promise<ChatResponse<string>>
   async chat(
@@ -1385,6 +1407,7 @@ export class Honcho {
       responseFormat?: Record<string, unknown>
       scope?: string | string[]
       includeEvidence?: false
+      asOf?: Date | string
     }
   ): Promise<string | null>
   async chat(
@@ -1395,6 +1418,7 @@ export class Honcho {
       responseFormat?: Record<string, unknown>
       scope?: string | string[]
       includeEvidence?: boolean
+      asOf?: Date | string
     }
   ): Promise<ChatResponse<string> | string | null> {
     const validatedQuery = SearchQuerySchema.parse(query)
@@ -1410,6 +1434,7 @@ export class Honcho {
       response_format: options?.responseFormat,
       scope: options?.scope,
       include_evidence: options?.includeEvidence ? true : undefined,
+      as_of: AsOfSchema.optional().parse(options?.asOf),
     })
     const content = response.content || null
     if (!options?.includeEvidence) {
@@ -1437,6 +1462,7 @@ export class Honcho {
    *                                 populated once it has been fully consumed. It cannot
    *                                 be known before then, so the server sends it on the
    *                                 terminal chunk.
+   * @param options.asOf - Optional time the question is asked from. See {@link Honcho.chat}.
    * @returns Promise resolving to a DialecticStreamResponse that can be iterated over
    *
    * @example
@@ -1455,6 +1481,7 @@ export class Honcho {
       responseFormat?: Record<string, unknown>
       scope?: string | string[]
       includeEvidence?: boolean
+      asOf?: Date | string
     }
   ): Promise<DialecticStreamResponse> {
     const validatedQuery = SearchQuerySchema.parse(query)
@@ -1469,6 +1496,7 @@ export class Honcho {
       response_format: options?.responseFormat,
       scope: options?.scope,
       include_evidence: options?.includeEvidence ? true : undefined,
+      as_of: AsOfSchema.optional().parse(options?.asOf),
     })
 
     return createDialecticStream(response)

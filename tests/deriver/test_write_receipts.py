@@ -18,7 +18,7 @@ from nanoid import generate as generate_nanoid
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from src import models
+from src import crud, models
 from src.config import settings
 from src.crud.write_receipt import apply_summary_entry, fail_entries
 from src.deriver.queue_manager import QueueManager
@@ -732,3 +732,354 @@ async def test_ingested_messages_get_a_receipt_their_processing_applies(
 
     statuses = [row[4] for row in await _entries(db_session, workspace, session)]
     assert statuses == ["applied", "applied"]
+
+
+async def _session_id(db: AsyncSession, workspace: str, session: str) -> str:
+    session_id = await db.scalar(
+        select(models.Session.id).where(
+            models.Session.workspace_name == workspace, models.Session.name == session
+        )
+    )
+    assert session_id is not None
+    return session_id
+
+
+async def _entries_of_session_id(
+    db: AsyncSession, session_id: str
+) -> list[tuple[str | None, str, str | None, bool]]:
+    """(observer, status, error, erased) of the entries of a session's receipts,
+    found by its stable id, so they can be read after the session is gone."""
+    await db.rollback()
+    entry = models.WriteReceiptEntry
+    rows = await db.execute(
+        select(entry.observer, entry.status, entry.error, entry.erased_at)
+        .join(
+            models.WriteReceipt,
+            (models.WriteReceipt.tenant_id == entry.tenant_id)
+            & (models.WriteReceipt.id == entry.receipt_id),
+        )
+        .where(models.WriteReceipt.session_id == session_id)
+        .order_by(entry.id)
+    )
+    return [
+        (observer, status, error, erased_at is not None)
+        for observer, status, error, erased_at in rows.tuples().all()
+    ]
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_session_erases_its_receipts_and_no_others(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[models.Workspace, models.Peer],
+) -> None:
+    """Every entry of the deleted session's receipts is erased, whatever its
+    status, and keeps that status; another session's receipts are untouched."""
+    workspace = sample_data[0].name
+    doomed = _create_session(client, workspace, {"alice": {}})
+    kept = _create_session(client, workspace, {"alice": {}})
+    _write(client, workspace, doomed, ["alice"])
+    _write(client, workspace, kept, ["alice"])
+    with _deriver_returns({}):
+        await _drain()
+    # A second write whose work is still queued when the session is deleted.
+    _write(client, workspace, doomed, ["alice"])
+    doomed_id = await _session_id(db_session, workspace, doomed)
+    kept_id = await _session_id(db_session, workspace, kept)
+
+    await crud.delete_session(db_session, workspace, doomed)
+
+    assert await _entries_of_session_id(db_session, doomed_id) == [
+        ("alice", "applied", None, True),
+        ("alice", "pending", None, True),
+    ]
+    assert await _entries_of_session_id(db_session, kept_id) == [
+        ("alice", "applied", None, False)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_erased_entry_is_not_completed_afterwards(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[models.Workspace, models.Peer],
+) -> None:
+    workspace = sample_data[0].name
+    session = _create_session(client, workspace, {"alice": {}})
+    _write(client, workspace, session, ["alice"])
+    session_id = await _session_id(db_session, workspace, session)
+    receipt_id = await db_session.scalar(
+        select(models.WriteReceipt.id).where(
+            models.WriteReceipt.session_id == session_id
+        )
+    )
+    assert receipt_id is not None
+
+    await crud.delete_session(db_session, workspace, session)
+    # A queue mark for work that was already running when the session went.
+    await fail_entries(
+        db_session,
+        tenant_id=models.instance_tenant_id(),
+        task_type="representation",
+        errored=[(receipt_id, 0)],
+        observed="alice",
+        error="boom",
+    )
+    await db_session.commit()
+
+    assert await _entries_of_session_id(db_session, session_id) == [
+        ("alice", "pending", None, True)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_workspace_erases_its_receipts_and_their_errors(
+    client: TestClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Across batches: one receipt per batch here."""
+    monkeypatch.setattr("src.crud.write_receipt._ERASE_BATCH", 1)
+    workspace = f"ws-{generate_nanoid(size=10).replace('_', 'a')}"
+    response = client.post("/v3/workspaces", json={"id": workspace})
+    assert response.status_code in (200, 201), response.text
+    first = _create_session(client, workspace, {"alice": {}})
+    second = _create_session(client, workspace, {"alice": {}})
+    _write(client, workspace, first, ["alice"])
+    _write(client, workspace, second, ["alice"])
+    with _deriver_returns({}):
+        await _drain()
+    _write(client, workspace, first, ["alice"])
+    session_ids = [
+        await _session_id(db_session, workspace, first),
+        await _session_id(db_session, workspace, second),
+    ]
+    pending = await db_session.scalar(
+        select(models.WriteReceipt.id)
+        .join(
+            models.WriteReceiptEntry,
+            (models.WriteReceiptEntry.tenant_id == models.WriteReceipt.tenant_id)
+            & (models.WriteReceiptEntry.receipt_id == models.WriteReceipt.id),
+        )
+        .where(
+            models.WriteReceipt.session_id == session_ids[0],
+            models.WriteReceiptEntry.status == "pending",
+        )
+    )
+    assert pending is not None
+    await fail_entries(
+        db_session,
+        tenant_id=models.instance_tenant_id(),
+        task_type="representation",
+        errored=[(pending, 0)],
+        observed="alice",
+        error="something the message said",
+    )
+    await db_session.commit()
+
+    await crud.delete_workspace(db_session, workspace)
+
+    assert await _entries_of_session_id(db_session, session_ids[0]) == [
+        ("alice", "applied", None, True),
+        ("alice", "failed", None, True),
+    ]
+    assert await _entries_of_session_id(db_session, session_ids[1]) == [
+        ("alice", "applied", None, True)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_erasure_waits_for_a_completion_already_holding_the_receipt(
+    client: TestClient,
+    db_engine: AsyncEngine,
+    db_session: AsyncSession,
+    sample_data: tuple[models.Workspace, models.Peer],
+) -> None:
+    """The completion commits first and the erasure then marks its entry: the
+    entry ends failed and erased, and neither waits on the other forever."""
+    workspace = sample_data[0].name
+    session = _create_session(client, workspace, {"alice": {}})
+    _write(client, workspace, session, ["alice"])
+    session_id = await _session_id(db_session, workspace, session)
+    receipt_id = await db_session.scalar(
+        select(models.WriteReceipt.id).where(
+            models.WriteReceipt.session_id == session_id
+        )
+    )
+    assert receipt_id is not None
+    await db_session.rollback()
+
+    independent = async_sessionmaker(bind=db_engine, expire_on_commit=False)
+    async with independent() as completing, independent() as deleting:
+        await fail_entries(
+            completing,
+            tenant_id=models.instance_tenant_id(),
+            task_type="representation",
+            errored=[(receipt_id, 0)],
+            observed="alice",
+            error="boom",
+        )
+        deletion = asyncio.create_task(
+            crud.delete_session(deleting, workspace, session)
+        )
+        await asyncio.sleep(1)
+        assert not deletion.done(), "the erasure didn't wait for the completion"
+        await completing.commit()
+        await asyncio.wait_for(deletion, timeout=10)
+
+    assert await _entries_of_session_id(db_session, session_id) == [
+        ("alice", "failed", None, True)
+    ]
+
+
+def _receipt(
+    client: TestClient, workspace: str, session: str, receipt_id: str
+) -> httpx.Response:
+    return client.get(
+        f"/v3/workspaces/{workspace}/sessions/{session}/receipts/{receipt_id}"
+    )
+
+
+def _write_for_receipt(
+    client: TestClient, workspace: str, session: str, senders: list[str]
+) -> str:
+    """Write one message per sender; returns the write's receipt id."""
+    response = client.post(
+        f"/v3/workspaces/{workspace}/sessions/{session}/messages",
+        json={
+            "messages": [
+                {"peer_id": sender, "content": f"message {index}"}
+                for index, sender in enumerate(senders)
+            ]
+        },
+    )
+    assert response.status_code == 201, response.text
+    receipt_ids = {message["receipt_id"] for message in response.json()}
+    assert len(receipt_ids) == 1
+    receipt_id = receipt_ids.pop()
+    assert receipt_id
+    return receipt_id
+
+
+@pytest.mark.asyncio
+async def test_a_write_returns_its_receipt_and_the_route_reads_it(
+    client: TestClient,
+    sample_data: tuple[models.Workspace, models.Peer],
+) -> None:
+    workspace = sample_data[0].name
+    session = _create_session(
+        client, workspace, {"alice": {}, "bob": {"observe_others": True}}
+    )
+    receipt_id = _write_for_receipt(client, workspace, session, ["alice"])
+
+    response = _receipt(client, workspace, session, receipt_id)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["id"] == receipt_id
+    assert body["status"] == "pending"
+    assert [
+        (e["kind"], e["observer"], e["observed"], e["status"], e["erased"])
+        for e in body["entries"]
+    ] == [
+        ("representation", "alice", "alice", "pending", False),
+        ("representation", "bob", "alice", "pending", False),
+    ]
+
+    with _deriver_returns({}):
+        await _drain()
+
+    body = _receipt(client, workspace, session, receipt_id).json()
+    assert body["status"] == "applied"
+    assert all(e["completed_at"] for e in body["entries"])
+
+    # A read of the messages doesn't carry a receipt.
+    listed = client.post(
+        f"/v3/workspaces/{workspace}/sessions/{session}/messages/list", json={}
+    )
+    assert [m["receipt_id"] for m in listed.json()["items"]] == [None]
+
+
+@pytest.mark.asyncio
+async def test_a_receipt_with_a_failed_entry_reads_failed(
+    client: TestClient,
+    sample_data: tuple[models.Workspace, models.Peer],
+) -> None:
+    workspace = sample_data[0].name
+    session = _create_session(
+        client, workspace, {"alice": {}, "bob": {"observe_others": True}}
+    )
+    receipt_id = _write_for_receipt(client, workspace, session, ["alice"])
+
+    with _deriver_returns({"bob": "RuntimeError: disk full"}):
+        await _drain()
+
+    body = _receipt(client, workspace, session, receipt_id).json()
+    assert body["status"] == "failed"
+    # The route names the exception class only; the message stays internal.
+    assert [(e["observer"], e["status"], e["error"]) for e in body["entries"]] == [
+        ("alice", "applied", None),
+        ("bob", "failed", "RuntimeError"),
+    ]
+
+
+def test_public_error_keeps_only_the_exception_class() -> None:
+    from src.crud.write_receipt import public_error
+
+    assert public_error(None) is None
+    assert public_error("OperationalError: SELECT secret FROM t") == "OperationalError"
+    assert public_error("httpx.HTTPStatusError: 401 key sk-123") == (
+        "httpx.HTTPStatusError"
+    )
+    assert public_error("boom") == "boom"
+    assert public_error("no summary was saved for this message") == (
+        "no summary was saved for this message"
+    )
+    assert public_error("something the message said: x") == "the work failed"
+    assert public_error("") == "the work failed"
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_queues_nothing_reads_applied(
+    client: TestClient,
+    sample_data: tuple[models.Workspace, models.Peer],
+) -> None:
+    workspace = sample_data[0].name
+    session = _create_session(client, workspace, {"alice": {"observe_me": False}})
+    receipt_id = _write_for_receipt(client, workspace, session, ["alice"])
+
+    body = _receipt(client, workspace, session, receipt_id).json()
+    assert (body["status"], body["entries"]) == ("applied", [])
+
+
+@pytest.mark.asyncio
+async def test_a_receipt_is_read_only_through_its_own_session(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[models.Workspace, models.Peer],
+) -> None:
+    """Another session's name is a 404, and so is a later session that took
+    the deleted one's name."""
+    workspace = sample_data[0].name
+    session = _create_session(client, workspace, {"alice": {}})
+    other = _create_session(client, workspace, {"alice": {}})
+    receipt_id = _write_for_receipt(client, workspace, session, ["alice"])
+
+    assert _receipt(client, workspace, other, receipt_id).status_code == 404
+    assert _receipt(client, workspace, session, "no-such-receipt").status_code == 404
+
+    await crud.delete_session(db_session, workspace, session)
+    # No session has the name: the receipt of the deleted one reads erased.
+    body = _receipt(client, workspace, session, receipt_id).json()
+    assert body["status"] == "erased"
+    assert [
+        (e["kind"], e["observer"], e["observed"], e["error"], e["erased"])
+        for e in body["entries"]
+    ] == [("representation", None, None, None, True)]
+    # Still not through another session's name.
+    assert _receipt(client, workspace, other, receipt_id).status_code == 404
+
+    # A new session under the old name doesn't inherit it.
+    response = client.post(
+        f"/v3/workspaces/{workspace}/sessions",
+        json={"id": session, "peers": {"alice": {}}},
+    )
+    assert response.status_code in (200, 201), response.text
+    assert _receipt(client, workspace, session, receipt_id).status_code == 404

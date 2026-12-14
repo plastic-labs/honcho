@@ -457,6 +457,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             configuration=peer_data.configuration,
             created_at=peer_data.created_at,
             uid=peer_data.uid,
+            merged_into=peer_data.merged_into,
         )
 
     def peers(
@@ -466,6 +467,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         page: int = 1,
         size: int = 50,
         reverse: bool = False,
+        exclude_merged: bool = False,
     ) -> SyncPage[PeerResponse, Peer]:
         """
         Get all peers in the current workspace.
@@ -475,17 +477,24 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             page: Page number (1-indexed). Default: 1.
             size: Number of items per page. Default: 50.
             reverse: If True, reverses the default ordering. Default: False.
+            exclude_merged: Experimental. Leave out peers linked into another peer
+                (those whose ``merged_into`` is set). Default: False.
 
         Returns:
             A SyncPage of Peer objects representing all peers in the workspace
         """
         self._ensure_workspace()
+        body: dict[str, Any] = {}
+        if filters:
+            body["filters"] = filters
+        if exclude_merged:
+            body["exclude_merged"] = True
         query: dict[str, Any] = {"page": page, "size": size}
         if reverse:
             query["reverse"] = "true"
         data = self._http.post(
             routes.peers_list(self.workspace_id),
-            body={"filters": filters} if filters else None,
+            body=body or None,
             query=query,
         )
 
@@ -498,6 +507,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
                 configuration=peer.configuration,
                 created_at=peer.created_at,
                 uid=peer.uid,
+                merged_into=peer.merged_into,
             )
 
         def fetch_next(next_page: int) -> SyncPage[PeerResponse, Peer]:
@@ -507,7 +517,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
                 next_query["reverse"] = "true"
             next_data = self._http.post(
                 routes.peers_list(self.workspace_id),
-                body={"filters": filters} if filters else None,
+                body=body or None,
                 query=next_query,
             )
             return SyncPage(
@@ -518,7 +528,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             """Read on from `cursor` in cursor mode with the same filters and ordering."""
             return self._http.post(
                 routes.peers_list(self.workspace_id),
-                body={"filters": filters} if filters else None,
+                body=body or None,
                 query=cursor_query(query, cursor),
             )
 
@@ -922,6 +932,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         response_format: type[BaseModel] | dict[str, Any] | None = None,
         scope: str | list[str] | None = None,
         include_evidence: bool = False,
+        as_of: datetime.datetime | None = None,
     ) -> ChatResponse[Any] | BaseModel | str | None:
         """
         Query the entire workspace with a natural language question.
@@ -945,6 +956,11 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
                    Evidence is collated from the agent's own reads rather than
                    reported by the model, so it is broader than a citation
                    list.
+            as_of: Optional time the question is asked from. The answer treats
+                   its date as today, so "this week" or "the most recent" count
+                   back from it. A time without a timezone is UTC. Defaults to
+                   the current time. It does not limit which messages or
+                   conclusions are read.
 
         Returns:
             The synthesized answer, or None if no relevant information. With
@@ -965,6 +981,8 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             body["response_format"] = response_format_schema
         if include_evidence:
             body["include_evidence"] = True
+        if as_of is not None:
+            body["as_of"] = as_of.isoformat()
 
         data = self._http.post(
             routes.workspace_chat(self.workspace_id),
@@ -983,6 +1001,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         response_format: type[BaseModel] | dict[str, Any] | None = None,
         scope: str | list[str] | None = None,
         include_evidence: bool = False,
+        as_of: datetime.datetime | None = None,
     ) -> DialecticStreamResponse:
         """Streaming variant of :meth:`chat`. See chat() for argument docs.
 
@@ -1003,6 +1022,8 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             body["response_format"] = response_format_schema
         if include_evidence:
             body["include_evidence"] = True
+        if as_of is not None:
+            body["as_of"] = as_of.isoformat()
 
         # The parser holds the evidence that arrives on the final event, so it
         # has to outlive the generator that drains the stream.

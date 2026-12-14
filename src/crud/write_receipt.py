@@ -19,14 +19,18 @@ set once:
 A transient failure that will be retried marks nothing, so the entry stays
 ``pending``. An entry with ``erased_at`` set is never completed.
 
-Session and workspace deletion don't touch receipts: an entry whose work a
-deletion removed stays ``pending`` until retention deletes its receipt.
+Deleting a session or a workspace erases the receipts of the sessions it
+removed (``erase_deleted_session_receipts``): every entry gets ``erased_at``,
+whatever its status, and loses its error text. The receipt and its entries stay
+until retention deletes them.
 
 Entries are written in the lock order of CLAUDE.md: after the parent rows and
 the documents, before the queue rows. Every completion first key-share locks
-its receipts (``_hold_receipts``), which is what retention coordinates with.
+its receipts (``_hold_receipts``), which is what retention and erasure
+coordinate with.
 """
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, cast
@@ -44,8 +48,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src import models
+from src import models, schemas
 from src.crud.lifecycle import live_session_row
+from src.exceptions import ResourceNotFoundException
 from src.schemas import ResolvedConfiguration
 from src.utils.queue_payload import SummaryPayload
 from src.utils.sanitization import escape_unstorable
@@ -162,6 +167,28 @@ def _error(text: str) -> str:
     # surrogate, which Postgres rejects, and the failed UPDATE would roll back
     # the queue mark it shares a transaction with.
     return escape_unstorable(text)[:_MAX_ERROR_CHARS]
+
+
+_SAFE_ERRORS = frozenset(
+    {
+        "the batch with this message didn't derive for this observer",
+        "no summary was saved for this message",
+    }
+)
+_EXCEPTION_CLASS = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*(?=:|$)")
+
+
+def public_error(text: str | None) -> str | None:
+    """The part of a stored failure a client may read.
+
+    The queue manager stores ``"<ExceptionClass>: <message>"``, and the message
+    can carry provider responses, SQL or internal identifiers. A client gets the
+    class name only; the full text stays in the row and the logs.
+    """
+    if text is None or text in _SAFE_ERRORS:
+        return text
+    match = _EXCEPTION_CLASS.match(text)
+    return match.group(0) if match else "the work failed"
 
 
 async def _hold_receipts(
@@ -383,6 +410,207 @@ async def apply_summary_entry(
         )
         .values(status=APPLIED, completed_at=func.now())
     )
+
+
+_ERASE_BATCH = 1000
+
+
+async def erase_deleted_session_receipts(
+    db: AsyncSession,
+    *,
+    workspace_name: str,
+    session_ids: Sequence[str] | None = None,
+) -> int:
+    """Erase the receipts of the workspace's sessions that no longer exist.
+
+    Limited to ``session_ids`` when given. Every entry not yet erased gets
+    ``erased_at`` and loses its error text; its status is kept. Uses the bound
+    tenant. Commits, a batch of receipts per transaction.
+
+    Run after the deletion that removed the sessions has committed. A write
+    commits its receipt with its messages, and a session can't be deleted while
+    a write into it is uncommitted (its messages hold the session's key), so
+    every receipt of a deleted session is visible by then. Each batch locks its
+    receipts FOR UPDATE in id order before touching an entry and holds nothing
+    else, so it waits for a completion already holding one of them and never
+    the other way round; a completion that comes after finds its entries erased
+    and leaves them.
+
+    Returns:
+        How many entries it erased.
+    """
+    tenant_id = models.scoped_tenant_id()
+    receipt = models.WriteReceipt
+    entry = models.WriteReceiptEntry
+    session = models.Session
+    to_erase = [
+        receipt.tenant_id == tenant_id,
+        receipt.workspace_name == workspace_name,
+        ~select(session.id)
+        .where(session.tenant_id == receipt.tenant_id, session.id == receipt.session_id)
+        .exists(),
+        select(entry.id)
+        .where(
+            entry.tenant_id == receipt.tenant_id,
+            entry.receipt_id == receipt.id,
+            entry.erased_at.is_(None),
+        )
+        .exists(),
+    ]
+    if session_ids is not None:
+        to_erase.append(receipt.session_id.in_(sorted(set(session_ids))))
+
+    # One ordered pass finds them; each batch then locks only its own. A batch
+    # query that searched again would rescan every receipt already erased.
+    receipt_ids = list(
+        (
+            await db.scalars(select(receipt.id).where(*to_erase).order_by(receipt.id))
+        ).all()
+    )
+    await db.commit()
+    erased = 0
+    for start in range(0, len(receipt_ids), _ERASE_BATCH):
+        batch = receipt_ids[start : start + _ERASE_BATCH]
+        await db.execute(
+            select(receipt.id)
+            .where(receipt.tenant_id == tenant_id, receipt.id.in_(batch))
+            .order_by(receipt.id)
+            .with_for_update()
+        )
+        result = cast(
+            CursorResult[Any],
+            await db.execute(
+                update(entry)
+                .where(
+                    entry.tenant_id == tenant_id,
+                    entry.receipt_id.in_(batch),
+                    entry.erased_at.is_(None),
+                )
+                .values(erased_at=func.now(), error=None)
+            ),
+        )
+        await db.commit()
+        erased += result.rowcount
+    return erased
+
+
+async def get_receipt(
+    db: AsyncSession, *, workspace_name: str, session_name: str, receipt_id: str
+) -> schemas.WriteReceipt:
+    """A receipt of the named session, with its entries. Uses the bound tenant.
+
+    The receipt has to belong to the session that has this name now, matched by
+    its stable id, so an earlier session of the same name doesn't lend it its
+    receipts. When no session has the name, a receipt whose own session is gone
+    is returned as erased, with nothing in it but the kind and status of each
+    entry: the session it belonged to is unknown by then, so it says nothing
+    about who the work concerned.
+
+    Raises:
+        ResourceNotFoundException: No such receipt in this session, or
+            retention has deleted it
+    """
+    tenant_id = models.scoped_tenant_id()
+    receipt = models.WriteReceipt
+    entry = models.WriteReceiptEntry
+    session = models.Session
+    # One statement, so the entries are read in the snapshot that found the
+    # receipt: retention deleting it in between can't make it read as a
+    # receipt with no entries.
+    rows = (
+        await db.execute(
+            select(
+                receipt.session_id,
+                receipt.created_at,
+                entry.id,
+                entry.kind,
+                entry.observer,
+                entry.observed,
+                entry.status,
+                entry.error,
+                entry.completed_at,
+                entry.erased_at,
+            )
+            .outerjoin(
+                entry,
+                (entry.tenant_id == receipt.tenant_id)
+                & (entry.receipt_id == receipt.id),
+            )
+            .where(
+                receipt.tenant_id == tenant_id,
+                receipt.workspace_name == workspace_name,
+                receipt.id == receipt_id,
+            )
+            .order_by(entry.id)
+        )
+    ).all()
+    if not rows:
+        raise ResourceNotFoundException("Receipt not found")
+    receipt_session_id, created_at = rows[0].session_id, rows[0].created_at
+
+    named_id = await db.scalar(
+        select(session.id).where(
+            session.tenant_id == tenant_id,
+            session.workspace_name == workspace_name,
+            session.name == session_name,
+        )
+    )
+    if named_id is None:
+        own_session_exists = await db.scalar(
+            select(
+                select(session.id)
+                .where(
+                    session.tenant_id == tenant_id,
+                    session.id == receipt_session_id,
+                )
+                .exists()
+            )
+        )
+        if own_session_exists:
+            raise ResourceNotFoundException("Receipt not found")
+        session_deleted = True
+    elif named_id != receipt_session_id:
+        raise ResourceNotFoundException("Receipt not found")
+    else:
+        session_deleted = False
+
+    entries = [
+        schemas.WriteReceiptEntry.model_validate(
+            {
+                "kind": row.kind,
+                "observer": None if session_deleted else row.observer,
+                "observed": None if session_deleted else row.observed,
+                "status": row.status,
+                "error": None
+                if row.erased_at is not None or session_deleted
+                else public_error(row.error),
+                "completed_at": row.completed_at,
+                "erased": row.erased_at is not None or session_deleted,
+            }
+        )
+        for row in rows
+        if row.id is not None
+    ]
+    return schemas.WriteReceipt(
+        id=receipt_id,
+        created_at=created_at,
+        status=receipt_status(entries, session_deleted=session_deleted),
+        entries=entries,
+    )
+
+
+def receipt_status(
+    entries: Sequence[schemas.WriteReceiptEntry], *, session_deleted: bool = False
+) -> schemas.WriteReceiptStatus:
+    """A receipt's overall status: erased, else pending while any entry is,
+    else failed if any entry failed, else applied (also with no entries)."""
+    if session_deleted or any(e.erased for e in entries):
+        return "erased"
+    if any(e.status == PENDING for e in entries):
+        return "pending"
+    if any(e.status in (FAILED, "cancelled") for e in entries):
+        return "failed"
+    return "applied"
 
 
 async def delete_expired_receipts(

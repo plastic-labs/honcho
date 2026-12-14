@@ -11,6 +11,7 @@ import {
   ContextParamsSchema,
   FileUploadSchema,
   HonchoConfigSchema,
+  ingestRecordToApi,
   MessageInputSchema,
   PeerAdditionToApiSchema,
   RepresentationOptionsSchema,
@@ -454,5 +455,31 @@ describe('PeerAdditionToApiSchema joinedAt', () => {
     expect(PeerAdditionToApiSchema.parse(['alice', { joinedAt }])).toEqual({
       alice: { joined_at: joinedAt },
     })
+  })
+})
+
+describe('ingestRecordToApi linkable', () => {
+  const record = {
+    source: 'granola',
+    sourceInstance: 'default',
+    sourceId: 'turn-1',
+    createdAt: '2026-11-04T10:00:00Z',
+    content: "We'll ship it Friday.",
+  }
+
+  test('sends an account marked unlinkable', () => {
+    const api = ingestRecordToApi({
+      ...record,
+      author: { id: 'room:1', name: 'Product Sync (room)', linkable: false },
+    }) as { author: Record<string, unknown> }
+    expect(api.author.linkable).toBe(false)
+  })
+
+  test('leaves linkable out when it is not set', () => {
+    const api = ingestRecordToApi({
+      ...record,
+      author: { id: 'u1', name: 'Alex' },
+    }) as { author: Record<string, unknown> }
+    expect(api.author.linkable).toBeUndefined()
   })
 })

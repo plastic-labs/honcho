@@ -608,3 +608,81 @@ def test_an_unlink_that_swaps_one_observer_for_another_is_allowed(
     # alexdev comes back and Alex, with nothing of its own there, leaves.
     assert unlinked.status_code == 200, unlinked.text
     assert _members(client, workspace, github) == {alexdev}
+
+
+def _peers(
+    client: TestClient, workspace: str, **options: Any
+) -> dict[str, dict[str, Any]]:
+    response = client.post(f"/v3/workspaces/{workspace}/peers/list", json=options)
+    assert response.status_code == 200, response.text
+    return {p["id"]: p for p in response.json()["items"]}
+
+
+def test_a_linked_away_peer_names_the_peer_it_was_merged_into(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client)
+    _import(client, workspace)
+    people = _people(client, workspace)
+    alex, alexdev = people["Alex"]["peer_id"], people["alexdev"]["peer_id"]
+    sam = people["Sam"]["peer_id"]
+    assert {p["merged_into"] for p in _peers(client, workspace).values()} == {None}
+
+    assert _link(client, workspace, alex, alexdev).status_code == 200
+
+    peers = _peers(client, workspace)
+    assert peers[alexdev]["merged_into"] == alex
+    assert peers[alex]["merged_into"] is None
+    assert peers[sam]["merged_into"] is None
+    # A single peer response carries it too.
+    kept = client.post(f"/v3/workspaces/{workspace}/peers", json={"id": alex})
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["merged_into"] is None
+    updated = client.put(f"/v3/workspaces/{workspace}/peers/{alexdev}", json={})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["merged_into"] == alex
+
+
+def test_the_peer_list_can_leave_out_merged_peers(client: TestClient) -> None:
+    workspace = _workspace(client)
+    _import(client, workspace)
+    people = _people(client, workspace)
+    alex, alexdev = people["Alex"]["peer_id"], people["alexdev"]["peer_id"]
+    sam = people["Sam"]["peer_id"]
+    assert _link(client, workspace, alex, alexdev).status_code == 200
+
+    # The default listing keeps every peer, merged ones included.
+    assert {alex, alexdev, sam} <= set(_peers(client, workspace))
+    assert {alex, alexdev, sam} <= set(_peers(client, workspace, exclude_merged=False))
+    unmerged = _peers(client, workspace, exclude_merged=True)
+    assert alexdev not in unmerged
+    assert {alex, sam} <= set(unmerged)
+    # It combines with the other list options.
+    assert (
+        set(_peers(client, workspace, exclude_merged=True, filters={"id": alexdev}))
+        == set()
+    )
+    assert set(
+        _peers(client, workspace, exclude_merged=True, filters={"id": alex})
+    ) == {alex}
+
+
+def test_an_unlink_clears_merged_into(client: TestClient) -> None:
+    workspace = _workspace(client)
+    _import(client, workspace)
+    people = _people(client, workspace)
+    alex, alexdev = people["Alex"]["peer_id"], people["alexdev"]["peer_id"]
+    assert _link(client, workspace, alex, alexdev).status_code == 200
+    assert _peers(client, workspace)[alexdev]["merged_into"] == alex
+
+    unlinked = client.post(
+        f"/v3/workspaces/{workspace}/ingest/unlink",
+        json={
+            "peer": alex,
+            "account": {"source": "github", "source_instance": "acme", "id": "g1"},
+        },
+    )
+
+    assert unlinked.status_code == 200, unlinked.text
+    assert _peers(client, workspace)[alexdev]["merged_into"] is None
+    assert alexdev in _peers(client, workspace, exclude_merged=True)

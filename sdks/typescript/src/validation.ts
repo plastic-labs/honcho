@@ -433,6 +433,9 @@ export const IngestParticipantSchema = z
     // The server ignores a value that isn't an address.
     email: z.string().nullish(),
     bot: z.boolean().nullish(),
+    // False for an account that must never be linked with another one (a
+    // meeting room's voices): the server still models it.
+    linkable: z.boolean().nullish(),
   })
   .strict()
 
@@ -518,6 +521,7 @@ export function ingestRecordToApi(
     aliases: p.aliases ?? undefined,
     email: p.email ?? undefined,
     bot: p.bot ?? undefined,
+    linkable: p.linkable ?? undefined,
   })
   return {
     source: r.source,
@@ -675,6 +679,14 @@ function scopeExclusivityIssues(
 }
 
 /**
+ * Schema for a chat request's `asOf`: a Date, sent as its ISO 8601 string, or
+ * a string, sent as given.
+ */
+export const AsOfSchema = z
+  .union([z.date(), z.string()])
+  .transform((val) => (typeof val === 'string' ? val : val.toISOString()))
+
+/**
  * Schema for chat query parameters.
  */
 export const ChatQuerySchema = z
@@ -703,6 +715,7 @@ export const ChatQuerySchema = z
       .union([z.instanceof(z.ZodType), z.record(z.string(), z.unknown())])
       .optional(),
     includeEvidence: z.boolean().optional(),
+    asOf: AsOfSchema.optional(),
   })
   .strict()
   .superRefine(scopeExclusivityIssues)

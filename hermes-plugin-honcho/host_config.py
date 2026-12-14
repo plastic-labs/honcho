@@ -277,6 +277,13 @@ def migrate_block(file: dict, host: str, source: dict) -> list[str]:
     )
     level = str(level).strip().lower() if level else None
     save_messages = legacy("saveMessages")
+    # The one observation setting that carries over: an explicit observation.ai.observeMe false becomes
+    # observeAi false (#1707). The observationMode presets don't: 1.3.0 observes every peer unless told not to.
+    observation = legacy("observation")
+    ai_observation = observation.get("ai") if isinstance(observation, dict) else None
+    keep_ai_unobserved = (
+        isinstance(ai_observation, dict) and ai_observation.get("observeMe") is False
+    )
     removed = sorted(
         {k for k in DEAD_KEYS if k not in _FOLDED and (k in source_block or k in top)}
     )
@@ -301,6 +308,8 @@ def migrate_block(file: dict, host: str, source: dict) -> list[str]:
         drop(key)
     if recall_mode == "tools" and "autoRecall" not in block:
         put("autoRecall", False)
+    if keep_ai_unobserved and "observeAi" not in block:
+        put("observeAi", False)
     # The injection used to start at this level and climb with the message's length; now it runs at the level as
     # set. A level the user chose stays. Only low (1.1.0's default, which setup always wrote) moves to medium, the
     # tools' level, unless the heuristic was off: that user already chose a fixed level, low included.
