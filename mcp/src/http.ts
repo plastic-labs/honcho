@@ -68,6 +68,8 @@ const DEFAULT_SESSION_IDLE_MS = 30 * 60 * 1000
 const DEFAULT_SESSION_MAX = 128
 const DEFAULT_SESSION_MAX_PER_KEY = 32
 const TOKEN_CHECK_TIMEOUT_MS = 10_000
+/** Honcho's 401 detail for a valid token whose scope the route does not serve. */
+const NOT_PERMISSIONED = 'JWT not permissioned for this resource'
 
 function envInt(name: string, fallback: number): number {
   const n = Number(process.env[name])
@@ -160,11 +162,14 @@ function unauthorized(request: Request, message: string): Response {
 /**
  * Whether Honcho refuses this token, checked before a session takes a slot.
  *
- * `GET /v3/experimental` answers any valid key, whatever its scope, and reads
- * no database. Only a 401 counts as a refusal: the hosted gateway answers 401
- * for an unknown key on every path before it proxies, so an instance that
- * predates the route (404) or an outage (5xx, network error) lets the session
- * in rather than locking out real clients.
+ * `GET /v3/experimental` answers any valid key that is not a named-scope key,
+ * and reads no database. A named-scope key (`sc` claim) is refused there with
+ * a 401 whose detail is `NOT_PERMISSIONED`, which Honcho raises only after the
+ * token's signature checked out, so that 401 counts as a valid token. Any
+ * other 401 is a refusal: the hosted gateway answers 401 for an unknown key on
+ * every path before it proxies. An instance that predates the route (404) or
+ * an outage (5xx, network error) lets the session in rather than locking out
+ * real clients.
  */
 async function tokenRejected(
   config: HonchoConfig,
@@ -178,8 +183,14 @@ async function tokenRejected(
         signal: AbortSignal.timeout(TOKEN_CHECK_TIMEOUT_MS),
       }
     )
-    await response.body?.cancel()
-    return response.status === 401
+    if (response.status !== 401) {
+      await response.body?.cancel()
+      return false
+    }
+    const body = (await response.json().catch(() => null)) as {
+      detail?: unknown
+    } | null
+    return body?.detail !== NOT_PERMISSIONED
   } catch {
     return false
   }
@@ -306,20 +317,38 @@ async function handleMcp(request: Request): Promise<Response> {
 
   // No await between these checks and the reservation below, so concurrent
   // initializes cannot all pass on the same count.
-  const maxSessions = envInt('MCP_SESSION_MAX', DEFAULT_SESSION_MAX)
-  if (sessions.size + openingTotal >= maxSessions) {
-    return tooManySessions('Too many active sessions', 503)
-  }
   const maxPerKey = envInt(
     'MCP_SESSION_MAX_PER_KEY',
     DEFAULT_SESSION_MAX_PER_KEY
   )
   let keySessions = opening.get(config.apiKey) ?? 0
-  for (const session of sessions.values()) {
-    if (session.apiKey === config.apiKey) keySessions++
+  let leastRecent: [string, Session] | undefined
+  for (const entry of sessions) {
+    const session = entry[1]
+    if (session.apiKey !== config.apiKey) continue
+    keySessions++
+    if (
+      session.inFlight === 0 &&
+      (!leastRecent || session.lastSeen < leastRecent[1].lastSeen)
+    ) {
+      leastRecent = entry
+    }
   }
   if (keySessions >= maxPerKey) {
-    return tooManySessions('Too many active sessions for this key', 429)
+    // A key at its cap gives up its least recently used idle session rather
+    // than refusing the new one: clients that open a session per conversation
+    // and never DELETE it would otherwise lock a single-key deployment out
+    // after MCP_SESSION_MAX_PER_KEY of them. The dropped session's client gets
+    // 404 on its next request and reinitializes. Only when every one of the
+    // key's sessions is busy or still opening is the new one refused.
+    if (!leastRecent) {
+      return tooManySessions('Too many active sessions for this key', 429)
+    }
+    dropSession(leastRecent[0])
+  }
+  const maxSessions = envInt('MCP_SESSION_MAX', DEFAULT_SESSION_MAX)
+  if (sessions.size + openingTotal >= maxSessions) {
+    return tooManySessions('Too many active sessions', 503)
   }
   reserve(config.apiKey, 1)
   try {

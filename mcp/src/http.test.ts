@@ -4,7 +4,8 @@ import { fetch } from './http.ts'
 const origin = 'http://127.0.0.1:3000'
 
 // Every initialize asks Honcho whether its token is valid. This stands in for
-// Honcho: a `forged-` token is refused, an `old-server-` one gets the 404 of a
+// Honcho: a `forged-` token is refused, a `scoped-` one gets the 401 Honcho
+// gives a valid named-scope key, an `old-server-` one gets the 404 of a
 // server that predates the route, and every other token is accepted. Tests
 // that stub Honcho for tool calls install their own fetch after initializing.
 const tokenChecks: { url: string; authorization: string | null }[] = []
@@ -16,6 +17,14 @@ beforeEach(() => {
       'Authorization'
     )
     tokenChecks.push({ url: String(input), authorization })
+    if (authorization?.startsWith('Bearer scoped-')) {
+      // A valid named-scope key: Honcho checks its signature, then refuses
+      // the route's scope.
+      return new Response(
+        JSON.stringify({ detail: 'JWT not permissioned for this resource' }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } }
+      )
+    }
     const status = authorization?.startsWith('Bearer forged-')
       ? 401
       : authorization?.startsWith('Bearer old-server-')
@@ -372,19 +381,47 @@ test('an initialize with a refused token gets 401 and takes no slot', async () =
   })
 })
 
-test('one key cannot take more than its share of sessions', async () => {
+test('a key at its cap gives up its least recently used idle session', async () => {
   await withSessionLimits({ MCP_SESSION_MAX_PER_KEY: '2' }, async () => {
     const key = { Authorization: 'Bearer key-f' }
-    expect((await mcpPost(key, initializeBody)).status).toBe(200)
-    expect((await mcpPost(key, initializeBody)).status).toBe(200)
-    expect((await mcpPost(key, initializeBody)).status).toBe(429)
+    const first = await mcpPost(key, initializeBody)
+    const second = await mcpPost(key, initializeBody)
+    expect(first.status).toBe(200)
+    expect(second.status).toBe(200)
+    const firstId = first.headers.get('mcp-session-id') ?? ''
+    const secondId = second.headers.get('mcp-session-id') ?? ''
+    expect(firstId).toBeTruthy()
+    expect(secondId).toBeTruthy()
+    const sessionHeaders = (id: string) => ({
+      ...key,
+      'mcp-session-id': id,
+      'mcp-protocol-version': '2024-11-05',
+    })
+    // Touch the first so the second is the least recently used.
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect((await mcpPost(sessionHeaders(firstId), pingBody)).status).toBe(200)
 
+    const third = await mcpPost(key, initializeBody)
+    expect(third.status).toBe(200)
+    expect((await mcpPost(sessionHeaders(secondId), pingBody)).status).toBe(404)
+    expect((await mcpPost(sessionHeaders(firstId), pingBody)).status).toBe(200)
+
+    // Another key is unaffected.
     const other = await mcpPost(
       { Authorization: 'Bearer key-g' },
       initializeBody
     )
     expect(other.status).toBe(200)
   })
+})
+
+test('a valid named-scope key passes the token check', async () => {
+  const init = await mcpPost(
+    { Authorization: 'Bearer scoped-1' },
+    initializeBody
+  )
+  expect(init.status).toBe(200)
+  expect(init.headers.get('mcp-session-id')).toBeTruthy()
 })
 
 test('a server without the token-check route still lets clients in', async () => {

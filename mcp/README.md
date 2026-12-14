@@ -117,7 +117,9 @@ fills `workspace_id` when the tool argument is omitted, and optional
 MCP is served at `/` and `/mcp`. Idle sessions expire after
 `MCP_SESSION_IDLE_MS` (default 30 minutes); `MCP_SESSION_MAX` (default 128)
 caps concurrent sessions, and `MCP_SESSION_MAX_PER_KEY` (default 32) caps them
-per bearer token. Before a session takes a slot, the host checks its token with
+per bearer token. A key at its cap gives up its least recently used idle
+session for the new one (that client gets 404 and reinitializes), and gets 429
+only when every one of its sessions is busy. Before a session takes a slot, the host checks its token with
 `GET /v3/experimental` and answers 401 if Honcho refuses it. A self-hosted
 Honcho older than 3.8.0 has no such route, so there the check lets every token
 through.
