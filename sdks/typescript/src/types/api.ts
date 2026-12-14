@@ -90,6 +90,12 @@ export interface PeerChatParams {
   reasoning_level?: 'minimal' | 'low' | 'medium' | 'high' | 'max'
   response_format?: Record<string, unknown>
   include_evidence?: boolean
+  /**
+   * The time the question is asked from, as an ISO 8601 string. The answer
+   * treats its date as today. A time without a timezone is UTC; omitted means
+   * the current time. It does not limit which messages or conclusions are read.
+   */
+  as_of?: string
 }
 
 /** A conclusion the dialectic read while answering. */
@@ -217,6 +223,12 @@ export interface WorkspaceChatParams {
   response_format?: Record<string, unknown>
   scope?: string | string[]
   include_evidence?: boolean
+  /**
+   * The time the question is asked from, as an ISO 8601 string. The answer
+   * treats its date as today. A time without a timezone is UTC; omitted means
+   * the current time. It does not limit which messages or conclusions are read.
+   */
+  as_of?: string
 }
 
 export interface WorkspaceChatResponse {

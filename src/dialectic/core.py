@@ -83,6 +83,13 @@ def _utc_now() -> datetime.datetime:
     return datetime.datetime.now(datetime.UTC)
 
 
+def _utc_date(moment: datetime.datetime) -> datetime.date:
+    """The UTC date of a moment; a moment without a timezone is already UTC."""
+    if moment.tzinfo is None:
+        return moment.date()
+    return moment.astimezone(datetime.UTC).date()
+
+
 class DialecticAgent:
     """
     An agentic dialectic that iteratively gathers context to answer queries.
@@ -106,6 +113,7 @@ class DialecticAgent:
         session_allowlist: list[str] | None = None,
         evidence: EvidenceAccumulator | None = None,
         instructions: ResolvedDialecticConfiguration | None = None,
+        as_of: datetime.datetime | None = None,
     ):
         """
         Initialize the dialectic agent.
@@ -128,6 +136,8 @@ class DialecticAgent:
                 Passing None collects nothing.
             instructions: Resolved dialectic configuration carrying the custom
                 instructions and where they were resolved from
+            as_of: The time the question is asked from; its UTC date is the
+                "today" the query carries. None means the current time.
         """
         self.workspace_name: str = workspace_name
         self.session_name: str | None = session_name
@@ -139,6 +149,7 @@ class DialecticAgent:
         self.observed_peer_card: list[str] | None = observed_peer_card
         self.metric_key: str | None = metric_key
         self.reasoning_level: ReasoningLevel = reasoning_level
+        self.as_of: datetime.datetime | None = as_of
         self.instructions: ResolvedDialecticConfiguration = (
             instructions or ResolvedDialecticConfiguration()
         )
@@ -462,9 +473,11 @@ class DialecticAgent:
 
         prefetched_observations = await self._prefetch_relevant_observations(query)
 
-        # Today's date, so "this week" or "the most recent" mean now. It goes
-        # with the query, not in the system prompt, which is the cached prefix.
-        asked = f"Query: {query}\nToday's date: {_utc_now():%Y-%m-%d} (UTC)"
+        # Today's date, so "this week" or "the most recent" count back from the
+        # time the question is asked: the caller's as_of, else now. It goes with
+        # the query, not in the system prompt, which is the cached prefix.
+        today = _utc_date(self.as_of or _utc_now())
+        asked = f"Query: {query}\nToday's date: {today:%Y-%m-%d} (UTC)"
         if prefetched_observations:
             user_content = (
                 f"{asked}\n\n"

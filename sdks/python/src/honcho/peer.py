@@ -305,6 +305,7 @@ class Peer(PeerBase, MetadataConfigMixin):
         | None = None,
         response_format: type[TResponseFormat],
         include_evidence: Literal[False] = False,
+        as_of: datetime.datetime | None = None,
         timeout: float | None = None,
     ) -> TResponseFormat | None: ...
 
@@ -321,6 +322,7 @@ class Peer(PeerBase, MetadataConfigMixin):
         | None = None,
         response_format: type[TResponseFormat],
         include_evidence: Literal[True],
+        as_of: datetime.datetime | None = None,
         timeout: float | None = None,
     ) -> ChatResponse[TResponseFormat]: ...
 
@@ -337,6 +339,7 @@ class Peer(PeerBase, MetadataConfigMixin):
         | None = None,
         response_format: dict[str, Any] | None = None,
         include_evidence: Literal[True],
+        as_of: datetime.datetime | None = None,
         timeout: float | None = None,
     ) -> ChatResponse[str]: ...
 
@@ -353,6 +356,7 @@ class Peer(PeerBase, MetadataConfigMixin):
         | None = None,
         response_format: dict[str, Any] | None = None,
         include_evidence: Literal[False] = False,
+        as_of: datetime.datetime | None = None,
         timeout: float | None = None,
     ) -> str | None: ...
 
@@ -369,6 +373,7 @@ class Peer(PeerBase, MetadataConfigMixin):
         | None = None,
         response_format: type[BaseModel] | dict[str, Any] | None = None,
         include_evidence: bool = False,
+        as_of: datetime.datetime | None = None,
         timeout: float | None = Field(
             None, gt=0, description="Timeout in seconds for this chat request"
         ),
@@ -414,6 +419,11 @@ class Peer(PeerBase, MetadataConfigMixin):
                      than reported by the model, so it is broader than a
                      citation list: a conclusion appears because the agent saw
                      it, not as proof the answer relied on it.
+            as_of: Optional time the question is asked from. The answer treats
+                   its date as today, so "this week" or "the most recent" count
+                   back from it. A time without a timezone is UTC. Defaults to
+                   the current time. It does not limit which messages or
+                   conclusions are read.
             timeout: Optional timeout in seconds for each HTTP attempt made by
                      this request. When omitted, the Honcho client's configured
                      timeout is used. Retries can extend total elapsed time.
@@ -449,6 +459,8 @@ class Peer(PeerBase, MetadataConfigMixin):
             body["response_format"] = response_format_schema
         if include_evidence:
             body["include_evidence"] = True
+        if as_of is not None:
+            body["as_of"] = as_of.isoformat()
 
         data = self._honcho._http.post(
             routes.peer_chat(self.workspace_id, self.id),
@@ -470,6 +482,7 @@ class Peer(PeerBase, MetadataConfigMixin):
         | None = None,
         response_format: type[BaseModel] | dict[str, Any] | None = None,
         include_evidence: bool = False,
+        as_of: datetime.datetime | None = None,
     ) -> DialecticStreamResponse:
         """
         Query the peer's representation with a natural language question, streaming the response.
@@ -502,6 +515,7 @@ class Peer(PeerBase, MetadataConfigMixin):
                              fully consumed. Evidence cannot be known before
                              the answer is complete, so the server sends it on
                              the stream's final event.
+            as_of: Optional time the question is asked from. See :meth:`chat`.
 
         Returns:
             DialecticStreamResponse object that can be iterated over and provides final response
@@ -530,6 +544,8 @@ class Peer(PeerBase, MetadataConfigMixin):
             body["response_format"] = response_format_schema
         if include_evidence:
             body["include_evidence"] = True
+        if as_of is not None:
+            body["as_of"] = as_of.isoformat()
 
         # The parser holds the evidence that arrives on the final event, so it
         # has to outlive the generator that drains the stream.

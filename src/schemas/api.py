@@ -1891,6 +1891,15 @@ _INCLUDE_EVIDENCE_DESCRIPTION = (
 )
 
 
+_AS_OF_DESCRIPTION = (
+    "The time the question is asked from. The answer treats its date as today, "
+    "so 'this week' or 'the most recent' count back from it: use it when the "
+    "workspace's data is from the past, or to replay a question asked earlier. "
+    "A time without a timezone is UTC. Defaults to the current time. It does not "
+    "limit which messages or conclusions are read."
+)
+
+
 class DialecticOptions(BaseModel):
     session_id: str | None = Field(
         None, description="ID of the session to scope the representation to"
@@ -1957,6 +1966,9 @@ class DialecticOptions(BaseModel):
     include_evidence: bool = Field(
         default=False, description=_INCLUDE_EVIDENCE_DESCRIPTION
     )
+    as_of: datetime.datetime | None = Field(
+        default=None, description=_AS_OF_DESCRIPTION
+    )
 
 
 class WorkspaceChatOptions(BaseModel):
@@ -2001,6 +2013,9 @@ class WorkspaceChatOptions(BaseModel):
     )
     include_evidence: bool = Field(
         default=False, description=_INCLUDE_EVIDENCE_DESCRIPTION
+    )
+    as_of: datetime.datetime | None = Field(
+        default=None, description=_AS_OF_DESCRIPTION
     )
 
 

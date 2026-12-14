@@ -276,6 +276,7 @@ export class Peer {
     reasoning_level?: string
     response_format?: Record<string, unknown>
     include_evidence?: boolean
+    as_of?: string
   }): Promise<PeerChatResponse> {
     await this._ensureWorkspace()
     return this._http.post<PeerChatResponse>(
@@ -293,6 +294,7 @@ export class Peer {
     reasoning_level?: string
     response_format?: Record<string, unknown>
     include_evidence?: boolean
+    as_of?: string
   }): Promise<Response> {
     await this._ensureWorkspace()
     return this._http.stream(
@@ -407,6 +409,11 @@ export class Peer {
    *                           allowlist. Reach for a named `scope` when you need that depth.
    * @param options.reasoningLevel - Optional reasoning level for the query: "minimal", "low", "medium",
    *                                 "high", or "max". Defaults to "low" if not provided.
+   * @param options.asOf - Optional time the question is asked from, as a Date or an
+   *                       ISO 8601 string. The answer treats its date as today, so
+   *                       "this week" or "the most recent" count back from it. A time
+   *                       without a timezone is UTC. Defaults to the current time. It
+   *                       does not limit which messages or conclusions are read.
    * @returns Promise resolving to the response string, or null if no relevant information
    *
    * @example
@@ -441,6 +448,7 @@ export class Peer {
       reasoningLevel?: string
       responseFormat: ZodType<T>
       includeEvidence: true
+      asOf?: Date | string
     }
   ): Promise<ChatResponse<T>>
   async chat<T>(
@@ -453,6 +461,7 @@ export class Peer {
       reasoningLevel?: string
       responseFormat: ZodType<T>
       includeEvidence?: false
+      asOf?: Date | string
     }
   ): Promise<T | null>
   async chat(
@@ -465,6 +474,7 @@ export class Peer {
       reasoningLevel?: string
       responseFormat?: Record<string, unknown>
       includeEvidence: true
+      asOf?: Date | string
     }
   ): Promise<ChatResponse<string>>
   async chat(
@@ -477,6 +487,7 @@ export class Peer {
       reasoningLevel?: string
       responseFormat?: Record<string, unknown>
       includeEvidence?: false
+      asOf?: Date | string
     }
   ): Promise<string | null>
   async chat<T>(
@@ -489,6 +500,7 @@ export class Peer {
       reasoningLevel?: string
       responseFormat?: ZodType<T> | Record<string, unknown>
       includeEvidence?: boolean
+      asOf?: Date | string
     }
   ): Promise<ChatResponse<T | string> | T | string | null> {
     const targetId = options?.target
@@ -511,6 +523,7 @@ export class Peer {
       reasoningLevel: options?.reasoningLevel,
       responseFormat: options?.responseFormat,
       includeEvidence: options?.includeEvidence,
+      asOf: options?.asOf,
     })
 
     const zodSchema =
@@ -527,6 +540,7 @@ export class Peer {
       reasoning_level: chatParams.reasoningLevel,
       response_format: Peer.toResponseFormatSchema(options?.responseFormat),
       include_evidence: chatParams.includeEvidence ? true : undefined,
+      as_of: chatParams.asOf,
     })
 
     // An empty answer stays null either way, so evidence is still available
@@ -568,6 +582,7 @@ export class Peer {
    *                                 populated once it has been fully consumed. Evidence
    *                                 cannot be known before the answer is complete, so the
    *                                 server sends it on the stream's terminal chunk.
+   * @param options.asOf - Optional time the question is asked from. See {@link Peer.chat}.
    * @returns Promise resolving to a DialecticStreamResponse that can be iterated over
    *
    * @example
@@ -595,6 +610,7 @@ export class Peer {
       reasoningLevel?: string
       responseFormat?: ZodType | Record<string, unknown>
       includeEvidence?: boolean
+      asOf?: Date | string
     }
   ): Promise<DialecticStreamResponse> {
     const targetId = options?.target
@@ -617,6 +633,7 @@ export class Peer {
       reasoningLevel: options?.reasoningLevel,
       responseFormat: options?.responseFormat,
       includeEvidence: options?.includeEvidence,
+      asOf: options?.asOf,
     })
 
     const response = await this._chatStream({
@@ -627,6 +644,7 @@ export class Peer {
       reasoning_level: chatParams.reasoningLevel,
       response_format: Peer.toResponseFormatSchema(options?.responseFormat),
       include_evidence: chatParams.includeEvidence ? true : undefined,
+      as_of: chatParams.asOf,
     })
 
     return createDialecticStream(response)

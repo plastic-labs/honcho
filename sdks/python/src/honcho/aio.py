@@ -658,6 +658,7 @@ class HonchoAio(AsyncMetadataConfigMixin):
         response_format: type[BaseModel] | dict[str, Any] | None = None,
         scope: str | list[str] | None = None,
         include_evidence: bool = False,
+        as_of: datetime | None = None,
     ) -> ChatResponse[Any] | BaseModel | str | None:
         """Query the entire workspace asynchronously (see Honcho.chat)."""
         await self._honcho._ensure_workspace_async()
@@ -674,6 +675,8 @@ class HonchoAio(AsyncMetadataConfigMixin):
             body["response_format"] = response_format_schema
         if include_evidence:
             body["include_evidence"] = True
+        if as_of is not None:
+            body["as_of"] = as_of.isoformat()
 
         data = await self._honcho._async_http_client.post(
             routes.workspace_chat(self._honcho.workspace_id),
@@ -692,6 +695,7 @@ class HonchoAio(AsyncMetadataConfigMixin):
         response_format: type[BaseModel] | dict[str, Any] | None = None,
         scope: str | list[str] | None = None,
         include_evidence: bool = False,
+        as_of: datetime | None = None,
     ) -> AsyncDialecticStreamResponse:
         """Streaming variant of :meth:`chat` (async).
 
@@ -712,6 +716,8 @@ class HonchoAio(AsyncMetadataConfigMixin):
             body["response_format"] = response_format_schema
         if include_evidence:
             body["include_evidence"] = True
+        if as_of is not None:
+            body["as_of"] = as_of.isoformat()
 
         # The parser holds the evidence that arrives on the final event, so it
         # has to outlive the generator that drains the stream.
@@ -1433,6 +1439,7 @@ class PeerAio(AsyncMetadataConfigMixin):
         | None = None,
         response_format: type[TResponseFormat],
         include_evidence: Literal[False] = False,
+        as_of: datetime | None = None,
         timeout: float | None = None,
     ) -> TResponseFormat | None: ...
 
@@ -1449,6 +1456,7 @@ class PeerAio(AsyncMetadataConfigMixin):
         | None = None,
         response_format: type[TResponseFormat],
         include_evidence: Literal[True],
+        as_of: datetime | None = None,
         timeout: float | None = None,
     ) -> ChatResponse[TResponseFormat]: ...
 
@@ -1465,6 +1473,7 @@ class PeerAio(AsyncMetadataConfigMixin):
         | None = None,
         response_format: dict[str, Any] | None = None,
         include_evidence: Literal[True],
+        as_of: datetime | None = None,
         timeout: float | None = None,
     ) -> ChatResponse[str]: ...
 
@@ -1481,6 +1490,7 @@ class PeerAio(AsyncMetadataConfigMixin):
         | None = None,
         response_format: dict[str, Any] | None = None,
         include_evidence: Literal[False] = False,
+        as_of: datetime | None = None,
         timeout: float | None = None,
     ) -> str | None: ...
 
@@ -1497,6 +1507,7 @@ class PeerAio(AsyncMetadataConfigMixin):
         | None = None,
         response_format: type[BaseModel] | dict[str, Any] | None = None,
         include_evidence: bool = False,
+        as_of: datetime | None = None,
         timeout: float | None = Field(
             None, gt=0, description="Timeout in seconds for this chat request"
         ),
@@ -1531,6 +1542,8 @@ class PeerAio(AsyncMetadataConfigMixin):
             body["response_format"] = response_format_schema
         if include_evidence:
             body["include_evidence"] = True
+        if as_of is not None:
+            body["as_of"] = as_of.isoformat()
 
         data = await self._peer._honcho._async_http_client.post(
             routes.peer_chat(self._peer.workspace_id, self._peer.id),
@@ -1552,6 +1565,7 @@ class PeerAio(AsyncMetadataConfigMixin):
         | None = None,
         response_format: type[BaseModel] | dict[str, Any] | None = None,
         include_evidence: bool = False,
+        as_of: datetime | None = None,
     ) -> AsyncDialecticStreamResponse:
         """Query the peer's representation with streaming asynchronously.
 
@@ -1581,6 +1595,8 @@ class PeerAio(AsyncMetadataConfigMixin):
             body["response_format"] = response_format_schema
         if include_evidence:
             body["include_evidence"] = True
+        if as_of is not None:
+            body["as_of"] = as_of.isoformat()
 
         # The parser holds the evidence that arrives on the final event, so it
         # has to outlive the generator that drains the stream.

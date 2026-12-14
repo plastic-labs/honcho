@@ -399,6 +399,7 @@ async def chat(
                     session_allowlist=session_allowlist,
                     response_model=response_model,
                     evidence=evidence,
+                    as_of=options.as_of,
                 ),
                 evidence,
             ),
@@ -418,6 +419,7 @@ async def chat(
         session_allowlist=session_allowlist,
         response_model=response_model,
         evidence=evidence,
+        as_of=options.as_of,
     )
 
     # Prometheus metrics

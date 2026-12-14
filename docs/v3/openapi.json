@@ -8762,6 +8762,19 @@
             "title": "Include Evidence",
             "description": "When true, the response includes an `evidence` object listing the conclusions and messages the agent read while answering, plus the tool calls it made. Evidence is collated from what the agent accessed; the model is never asked to cite anything, so evidence may over-report (accessed is not the same as used).",
             "default": false
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of",
+            "description": "The time the question is asked from. The answer treats its date as today, so 'this week' or 'the most recent' count back from it: use it when the workspace's data is from the past, or to replay a question asked earlier. A time without a timezone is UTC. Defaults to the current time. It does not limit which messages or conclusions are read."
           }
         },
         "type": "object",
@@ -13869,6 +13882,19 @@
             "title": "Include Evidence",
             "description": "When true, the response includes an `evidence` object listing the conclusions and messages the agent read while answering, plus the tool calls it made. Evidence is collated from what the agent accessed; the model is never asked to cite anything, so evidence may over-report (accessed is not the same as used).",
             "default": false
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of",
+            "description": "The time the question is asked from. The answer treats its date as today, so 'this week' or 'the most recent' count back from it: use it when the workspace's data is from the past, or to replay a question asked earlier. A time without a timezone is UTC. Defaults to the current time. It does not limit which messages or conclusions are read."
           }
         },
         "type": "object",

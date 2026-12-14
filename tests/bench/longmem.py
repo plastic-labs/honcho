@@ -428,6 +428,11 @@ class LongMemEvalRunner(BaseRunner[TestResult]):
         question_with_date = (
             f"[{question_date}] {question}" if question_date else question
         )
+        # Chat counts "last week" back from as_of, so it must be the dataset's
+        # question date, not the day the bench runs.
+        question_as_of = (
+            parse_longmemeval_date(question_date) if question_date else None
+        )
         is_assistant_type = question_type == "single-session-assistant"
 
         # Calculate total tokens for efficiency metrics
@@ -483,6 +488,7 @@ class LongMemEvalRunner(BaseRunner[TestResult]):
                 actual_response = await peer.aio.chat(
                     question_with_date,
                     reasoning_level=self.config.reasoning_level,
+                    as_of=question_as_of,
                 )
                 actual_response = (
                     actual_response if isinstance(actual_response, str) else ""

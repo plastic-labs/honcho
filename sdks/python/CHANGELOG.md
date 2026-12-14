@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
+- `as_of` on `peer.chat()`, `peer.chat_stream()`, `Honcho.chat()` and `Honcho.chat_stream()` (sync and async), and on `DialecticParams`: the time the question is asked from, sent as an ISO 8601 string. The answer treats its date as today, so "this week" or "the most recent" count back from it. A time without a timezone is UTC; omitted, it is the current time. It does not limit which messages or conclusions are read
 - `QueueStatusResponse.failed_work_units` (and on each session's status): work units that ended in an error, which the server no longer counts as completed. It is 0 from a server that doesn't report it (#1702)
 
 ### Fixed
