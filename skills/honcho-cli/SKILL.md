@@ -22,7 +22,7 @@ allowed-tools: Bash(honcho:*), Bash(jq:*), Read, Grep
 - `honcho start` / `stop` / `status` — local Docker stack (does not change `environmentUrl`). First start pins the Honcho image digest and writes `config.toml` into the profile. Pass `--setup basic` or `--setup advanced` for an interactive config wizard (TTY only; writes `.env` overrides). `honcho status` lists every profile; pass `--profile` for one.
 - `honcho workspace` — inspect, delete, search, chat, replay (copy to another workspace or instance)
 - `honcho peer` — inspect, card, chat, search
-- `honcho session` — inspect, view (transcript), context, summaries
+- `honcho session` — inspect, view (transcript), context, summaries, receipt (did a write's background work finish?)
 - `honcho scope` — list, create, inspect, sessions, add-sessions, remove-session, status
 - `honcho message` — list and get
 - `honcho conclusion` — list, search, create, delete
@@ -139,6 +139,24 @@ honcho peer inspect <peer_id> --json | jq '.configuration'
 # What conclusions exist?
 honcho conclusion list --observer <peer_id> --json
 honcho conclusion search "expected topic" --observer <peer_id> --json
+```
+
+### Did my write get processed?
+
+Each message a write returns carries a `receipt_id`. Its receipt says whether the write's background work ended: `pending`, `applied` (stored, maybe not searchable for a few seconds more), `failed` (with the error per representation or summary tier) or `erased` (the session was deleted).
+
+```bash
+honcho session receipt <receipt_id> <session_id> --json
+honcho session receipt <receipt_id> <session_id> --wait 60 --json   # wait for it to end
+```
+
+### Did my write get processed?
+
+Each message a write returns carries a `receipt_id`. Its receipt says whether the write's background work ended: `pending`, `applied` (stored, maybe not searchable for a few seconds more), `failed` (with the error per representation or summary tier) or `erased` (the session was deleted).
+
+```bash
+honcho session receipt <receipt_id> <session_id> --json
+honcho session receipt <receipt_id> <session_id> --wait 60 --json   # wait for it to end
 ```
 
 ### Session context looks wrong?
