@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Fixed
 
+- `honcho session delete` and the read-only session and peer commands (`session inspect`, `view`, `context`, `summaries`, `peers`, `search`, `representation`, `get-metadata`, `session list --peer`, and `peer inspect`, `card`, `chat`, `search`, `get-metadata`, `representation`) no longer create a session or peer that does not exist. A missing one is a not-found error (`SESSION_NOT_FOUND`, `PEER_NOT_FOUND`), raised before `session delete` asks for confirmation. A key scoped to a peer or session, which cannot list them, is not checked and gets the server's answer
 - `honcho workspace delete` no longer creates a workspace that does not exist, which it did before asking for confirmation and on `--dry-run`. A missing workspace is a `WORKSPACE_NOT_FOUND` error and nothing is created. With a key that cannot list workspaces, the dry run says it could not confirm the workspace exists (#1685)
 
 ## [0.7.0] - 2026-12-04
