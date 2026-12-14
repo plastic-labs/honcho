@@ -249,7 +249,7 @@ const response = await honcho.chat("What themes appear across every peer in this
 </CodeGroup>
 
 <Tip>
-Honcho needs a short amount of time to process messages you write to it. There are several utilities to [check the status](/v3/documentation/features/advanced/queue-status) of the queue. Honcho also offers numerous ways to query reasoning to fit latency needs: see the [Get Context](/v3/documentation/features/get-context) page.
+Honcho needs a short amount of time to process messages you write to it. To wait for a write of your own, use its [write receipt](/v3/documentation/features/advanced/write-receipts); to see all of the background work, [check the queue status](/v3/documentation/features/advanced/queue-status). Honcho also offers numerous ways to query reasoning to fit latency needs: see the [Get Context](/v3/documentation/features/get-context) page.
 </Tip>
 
 The response will look something like this:
