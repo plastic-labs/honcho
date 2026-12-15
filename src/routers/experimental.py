@@ -6,6 +6,12 @@ from src import schemas
 from src.config import settings
 from src.security import require_auth
 
+# The MCP HTTP host (`mcp/src/http.ts`, `tokenRejected`) calls this route to
+# check a bearer token before it opens a session, so it must keep answering any
+# valid key with no database read. A named-scope key gets 401 "JWT not
+# permissioned for this resource" here, which the host accepts as a valid token;
+# keep that detail, or let the route serve those keys. Scoping or removing it
+# lets forged tokens fill the MCP session table again.
 router = APIRouter(
     prefix="/experimental",
     tags=["experimental"],
