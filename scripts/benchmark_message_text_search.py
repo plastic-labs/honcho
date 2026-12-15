@@ -79,6 +79,10 @@ async def benchmark(db: AsyncSession) -> None:
         membership.peer_name == "p251",
         live_session_peer_row(),
     )
+    broad_date = apply_filter(
+        stmt, message, {"created_at": {"gte": "2025-01-01T00:00:00Z"}}
+    )
+    selective_session = apply_filter(stmt, message, {"session_id": "s23"})
     cases = [
         ("session", "launch", apply_filter(stmt, message, {"session_id": "s0"})),
         ("author", "launch", apply_filter(stmt, message, {"peer_id": "p0"})),
@@ -104,6 +108,9 @@ async def benchmark(db: AsyncSession) -> None:
         ),
         ("unfiltered common", "launch", stmt),
         ("unfiltered rare", "quokka", stmt),
+        ("broad date, rare term", "quokka", broad_date),
+        ("broad date, common term", "launch", broad_date),
+        ("selective session, rare term", "quokka", selective_session),
     ]
 
     conn = await db.connection()
@@ -113,7 +120,7 @@ async def benchmark(db: AsyncSession) -> None:
         captured.append((sql, params))
 
     print(
-        "| Scope | Before p50/p95 (ms) | After p50/p95 (ms) | Queries before → after |"
+        "| Scope | Main p50/p95 (ms) | Candidate p50/p95 (ms) | Queries main → candidate |"
     )
     print("|---|---:|---:|---:|")
     plans: list[tuple[str, bool, list[tuple[str, Any]]]] = []
@@ -140,7 +147,9 @@ async def benchmark(db: AsyncSession) -> None:
                 if trial == 0:
                     event.remove(conn.sync_connection, "before_cursor_execute", capture)
                     calls[after] = len(captured)
-                    plans.append((label, after, captured[:2]))
+                    plans.append(
+                        (label, after, captured[:4] if after else captured[:2])
+                    )
                 else:
                     timings[after].append(elapsed)
                 ids = [m.id for m in rows]

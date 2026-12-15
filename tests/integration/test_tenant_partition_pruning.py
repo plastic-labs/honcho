@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 from nanoid import generate as generate_nanoid
-from sqlalchemy import create_engine, func, select, text
+from sqlalchemy import create_engine, event, func, select, text
 from sqlalchemy.engine.url import URL
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.orm import Session as OrmSession
@@ -52,6 +52,7 @@ from src.db import connect_args as app_connect_args
 from src.exceptions import ConflictException
 from src.utils.filter import apply_filter
 from src.utils.search import (
+    TEXT_MATCH_PAGE_SIZE,
     _fulltext_search,  # pyright: ignore[reportPrivateUsage]
     _semantic_search_pgvector,  # pyright: ignore[reportPrivateUsage]
     matching_messages,
@@ -339,6 +340,17 @@ async def test_scoped_text_ranks_only_live_candidates_under_rls(
                 h_metadata={"eligible": True},
             )
         )
+        db.add_all(
+            models.Message(
+                workspace_name="w",
+                session_name="s",
+                peer_name="p",
+                seq_in_session=seq,
+                content="message",
+                h_metadata={"eligible": False},
+            )
+            for seq in range(5, 5 + TEXT_MATCH_PAGE_SIZE)
+        )
         await db.flush()
         filters = {
             "workspace_id": "w",
@@ -352,21 +364,25 @@ async def test_scoped_text_ranks_only_live_candidates_under_rls(
         baseline = await matching_messages(
             db, stmt, "w", "message", use_fts=True, limit=2
         )
-        await db.execute(text("SET LOCAL ROLE NONE"))
-        await db.execute(
-            text(
-                f"REVOKE EXECUTE ON FUNCTION {models.MESSAGE_TEXT_MATCHES}"
-                + f"{models.MESSAGE_TEXT_MATCHES_ARGS} FROM {db_info.role}"
-            )
-        )
-        await db.execute(text(f"SET LOCAL ROLE {db_info.role}"))
 
         @asynccontextmanager
         async def use_rls_probe(_operation_name: str) -> AsyncGenerator[AsyncSession]:
             yield db
 
         monkeypatch.setattr("src.utils.search.search_db", use_rls_probe)
-        scoped = await search("message", filters=filters, limit=2)
+        conn = (await db.connection()).sync_connection
+        statements: list[str] = []
+
+        def capture(_conn: Any, _cursor: Any, sql: str, *_: Any) -> None:
+            statements.append(sql)
+
+        event.listen(conn, "before_cursor_execute", capture)
+        try:
+            scoped = await search("message", filters=filters, limit=2)
+        finally:
+            event.remove(conn, "before_cursor_execute", capture)
+        assert sum(models.MESSAGE_TEXT_MATCHES in sql for sql in statements) == 1
+        assert sum("ts_rank(" in sql for sql in statements) == 1
         assert [m.id for m in scoped] == [m.id for m in baseline]
         return [m.content for m in scoped]
 

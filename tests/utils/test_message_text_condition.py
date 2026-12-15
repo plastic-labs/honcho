@@ -15,6 +15,7 @@ from src.config import settings
 from src.db import tenant_context
 from src.exceptions import SearchTimeoutError
 from src.utils.search import (
+    MAX_INLINE_TEXT_SCOPE,
     TEXT_MATCH_PAGE_SIZE,
     matching_messages,
     message_text_condition,
@@ -176,7 +177,7 @@ async def test_wildcard_only_search_uses_the_indexed_workspace_path(
 ) -> None:
     monkeypatch.setattr(settings, "MULTI_TENANT", True)
     monkeypatch.setattr(settings, "EMBED_MESSAGES", False)
-    db = _Pages(pages=[[1]], kept={1})
+    db = _Pages(pages=[list(range(1, TEXT_MATCH_PAGE_SIZE + 1)), []], kept={1})
 
     @asynccontextmanager
     async def use_test_db(_operation_name: str) -> AsyncGenerator[_Pages]:
@@ -187,7 +188,7 @@ async def test_wildcard_only_search_uses_the_indexed_workspace_path(
         lambda: search("hello", filters={"workspace_id": "w", **filters})
     )
     assert [m.id for m in found] == [1]
-    assert db.page_reads == 1
+    assert db.page_reads == 2
 
 
 @pytest.mark.asyncio
@@ -214,6 +215,60 @@ async def test_matching_messages_walks_pages_until_its_filters_keep_enough(
     assert [m.id for m in found] == [3, 7, 102]
     assert db.page_reads == 2
     assert db.cursors == [None, (0.0, datetime(2026, 1, 1, tzinfo=UTC), 100)]
+
+
+async def test_broad_scope_keeps_indexed_matching(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "MULTI_TENANT", True)
+
+    class BroadScope(_Pages):
+        async def scalar(self, stmt: Any) -> int:
+            sql, params = _compile(stmt)
+            assert "messages.created_at >=" in sql
+            assert "ILIKE" not in sql and "ts_rank" not in sql
+            assert MAX_INLINE_TEXT_SCOPE in params.values()
+            return 7
+
+    first_page = list(range(1, TEXT_MATCH_PAGE_SIZE + 1))
+    db = BroadScope(pages=[first_page, [101]], kept={101})
+    stmt = select(models.Message).where(
+        models.Message.created_at >= datetime(2026, 1, 1, tzinfo=UTC)
+    )
+    found = await _bound(
+        lambda: matching_messages(
+            db,  # pyright: ignore[reportArgumentType]
+            stmt,
+            "w",
+            "rare",
+            use_fts=True,
+            limit=7,
+            has_scope_filter=True,
+        )
+    )
+    assert [message.id for message in found] == [101]
+    assert db.page_reads == 2
+
+
+@pytest.mark.parametrize(("page_size", "limit"), [(1, 10), (TEXT_MATCH_PAGE_SIZE, 1)])
+async def test_indexed_first_page_can_satisfy_a_scoped_search_without_probing(
+    monkeypatch: pytest.MonkeyPatch, page_size: int, limit: int
+) -> None:
+    monkeypatch.setattr(settings, "MULTI_TENANT", True)
+    db = _Pages(pages=[list(range(1, page_size + 1))], kept={1})
+    found = await _bound(
+        lambda: matching_messages(
+            db,  # pyright: ignore[reportArgumentType]
+            select(models.Message).where(models.Message.session_name == "s"),
+            "w",
+            "query",
+            use_fts=True,
+            limit=limit,
+            has_scope_filter=True,
+        )
+    )
+    assert [message.id for message in found] == [1]
+    assert db.page_reads == 1
 
 
 @pytest.mark.asyncio

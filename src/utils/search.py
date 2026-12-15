@@ -366,6 +366,7 @@ async def _filter_by_peer_perspective(
 
 
 TEXT_MATCH_PAGE_SIZE = 100
+MAX_INLINE_TEXT_SCOPE = 1024
 
 
 def message_text_condition(query: str, *, use_fts: bool) -> ColumnElement[bool]:
@@ -413,6 +414,33 @@ def message_text_page(
     return select(page.c.id, page.c.created_at, page.c.rank)
 
 
+async def _rank_matching_messages(
+    db: AsyncSession,
+    stmt: Select[tuple[models.Message]],
+    query: str,
+    *,
+    use_fts: bool,
+    limit: int,
+    tie_break_by_id: bool = False,
+) -> list[models.Message]:
+    stmt = stmt.where(message_text_condition(query, use_fts=use_fts))
+    if use_fts:
+        stmt = stmt.order_by(
+            func.coalesce(
+                func.ts_rank(
+                    func.to_tsvector("english", models.Message.content),
+                    func.plainto_tsquery("english", query),
+                ),
+                0,
+            ).desc()
+        )
+    stmt = stmt.order_by(models.Message.created_at.desc())
+    if tie_break_by_id:
+        stmt = stmt.order_by(models.Message.id.desc())
+    await bound_search_statement(db)
+    return list((await db.execute(stmt.limit(limit))).scalars().all())
+
+
 async def matching_messages(
     db: AsyncSession,
     stmt: Select[tuple[models.Message]],
@@ -425,30 +453,11 @@ async def matching_messages(
 ) -> list[models.Message]:
     """The first ``limit`` messages of ``stmt`` whose content matches ``query``,
     under row-level security."""
-    if not settings.MULTI_TENANT or workspace_name is None or has_scope_filter:
-        stmt = stmt.where(message_text_condition(query, use_fts=use_fts))
-        if use_fts:
-            stmt = stmt.order_by(
-                func.coalesce(
-                    func.ts_rank(
-                        func.to_tsvector("english", models.Message.content),
-                        func.plainto_tsquery("english", query),
-                    ),
-                    0,
-                ).desc()
-            )
-        stmt = stmt.order_by(models.Message.created_at.desc())
-        if settings.MULTI_TENANT and workspace_name is not None:
-            # Keep the workspace page's tie-breaker; scope the scan for partition pruning.
-            stmt = stmt.where(
-                models.Message.tenant_id == models.scoped_tenant_id(),
-                models.Message.workspace_name == workspace_name,
-            ).order_by(models.Message.id.desc())
-        await bound_search_statement(db)
-        return list((await db.execute(stmt.limit(limit))).scalars().all())
+    if not settings.MULTI_TENANT or workspace_name is None:
+        return await _rank_matching_messages(
+            db, stmt, query, use_fts=use_fts, limit=limit
+        )
 
-    # Keep indexed text matching for broad workspace searches. For filtered
-    # searches the query above lets Postgres rank only eligible messages.
     found: list[models.Message] = []
     after: tuple[float, datetime, int] | None = None
     while len(found) < limit:
@@ -472,8 +481,30 @@ async def matching_messages(
             await db.execute(stmt.where(models.Message.id.in_(list(position))))
         ).scalars()
         found.extend(sorted(rows, key=lambda m: position[m.id]))
-        if len(page) < TEXT_MATCH_PAGE_SIZE:
+        if len(page) < TEXT_MATCH_PAGE_SIZE or len(found) >= limit:
             break
+        if has_scope_filter and after is None:
+            # Only switch away from indexed matching when the first page is
+            # insufficient and the scope is small enough for matching under RLS.
+            scoped = stmt.where(
+                models.Message.tenant_id == models.scoped_tenant_id(),
+                models.Message.workspace_name == workspace_name,
+            )
+            await bound_search_statement(db)
+            overflow = await db.scalar(
+                scoped.with_only_columns(models.Message.id)
+                .offset(MAX_INLINE_TEXT_SCOPE)
+                .limit(1)
+            )
+            if overflow is None:
+                return await _rank_matching_messages(
+                    db,
+                    scoped,
+                    query,
+                    use_fts=use_fts,
+                    limit=limit,
+                    tie_break_by_id=True,
+                )
         last = page[-1]
         after = (last.rank, last.created_at, last.id)
     return found[:limit]
