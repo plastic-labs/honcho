@@ -421,7 +421,6 @@ async def _rank_matching_messages(
     *,
     use_fts: bool,
     limit: int,
-    tie_break_by_id: bool = False,
 ) -> list[models.Message]:
     stmt = stmt.where(message_text_condition(query, use_fts=use_fts))
     if use_fts:
@@ -434,9 +433,7 @@ async def _rank_matching_messages(
                 0,
             ).desc()
         )
-    stmt = stmt.order_by(models.Message.created_at.desc())
-    if tie_break_by_id:
-        stmt = stmt.order_by(models.Message.id.desc())
+    stmt = stmt.order_by(models.Message.created_at.desc(), models.Message.id.desc())
     await bound_search_statement(db)
     return list((await db.execute(stmt.limit(limit))).scalars().all())
 
@@ -498,12 +495,7 @@ async def matching_messages(
             )
             if overflow is None:
                 return await _rank_matching_messages(
-                    db,
-                    scoped,
-                    query,
-                    use_fts=use_fts,
-                    limit=limit,
-                    tie_break_by_id=True,
+                    db, scoped, query, use_fts=use_fts, limit=limit
                 )
         last = page[-1]
         after = (last.rank, last.created_at, last.id)

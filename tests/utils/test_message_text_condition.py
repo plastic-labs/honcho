@@ -5,6 +5,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import select
@@ -162,6 +163,34 @@ class _Result:
 
     def scalars(self) -> list[_Message]:
         return self._messages
+
+
+@pytest.mark.parametrize("use_fts", [True, False])
+async def test_single_tenant_inline_search_breaks_ties_by_id(
+    monkeypatch: pytest.MonkeyPatch, use_fts: bool
+) -> None:
+    monkeypatch.setattr(settings, "MULTI_TENANT", False)
+
+    class InlineSearch:
+        async def execute(self, stmt: Any) -> Mock:
+            sql, _ = _compile(stmt)
+            order_by = sql.split("ORDER BY ", 1)[1].split("\n", 1)[0].rstrip()
+            table = models.Message.__table__.fullname
+            assert order_by.endswith(f"{table}.created_at DESC, {table}.id DESC")
+            assert order_by.startswith("coalesce(ts_rank(") is use_fts
+            result = Mock()
+            result.scalars.return_value.all.return_value = [_Message(2)]
+            return result
+
+    found = await matching_messages(
+        InlineSearch(),  # pyright: ignore[reportArgumentType]
+        select(models.Message),
+        "w",
+        "hello",
+        use_fts=use_fts,
+        limit=1,
+    )
+    assert [message.id for message in found] == [2]
 
 
 @pytest.mark.parametrize(
