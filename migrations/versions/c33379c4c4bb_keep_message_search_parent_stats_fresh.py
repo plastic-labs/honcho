@@ -34,11 +34,10 @@ def _on_heap_table(table: str, statements: str) -> None:
 
 def upgrade() -> None:
     for table in PARENT_TABLES:
-        # Analyze after the first change on an empty table, then after 10% churn.
+        # Remove the fixed minimum while retaining the configured scale factor.
         _on_heap_table(
             table,
-            f"ALTER TABLE {table} SET (autovacuum_analyze_threshold = 0,"
-            " autovacuum_analyze_scale_factor = 0.1);"
+            f"ALTER TABLE {table} SET (autovacuum_analyze_threshold = 0);"
             f" ANALYZE {table};",
         )
 
@@ -47,6 +46,5 @@ def downgrade() -> None:
     for table in PARENT_TABLES:
         _on_heap_table(
             table,
-            f"ALTER TABLE {table} RESET (autovacuum_analyze_threshold,"
-            " autovacuum_analyze_scale_factor);",
+            f"ALTER TABLE {table} RESET (autovacuum_analyze_threshold);",
         )

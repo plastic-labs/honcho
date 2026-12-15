@@ -35,6 +35,11 @@ def test_message_search_parent_stats(
                 )
             conn.execute(
                 text(
+                    f"ALTER TABLE {schema}.peers SET (autovacuum_analyze_scale_factor = 0.02)"
+                )
+            )
+            conn.execute(
+                text(
                     f"INSERT INTO {schema}.workspaces (id, tenant_id, name)"
                     + " VALUES (repeat('w', 21), 'default', 'workspace')"
                 )
@@ -59,28 +64,28 @@ def test_message_search_parent_stats(
             )
             return {name: (count, set(options or ())) for name, count, options in rows}
 
-    initial_options: set[str] = set() if partitioned else {"autovacuum_enabled=false"}
-    assert table_stats() == dict.fromkeys(TABLES, (-1, initial_options))
+    initial_options: dict[str, set[str]] = {
+        table: set() if partitioned else {"autovacuum_enabled=false"}
+        for table in TABLES
+    }
+    if not partitioned:
+        initial_options["peers"].add("autovacuum_analyze_scale_factor=0.02")
+    before = {table: (-1, options) for table, options in initial_options.items()}
+    assert table_stats() == before
 
     command.upgrade(alembic_cfg, REVISION)
 
     if partitioned:
-        assert table_stats() == dict.fromkeys(TABLES, (-1, initial_options))
+        assert table_stats() == before
     else:
-        assert table_stats() == dict.fromkeys(
-            TABLES,
-            (
-                1,
-                initial_options
-                | {
-                    "autovacuum_analyze_threshold=0",
-                    "autovacuum_analyze_scale_factor=0.1",
-                },
-            ),
-        )
+        assert table_stats() == {
+            table: (1, options | {"autovacuum_analyze_threshold=0"})
+            for table, options in initial_options.items()
+        }
 
     command.downgrade(alembic_cfg, DOWN_REVISION)
 
-    assert table_stats() == dict.fromkeys(
-        TABLES, (-1 if partitioned else 1, initial_options)
-    )
+    assert table_stats() == {
+        table: (-1 if partitioned else 1, options)
+        for table, options in initial_options.items()
+    }
