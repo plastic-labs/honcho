@@ -1,6 +1,8 @@
 """The conclusion graph routes answer for the caller's workspace."""
 
+import asyncio
 import datetime
+import json
 from typing import Any, cast
 from unittest.mock import MagicMock
 
@@ -8,12 +10,13 @@ import pytest
 from arro3.core import Table
 from arro3.io import read_ipc_stream
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models
 from src.config import settings
 from src.models import Peer, Workspace
+from src.routers import graph as graph_router
 from src.security import JWTParams, create_jwt
 from src.telemetry import prometheus_metrics
 from src.utils.graph_arrow import MEDIA_TYPE
@@ -204,6 +207,132 @@ async def test_matching_etags_return_304(
     assert client.get(url, headers={"If-None-Match": '"other"'}).status_code == 200
 
 
+def _mine(model: Any) -> Any:
+    return model.tenant_id == models.scoped_tenant_id()
+
+
+async def _add_a_conclusion(db: AsyncSession, ws: str, me: str, _: dict[str, str]):
+    db.add(
+        models.Document(
+            workspace_name=ws,
+            observer=me,
+            observed="bob",
+            content="one more",
+            created_at=T0 + datetime.timedelta(minutes=9),
+        )
+    )
+
+
+async def _soft_delete_a_conclusion(
+    db: AsyncSession, _ws: str, _me: str, ids: dict[str, str]
+):
+    await db.execute(
+        update(models.Document)
+        .where(_mine(models.Document), models.Document.id == ids["lonely"])
+        .values(deleted_at=T0)
+    )
+
+
+async def _soft_delete_a_source(
+    db: AsyncSession, _ws: str, _me: str, ids: dict[str, str]
+):
+    # root stays a source of derived, and its class goes from resolved to deleted
+    await db.execute(
+        update(models.Document)
+        .where(_mine(models.Document), models.Document.id == ids["root"])
+        .values(deleted_at=T0)
+    )
+
+
+async def _hard_delete_a_deleted_source(
+    db: AsyncSession, _ws: str, _me: str, ids: dict[str, str]
+):
+    # partial's source goes from deleted to unknown
+    await db.execute(
+        delete(models.Document).where(
+            _mine(models.Document), models.Document.id == ids["deleted"]
+        )
+    )
+
+
+async def _add_a_source_link(db: AsyncSession, ws: str, _me: str, ids: dict[str, str]):
+    db.add(
+        models.DocumentSource(
+            derived_id=ids["lonely"],
+            source_id=ids["root"],
+            position=0,
+            workspace_name=ws,
+        )
+    )
+
+
+async def _change_times_derived(
+    db: AsyncSession, _ws: str, _me: str, ids: dict[str, str]
+):
+    await db.execute(
+        update(models.Document)
+        .where(_mine(models.Document), models.Document.id == ids["derived"])
+        .values(times_derived=3)
+    )
+
+
+async def _delete_a_peer(db: AsyncSession, ws: str, _me: str, _: dict[str, str]):
+    await db.execute(
+        update(models.Peer)
+        .where(
+            _mine(models.Peer),
+            models.Peer.workspace_name == ws,
+            models.Peer.name == TEAM,
+        )
+        .values(deleted_at=T0)
+    )
+
+
+async def _delete_a_session(db: AsyncSession, ws: str, _me: str, _: dict[str, str]):
+    await db.execute(
+        update(models.Session)
+        .where(
+            _mine(models.Session),
+            models.Session.workspace_name == ws,
+            models.Session.name == "s1",
+        )
+        .values(deleted_at=T0)
+    )
+
+
+ETAG_CHANGES = [
+    _add_a_conclusion,
+    _soft_delete_a_conclusion,
+    _soft_delete_a_source,
+    _hard_delete_a_deleted_source,
+    _add_a_source_link,
+    _change_times_derived,
+    _delete_a_peer,
+    _delete_a_session,
+]
+
+
+@pytest.mark.parametrize("change", ETAG_CHANGES, ids=lambda change: change.__name__)
+async def test_the_etag_changes_when_the_graph_would(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    change: Any,
+):
+    workspace, alice = sample_data
+    ids = await _seed(db_session, workspace, alice)
+    url = f"/v3/workspaces/{workspace.name}/graph"
+    before = client.get(url)
+    assert client.get(url).headers["etag"] == before.headers["etag"]
+
+    await change(db_session, workspace.name, alice.name, ids)
+    await db_session.commit()
+
+    after = client.get(url, headers={"If-None-Match": before.headers["etag"]})
+    assert after.status_code == 200
+    assert after.headers["etag"] != before.headers["etag"]
+
+
 async def test_a_graph_over_the_limit_is_refused(
     client: TestClient,
     db_session: AsyncSession,
@@ -301,7 +430,9 @@ async def test_text_returns_cited_messages_in_citation_order(
     await db_session.flush()
     cited = [messages[1].public_id, messages[0].public_id]
     root = await db_session.scalar(
-        select(models.Document).where(models.Document.id == ids["root"])
+        select(models.Document).where(
+            _mine(models.Document), models.Document.id == ids["root"]
+        )
     )
     assert root is not None
     root.source_message_ids = cited
@@ -311,6 +442,381 @@ async def test_text_returns_cited_messages_in_citation_order(
         f"/v3/workspaces/{workspace.name}/graph/text", json={"ids": [ids["root"]]}
     )
     assert response.json()["items"][0]["source_message_ids"] == cited
+
+
+async def test_newest_returns_the_newest_conclusions_of_a_graph_over_the_limit(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    workspace, alice = sample_data
+    ids = await _seed(db_session, workspace, alice)
+    url = f"/v3/workspaces/{workspace.name}/graph"
+    refused = MagicMock()
+    monkeypatch.setattr(prometheus_metrics, "record_graph_refused", refused)
+    # the seed has six live conclusions
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 5)
+    assert client.get(url).status_code == 422
+    refused.reset_mock()
+
+    response = client.get(url, params={"newest": 4})
+    assert response.status_code == 200
+    graph = _decode(response.content)
+
+    order = _names(graph, ids)
+    assert order == ["derived", "partial", "lonely", "copy"]
+    # root and other are live but older than the cut
+    d = order.index("derived")
+    assert graph["unresolved_outside"][d] == 2
+    assert graph["sources"][d] == []
+    assert graph["lineage"][d] == "partial"
+    assert ids["root"].encode() not in response.content
+    refused.assert_not_called()
+
+    # the whole graph when it has fewer conclusions than asked for
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 100)
+    whole = _decode(client.get(url, params={"newest": 100}).content)
+    assert len(whole["id"]) == 6
+
+
+async def test_newest_combines_with_a_perspective(
+    client: TestClient, db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, alice = sample_data
+    ids = await _seed(db_session, workspace, alice)
+
+    response = client.get(
+        f"/v3/workspaces/{workspace.name}/graph",
+        params={"observer": alice.name, "observed": "bob", "newest": 2},
+    )
+
+    assert _names(_decode(response.content), ids) == ["partial", "lonely"]
+
+
+def test_newest_past_the_limit_or_below_one_is_422(
+    client: TestClient,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    workspace, _ = sample_data
+    url = f"/v3/workspaces/{workspace.name}/graph"
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 5)
+
+    response = client.get(url, params={"newest": 6})
+    assert response.status_code == 422
+    assert "at most 5" in response.json()["detail"]
+    assert client.get(url, params={"newest": 0}).status_code == 422
+
+
+async def test_sessions_narrow_the_graph_and_its_size_check(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    workspace, alice = sample_data
+    ids = await _seed(db_session, workspace, alice)
+    db_session.add(models.Session(name="s2", workspace_name=workspace.name))
+    await db_session.flush()
+    db_session.add(
+        models.Document(
+            workspace_name=workspace.name,
+            observer=alice.name,
+            observed="bob",
+            content="said in s2",
+            session_name="s2",
+            level="deductive",
+            created_at=T0 + datetime.timedelta(minutes=7),
+            source_ids=[ids["root"]],
+        )
+    )
+    await db_session.commit()
+    url = f"/v3/workspaces/{workspace.name}/graph"
+
+    one = _decode(client.get(url, params={"session": "s1"}).content)
+    assert _names(one, ids) == ["root"]
+
+    both = _decode(client.get(url, params={"session": ["s1", "s2"]}).content)
+    assert len(both["id"]) == 2
+    assert both["sources"][1] == [0]
+
+    # its source sits in s1, which the filter leaves out
+    alone = _decode(client.get(url, params={"session": "s2"}).content)
+    assert alone["unresolved_outside"] == [1]
+
+    # seven live conclusions in the workspace, one of them in s1
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 1)
+    assert client.get(url).status_code == 422
+    assert client.get(url, params={"session": "s1"}).status_code == 200
+    assert client.get(url, params={"session": ["s1", "s2"]}).status_code == 422
+    newest = client.get(url, params={"session": ["s1", "s2"], "newest": 1})
+    assert _decode(newest.content)["session"] == ["s2"]
+
+
+async def test_time_bounds_include_the_start_and_leave_out_the_end(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    workspace, alice = sample_data
+    ids = await _seed(db_session, workspace, alice)
+    url = f"/v3/workspaces/{workspace.name}/graph"
+
+    def at(minutes: int) -> str:
+        return (T0 + datetime.timedelta(minutes=minutes)).isoformat()
+
+    def names(**params: Any) -> list[str]:
+        response = client.get(url, params=params)
+        assert response.status_code == 200, response.text
+        return _names(_decode(response.content), ids)
+
+    assert names(created_after=at(3), created_before=at(5)) == ["derived", "partial"]
+    # a time with no offset is UTC
+    assert names(created_after="2024-01-01T00:03:00", created_before=at(5)) == [
+        "derived",
+        "partial",
+    ]
+    # two windows that meet share no conclusion and miss none
+    assert names(created_before=at(3)) == ["root", "other"]
+    assert names(created_after=at(3)) == ["derived", "partial", "lonely", "copy"]
+    # the newest conclusions before a time
+    assert names(created_before=at(5), newest=1) == ["partial"]
+
+    window = _decode(
+        client.get(
+            url, params={"created_after": at(3), "created_before": at(5)}
+        ).content
+    )
+    # derived's sources are live but older than the window
+    assert window["unresolved_outside"][0] == 2
+
+    # the size check counts the window: six conclusions, two of them in it
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 2)
+    assert client.get(url).status_code == 422
+    assert names(created_after=at(3), created_before=at(5)) == ["derived", "partial"]
+
+
+def test_time_bounds_that_hold_nothing_or_do_not_parse_are_422(
+    client: TestClient, sample_data: tuple[Workspace, Peer]
+):
+    workspace, _ = sample_data
+    url = f"/v3/workspaces/{workspace.name}/graph"
+    t = T0.isoformat()
+
+    backwards = client.get(url, params={"created_after": t, "created_before": t})
+    assert backwards.status_code == 422
+    assert "earlier than created_before" in backwards.json()["detail"]
+    assert client.get(url, params={"created_before": "yesterday"}).status_code == 422
+
+
+async def test_several_perspectives_come_back_as_one_graph(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    workspace, alice = sample_data
+    ids = await _seed(db_session, workspace, alice)
+    url = f"/v3/workspaces/{workspace.name}/graph"
+    me = alice.name
+    both = [json.dumps([me, "bob"]), json.dumps([me, me])]
+
+    graph = _decode(client.get(url, params={"perspective": both}).content)
+    order = _names(graph, ids)
+    assert order == ["root", "other", "derived", "partial", "lonely"]
+    # a source in the other perspective is in the same graph, so it resolves
+    d = order.index("derived")
+    assert graph["sources"][d] == [order.index("root"), order.index("other")]
+    assert graph["lineage"][d] == "complete"
+
+    one = client.get(url, params={"perspective": json.dumps([me, me])})
+    assert _names(_decode(one.content), ids) == ["other"]
+
+    # the limit is on the total: five conclusions across the two
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 4)
+    assert client.get(url, params={"perspective": both}).status_code == 422
+    newest = client.get(url, params={"perspective": both, "newest": 2})
+    assert _names(_decode(newest.content), ids) == ["partial", "lonely"]
+
+
+def test_a_perspective_is_checked_before_any_graph_is_built(
+    client: TestClient, sample_data: tuple[Workspace, Peer]
+):
+    workspace, alice = sample_data
+    url = f"/v3/workspaces/{workspace.name}/graph"
+    me = alice.name
+    pair = json.dumps([me, me])
+
+    for malformed in (f"{me}:{me}", json.dumps([me]), json.dumps([me, ""]), "{}"):
+        response = client.get(url, params={"perspective": malformed})
+        assert response.status_code == 422, malformed
+        assert "JSON array of two peer names" in response.json()["detail"]
+
+    for position in ("observer", "observed"):
+        response = client.get(url, params={"perspective": pair, position: me})
+        assert response.status_code == 422, position
+        assert "not both" in response.json()["detail"]
+
+    missing = client.get(url, params={"perspective": json.dumps([me, "no-such-peer"])})
+    assert missing.status_code == 404
+    assert "no-such-peer" in missing.json()["detail"]
+
+
+async def test_levels_narrow_the_graph_and_its_size_check(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    workspace, alice = sample_data
+    ids = await _seed(db_session, workspace, alice)
+    url = f"/v3/workspaces/{workspace.name}/graph"
+
+    one = _decode(client.get(url, params={"level": "deductive"}).content)
+    assert _names(one, ids) == ["derived", "lonely"]
+    # derived's sources are explicit, which the filter leaves out
+    assert one["unresolved_outside"][0] == 2
+
+    two = client.get(url, params={"level": ["deductive", "inductive"]})
+    assert _names(_decode(two.content), ids) == ["derived", "partial", "lonely"]
+    assert client.get(url, params={"level": "implicit"}).status_code == 422
+
+    # six conclusions, two of them deductive
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 2)
+    assert client.get(url).status_code == 422
+    assert client.get(url, params={"level": "deductive"}).status_code == 200
+    newest = client.get(url, params={"level": ["deductive", "inductive"], "newest": 1})
+    assert _names(_decode(newest.content), ids) == ["lonely"]
+
+
+async def test_overview_lists_the_limit_and_days_when_asked(
+    client: TestClient, db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, alice = sample_data
+    await _seed(db_session, workspace, alice)
+    db_session.add(
+        models.Document(
+            workspace_name=workspace.name,
+            observer=alice.name,
+            observed="bob",
+            content="two days on",
+            created_at=T0 + datetime.timedelta(days=2, hours=23),
+        )
+    )
+    await db_session.commit()
+    url = f"/v3/workspaces/{workspace.name}/graph/overview"
+
+    plain = client.get(url).json()
+    assert plain["max_conclusions"] == settings.GRAPH.MAX_CONCLUSIONS
+    assert all("days" not in p for p in plain["perspectives"])
+
+    body = client.get(url, params={"days": "true"}).json()
+    assert body["conclusions"] == 7
+    assert [(p["observer"], p["observed"]) for p in body["perspectives"]] == [
+        (p["observer"], p["observed"]) for p in plain["perspectives"]
+    ]
+    days = {(p["observer"], p["observed"]): p["days"] for p in body["perspectives"]}
+    assert days == {
+        (alice.name, "bob"): [["2024-01-01", 1, 3], ["2024-01-03", 1, 0]],
+        (alice.name, alice.name): [["2024-01-01", 1, 0]],
+        (TEAM, "bob"): [["2024-01-01", 1, 0]],
+    }
+    top = body["perspectives"][0]
+    assert (top["conclusions"], top["derived"]) == (5, 3)
+    assert top["newest_at"] == plain["perspectives"][0]["newest_at"]
+
+
+async def test_headers_say_what_the_graph_holds(
+    client: TestClient, db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, alice = sample_data
+    await _seed(db_session, workspace, alice)
+    url = f"/v3/workspaces/{workspace.name}/graph"
+
+    def at(minutes: int) -> str:
+        return (T0 + datetime.timedelta(minutes=minutes)).isoformat()
+
+    whole = client.get(url)
+    assert whole.headers["graph-conclusions"] == "6"
+    assert whole.headers["graph-created-first"] == at(0)
+    assert whole.headers["graph-created-last"] == at(6)
+
+    cut = client.get(url, params={"newest": 2})
+    assert cut.headers["graph-conclusions"] == "2"
+    assert cut.headers["graph-created-first"] == at(5)
+
+    unchanged = client.get(url, headers={"If-None-Match": whole.headers["etag"]})
+    assert unchanged.status_code == 304
+    assert unchanged.headers["graph-conclusions"] == "6"
+
+    empty = client.get(url, params={"created_after": at(60)})
+    assert empty.status_code == 200
+    assert empty.headers["graph-conclusions"] == "0"
+    assert "graph-created-first" not in empty.headers
+
+
+async def test_a_request_past_the_waiting_bound_is_429(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    workspace, alice = sample_data
+    await _seed(db_session, workspace, alice)
+    url = f"/v3/workspaces/{workspace.name}/graph"
+    busy, built = MagicMock(), MagicMock()
+    monkeypatch.setattr(prometheus_metrics, "record_graph_busy", busy)
+    monkeypatch.setattr(prometheus_metrics, "record_graph_built", built)
+
+    # a slot another request holds, with two more waiting for it
+    slot = graph_router.BuildSlot()
+    slot._slot = asyncio.Semaphore(0)  # pyright: ignore[reportPrivateUsage]
+    slot.waiting = 2
+    monkeypatch.setattr(graph_router, "_build_slot", slot)
+    monkeypatch.setattr(settings.GRAPH, "MAX_WAITING", 2)
+
+    response = client.get(url)
+    assert response.status_code == 429
+    # the build under way and the two waiting, at two seconds each
+    assert response.headers["retry-after"] == "6"
+    assert "Try again in 6 seconds" in response.json()["detail"]
+    busy.assert_called_once_with()
+    built.assert_not_called()
+
+    # the cheap refusals still come first, and are not counted as busy
+    assert client.get(url, params={"observer": "no-such-peer"}).status_code == 404
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 5)
+    assert client.get(url).status_code == 422
+    busy.assert_called_once_with()
+
+
+async def test_a_free_slot_serves_the_graph_whatever_the_waiting_bound(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    workspace, alice = sample_data
+    await _seed(db_session, workspace, alice)
+    monkeypatch.setattr(graph_router, "_build_slot", graph_router.BuildSlot())
+    monkeypatch.setattr(settings.GRAPH, "MAX_WAITING", 0)
+
+    url = f"/v3/workspaces/{workspace.name}/graph"
+    assert client.get(url).status_code == 200
+    assert client.get(url).status_code == 200
+
+
+def test_a_missing_session_is_404(
+    client: TestClient, sample_data: tuple[Workspace, Peer]
+):
+    workspace, _ = sample_data
+    response = client.get(
+        f"/v3/workspaces/{workspace.name}/graph", params={"session": "no-such-session"}
+    )
+    assert response.status_code == 404
+    assert "no-such-session" in response.json()["detail"]
 
 
 def _call(client: TestClient, route: str, workspace: str, **params: str):

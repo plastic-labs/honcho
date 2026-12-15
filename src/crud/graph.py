@@ -1,7 +1,7 @@
 from array import array
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from itertools import accumulate
 from operator import itemgetter
 from typing import Any
@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import (
     BigInteger,
     CompoundSelect,
+    Select,
     and_,
     any_,
     bindparam,
@@ -16,7 +17,9 @@ from sqlalchemy import (
     extract,
     func,
     literal,
+    literal_column,
     null,
+    or_,
     select,
     union_all,
 )
@@ -26,7 +29,12 @@ from sqlalchemy.orm import aliased
 from sqlalchemy.sql import ColumnElement
 
 from src import models
-from src.crud.lifecycle import live_document_row, live_peer_row, live_workspace_row
+from src.crud.lifecycle import (
+    live_document_row,
+    live_peer_row,
+    live_session_row,
+    live_workspace_row,
+)
 from src.crud.peer import scope_peer_clause
 from src.deriver.scope_backfill import COPIED_FROM_KEY
 from src.exceptions import ResourceNotFoundException, ValidationException
@@ -50,6 +58,9 @@ class PerspectiveSummary:
     conclusions: int
     derived: int
     newest_at: datetime | None
+    # (UTC day, explicit, derived) for each day with a conclusion, oldest first;
+    # None when the days were not asked for
+    days: list[tuple[date, int, int]] | None = None
 
 
 @dataclass
@@ -57,6 +68,20 @@ class GraphOverview:
     workspace: str
     conclusions: int
     perspectives: list[PerspectiveSummary]
+
+
+@dataclass(frozen=True)
+class GraphSlice:
+    """What narrows a graph besides observer and observed. Empty means no narrowing."""
+
+    # (observer, observed) pairs; a conclusion of any one of them is kept
+    perspectives: Sequence[tuple[str, str]] = ()
+    sessions: Sequence[str] = ()
+    levels: Sequence[str] = ()
+    # created_after is inclusive and created_before exclusive, so [a, b) and [b, c)
+    # share no conclusion and miss none
+    created_after: datetime | None = None
+    created_before: datetime | None = None
 
 
 @dataclass
@@ -82,10 +107,13 @@ class GraphColumns:
 
 
 async def require_graph_names(
-    db: AsyncSession, workspace_name: str, peer_names: Iterable[str | None]
+    db: AsyncSession,
+    workspace_name: str,
+    peer_names: Iterable[str | None],
+    session_names: Sequence[str] | None = None,
 ) -> None:
-    """Raise ResourceNotFoundException for a missing workspace or peer."""
-    W, P = models.Workspace, models.Peer
+    """Raise ResourceNotFoundException for a missing workspace, peer or session."""
+    W, P, S = models.Workspace, models.Peer, models.Session
     tenant = models.scoped_tenant_id()
     workspace = await db.scalar(
         select(W.name).where(
@@ -95,52 +123,105 @@ async def require_graph_names(
     if workspace is None:
         raise ResourceNotFoundException(f"Workspace {workspace_name} not found")
     wanted = sorted({name for name in peer_names if name is not None})
+    if wanted:
+        found = set(
+            await db.scalars(
+                select(P.name).where(
+                    P.tenant_id == tenant,
+                    P.workspace_name == workspace_name,
+                    P.name.in_(wanted),
+                    live_peer_row(),
+                )
+            )
+        )
+        for name in wanted:
+            if name not in found:
+                raise ResourceNotFoundException(
+                    f"Peer {name} not found in workspace {workspace_name}"
+                )
+    wanted = sorted(set(session_names or ()))
     if not wanted:
         return
     found = set(
         await db.scalars(
-            select(P.name).where(
-                P.tenant_id == tenant,
-                P.workspace_name == workspace_name,
-                P.name.in_(wanted),
-                live_peer_row(),
+            select(S.name).where(
+                S.tenant_id == tenant,
+                S.workspace_name == workspace_name,
+                S.name.in_(wanted),
+                live_session_row(),
             )
         )
     )
     for name in wanted:
         if name not in found:
             raise ResourceNotFoundException(
-                f"Peer {name} not found in workspace {workspace_name}"
+                f"Session {name} not found in workspace {workspace_name}"
             )
 
 
-async def get_graph_overview(db: AsyncSession, workspace_name: str) -> GraphOverview:
+async def get_graph_overview(
+    db: AsyncSession, workspace_name: str, days: bool = False
+) -> GraphOverview:
+    """Conclusion counts per perspective, largest first, and per UTC day when asked."""
     D = models.Document
     n = func.count()
-    rows = (
-        await db.execute(
-            select(
-                D.observer,
-                D.observed,
-                n.label("n"),
-                func.count().filter(D.level != "explicit").label("derived"),
-                func.max(D.created_at).label("newest"),
+    derived = func.count().filter(D.level != "explicit")
+    newest = func.max(D.created_at)
+    if not days:
+        rows = (
+            await db.execute(
+                select(
+                    D.observer,
+                    D.observed,
+                    n.label("n"),
+                    derived.label("derived"),
+                    newest.label("newest"),
+                )
+                .where(live_document_row(workspace_name))
+                .group_by(D.observer, D.observed)
+                .order_by(n.desc(), D.observer, D.observed)
             )
-            .where(live_document_row(workspace_name))
-            .group_by(D.observer, D.observed)
-            .order_by(n.desc(), D.observer, D.observed)
+        ).all()
+        perspectives = [
+            PerspectiveSummary(
+                observer=r.observer,
+                observed=r.observed,
+                conclusions=r.n,
+                derived=r.derived,
+                newest_at=r.newest,
+            )
+            for r in rows
+        ]
+    else:
+        # one scan, grouped a level finer: the totals are summed from the days
+        # a literal, not a bound value: the day must be the same expression in the
+        # select list, GROUP BY and ORDER BY
+        day = func.date(func.timezone(literal_column("'UTC'"), D.created_at))
+        rows = (
+            await db.execute(
+                select(
+                    D.observer,
+                    D.observed,
+                    day.label("day"),
+                    n.label("n"),
+                    derived.label("derived"),
+                    newest.label("newest"),
+                )
+                .where(live_document_row(workspace_name))
+                .group_by(D.observer, D.observed, day)
+                # the perspective order of the plain overview, decided by the
+                # database so that ties sort the same way in both
+                .order_by(
+                    func.sum(n).over(partition_by=(D.observer, D.observed)).desc(),
+                    D.observer,
+                    D.observed,
+                    day,
+                )
+            )
+        ).all()
+        perspectives = summarize_days(
+            (r.observer, r.observed, r.day, r.n, r.derived, r.newest) for r in rows
         )
-    ).all()
-    perspectives = [
-        PerspectiveSummary(
-            observer=r.observer,
-            observed=r.observed,
-            conclusions=r.n,
-            derived=r.derived,
-            newest_at=r.newest,
-        )
-        for r in rows
-    ]
     return GraphOverview(
         workspace=workspace_name,
         conclusions=sum(p.conclusions for p in perspectives),
@@ -148,47 +229,200 @@ async def get_graph_overview(db: AsyncSession, workspace_name: str) -> GraphOver
     )
 
 
-def _live(
-    workspace_name: str, observer: str | None, observed: str | None
-) -> list[ColumnElement[bool]]:
-    # the conclusions list's liveness: hides rows under deleted peers and sessions
-    D = models.Document
+def summarize_days(
+    rows: Iterable[tuple[str, str, date, int, int, datetime | None]],
+) -> list[PerspectiveSummary]:
+    """Fold (observer, observed, day, count, derived, newest) rows into perspectives.
+
+    The perspectives keep the order their first rows came in, and a perspective's
+    days the order of its rows.
+    """
+    by_pair: dict[tuple[str, str], PerspectiveSummary] = {}
+    for observer, observed, day, count, derived, newest in rows:
+        p = by_pair.get((observer, observed))
+        if p is None:
+            p = by_pair[(observer, observed)] = PerspectiveSummary(
+                observer=observer,
+                observed=observed,
+                conclusions=0,
+                derived=0,
+                newest_at=None,
+                days=[],
+            )
+        p.conclusions += count
+        p.derived += derived
+        if newest is not None and (p.newest_at is None or newest > p.newest_at):
+            p.newest_at = newest
+        if p.days is not None:
+            p.days.append((day, count - derived, derived))
+    return list(by_pair.values())
+
+
+def _one_pair(
+    observer: str | None, observed: str | None, only: GraphSlice
+) -> tuple[str, str] | None:
+    """The perspective a request names, when it names exactly one."""
     if observer is not None and observed is not None:
-        return [live_document_row(workspace_name, peer_pair=(observer, observed))]
-    conds = [live_document_row(workspace_name)]
-    if observer is not None:
-        conds.append(D.observer == observer)
-    if observed is not None:
-        conds.append(D.observed == observed)
+        return (observer, observed)
+    pairs = list(dict.fromkeys(only.perspectives))
+    return pairs[0] if len(pairs) == 1 else None
+
+
+def _narrowed(
+    D: Any,
+    observer: str | None,
+    observed: str | None,
+    only: GraphSlice,
+    pair: tuple[str, str] | None,
+) -> list[ColumnElement[bool]]:
+    """What a request asks for, apart from liveness. D is Document or an alias."""
+    conds: list[ColumnElement[bool]] = []
+    if pair is not None:
+        conds += [D.observer == pair[0], D.observed == pair[1]]
+    else:
+        if observer is not None:
+            conds.append(D.observer == observer)
+        if observed is not None:
+            conds.append(D.observed == observed)
+        pairs = list(dict.fromkeys(only.perspectives))
+        if pairs:
+            conds.append(
+                or_(*(and_(D.observer == o, D.observed == d) for o, d in pairs))
+            )
+    # a conclusion saved without a session matches no session filter
+    if only.sessions:
+        conds.append(D.session_name.in_(only.sessions))
+    if only.levels:
+        conds.append(D.level.in_(only.levels))
+    if only.created_after is not None:
+        conds.append(D.created_at >= only.created_after)
+    if only.created_before is not None:
+        conds.append(D.created_at < only.created_before)
     return conds
 
 
-def _graph_statement(
-    workspace_name: str, observer: str | None, observed: str | None, limit: int
-) -> CompoundSelect[Any]:
-    D, S = models.Document, models.DocumentSource
-    tenant = models.scoped_tenant_id()
+def _live(
+    workspace_name: str,
+    observer: str | None,
+    observed: str | None,
+    only: GraphSlice | None = None,
+) -> list[ColumnElement[bool]]:
+    # the conclusions list's liveness: hides rows under deleted peers and sessions
+    only = only or GraphSlice()
+    pair = _one_pair(observer, observed, only)
+    if pair is not None:
+        # one pair is checked inside the liveness filter, in index order
+        return [
+            live_document_row(workspace_name, peer_pair=pair),
+            *_narrowed(models.Document, None, None, _without_pairs(only), None),
+        ]
+    return [
+        live_document_row(workspace_name),
+        *_narrowed(models.Document, observer, observed, only, None),
+    ]
 
-    # one row past the limit tells build_graph_columns the graph is too large
-    n = (
+
+def _without_pairs(only: GraphSlice) -> GraphSlice:
+    return GraphSlice(
+        sessions=only.sessions,
+        levels=only.levels,
+        created_after=only.created_after,
+        created_before=only.created_before,
+    )
+
+
+def _node_columns(D: Any) -> list[Any]:
+    return [
+        D.id,
+        D.observer,
+        D.observed,
+        D.level,
+        D.session_name,
+        D.internal_metadata[COPIED_FROM_KEY].astext.label("copied_from"),
+        (extract("epoch", D.created_at) * 1_000_000)
+        .cast(BigInteger)
+        .label("created_us"),
+        D.times_derived,
+        D.internal_metadata.has_key(COPIED_FROM_KEY).label("is_copy"),
+    ]
+
+
+def _newest(
+    workspace_name: str,
+    observer: str | None,
+    observed: str | None,
+    only: GraphSlice,
+    newest: int,
+) -> Select[Any]:
+    """The newest conclusions, read newest first from an index until enough are live.
+
+    The liveness filter sits outside the ordered read on purpose. Postgres takes
+    each of its three NOT IN subqueries to keep half the rows, so with them beside
+    the ORDER BY it expects an eighth of the workspace to pass, concludes a large
+    LIMIT needs every row anyway, and sorts the whole workspace. Inside `recent`
+    are only conditions it estimates well, in the order of
+    ix_documents_workspace_recent (tenant_id, workspace_name, created_at, id
+    WHERE deleted_at IS NULL). OFFSET 0 keeps Postgres from merging the two levels.
+    """
+    D = models.Document
+    pair = _one_pair(observer, observed, only)
+    recent = (
         select(
+            D.tenant_id,
+            D.workspace_name,
             D.id,
             D.observer,
             D.observed,
             D.level,
             D.session_name,
-            D.internal_metadata[COPIED_FROM_KEY].astext.label("copied_from"),
-            (extract("epoch", D.created_at) * 1_000_000)
-            .cast(BigInteger)
-            .label("created_us"),
+            D.internal_metadata,
+            D.created_at,
             D.times_derived,
-            D.internal_metadata.has_key(COPIED_FROM_KEY).label("is_copy"),
+            D.deleted_at,
         )
-        .where(*_live(workspace_name, observer, observed))
-        .limit(limit + 1)
-        .cte("n")
-        .prefix_with("MATERIALIZED")
+        .where(
+            D.tenant_id == models.scoped_tenant_id(),
+            D.workspace_name == workspace_name,
+            D.deleted_at.is_(None),
+            *_narrowed(D, observer, observed, only, pair),
+        )
+        # ties on created_at break on the ID, so the cut falls at a row
+        .order_by(D.created_at.desc(), D.id.desc())
+        .offset(literal_column("0"))
+        .subquery("recent")
     )
+    R = aliased(D, recent, adapt_on_names=True)
+    return (
+        select(*_node_columns(R))
+        .where(live_document_row(workspace_name, R, peer_pair=pair))
+        .order_by(R.created_at.desc(), R.id.desc())
+        .limit(newest)
+    )
+
+
+def _graph_statement(
+    workspace_name: str,
+    observer: str | None,
+    observed: str | None,
+    limit: int,
+    only: GraphSlice | None = None,
+    newest: int | None = None,
+) -> CompoundSelect[Any]:
+    D, S = models.Document, models.DocumentSource
+    tenant = models.scoped_tenant_id()
+
+    if newest is None:
+        # one row past the limit tells build_graph_columns the graph is too large
+        picked = (
+            select(*_node_columns(D))
+            .where(*_live(workspace_name, observer, observed, only))
+            .limit(limit + 1)
+        )
+    else:
+        picked = _newest(
+            workspace_name, observer, observed, only or GraphSlice(), newest
+        )
+    n = picked.cte("n").prefix_with("MATERIALIZED")
     links = (
         select(S.derived_id, S.position, S.source_id)
         .select_from(n)
@@ -281,7 +515,8 @@ def _graph_statement(
 def graph_too_large(max_conclusions: int) -> ValidationException:
     return ValidationException(
         f"This graph has more than {max_conclusions:,} conclusions. "
-        + "Filter by observer or observed to request a smaller one."
+        + "Filter by observer, observed, session or creation time to request a "
+        + "smaller one, or pass newest to get its newest conclusions."
     )
 
 
@@ -291,12 +526,13 @@ async def graph_exceeds(
     observer: str | None,
     observed: str | None,
     max_conclusions: int,
+    only: GraphSlice | None = None,
 ) -> bool:
     """Whether the graph is over max_conclusions, checked without loading it."""
     D = models.Document
     over = await db.scalar(
         select(D.id)
-        .where(*_live(workspace_name, observer, observed))
+        .where(*_live(workspace_name, observer, observed, only))
         .offset(max_conclusions)
         .limit(1)
     )
@@ -390,11 +626,15 @@ async def get_graph_rows(
     observer: str | None,
     observed: str | None,
     max_conclusions: int,
+    only: GraphSlice | None = None,
+    newest: int | None = None,
 ) -> Sequence[Sequence[Any]]:
     # one statement, so nodes, links and source classes share a snapshot under the
     # autocommit read engine, which never opens the transaction a server-side cursor
     # would need
-    statement = _graph_statement(workspace_name, observer, observed, max_conclusions)
+    statement = _graph_statement(
+        workspace_name, observer, observed, max_conclusions, only, newest
+    )
     result = await db.execute(statement)
     return result.tuples().all()
 

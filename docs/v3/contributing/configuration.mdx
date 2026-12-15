@@ -729,6 +729,14 @@ These metrics show whether the limit fits:
 - `graph_stage_seconds`: seconds per stage, including `wait`, the time a request waited for another graph build in the same process.
 - `process_resident_memory_bytes`: the API process's memory. Peaks close to the container's memory limit mean the limit is too high.
 
+Each process builds one graph at a time, and other graph requests wait for it. `GRAPH_MAX_WAITING` is how many may wait in one process. One more is answered 429 with a `Retry-After` header, and `graph_busy` counts those answers. `0` lets no request wait. A missing workspace or peer is still a 404 and a graph over the limit still a 422, whatever is waiting.
+
+```bash
+GRAPH_MAX_WAITING=4
+```
+
+A build of 140,000 conclusions took about 1.9 seconds on staging. With the default, the last request to wait starts within about ten seconds.
+
 ### Vector Store
 
 ```bash
