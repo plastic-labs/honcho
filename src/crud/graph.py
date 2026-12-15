@@ -61,11 +61,15 @@ class PerspectiveSummary:
     # (UTC day, explicit, derived) for each day with a conclusion, oldest first;
     # None when the days were not asked for
     days: list[tuple[date, int, int]] | None = None
+    # of `conclusions`, how many a scope backfill copied in
+    copies: int = 0
 
 
 @dataclass
 class GraphOverview:
     workspace: str
+    # what a graph that names no observer holds, and what its limit counts: every
+    # live conclusion but scope copies, including those of perspectives left out
     conclusions: int
     perspectives: list[PerspectiveSummary]
 
@@ -159,13 +163,37 @@ async def require_graph_names(
             )
 
 
+def _is_copy(D: Any) -> ColumnElement[bool]:
+    """A conclusion a scope backfill copied in from another perspective."""
+    return D.internal_metadata.has_key(COPIED_FROM_KEY)
+
+
+def _keeps_copies(observer: str | None, only: GraphSlice | None) -> bool:
+    """Whether a graph request names its observer, and so gets scope copies.
+
+    Copies are only ever held by scope peers, and each repeats a conclusion that is
+    already in the workspace. A graph that names no observer leaves them out, so they
+    neither double its rows nor count toward GRAPH_MAX_CONCLUSIONS. A request that
+    names an observer asked for that perspective, copies and all, and they count.
+    """
+    return observer is not None or bool(only and only.perspectives)
+
+
 async def get_graph_overview(
-    db: AsyncSession, workspace_name: str, days: bool = False
+    db: AsyncSession,
+    workspace_name: str,
+    days: bool = False,
+    include_scopes: bool = False,
 ) -> GraphOverview:
-    """Conclusion counts per perspective, largest first, and per UTC day when asked."""
+    """Conclusion counts per perspective, largest first, and per UTC day when asked.
+
+    A perspective whose observer is a scope peer is left out unless include_scopes,
+    the way the peer list leaves scope peers out. The total counts every perspective.
+    """
     D = models.Document
     n = func.count()
     derived = func.count().filter(D.level != "explicit")
+    copies = func.count().filter(_is_copy(D))
     newest = func.max(D.created_at)
     if not days:
         rows = (
@@ -175,6 +203,7 @@ async def get_graph_overview(
                     D.observed,
                     n.label("n"),
                     derived.label("derived"),
+                    copies.label("copies"),
                     newest.label("newest"),
                 )
                 .where(live_document_row(workspace_name))
@@ -189,6 +218,7 @@ async def get_graph_overview(
                 conclusions=r.n,
                 derived=r.derived,
                 newest_at=r.newest,
+                copies=r.copies,
             )
             for r in rows
         ]
@@ -206,6 +236,7 @@ async def get_graph_overview(
                     n.label("n"),
                     derived.label("derived"),
                     newest.label("newest"),
+                    copies.label("copies"),
                 )
                 .where(live_document_row(workspace_name))
                 .group_by(D.observer, D.observed, day)
@@ -220,25 +251,52 @@ async def get_graph_overview(
             )
         ).all()
         perspectives = summarize_days(
-            (r.observer, r.observed, r.day, r.n, r.derived, r.newest) for r in rows
+            (r.observer, r.observed, r.day, r.n, r.derived, r.newest, r.copies)
+            for r in rows
         )
+    total = sum(p.conclusions - p.copies for p in perspectives)
+    if not include_scopes:
+        scopes = await _scope_peer_names(
+            db, workspace_name, {p.observer for p in perspectives}
+        )
+        perspectives = [p for p in perspectives if p.observer not in scopes]
     return GraphOverview(
         workspace=workspace_name,
-        conclusions=sum(p.conclusions for p in perspectives),
+        conclusions=total,
         perspectives=perspectives,
     )
 
 
+async def _scope_peer_names(
+    db: AsyncSession, workspace_name: str, names: set[str]
+) -> set[str]:
+    """Which of these peer names are scope peers."""
+    if not names:
+        return set()
+    P = models.Peer
+    return set(
+        await db.scalars(
+            select(P.name).where(
+                P.tenant_id == models.scoped_tenant_id(),
+                P.workspace_name == workspace_name,
+                P.name.in_(sorted(names)),
+                scope_peer_clause(),
+            )
+        )
+    )
+
+
 def summarize_days(
-    rows: Iterable[tuple[str, str, date, int, int, datetime | None]],
+    rows: Iterable[tuple[str, str, date, int, int, datetime | None, int]],
 ) -> list[PerspectiveSummary]:
-    """Fold (observer, observed, day, count, derived, newest) rows into perspectives.
+    """Fold (observer, observed, day, count, derived, newest, copies) rows into
+    perspectives.
 
     The perspectives keep the order their first rows came in, and a perspective's
     days the order of its rows.
     """
     by_pair: dict[tuple[str, str], PerspectiveSummary] = {}
-    for observer, observed, day, count, derived, newest in rows:
+    for observer, observed, day, count, derived, newest, copies in rows:
         p = by_pair.get((observer, observed))
         if p is None:
             p = by_pair[(observer, observed)] = PerspectiveSummary(
@@ -251,6 +309,7 @@ def summarize_days(
             )
         p.conclusions += count
         p.derived += derived
+        p.copies += copies
         if newest is not None and (p.newest_at is None or newest > p.newest_at):
             p.newest_at = newest
         if p.days is not None:
@@ -319,7 +378,16 @@ def _live(
     return [
         live_document_row(workspace_name),
         *_narrowed(models.Document, observer, observed, only, None),
+        *_copies_left_out(models.Document, observer, only),
     ]
+
+
+def _copies_left_out(
+    D: Any, observer: str | None, only: GraphSlice
+) -> list[ColumnElement[bool]]:
+    """The condition that drops scope copies from a graph that names no observer."""
+    # IS NOT TRUE, not NOT: older databases may hold a NULL internal_metadata
+    return [] if _keeps_copies(observer, only) else [_is_copy(D).is_not(True)]
 
 
 def _without_pairs(only: GraphSlice) -> GraphSlice:
@@ -394,7 +462,11 @@ def _newest(
     R = aliased(D, recent, adapt_on_names=True)
     return (
         select(*_node_columns(R))
-        .where(live_document_row(workspace_name, R, peer_pair=pair))
+        .where(
+            live_document_row(workspace_name, R, peer_pair=pair),
+            # outside the ordered read too, which keeps to the index's columns
+            *_copies_left_out(R, observer, only),
+        )
         .order_by(R.created_at.desc(), R.id.desc())
         .limit(newest)
     )
@@ -528,7 +600,10 @@ async def graph_exceeds(
     max_conclusions: int,
     only: GraphSlice | None = None,
 ) -> bool:
-    """Whether the graph is over max_conclusions, checked without loading it."""
+    """Whether the graph is over max_conclusions, checked without loading it.
+
+    Scope copies count only when the request names an observer; see _keeps_copies.
+    """
     D = models.Document
     over = await db.scalar(
         select(D.id)

@@ -119,16 +119,16 @@ async def test_whole_workspace_graph(
     assert response.headers["content-type"] == MEDIA_TYPE
     graph = _decode(response.content)
 
+    # a graph that names no observer leaves the scope's copy out
     order = _names(graph, ids)
-    assert order == ["root", "other", "derived", "partial", "lonely", "copy"]
+    assert order == ["root", "other", "derived", "partial", "lonely"]
     at = {name: k for k, name in enumerate(order)}
     assert graph["created_at"][at["root"]] == T0
     assert graph["session"][at["root"]] == "s1"
     assert graph["session"][at["other"]] is None
     assert graph["observed"][at["other"]] == alice.name
-    assert graph["observer"][at["copy"]] == TEAM
-    assert graph["observer_kind"][at["copy"]] == "scope"
     assert graph["observer_kind"][at["root"]] == "peer"
+    assert not any(graph["is_copy"])
     assert graph["times_derived"][at["derived"]] == 2
 
     assert graph["sources"][at["derived"]] == [at["root"], at["other"]]
@@ -145,10 +145,36 @@ async def test_whole_workspace_graph(
     assert graph["lineage"][at["lonely"]] == "unknown"
     assert graph["lineage"][at["root"]] == "not_applicable"
 
-    assert graph["is_copy"][at["copy"]] is True
-    assert graph["copied_from"][at["copy"]] == at["root"]
     assert MISSING_ID.encode() not in response.content
     assert ids["deleted"].encode() not in response.content
+    assert ids["copy"].encode() not in response.content
+
+
+async def test_a_copy_comes_back_when_its_scope_is_named(
+    client: TestClient, db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, alice = sample_data
+    ids = await _seed(db_session, workspace, alice)
+
+    response = client.get(
+        f"/v3/workspaces/{workspace.name}/graph",
+        params={
+            "perspective": [
+                json.dumps([alice.name, "bob"]),
+                json.dumps([TEAM, "bob"]),
+            ]
+        },
+    )
+    assert response.status_code == 200
+    graph = _decode(response.content)
+
+    order = _names(graph, ids)
+    assert order == ["root", "derived", "partial", "lonely", "copy"]
+    at = {name: k for k, name in enumerate(order)}
+    assert graph["observer"][at["copy"]] == TEAM
+    assert graph["observer_kind"][at["copy"]] == "scope"
+    assert graph["is_copy"][at["copy"]] is True
+    assert graph["copied_from"][at["copy"]] == at["root"]
 
 
 async def test_sources_outside_the_filter_count_as_outside(
@@ -282,7 +308,7 @@ async def _delete_a_peer(db: AsyncSession, ws: str, _me: str, _: dict[str, str])
         .where(
             _mine(models.Peer),
             models.Peer.workspace_name == ws,
-            models.Peer.name == TEAM,
+            models.Peer.name == "bob",
         )
         .values(deleted_at=T0)
     )
@@ -346,10 +372,11 @@ async def test_a_graph_over_the_limit_is_refused(
     monkeypatch.setattr(prometheus_metrics, "record_graph_built", built)
     monkeypatch.setattr(prometheus_metrics, "record_graph_refused", refused)
 
-    # the seed has six live conclusions
-    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 6)
+    # the seed has six live conclusions, one of them a scope's copy, which a
+    # graph that names no observer neither holds nor counts
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 5)
     assert client.get(url).status_code == 200
-    assert built.call_args.kwargs["conclusions"] == 6
+    assert built.call_args.kwargs["conclusions"] == 5
     assert set(built.call_args.kwargs["stages"]) == {
         "probe",
         "wait",
@@ -359,12 +386,104 @@ async def test_a_graph_over_the_limit_is_refused(
     }
     refused.assert_not_called()
 
-    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 5)
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 4)
     response = client.get(url)
     assert response.status_code == 422
-    assert "more than 5 conclusions" in response.json()["detail"]
+    assert "more than 4 conclusions" in response.json()["detail"]
     refused.assert_called_once_with()
     assert client.get(url, params={"observer": TEAM}).status_code == 200
+
+
+async def test_scope_copies_do_not_count_toward_the_limit(
+    client: TestClient,
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A workspace at the limit, with a scope that copied all of it, still draws whole."""
+    workspace, alice = sample_data
+    ws, me = workspace.name, alice.name
+    db_session.add_all(
+        [
+            models.Peer(name="bob", workspace_name=ws),
+            models.Peer(
+                name=TEAM, workspace_name=ws, internal_metadata={"kind": "scope"}
+            ),
+        ]
+    )
+    await db_session.flush()
+    db_session.add_all(
+        [
+            models.Collection(workspace_name=ws, observer=me, observed="bob"),
+            models.Collection(workspace_name=ws, observer=TEAM, observed="bob"),
+        ]
+    )
+    await db_session.flush()
+    originals = [
+        models.Document(
+            workspace_name=ws,
+            observer=me,
+            observed="bob",
+            content=f"original {k}",
+            created_at=T0 + datetime.timedelta(minutes=k),
+        )
+        for k in range(3)
+    ]
+    db_session.add_all(originals)
+    await db_session.flush()
+    # each copy is newer than every original, so a cut by newest meets them first
+    db_session.add_all(
+        [
+            models.Document(
+                workspace_name=ws,
+                observer=TEAM,
+                observed="bob",
+                content=f"original {k}",
+                created_at=T0 + datetime.timedelta(minutes=10 + k),
+                internal_metadata={"copied_from": original.id},
+            )
+            for k, original in enumerate(originals)
+        ]
+    )
+    await db_session.commit()
+    url = f"/v3/workspaces/{ws}/graph"
+    original_ids = sorted(d.id for d in originals)
+
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 3)
+    overview = client.get(f"{url}/overview").json()
+    assert overview["conclusions"] == 3
+    assert overview["max_conclusions"] == 3
+
+    whole = client.get(url)
+    assert whole.status_code == 200, whole.text
+    graph = _decode(whole.content)
+    assert sorted(graph["id"]) == original_ids
+    assert not any(graph["is_copy"])
+
+    newest = _decode(client.get(url, params={"newest": 2}).content)
+    assert not any(newest["is_copy"])
+    assert newest["id"] == [originals[1].id, originals[2].id]
+
+    # one more original takes the graph over the limit; copies never did
+    db_session.add(
+        models.Document(
+            workspace_name=ws,
+            observer=me,
+            observed="bob",
+            content="one more",
+            created_at=T0 + datetime.timedelta(minutes=5),
+        )
+    )
+    await db_session.commit()
+    assert client.get(url).status_code == 422
+    assert client.get(f"{url}/overview").json()["conclusions"] == 4
+
+    # a request that names the scope asked for its copies, and they count
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 2)
+    assert client.get(url, params={"observer": TEAM}).status_code == 422
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 3)
+    scope = _decode(client.get(url, params={"observer": TEAM}).content)
+    assert scope["is_copy"] == [True, True, True]
 
 
 async def test_overview_counts_live_conclusions_per_perspective(
@@ -373,21 +492,31 @@ async def test_overview_counts_live_conclusions_per_perspective(
     workspace, alice = sample_data
     await _seed(db_session, workspace, alice)
 
-    response = client.get(f"/v3/workspaces/{workspace.name}/graph/overview")
+    url = f"/v3/workspaces/{workspace.name}/graph/overview"
+    response = client.get(url)
     assert response.status_code == 200
     body = response.json()
-    assert body["conclusions"] == 6
-    counts = {
-        (p["observer"], p["observed"]): (p["conclusions"], p["derived"])
-        for p in body["perspectives"]
-    }
-    assert counts == {
+    # what a graph that names no observer holds: the scope's copy is left out
+    assert body["conclusions"] == 5
+
+    def counts(body: dict[str, Any]) -> dict[tuple[str, str], tuple[int, int]]:
+        return {
+            (p["observer"], p["observed"]): (p["conclusions"], p["derived"])
+            for p in body["perspectives"]
+        }
+
+    # the scope's perspective is left out, as the peer list leaves scopes out
+    assert counts(body) == {
         (alice.name, "bob"): (4, 3),
         (alice.name, alice.name): (1, 0),
-        (TEAM, "bob"): (1, 0),
     }
     assert body["perspectives"][0]["observed"] == "bob"
     assert "version" not in body
+
+    with_scopes = client.get(url, params={"include_scopes": "true"}).json()
+    assert counts(with_scopes) == counts(body) | {(TEAM, "bob"): (1, 0)}
+    # the total does not change with what is listed
+    assert with_scopes["conclusions"] == 5
 
 
 async def test_text_returns_live_conclusions_only(
@@ -455,17 +584,18 @@ async def test_newest_returns_the_newest_conclusions_of_a_graph_over_the_limit(
     url = f"/v3/workspaces/{workspace.name}/graph"
     refused = MagicMock()
     monkeypatch.setattr(prometheus_metrics, "record_graph_refused", refused)
-    # the seed has six live conclusions
-    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 5)
+    # the seed has five live conclusions besides the scope's copy
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 4)
     assert client.get(url).status_code == 422
     refused.reset_mock()
 
-    response = client.get(url, params={"newest": 4})
+    # the newest of a graph that names no observer skip the copy, the newest row
+    response = client.get(url, params={"newest": 3})
     assert response.status_code == 200
     graph = _decode(response.content)
 
     order = _names(graph, ids)
-    assert order == ["derived", "partial", "lonely", "copy"]
+    assert order == ["derived", "partial", "lonely"]
     # root and other are live but older than the cut
     d = order.index("derived")
     assert graph["unresolved_outside"][d] == 2
@@ -477,7 +607,7 @@ async def test_newest_returns_the_newest_conclusions_of_a_graph_over_the_limit(
     # the whole graph when it has fewer conclusions than asked for
     monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 100)
     whole = _decode(client.get(url, params={"newest": 100}).content)
-    assert len(whole["id"]) == 6
+    assert len(whole["id"]) == 5
 
 
 async def test_newest_combines_with_a_perspective(
@@ -580,7 +710,7 @@ async def test_time_bounds_include_the_start_and_leave_out_the_end(
     ]
     # two windows that meet share no conclusion and miss none
     assert names(created_before=at(3)) == ["root", "other"]
-    assert names(created_after=at(3)) == ["derived", "partial", "lonely", "copy"]
+    assert names(created_after=at(3)) == ["derived", "partial", "lonely"]
     # the newest conclusions before a time
     assert names(created_before=at(5), newest=1) == ["partial"]
 
@@ -592,7 +722,7 @@ async def test_time_bounds_include_the_start_and_leave_out_the_end(
     # derived's sources are live but older than the window
     assert window["unresolved_outside"][0] == 2
 
-    # the size check counts the window: six conclusions, two of them in it
+    # the size check counts the window: five conclusions, two of them in it
     monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 2)
     assert client.get(url).status_code == 422
     assert names(created_after=at(3), created_before=at(5)) == ["derived", "partial"]
@@ -713,7 +843,7 @@ async def test_overview_lists_the_limit_and_days_when_asked(
     assert all("days" not in p for p in plain["perspectives"])
 
     body = client.get(url, params={"days": "true"}).json()
-    assert body["conclusions"] == 7
+    assert body["conclusions"] == 6
     assert [(p["observer"], p["observed"]) for p in body["perspectives"]] == [
         (p["observer"], p["observed"]) for p in plain["perspectives"]
     ]
@@ -721,8 +851,12 @@ async def test_overview_lists_the_limit_and_days_when_asked(
     assert days == {
         (alice.name, "bob"): [["2024-01-01", 1, 3], ["2024-01-03", 1, 0]],
         (alice.name, alice.name): [["2024-01-01", 1, 0]],
-        (TEAM, "bob"): [["2024-01-01", 1, 0]],
     }
+    with_scopes = client.get(url, params={"days": "true", "include_scopes": "true"})
+    assert with_scopes.json()["conclusions"] == 6
+    assert [p["days"] for p in with_scopes.json()["perspectives"]][-1] == [
+        ["2024-01-01", 1, 0]
+    ]
     top = body["perspectives"][0]
     assert (top["conclusions"], top["derived"]) == (5, 3)
     assert top["newest_at"] == plain["perspectives"][0]["newest_at"]
@@ -738,18 +872,19 @@ async def test_headers_say_what_the_graph_holds(
     def at(minutes: int) -> str:
         return (T0 + datetime.timedelta(minutes=minutes)).isoformat()
 
+    # the scope's copy, at minute 6, is left out
     whole = client.get(url)
-    assert whole.headers["graph-conclusions"] == "6"
+    assert whole.headers["graph-conclusions"] == "5"
     assert whole.headers["graph-created-first"] == at(0)
-    assert whole.headers["graph-created-last"] == at(6)
+    assert whole.headers["graph-created-last"] == at(5)
 
     cut = client.get(url, params={"newest": 2})
     assert cut.headers["graph-conclusions"] == "2"
-    assert cut.headers["graph-created-first"] == at(5)
+    assert cut.headers["graph-created-first"] == at(4)
 
     unchanged = client.get(url, headers={"If-None-Match": whole.headers["etag"]})
     assert unchanged.status_code == 304
-    assert unchanged.headers["graph-conclusions"] == "6"
+    assert unchanged.headers["graph-conclusions"] == "5"
 
     empty = client.get(url, params={"created_after": at(60)})
     assert empty.status_code == 200
@@ -787,7 +922,7 @@ async def test_a_request_past_the_waiting_bound_is_429(
 
     # the cheap refusals still come first, and are not counted as busy
     assert client.get(url, params={"observer": "no-such-peer"}).status_code == 404
-    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 5)
+    monkeypatch.setattr(settings.GRAPH, "MAX_CONCLUSIONS", 4)
     assert client.get(url).status_code == 422
     busy.assert_called_once_with()
 

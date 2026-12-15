@@ -48,11 +48,21 @@ async def graph_overview(
         description="Also return, for each perspective, its conclusions per UTC day "
         + "as [day, explicit, derived] rows. Only days with a conclusion are listed.",
     ),
+    include_scopes: bool = Query(
+        False,
+        description="Also list perspectives whose observer is a scope. They are left "
+        + "out by default, as scope peers are from the peer list.",
+    ),
     db: AsyncSession = read_db,
 ):
-    """Perspectives and conclusion counts for a workspace graph. Experimental."""
+    """Perspectives and conclusion counts for a workspace graph. Experimental.
+
+    `conclusions` is what a graph that names no observer holds and what its limit
+    counts: every live conclusion except scope copies, in every perspective,
+    listed or not.
+    """
     await require_graph_names(db, workspace_id, ())
-    overview = await get_graph_overview(db, workspace_id, days)
+    overview = await get_graph_overview(db, workspace_id, days, include_scopes)
     return {
         "workspace": overview.workspace,
         "conclusions": overview.conclusions,

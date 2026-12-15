@@ -714,7 +714,7 @@ EXPERIMENTAL_AUTO_WORKSPACES_ENABLED=true
 
 ### Conclusion Graph
 
-`GET /v3/workspaces/{workspace_id}/graph` refuses a graph with more conclusions than this limit. The error asks the caller to filter by observer or observed, and `GET /v3/workspaces/{workspace_id}/graph/overview` lists each observer and observed pair with its count.
+`GET /v3/workspaces/{workspace_id}/graph` refuses a graph with more conclusions than this limit. The error asks the caller to filter by observer or observed, and `GET /v3/workspaces/{workspace_id}/graph/overview` lists each observer and observed pair with its count. A graph that names no observer leaves out the conclusions a scope backfill copied in, so they take no memory in it and don't count toward the limit; a request that names a scope gets its copies, and they count.
 
 ```bash
 GRAPH_MAX_CONCLUSIONS=150000
