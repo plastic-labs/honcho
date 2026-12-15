@@ -17,7 +17,9 @@ PARENT_TABLES = ("workspaces", "peers", "sessions")
 
 
 def _on_heap_table(table: str, statements: str) -> None:
-    # PostgreSQL does not accept autovacuum reloptions on partitioned roots.
+    # PostgreSQL rejects autovacuum reloptions on partitioned roots. Skip both
+    # the reloption changes and ANALYZE on hosted HASH-partitioned tables:
+    # tenant-scoped searches prune to one partition, which autovacuum analyzes.
     op.execute(
         f"""
         DO $$
