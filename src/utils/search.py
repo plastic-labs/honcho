@@ -26,6 +26,7 @@ from sqlalchemy import (
     or_,
     select,
     text,
+    true,
 )
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,7 +38,7 @@ from src.embedding_client import EmbeddingTokenLimitError, embedding_client
 from src.exceptions import SearchTimeoutError, ValidationException
 from src.models import session_peers_table
 from src.telemetry.events import EmbeddingCallPurpose
-from src.utils.filter import apply_filter
+from src.utils.filter import apply_filter, build_filter_condition
 from src.utils.formatting import ILIKE_ESCAPE_CHAR, escape_ilike_pattern
 from src.utils.types import embedding_call_purpose
 from src.vector_store import get_external_vector_store
@@ -581,11 +582,22 @@ async def search(
             live_session_peer_row(),
         )
 
-    stmt = apply_filter(stmt, models.Message, filters)
-
-    has_scope_filter = bool(
-        peer_perspective_name
-        or (filters and filters.keys() - {"workspace_id", "workspace_name"})
+    workspace_keys = {"workspace_id", "workspace_name"}
+    scope_condition = build_filter_condition(
+        models.Message,
+        {
+            key: value
+            for key, value in (filters or {}).items()
+            if key not in workspace_keys
+        },
+    )
+    stmt = apply_filter(
+        stmt,
+        models.Message,
+        {key: value for key, value in (filters or {}).items() if key in workspace_keys},
+    ).where(scope_condition)
+    has_scope_filter = bool(peer_perspective_name) or not scope_condition.compare(
+        true()
     )
     workspace_name: str | None = None
     if filters:

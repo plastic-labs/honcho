@@ -1,6 +1,8 @@
 """search.message_text_condition, message_text_page and matching_messages."""
 
 import time
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -17,6 +19,7 @@ from src.utils.search import (
     matching_messages,
     message_text_condition,
     message_text_page,
+    search,
 )
 
 
@@ -142,6 +145,9 @@ class _Pages:
         wanted = [i for i in ids if i in self._kept]
         return _Result(messages=[_Message(i) for i in reversed(wanted)])
 
+    def expunge(self, _message: _Message) -> None:
+        pass
+
 
 class _Result:
     def __init__(
@@ -155,6 +161,33 @@ class _Result:
 
     def scalars(self) -> list[_Message]:
         return self._messages
+
+
+@pytest.mark.parametrize(
+    "filters",
+    [
+        {"peer_id": "*"},
+        {"session_id": {"in": ["s", "*"]}},
+        {"OR": [{"AND": [{"peer_id": "*"}]}, {"peer_id": "bob"}]},
+    ],
+)
+async def test_wildcard_only_search_uses_the_indexed_workspace_path(
+    monkeypatch: pytest.MonkeyPatch, filters: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(settings, "MULTI_TENANT", True)
+    monkeypatch.setattr(settings, "EMBED_MESSAGES", False)
+    db = _Pages(pages=[[1]], kept={1})
+
+    @asynccontextmanager
+    async def use_test_db(_operation_name: str) -> AsyncGenerator[_Pages]:
+        yield db
+
+    monkeypatch.setattr("src.utils.search.search_db", use_test_db)
+    found = await _bound(
+        lambda: search("hello", filters={"workspace_id": "w", **filters})
+    )
+    assert [m.id for m in found] == [1]
+    assert db.page_reads == 1
 
 
 @pytest.mark.asyncio
