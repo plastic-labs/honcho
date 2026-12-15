@@ -1,6 +1,6 @@
 """Representation History: the changes each dream made to a representation."""
 
-from fastapi import APIRouter, Body, Depends, Path
+from fastapi import APIRouter, Body, Depends, Path, Query
 from fastapi_pagination.bases import AbstractParams
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,6 +30,11 @@ async def list_dreams(
     options: schemas.DreamRunList | None = Body(
         None, description="Filtering options for the dream run list"
     ),
+    include_scopes: bool = Query(
+        False,
+        description="Also list runs whose observer is a scope. They are left out "
+        + "by default, as scope peers are from the peer list.",
+    ),
     params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
 ):
@@ -41,12 +46,16 @@ async def list_dreams(
     representation. `filters` takes the shared filter object, e.g.
     `{"started_at": {"gte": "2026-01-01"}}` for the runs that started in a date
     range. Runs are not pruned unless the server sets a retention window.
+
+    Runs whose observer is a scope are left out unless `include_scopes` is
+    true, including when `observer_id` names a scope.
     """
     stmt = crud.list_runs_stmt(
         workspace_id,
         observed=options.observed_id if options else None,
         observer=options.observer_id if options else None,
         filters=options.filters if options else None,
+        include_scopes=include_scopes,
     )
     return await paginate_offset_or_cursor(db, stmt, params)
 

@@ -885,7 +885,7 @@
           "peers"
         ],
         "summary": "Get Sessions For Peer",
-        "description": "Get all Sessions for a Peer, paginated with optional filters.",
+        "description": "Get all Sessions for a Peer, paginated with optional filters.\n\nReturns 422 if the peer is a scope; list a scope's sessions with\n`POST /workspaces/{workspace_id}/scopes/{scope_id}/sessions/list` instead.",
         "operationId": "get_sessions_for_peer_v3_workspaces__workspace_id__peers__peer_id__sessions_post",
         "security": [
           {
@@ -1190,7 +1190,7 @@
           "peers"
         ],
         "summary": "Get Peer Card",
-        "description": "Get a peer card for a specific peer relationship.\n\nReturns the peer card that the observer peer has for the target peer if it exists.\nIf no target is specified, returns the observer's own peer card.",
+        "description": "Get a peer card for a specific peer relationship.\n\nReturns the peer card that the observer peer has for the target peer if it exists.\nIf no target is specified, returns the observer's own peer card.\n\nReturns 422 if the observer or the target is a scope; read a peer's card\nfrom a scope's perspective with the `scope` option on session context.",
         "operationId": "get_peer_card_v3_workspaces__workspace_id__peers__peer_id__card_get",
         "security": [
           {
@@ -6398,7 +6398,7 @@
           "conclusions"
         ],
         "summary": "List Conclusions",
-        "description": "List Conclusions using optional filters, ordered by recency unless `reverse` is true. Results are paginated.\n\nPass `cursor` (empty for the first page) to use cursor pagination, which\nskips the total count and stays fast at any depth.",
+        "description": "List Conclusions using optional filters, ordered by recency unless `reverse` is true. Results are paginated.\n\nConclusions whose observer is a scope are left out unless `include_scopes`\nis true, including when `filters` names a scope as the observer.\n\nPass `cursor` (empty for the first page) to use cursor pagination, which\nskips the total count and stays fast at any depth.",
         "operationId": "list_conclusions_v3_workspaces__workspace_id__conclusions_list_post",
         "security": [
           {
@@ -6433,6 +6433,18 @@
               "title": "Reverse"
             },
             "description": "Whether to reverse the order of results"
+          },
+          {
+            "name": "include_scopes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Also list conclusions whose observer is a scope. They are left out by default, as scope peers are from the peer list.",
+              "default": false,
+              "title": "Include Scopes"
+            },
+            "description": "Also list conclusions whose observer is a scope. They are left out by default, as scope peers are from the peer list."
           },
           {
             "name": "page",
@@ -7048,7 +7060,7 @@
           "dreams"
         ],
         "summary": "List Dreams",
-        "description": "List dream runs, newest first. Results are paginated.\n\nEach run records what one dream changed in a representation. Filter by\n`observed_id` for a peer's history, and add `observer_id` for a single\nrepresentation. `filters` takes the shared filter object, e.g.\n`{\"started_at\": {\"gte\": \"2026-01-01\"}}` for the runs that started in a date\nrange. Runs are not pruned unless the server sets a retention window.",
+        "description": "List dream runs, newest first. Results are paginated.\n\nEach run records what one dream changed in a representation. Filter by\n`observed_id` for a peer's history, and add `observer_id` for a single\nrepresentation. `filters` takes the shared filter object, e.g.\n`{\"started_at\": {\"gte\": \"2026-01-01\"}}` for the runs that started in a date\nrange. Runs are not pruned unless the server sets a retention window.\n\nRuns whose observer is a scope are left out unless `include_scopes` is\ntrue, including when `observer_id` names a scope.",
         "operationId": "list_dreams_v3_workspaces__workspace_id__dreams_list_post",
         "security": [
           {
@@ -7064,6 +7076,18 @@
               "type": "string",
               "title": "Workspace Id"
             }
+          },
+          {
+            "name": "include_scopes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Also list runs whose observer is a scope. They are left out by default, as scope peers are from the peer list.",
+              "default": false,
+              "title": "Include Scopes"
+            },
+            "description": "Also list runs whose observer is a scope. They are left out by default, as scope peers are from the peer list."
           },
           {
             "name": "page",

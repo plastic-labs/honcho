@@ -25,7 +25,11 @@ from src.crud.dream_history import (
     record_removed,
 )
 from src.crud.lifecycle import live_document_row
-from src.crud.peer import get_peer, reject_scope_observed
+from src.crud.peer import (
+    exclude_scope_observers,
+    get_peer,
+    reject_scope_observed,
+)
 from src.crud.session import get_session
 from src.dependencies import tracked_db
 from src.embedding_client import EmbeddingTokenLimitError, embedding_client
@@ -140,6 +144,7 @@ def get_documents_with_filters(
     *,
     filters: dict[str, Any] | None = None,
     reverse: bool = False,
+    include_scopes: bool = False,
 ) -> Select[tuple[models.Document]]:
     """
     Get all documents using custom filters.
@@ -151,6 +156,8 @@ def get_documents_with_filters(
         workspace_name: Name of the workspace
         filters: Optional filters to apply
         reverse: Whether to reverse the order (oldest first)
+        include_scopes: Also list documents whose observer is a scope peer,
+            which are left out by default (see ``exclude_scope_observers``).
 
     Returns:
         Select query for documents
@@ -161,6 +168,8 @@ def get_documents_with_filters(
         .where(models.Document.workspace_name == workspace_name)
         .where(live_document_row(workspace_name))
     )
+    if not include_scopes:
+        stmt = exclude_scope_observers(stmt, models.Document.observer, workspace_name)
 
     # Apply additional filters if provided
     stmt = apply_filter(stmt, models.Document, filters)

@@ -229,12 +229,18 @@ def list_runs_stmt(
     observed: str | None = None,
     observer: str | None = None,
     filters: dict[str, Any] | None = None,
+    include_scopes: bool = False,
 ) -> Select[tuple[models.DreamRun]]:
     """Runs in a workspace, newest first.
 
     ``observed`` and ``observer`` narrow to one peer's runs; ``filters`` is the
     shared filter object (see ``apply_filter``), ANDed with them.
+    Runs whose observer is a scope peer are left out unless ``include_scopes``,
+    even when ``observer`` names a scope (see ``exclude_scope_observers``).
     """
+    # Imported here: crud.peer imports crud.workspace, which imports this module.
+    from src.crud.peer import exclude_scope_observers
+
     stmt = select(models.DreamRun).where(
         models.DreamRun.tenant_id == models.scoped_tenant_id(),
         models.DreamRun.workspace_name == workspace_name,
@@ -244,6 +250,8 @@ def list_runs_stmt(
         stmt = stmt.where(models.DreamRun.observed == observed)
     if observer is not None:
         stmt = stmt.where(models.DreamRun.observer == observer)
+    if not include_scopes:
+        stmt = exclude_scope_observers(stmt, models.DreamRun.observer, workspace_name)
     stmt = apply_filter(stmt, models.DreamRun, filters)
     return stmt.order_by(models.DreamRun.started_at.desc(), models.DreamRun.id.desc())
 

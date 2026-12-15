@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Scope peers are hidden from more of the API, as the peer list already hides them. `POST /workspaces/{workspace_id}/conclusions/list` leaves out conclusions whose observer is a scope peer, which covers the copies a scope keeps of its member sessions' conclusions and what dreams write under a scope, and `POST /workspaces/{workspace_id}/dreams/list` leaves out runs whose observer is a scope peer. Callers that list all conclusions or dream runs get fewer rows. Both take `include_scopes=true` as a query parameter, as the session list does, to list them again; without it, naming a scope as the observer (`filters.observer`, `observer_id`) returns nothing. `GET /peers/{peer_id}/card` refuses a scope as the peer or the `target`, and `POST /peers/{peer_id}/sessions` refuses a scope as the peer, both with 422, as peer chat, representation and context already do; a scope's sessions are listed through `POST /scopes/{scope_id}/sessions/list`. `GET /conclusions/{conclusion_id}` is unchanged
+
 ## [3.9.0] - 2026-12-14
 
 ### Added

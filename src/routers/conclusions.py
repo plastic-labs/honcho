@@ -72,11 +72,19 @@ async def list_conclusions(
         False,
         description="Whether to reverse the order of results",
     ),
+    include_scopes: bool = Query(
+        False,
+        description="Also list conclusions whose observer is a scope. They are "
+        + "left out by default, as scope peers are from the peer list.",
+    ),
     params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
 ):
     """
     List Conclusions using optional filters, ordered by recency unless `reverse` is true. Results are paginated.
+
+    Conclusions whose observer is a scope are left out unless `include_scopes`
+    is true, including when `filters` names a scope as the observer.
 
     Pass `cursor` (empty for the first page) to use cursor pagination, which
     skips the total count and stays fast at any depth.
@@ -91,6 +99,7 @@ async def list_conclusions(
         workspace_name=workspace_id,
         filters=filters,
         reverse=reverse or False,
+        include_scopes=include_scopes,
     )
 
     return await paginate_offset_or_cursor(db, stmt, params)

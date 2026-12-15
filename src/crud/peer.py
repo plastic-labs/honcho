@@ -3,13 +3,13 @@
 import re
 from collections.abc import Collection, Iterable
 from logging import getLogger
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from cashews import NOT_NONE
-from sqlalchemy import ColumnElement, Select, and_, select
+from sqlalchemy import ColumnElement, Select, and_, exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import make_transient_to_detached
+from sqlalchemy.orm import InstrumentedAttribute, make_transient_to_detached
 
 from src import models, schemas
 from src.cache.client import (
@@ -124,6 +124,37 @@ def scope_peer_clause() -> ColumnElement[bool]:
     return and_(
         models.Peer.name.startswith(scopes_util.SCOPE_PEER_PREFIX, autoescape=True),
         models.Peer.internal_metadata.contains({"kind": scopes_util.SCOPE_KIND}),
+    )
+
+
+_RowT = TypeVar("_RowT", bound=tuple[Any, ...])
+
+
+def exclude_scope_observers(
+    stmt: Select[_RowT],
+    observer: InstrumentedAttribute[str],
+    workspace_name: str,
+) -> Select[_RowT]:
+    """Leave out rows whose observer is a scope peer.
+
+    The list-route counterpart of ``get_peers`` leaving scope peers out by
+    default. Keyed on the observer rather than on a copy mark, so it covers both
+    the copies a scope backfill makes and what dreams write under a scope.
+
+    Args:
+        stmt: A select over a table with an observer column.
+        observer: That table's observer column, e.g. ``models.Document.observer``.
+        workspace_name: The workspace the query reads, to match peers in.
+    """
+    return stmt.where(
+        ~exists(
+            select(models.Peer.id).where(
+                models.Peer.tenant_id == models.scoped_tenant_id(),
+                models.Peer.workspace_name == workspace_name,
+                models.Peer.name == observer,
+                scope_peer_clause(),
+            )
+        )
     )
 
 
