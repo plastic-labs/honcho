@@ -291,7 +291,16 @@ describe('migration', () => {
     const marked = block?.schemaVersion === 2
     const g =
       block?.oauth?.accessToken ?? block?.auth?.oauth?.accessToken ?? null
-    const old: Record<string, any> = marked ? block! : legacy(file, 'h')
+    // The old reader's settings, and where it has none, the block's own.
+    const read = legacy(file, 'h') as Record<string, any>
+    const old: Record<string, any> = marked
+      ? block!
+      : Object.fromEntries(
+          ['apiKey', 'peerName', 'workspace', 'aiPeer', 'baseUrl'].map((k) => [
+            k,
+            read[k] ?? block?.[k],
+          ])
+        )
     const server = g && !marked ? CLOUD : normalizeBaseUrl(old.baseUrl ?? CLOUD)
     const key = g && !marked ? null : (old.apiKey ?? null)
     const names = {
@@ -364,6 +373,46 @@ describe('migration', () => {
       }
     }
     expect(failures).toEqual([])
+  })
+
+  test('an unmarked block in the current shape survives unchanged except the mark', async () => {
+    const block = {
+      apiKey: 'own',
+      baseUrl: 'http://127.0.0.1:9101',
+      peerName: 'alice',
+      workspace: 'myws',
+      aiPeer: 'claude',
+    }
+    const path = tmp({ hosts: { h: block } })
+    await migrateHost(path, 'h', [], claudeHonchoReader)
+    expect(read(path).hosts.h).toEqual({ ...block, schemaVersion: 2 })
+    // Every reader keeps what it has no value for, and its own value otherwise.
+    for (const [rn, legacy] of Object.entries(readers)) {
+      const file = { hosts: { h: block } }
+      const path = tmp(file)
+      await migrateHost(path, 'h', [], legacy)
+      const old = legacy(file, 'h') as Record<string, unknown>
+      const want = Object.fromEntries(
+        Object.entries(block).map(([k, v]) => [k, old[k] ?? v])
+      )
+      expect({ rn, block: read(path).hosts.h }).toEqual({
+        rn,
+        block: { ...want, schemaVersion: 2 },
+      })
+    }
+  })
+
+  test('the old reader still wins where it read another value', async () => {
+    const path = tmp({
+      peerName: 'top-peer',
+      hosts: { h: { peerName: 'own', endpoint: { baseUrl: `${SELF}/v3` } } },
+    })
+    await migrateHost(path, 'h', [], claudeHonchoReader)
+    expect(read(path).hosts.h).toEqual({
+      peerName: 'top-peer',
+      baseUrl: SELF,
+      schemaVersion: 2,
+    })
   })
 
   test('a block made by sign-in takes no key or server from the top level', async () => {

@@ -9,6 +9,10 @@ This package versions independently of the Honcho API, `@honcho-ai/sdk`, and hos
 
 ## [Unreleased]
 
+### Fixed
+
+- `migrateHost` / `hostMigration` keep a setting already in an unmarked block when the plugin's `LegacyReader` has no value for it, instead of removing it. A `hosts.<host>` block written by hand in the current shape without `schemaVersion` (the shape claude-honcho's README showed for a local server) lost its `baseUrl` and `peerName` on the plugin's first start. Where the reader has a different value, the reader still wins.
+
 ## [0.2.0] - 2026-11-11
 
 ### Added

@@ -313,8 +313,9 @@ export function checkConfig(file: unknown): ConfigIssue[] {
 }
 
 /**
- * What a plugin's block needs. Once, while it is unmarked: exactly what the
- * plugin used before (`legacy`, `v01Reader` by default), and the mark. A block
+ * What a plugin's block needs. Once, while it is unmarked: what the plugin used
+ * before (`legacy`, `v01Reader` by default) where it differs from the block, and
+ * the mark; a setting only the block has is kept. A block
  * already signed in keeps its grant on Honcho cloud rather than the key and
  * server it read before. Every time: an old `auth.oauth` grant moves to `oauth`,
  * and old key names and `deadKeys` go. Never touches another host's block or the
@@ -339,11 +340,11 @@ export function hostMigration(
     const signedIn = isGrant(block.oauth) || grant !== undefined
     if (old.baseUrl && sameServer(old.baseUrl, undefined))
       old.baseUrl = undefined
+    // A key already in the block stays unless the old reader read another value:
+    // a block written by hand in the current shape, without the mark, keeps it.
     for (const key of MOVABLE) {
       if (signedIn && (key === 'apiKey' || key === 'baseUrl')) continue
       if (old[key] !== undefined && block[key] !== old[key]) set[key] = old[key]
-      else if (old[key] === undefined && block[key] !== undefined)
-        drop.push(key)
     }
     set.schemaVersion = CONFIG_SCHEMA_VERSION
   }
