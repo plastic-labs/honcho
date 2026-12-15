@@ -6705,7 +6705,7 @@
           "graph"
         ],
         "summary": "Graph Overview",
-        "description": "Perspectives and conclusion counts for a workspace graph. Experimental.\n\n`conclusions` is what a graph that names no observer holds and what its limit\ncounts: every live conclusion except scope copies, in every perspective,\nlisted or not.",
+        "description": "Perspectives and conclusion counts for a workspace graph. Experimental.\n\n`conclusions` is what a graph that names no observer holds and what its limit\ncounts: every live conclusion except those in scope perspectives, which it\nnever counts, even when include_scopes lists them.",
         "operationId": "graph_overview_v3_workspaces__workspace_id__graph_overview_get",
         "security": [
           {

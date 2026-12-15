@@ -269,22 +269,22 @@ def test_a_plain_graph_reads_one_row_past_the_limit_in_no_order():
     assert LIMIT + 1 in values
 
 
-def test_only_a_graph_that_names_its_observer_reads_scope_copies():
-    # the condition that leaves copies out; is_copy in the select list reads the
-    # same key, so the test looks for the IS NOT TRUE around it
-    def leaves_copies_out(sql: str) -> bool:
-        return ")) IS NOT true" in sql
+def test_only_a_graph_that_names_its_observer_reads_scope_perspectives():
+    # the condition that leaves scope perspectives out; the liveness filter has one
+    # observer NOT IN of its own, for deleted peers
+    def leaves_scopes_out(sql: str) -> bool:
+        return sql.count("observer NOT IN") > 1
 
-    assert leaves_copies_out(_node_query(observer=None)[0])
-    assert leaves_copies_out(_node_query(observer=None, observed=None)[0])
-    assert not leaves_copies_out(_node_query(observer="alice", observed=None)[0])
-    assert not leaves_copies_out(_node_query()[0])
+    assert leaves_scopes_out(_node_query(observer=None)[0])
+    assert leaves_scopes_out(_node_query(observer=None, observed=None)[0])
+    assert not leaves_scopes_out(_node_query(observer="alice", observed=None)[0])
+    assert not leaves_scopes_out(_node_query()[0])
     named = GraphSlice(perspectives=[("alice", "bob"), ("scope.team", "bob")])
-    assert not leaves_copies_out(_node_query(named, None, None, None)[0])
+    assert not leaves_scopes_out(_node_query(named, None, None, None)[0])
     # under newest, outside the ordered read, which keeps to the index's columns
     read, rest = _ordered_read(_node_query(newest=3, observer=None, observed=None)[0])
-    assert not leaves_copies_out(read)
-    assert "(recent.internal_metadata ?" in rest and leaves_copies_out(rest)
+    assert "observer NOT IN" not in read
+    assert leaves_scopes_out(rest)
 
 
 def _ordered_read(sql: str) -> tuple[str, str]:
@@ -326,9 +326,10 @@ def test_newest_reads_documents_in_the_order_of_the_recency_index():
         " ORDER BY public.documents.created_at DESC, public.documents.id DESC"
         + " LIMIT ALL OFFSET 0"
     )
-    # liveness and the cut come after the ordered read
+    # liveness, the scope perspectives left out and the cut come after the
+    # ordered read
     assert "NOT IN" not in read and "EXISTS" not in read
-    assert rest.count("NOT IN") == 3
+    assert rest.count("NOT IN") == 4
     assert rest.endswith(
         "ORDER BY recent.created_at DESC, recent.id DESC LIMIT %(param_3)s),"
     )
@@ -429,11 +430,10 @@ def test_levels_narrow_the_conclusions_read():
 
 def test_days_fold_into_perspectives_in_the_order_given():
     noon = datetime(2024, 1, 3, 12, tzinfo=UTC)
-    day_one = datetime(2024, 1, 1, tzinfo=UTC)
     rows = [
-        ("alice", "bob", date(2024, 1, 1), 4, 3, day_one, 1),
-        ("alice", "bob", date(2024, 1, 3), 2, 0, noon, 1),
-        ("alice", "alice", date(2024, 1, 1), 1, 0, day_one, 0),
+        ("alice", "bob", date(2024, 1, 1), 4, 3, datetime(2024, 1, 1, tzinfo=UTC)),
+        ("alice", "bob", date(2024, 1, 3), 2, 0, noon),
+        ("alice", "alice", date(2024, 1, 1), 1, 0, datetime(2024, 1, 1, tzinfo=UTC)),
     ]
 
     bob, me = summarize_days(rows)
@@ -444,7 +444,6 @@ def test_days_fold_into_perspectives_in_the_order_given():
         3,
         noon,
     )
-    assert (bob.copies, me.copies) == (2, 0)
     # (day, explicit, derived), and no row for the day with nothing
     assert bob.days == [(date(2024, 1, 1), 1, 3), (date(2024, 1, 3), 2, 0)]
     assert (me.observed, me.conclusions, me.days) == (

@@ -486,6 +486,44 @@ async def test_scope_copies_do_not_count_toward_the_limit(
     assert scope["is_copy"] == [True, True, True]
 
 
+async def test_what_a_scope_derived_from_its_copies_leaves_with_them(
+    client: TestClient, db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    """A graph that names no observer leaves out the whole scope perspective, so
+    nothing in it cites a copy it left out."""
+    workspace, alice = sample_data
+    ids = await _seed(db_session, workspace, alice)
+    dreamed = models.Document(
+        workspace_name=workspace.name,
+        observer=TEAM,
+        observed="bob",
+        content="what the scope's dream derived from its copy",
+        level="deductive",
+        created_at=T0 + datetime.timedelta(minutes=7),
+    )
+    dreamed.source_ids = [ids["copy"]]
+    db_session.add(dreamed)
+    await db_session.commit()
+    ids["dreamed"] = dreamed.id
+    url = f"/v3/workspaces/{workspace.name}/graph"
+
+    whole = _decode(client.get(url).content)
+    assert _names(whole, ids) == ["root", "other", "derived", "partial", "lonely"]
+    assert not any(whole["unresolved_outside"])
+    assert client.get(f"{url}/overview").json()["conclusions"] == 5
+
+    scope = _decode(client.get(url, params={"observer": TEAM}).content)
+    order = _names(scope, ids)
+    assert order == ["copy", "dreamed"]
+    assert scope["sources"][order.index("dreamed")] == [order.index("copy")]
+    assert scope["lineage"][order.index("dreamed")] == "complete"
+
+    listed = client.get(f"{url}/overview", params={"include_scopes": "true"}).json()
+    team = [p for p in listed["perspectives"] if p["observer"] == TEAM]
+    assert [(p["conclusions"], p["derived"]) for p in team] == [(2, 1)]
+    assert listed["conclusions"] == 5
+
+
 async def test_overview_counts_live_conclusions_per_perspective(
     client: TestClient, db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
 ):

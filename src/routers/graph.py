@@ -58,8 +58,8 @@ async def graph_overview(
     """Perspectives and conclusion counts for a workspace graph. Experimental.
 
     `conclusions` is what a graph that names no observer holds and what its limit
-    counts: every live conclusion except scope copies, in every perspective,
-    listed or not.
+    counts: every live conclusion except those in scope perspectives, which it
+    never counts, even when include_scopes lists them.
     """
     await require_graph_names(db, workspace_id, ())
     overview = await get_graph_overview(db, workspace_id, days, include_scopes)
