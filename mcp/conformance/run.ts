@@ -31,6 +31,7 @@ declare const Bun: {
 declare const process: {
   argv: string[]
   kill(pid: number, signal?: string): void
+  on(event: 'SIGINT' | 'SIGTERM', listener: () => void): void
   env: Record<string, string | undefined>
   exit(code: number): never
 }
@@ -125,18 +126,39 @@ function startHost(): ChildProcess {
   })
 }
 
-async function waitForHost(timeoutMs: number): Promise<void> {
+/** Whether anything answers HTTP on the host's port. */
+async function hostAnswers(): Promise<boolean> {
+  try {
+    await fetch(`http://127.0.0.1:${target.port}${target.path}`, {
+      method: 'OPTIONS',
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Waits until the host answers, failing at once if it exits first. The port
+ * was free before the host started, so an answer while the host is still
+ * running comes from the host and not from a leftover server.
+ */
+async function waitForHost(
+  child: ChildProcess,
+  timeoutMs: number
+): Promise<void> {
+  const exited = () =>
+    new Error(
+      `${host} host exited before it was ready (exit code ${child.exitCode ?? child.signalCode})`
+    )
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    try {
-      // Any HTTP answer means the host is listening.
-      await fetch(`http://127.0.0.1:${target.port}${target.path}`, {
-        method: 'OPTIONS',
-      })
+    if (child.exitCode !== null || child.signalCode !== null) throw exited()
+    if (await hostAnswers()) {
+      if (child.exitCode !== null || child.signalCode !== null) throw exited()
       return
-    } catch {
-      await new Promise((r) => setTimeout(r, 500))
     }
+    await new Promise((r) => setTimeout(r, 500))
   }
   throw new Error(`${host} host did not start within ${timeoutMs}ms`)
 }
@@ -176,16 +198,44 @@ function runSuite(): Promise<number> {
   })
 }
 
+// A server left on the host's port (say, from an interrupted run) would answer
+// in place of the host this run starts, and the suite would test it instead.
+if (await hostAnswers()) {
+  console.error(
+    `Port ${target.port} is already in use. Stop whatever is serving it (a leftover run?) and try again.`
+  )
+  front.stop(true)
+  fakeHoncho.stop(true)
+  process.exit(1)
+}
+
 const child = startHost()
+
+let cleanup: Promise<void> | undefined
+function stopAll(): Promise<void> {
+  cleanup ??= (async () => {
+    await stopHost(child)
+    front.stop(true)
+    fakeHoncho.stop(true)
+  })()
+  return cleanup
+}
+
+// The host runs in its own process group, so Ctrl-C in the terminal does not
+// reach it. Stop it here, or it keeps holding its port after this run ends.
+for (const name of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(name, () => {
+    void stopAll().then(() => process.exit(130))
+  })
+}
+
 let code = 1
 try {
-  await waitForHost(60_000)
+  await waitForHost(child, 60_000)
   code = await runSuite()
 } catch (e) {
   console.error(e instanceof Error ? e.message : e)
 } finally {
-  await stopHost(child)
-  front.stop(true)
-  fakeHoncho.stop(true)
+  await stopAll()
 }
 process.exit(code)

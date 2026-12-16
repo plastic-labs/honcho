@@ -37,6 +37,6 @@ server:
   # check is about. The runner's front also rewrites Host on the way through.
   - dns-rebinding-protection:localhost-host-rebinding-rejected
   # Worker only: it serves each request statelessly and issues no session ID,
-  # so the multiple-streams scenario has nothing to test and reports only a
+  # so the multiple-streams scenario has nothing to test and reports only this
   # warning, which the suite counts as a failure.
-  - server-sse-multiple-streams
+  - server-sse-multiple-streams:server-sse-multiple-streams-session
