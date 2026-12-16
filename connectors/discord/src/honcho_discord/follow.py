@@ -599,6 +599,10 @@ class Follower:
         self._check_overflow()
         if self._gaps.get(cid, -1) <= epoch:
             self._gaps.pop(cid, None)
+            # Nothing at or before the starting ID is wanted, so it is a position
+            # a quiet channel keeps too; a restart without `--since` then doesn't
+            # read its whole history.
+            cursor.at = max(cursor.at, self.start_after)
         self._advance(cid)
 
     def _check_overflow(self) -> None:

@@ -234,6 +234,14 @@ def test_a_saved_position_wins_over_a_starting_id() -> None:
     assert sink.ids() == ["3", "4", "5", "6", "7"]
 
 
+def test_a_quiet_channel_keeps_the_starting_id_as_its_position() -> None:
+    fake, sink = FakeDiscord(), FakeSink()
+    follow(fake, sink, [READY], channel_ids={"200", "210"}, start_after=100)
+
+    assert sink.ids() == []
+    assert sink.cursors() == {"200": "100", "210": "100", "300": "100"}
+
+
 def test_a_date_is_the_first_message_id_made_at_it() -> None:
     when = datetime.datetime(2026, 9, 11, tzinfo=datetime.UTC)
 
