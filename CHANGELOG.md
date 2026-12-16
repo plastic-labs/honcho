@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
-- `--since YYYY-MM-DD` on the Discord connector (`honcho ingest from discord` and `honcho-discord export`), as the GitHub, Linear and Granola connectors have: only messages sent since that date (UTC) are read. Without it a server's whole history is read. With `--follow` it bounds each channel's first read; after that the saved position is used (#PR)
+- `--since YYYY-MM-DD` on the Discord connector (`honcho ingest from discord` and `honcho-discord export`), as the GitHub, Linear and Granola connectors have: only messages sent since that date (UTC) are read. Without it a server's whole history is read. With `--follow` it bounds each channel's first read; after that the saved position is used (#1761)
 
 ### Changed
 
