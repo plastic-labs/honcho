@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import functools
 import logging
@@ -362,67 +363,104 @@ async def stream_final_response(
             await stream.aclose()
 
 
+@dataclasses.dataclass(frozen=True)
+class _ToolCallOutcome:
+    message: ToolMessage
+    record: dict[str, Any] | None
+    succeeded: bool
+
+
+async def _execute_tool_call(
+    seq: int,
+    tool_call: dict[str, Any],
+    tool_executor: Callable[[str, dict[str, Any]], Any],
+) -> _ToolCallOutcome:
+    """Run one tool call. `record` is its `all_tool_calls` entry, None if it raised."""
+    tool_name = tool_call["name"]
+    tool_input = tool_call["input"]
+    tool_id = tool_call.get("id", "")
+
+    logger.debug(f"Executing tool: {tool_name}")
+
+    # the executor closure reads these from
+    # ContextVars to populate AgentToolCallCompletedEvent. Set BEFORE
+    # the executor call so two calls to the same tool in one iteration
+    # get distinct seq values. Reset last-tool metadata so we never
+    # observe stale state from a prior call.
+    set_current_tool_call_seq(seq, tool_id or None)
+    set_last_tool_metadata({})
+    set_last_tool_error(False)
+
+    try:
+        tool_result = await tool_executor(tool_name, tool_input)
+    except Exception as e:
+        logger.error(f"Tool execution failed for {tool_name}: {e}")
+        return _ToolCallOutcome(
+            message=ToolMessage(
+                tool_call_id=tool_id,
+                name=tool_name,
+                content=f"Error: {str(e)}",
+                is_error=True,
+            ),
+            record=None,
+            succeeded=False,
+        )
+    # Stash ToolResult.metadata on all_tool_calls so specialist rollups can
+    # read created/deleted observation counts without round-tripping through
+    # the event store. The executor reports handler failures as returned
+    # strings, so a normal return is not proof of success.
+    return _ToolCallOutcome(
+        message=ToolMessage(
+            tool_call_id=tool_id, name=tool_name, content=str(tool_result)
+        ),
+        record={
+            "tool_name": tool_name,
+            "tool_input": tool_input,
+            "tool_result": tool_result,
+            "tool_result_metadata": get_last_tool_metadata(),
+        },
+        succeeded=not get_last_tool_error(),
+    )
+
+
 async def _execute_tool_calls(
     tool_calls: list[dict[str, Any]],
     tool_executor: Callable[[str, dict[str, Any]], Any],
     all_tool_calls: list[dict[str, Any]],
 ) -> tuple[list[ToolMessage], set[str]]:
-    """Run one response's tool calls in order.
+    """Run one response's tool calls.
+
+    They run concurrently when every call names a tool in the executor's
+    `read_only_tools` (an optional attribute), otherwise one after another, so
+    a turn that writes keeps its order. Each concurrent call is its own task
+    with its own copy of the context, so the per-call ContextVars the executor
+    reads and sets stay separate. Results keep the order of the calls.
 
     Successful calls are appended to `all_tool_calls`. Returns the results to
     send back to the model and the names of the tools that succeeded.
     """
+    read_only: Collection[str] = getattr(tool_executor, "read_only_tools", ())
+    if len(tool_calls) > 1 and all(call["name"] in read_only for call in tool_calls):
+        outcomes = await asyncio.gather(
+            *(
+                _execute_tool_call(seq, call, tool_executor)
+                for seq, call in enumerate(tool_calls)
+            )
+        )
+    else:
+        outcomes = [
+            await _execute_tool_call(seq, call, tool_executor)
+            for seq, call in enumerate(tool_calls)
+        ]
+
     tool_results: list[ToolMessage] = []
     succeeded_tools: set[str] = set()
-    for seq, tool_call in enumerate(tool_calls):
-        tool_name = tool_call["name"]
-        tool_input = tool_call["input"]
-        tool_id = tool_call.get("id", "")
-
-        logger.debug(f"Executing tool: {tool_name}")
-
-        # the executor closure reads these from
-        # ContextVars to populate AgentToolCallCompletedEvent. Set BEFORE
-        # the executor call so two calls to the same tool in one iteration
-        # get distinct seq values. Reset last-tool metadata so we never
-        # observe stale state from a prior call.
-        set_current_tool_call_seq(seq, tool_id or None)
-        set_last_tool_metadata({})
-        set_last_tool_error(False)
-
-        try:
-            tool_result = await tool_executor(tool_name, tool_input)
-            # Stash ToolResult.metadata on all_tool_calls so
-            # specialist rollups can read created/deleted observation
-            # counts without round-tripping through the event store.
-            tool_result_metadata = get_last_tool_metadata()
-            # The executor reports handler failures as returned
-            # strings, so a normal return is not proof of success.
-            if not get_last_tool_error():
-                succeeded_tools.add(tool_name)
-            tool_results.append(
-                ToolMessage(
-                    tool_call_id=tool_id, name=tool_name, content=str(tool_result)
-                )
-            )
-            all_tool_calls.append(
-                {
-                    "tool_name": tool_name,
-                    "tool_input": tool_input,
-                    "tool_result": tool_result,
-                    "tool_result_metadata": tool_result_metadata,
-                }
-            )
-        except Exception as e:
-            logger.error(f"Tool execution failed for {tool_name}: {e}")
-            tool_results.append(
-                ToolMessage(
-                    tool_call_id=tool_id,
-                    name=tool_name,
-                    content=f"Error: {str(e)}",
-                    is_error=True,
-                )
-            )
+    for call, outcome in zip(tool_calls, outcomes, strict=True):
+        tool_results.append(outcome.message)
+        if outcome.record is not None:
+            all_tool_calls.append(outcome.record)
+        if outcome.succeeded:
+            succeeded_tools.add(call["name"])
     return tool_results, succeeded_tools
 
 
