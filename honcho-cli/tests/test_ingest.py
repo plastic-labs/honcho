@@ -567,6 +567,64 @@ def test_derive_watch_follows_the_queue_until_it_is_empty(cfg, runner):
     assert client.queue_status.call_count == 4
 
 
+def _records(**counts: int) -> IngestRecordCounts:
+    """Record counts as a server that reports derived and failed sends them."""
+    return IngestRecordCounts.model_validate(
+        {"deferred": 0, "pending": 0, "queued": 0, "derived": 0, "failed": 0, **counts}
+    )
+
+
+def test_derive_watch_follows_the_records_until_derived(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    steps = [
+        _records(pending=5, queued=53),
+        _records(queued=10, derived=48),
+        _records(derived=56, failed=2),
+    ]
+    client = _client(
+        ingest_derive=MagicMock(
+            return_value=IngestDeriveResponse(pending=58, remaining=0)
+        ),
+        ingest_estimate=MagicMock(return_value=ESTIMATE),
+        ingest_status=MagicMock(
+            side_effect=[STATUS.model_copy(update={"records": r}) for r in steps]
+        ),
+    )
+    with (
+        patch(
+            "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+        ),
+        patch("honcho_cli.commands.ingest.time.sleep"),
+    ):
+        result = runner.invoke(
+            app, ["ingest", "derive", "--watch", "-w", "ws1", "--yes"]
+        )
+
+    assert result.exit_code == 0, result.stderr
+    # This import's own records, not the whole queue.
+    client.queue_status.assert_not_called()
+    assert "48 derived · 10 to go" in result.stderr
+    out = " ".join(result.stdout.split())
+    assert "Derivation finished: 56 records derived, 2 failed." in out
+
+
+def test_status_shows_derived_and_failed_records(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    client = _review_client(
+        ingest_status=MagicMock(
+            return_value=STATUS.model_copy(
+                update={"records": _records(queued=3, derived=50, failed=5)}
+            )
+        )
+    )
+
+    result = _status(runner, client)
+
+    assert result.exit_code == 0, result.stderr
+    line = " ".join(result.stdout.split())
+    assert "3 queued · 50 derived · 5 failed" in line
+
+
 AS_OF = datetime.datetime(2026, 12, 9, 12, tzinfo=datetime.UTC)
 
 

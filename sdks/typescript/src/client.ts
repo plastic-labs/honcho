@@ -1846,6 +1846,8 @@ export class Honcho {
     return {
       records: {
         ...s.records,
+        derived: s.records.derived ?? 0,
+        failed: s.records.failed ?? 0,
         deleted: s.records.deleted ?? 0,
         held: s.records.held ?? 0,
         discarded: s.records.discarded ?? 0,

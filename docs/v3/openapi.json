@@ -10408,7 +10408,19 @@
           "queued": {
             "type": "integer",
             "title": "Queued",
-            "description": "Queued for derivation, or derived"
+            "description": "Queued, their derivation not yet finished"
+          },
+          "derived": {
+            "type": "integer",
+            "title": "Derived",
+            "description": "Derived: the work their release queued has finished. Also records whose receipt retention deleted",
+            "default": 0
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed",
+            "description": "Queued, and some of their derivation failed. Failed work isn't retried",
+            "default": 0
           },
           "deleted": {
             "type": "integer",

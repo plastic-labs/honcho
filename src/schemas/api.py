@@ -893,7 +893,17 @@ class IngestRecordCounts(BaseModel):
         ..., description="Stored, waiting for POST /ingest/derive to release them"
     )
     pending: int = Field(..., description="Released, about to be queued")
-    queued: int = Field(..., description="Queued for derivation, or derived")
+    queued: int = Field(..., description="Queued, their derivation not yet finished")
+    derived: int = Field(
+        default=0,
+        description="Derived: the work their release queued has finished. Also"
+        + " records whose receipt retention deleted",
+    )
+    failed: int = Field(
+        default=0,
+        description="Queued, and some of their derivation failed. Failed work"
+        + " isn't retried",
+    )
     deleted: int = Field(
         default=0,
         description="Tombstones: records the source deleted, kept so they don't"
