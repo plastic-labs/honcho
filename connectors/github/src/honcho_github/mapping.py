@@ -510,6 +510,10 @@ def review_comment_record(
 # otherwise read as a person's.
 AGENT_COMMIT_EMAILS: frozenset[str] = frozenset({"noreply@anthropic.com"})
 
+# github.com accounts that are coding agents (Claude Code's commits link to
+# `claude`), so a mention of one names a bot even with none of its commits read.
+AGENT_LOGINS: frozenset[str] = frozenset({"claude"})
+
 
 def commit_author(node: Json) -> Person | None:
     """A commit's author: its linked account, or a bot named by git.

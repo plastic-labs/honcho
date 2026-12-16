@@ -22,6 +22,7 @@ from honcho import BotRecords, filter_bot_records
 
 from honcho_github.client import GitHubClient, GitHubError
 from honcho_github.mapping import (
+    AGENT_LOGINS,
     Json,
     Person,
     Repo,
@@ -537,9 +538,20 @@ def records_for(
         if found is None:
             return
         p = person(actor)
+        key = found["id"] or f"login:{found['login']}"
+        if (
+            p is not None
+            and instance == instance_for("github.com")
+            and p["name"].casefold() in AGENT_LOGINS
+        ):
+            # A coding agent's account: a bot under its plain login, so `@claude`
+            # finds it.
+            known[p["name"].casefold()] = {**p, "bot": True}
+            accounts[key] = {**found, "bot": True}
+            return
         if p is not None:
             known.setdefault(login_key(p), p)
-        accounts.setdefault(found["id"] or f"login:{found['login']}", found)
+        accounts.setdefault(key, found)
 
     texts: list[str] = []
     for thread, node, comments, reviews, review_threads in fetched.threads:

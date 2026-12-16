@@ -625,3 +625,25 @@ def test_a_mentioned_coding_agent_keeps_its_commit(tmp_path: Path) -> None:
     assert accounts["claude"]["bot"] is True
     kept, _ = filter_bot_records(records)
     assert "C_agent" in {r["source_id"] for r in kept}
+
+
+def test_a_mention_of_claude_is_the_agent_without_its_commits(tmp_path: Path) -> None:
+    """A follower's poll can hold `@claude` and none of its commits: the account
+    is a coding agent's on github.com either way."""
+    fake = FakeGitHub()
+    fake.users["claude"] = {
+        "__typename": "User",
+        "login": "claude",
+        "databaseId": 81847,
+        "name": "Claude",
+    }
+    fake.pulls[0]["comments"] = page(
+        [item("PC_9", "2026-11-03T09:00:00Z", ALEX, "@claude can you add tests?")]
+    )
+    out = tmp_path / "export"
+
+    export(_client(fake), ["acme/web"], [], lambda: JsonlSink(out))
+
+    by_id = {r["source_id"]: r for r in _read(out, "records.jsonl")}
+    [claude] = by_id["PC_9"]["participants"]
+    assert claude["name"] == "claude" and claude["bot"] is True
