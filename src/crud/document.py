@@ -25,7 +25,11 @@ from src.crud.dream_history import (
     record_removed,
 )
 from src.crud.lifecycle import live_document_row
-from src.crud.peer import get_peer, reject_scope_observed
+from src.crud.peer import (
+    exclude_scope_observers,
+    get_peer,
+    reject_scope_observed,
+)
 from src.crud.session import get_session
 from src.dependencies import tracked_db
 from src.embedding_client import EmbeddingTokenLimitError, embedding_client
@@ -145,7 +149,8 @@ def get_documents_with_filters(
     Get all documents using custom filters.
 
     Returns a Select query for pagination support via apaginate().
-    Results are ordered by created_at timestamp.
+    Results are ordered by created_at timestamp. Documents whose observer is a
+    scope peer are left out (see ``exclude_scope_observers``).
 
     Args:
         workspace_name: Name of the workspace
@@ -161,6 +166,7 @@ def get_documents_with_filters(
         .where(models.Document.workspace_name == workspace_name)
         .where(live_document_row(workspace_name))
     )
+    stmt = exclude_scope_observers(stmt, models.Document.observer, workspace_name)
 
     # Apply additional filters if provided
     stmt = apply_filter(stmt, models.Document, filters)
