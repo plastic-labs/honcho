@@ -64,7 +64,7 @@ export interface PeerResponse {
   created_at: string
   /**
    * In an auto workspace, the ID of the peer this peer was linked into as the
-   * same person; null for every other peer. Absent on servers that predate it.
+   * same peer; null for every other peer. Absent on servers that predate it.
    */
   merged_into?: string | null
 }
@@ -937,14 +937,14 @@ export interface IngestHoldResult {
   records: number
 }
 
-/** The kept person and every account that now maps to it. */
+/** The kept peer and every account that now maps to it. */
 export interface IngestLinkResult {
   peerId: string
   /** The peers linked into it. */
   merged: string[]
   accounts: IngestAccount[]
   /**
-   * Stored records that now have the kept person as author: during the dry
+   * Stored records that now have the kept peer as author: during the dry
    * run, a link moves them instead of waiting for the next import.
    */
   movedRecords: number
@@ -952,11 +952,11 @@ export interface IngestLinkResult {
   sessions: string[]
 }
 
-/** The person a linked account maps to again. */
+/** The peer a linked account maps to again. */
 export interface IngestUnlinkResult {
   peerId: string
   account: IngestAccount
-  /** Stored records that went back to the account's person during the dry run. */
+  /** Stored records that went back to the account's peer during the dry run. */
   movedRecords: number
   /** Sessions whose members changed. */
   sessions: string[]
@@ -1003,7 +1003,7 @@ export interface IngestSuggestionAccount {
   id?: string
   displayName?: string
   handle?: string
-  /** The person it maps to now; undefined if it's gone. */
+  /** The peer it maps to now; undefined if it's gone. */
   peerId?: string
   /** Records it had written when the suggestion was made. */
   records: number
@@ -1020,7 +1020,7 @@ export interface IngestSuggestionSession {
 }
 
 /**
- * `open`: waiting. `applied`: the organizer linked the accounts and no person
+ * `open`: waiting. `applied`: the organizer linked the accounts and no peer
  * has confirmed it; accepting confirms it, undoing takes it back. `accepted`:
  * a person did. `dismissed`: a person said no, and the organizer won't apply it.
  */
@@ -1059,7 +1059,7 @@ export interface IngestSuggestion {
   /** For `same_person`: the two accounts map to one person now, however it happened. */
   linked: boolean
   /**
-   * For `bot`: the account's person isn't modeled now. For `noisy_session`:
+   * For `bot`: the account's peer isn't modeled now. For `noisy_session`:
    * the session isn't reasoned about now.
    */
   excluded: boolean
@@ -1135,14 +1135,14 @@ export interface IngestDecision {
   action: IngestDecisionAction
   /** Who decided: the organizer, or a person through the API. */
   actor: 'organizer' | 'person'
-  /** For a link, the person kept; for an unlink or an undo, the person kept before. */
+  /** For a link, the peer kept; for an unlink or an undo, the peer kept before. */
   peerId?: string
   /**
    * For a link, the peers merged into `peerId`; for an unlink or an undo,
    * the peers given their accounts back.
    */
   merged: string[]
-  /** The accounts it was about, each with the person it mapped to when decided. */
+  /** The accounts it was about, each with the peer it mapped to when decided. */
   accounts: IngestSuggestionAccount[]
   confidence?: 'high' | 'low'
   score?: number

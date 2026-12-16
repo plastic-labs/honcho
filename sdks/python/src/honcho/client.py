@@ -1249,9 +1249,9 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
         After the dry run, records from an account the workspace hadn't seen
         wait, unwritten (``derivation`` ``"held"``), until someone decides who
-        it is. Releasing writes them as messages by the person and queues
-        their derivation. To put a held account on a person who already
-        exists, ``ingest_link()`` them instead. ``ConflictError`` if a person
+        it is. Releasing writes them as messages by the peer and queues
+        their derivation. To put a held account on a peer who already
+        exists, ``ingest_link()`` them instead. ``ConflictError`` if a peer
         has nothing held.
         """
         return IngestHoldResult.model_validate(
@@ -1268,7 +1268,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         Experimental: ingest may change or stop working without notice.
 
         Their held records are dropped, and so is every later record from
-        those accounts. ``ConflictError`` if a person has nothing held.
+        those accounts. ``ConflictError`` if a peer has nothing held.
         """
         return IngestHoldResult.model_validate(
             self._http.post(
@@ -1290,7 +1290,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
         Experimental: ingest may change or stop working without notice.
 
-        The account maps to the person it was linked from again. During the
+        The account maps to the peer it was linked from again. During the
         dry run its stored records go back too; once the dry run has ended,
         its records must not be imported yet: call ``ingest_reset()`` first.
         """
@@ -1455,7 +1455,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         ``peer.set_configuration(PeerConfig(observe_me=False))`` before
         ``ingest_derive()``.
 
-        With ``since`` (inclusive) or ``until`` (exclusive), each person's
+        With ``since`` (inclusive) or ``until`` (exclusive), each peer's
         ``messages`` counts only the records whose message is from that window,
         by the message's own time, and the peers are ranked by that count.
         Peers with none there are listed with 0. A time without an offset is
@@ -1562,8 +1562,8 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         run their stored records move, and after it it is refused as a link is
         (``ConflictError``). Accepting an ``applied`` suggestion confirms it.
         For ``bot`` it turns
-        ``observe_me`` off for the account's person (``ConflictError`` when
-        that person holds other accounts too); for ``noisy_session`` it turns
+        ``observe_me`` off for the account's peer (``ConflictError`` when
+        that peer holds other accounts too); for ``noisy_session`` it turns
         reasoning off for the session. ``keep`` applies to ``same_person``
         only.
         """
@@ -1603,7 +1603,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         Experimental: ingest may change or stop working without notice.
 
         Only during the dry run (``ConflictError`` after it). Every account
-        the link moved goes back to the person it was on before, with its
+        the link moved goes back to the peer it was on before, with its
         stored records, and the suggestion becomes ``dismissed``, so the
         organizer never applies it again.
         """
@@ -1628,12 +1628,12 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
         Experimental: ingest may change or stop working without notice.
 
-        Every suggestion the organizer applied, and every one a person
+        Every suggestion the organizer applied, and every one a peer
         accepted, dismissed or undid, with its evidence as it was then; every
         suggestion a refresh promoted or dropped; and every direct link and
-        unlink. ``peer`` keeps only decisions about that person; ``record_id``
+        unlink. ``peer`` keeps only decisions about that peer; ``record_id``
         (an ingested record's ``record_id``) only those about the account that
-        wrote it, which say why the record is on the person it is.
+        wrote it, which say why the record is on the peer it is.
         """
         query: dict[str, Any] = {"page": page, "size": size}
         if peer is not None:

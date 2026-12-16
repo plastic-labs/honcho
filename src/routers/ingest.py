@@ -552,7 +552,7 @@ async def link(
 
     Every account of the other peers maps to the first from now on, so every
     later import puts their records on one person. During the dry run, the
-    records already stored move too: the kept person becomes their author and
+    records already stored move too: the kept peer becomes their author and
     takes the merged peers' places in sessions (`moved_records`,
     `sessions`). Once the dry run has ended nothing already imported moves:
     the peers being merged must have no imported messages, so reset the
@@ -592,8 +592,8 @@ async def unlink(
 ) -> schemas.IngestUnlinkResult:
     """Take a linked account back out.
 
-    The account maps to the person it was linked from again. During the dry
-    run its stored records go back to that person, who rejoins their
+    The account maps to the peer it was linked from again. During the dry
+    run its stored records go back to that peer, who rejoins their
     sessions; once the dry run has ended, its records must not be imported
     yet: reset the import first. Logged in `GET /ingest/decisions`. Only
     workspace and admin keys may call it.
@@ -618,7 +618,7 @@ _HOLD_RESPONSES: dict[int | str, dict[str, Any]] = {
     404: {"model": schemas.ErrorResponse, "description": "Workspace not found"},
     409: {
         "model": schemas.ErrorResponse,
-        "description": "Not an auto workspace, or a person has nothing held",
+        "description": "Not an auto workspace, or a peer has nothing held",
     },
     503: {
         "model": schemas.ErrorResponse,
@@ -643,9 +643,9 @@ async def release(
 
     After the dry run, records from an account the workspace hadn't seen wait,
     unwritten, until someone decides who it is. Releasing writes them as
-    messages by the person, in their sessions, and queues their derivation;
-    the person joins the sessions of the records it took part in. To put a held
-    account on a person who already exists, link them instead
+    messages by the peer, in their sessions, and queues their derivation;
+    the peer joins the sessions of the records it took part in. To put a held
+    account on a peer who already exists, link them instead
     (`POST /ingest/link`). Logged in `GET /ingest/decisions`. Only workspace
     and admin keys may call it.
 
@@ -893,7 +893,7 @@ _SUGGESTION_RESPONSES: dict[int | str, dict[str, Any]] = {
         "model": schemas.ErrorResponse,
         "description": "Not an auto workspace; the suggestion was already decided the"
         + " other way; the peers have imported messages (reset the import first);"
-        + " or a bot's person holds other accounts too",
+        + " or a bot's peer holds other accounts too",
     },
     422: {
         "model": schemas.ErrorResponse,
@@ -971,7 +971,7 @@ async def list_suggestions(
     """What the organizer noticed about the imports, strongest first, with the evidence.
 
     A `same_person` suggestion names two accounts that look like one person,
-    as they were when it was made, the person each maps to now (`linked` once
+    as they were when it was made, the peer each maps to now (`linked` once
     they're one), and the person accepting it would keep (`keeps`). A `bot`
     one names an account that looks like a bot its source didn't flag, and a
     `noisy_session` one a session whose records come mostly from bots
@@ -1030,7 +1030,7 @@ async def accept(
     a link. Accepting a pair that is already one person just marks it
     accepted, which is how a person confirms a suggestion the organizer
     applied. A `bot` suggestion turns `observe_me` off
-    for the account's person, refused when that person holds other accounts
+    for the account's peer, refused when that peer holds other accounts
     too; a `noisy_session` one turns reasoning off for the session. Both apply
     to records derived from then on, as excluding them by hand does. Only
     workspace and admin keys may call it.
@@ -1115,7 +1115,7 @@ async def undo(
     """Take back the link an applied or accepted `same_person` suggestion made.
 
     Only during the dry run. Every account the link moved goes back to the
-    person it was on before, with its stored records and its places in
+    peer it was on before, with its stored records and its places in
     sessions; one unlinked by hand since stays where it is. The suggestion
     becomes `dismissed`, so the organizer never applies it again.
     Logged in `GET /ingest/decisions`. Only workspace and admin keys may call
@@ -1156,14 +1156,14 @@ async def list_decisions(
     peer_id: str | None = Query(
         None,
         max_length=512,
-        description="Only decisions about this person: kept, merged, or the"
-        + " person one of its accounts mapped to when decided",
+        description="Only decisions about this peer: kept, merged, or the"
+        + " peer one of its accounts mapped to when decided",
     ),
     record_id: str | None = Query(
         None,
         max_length=64,
         description="Only decisions about the account that wrote this record:"
-        + " why the record is on the person it is",
+        + " why the record is on the peer it is",
     ),
     params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
@@ -1174,7 +1174,7 @@ async def list_decisions(
     dismissed or undid, with the suggestion's evidence as it was then; every
     suggestion a refresh promoted to `high` or dropped (to `low`, withdrawn, or
     an applied link taken back because its accounts talk to each other); and
-    every link and unlink a person made directly. Like the suggestions, it can
+    every link and unlink a peer made directly. Like the suggestions, it can
     reveal that two accounts are one person, so only workspace and admin keys
     may call it.
 

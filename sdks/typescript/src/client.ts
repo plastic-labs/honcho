@@ -1699,9 +1699,9 @@ export class Honcho {
    *
    * After the dry run, records from an account the workspace hadn't seen wait,
    * unwritten (`derivation` `'held'`), until someone decides who it is.
-   * Releasing writes them as messages by the person and queues their
-   * derivation. To put a held account on a person who already exists,
-   * `ingestLink()` them instead. `ConflictError` if a person has nothing held.
+   * Releasing writes them as messages by the peer and queues their
+   * derivation. To put a held account on a peer who already exists,
+   * `ingestLink()` them instead. `ConflictError` if a peer has nothing held.
    *
    * @experimental Ingest may change or stop working without notice.
    */
@@ -1715,7 +1715,7 @@ export class Honcho {
   /**
    * Discard peers whose accounts were held for review: their held records
    * are dropped, and so is every later record from those accounts.
-   * `ConflictError` if a person has nothing held.
+   * `ConflictError` if a peer has nothing held.
    *
    * @experimental Ingest may change or stop working without notice.
    */
@@ -1729,7 +1729,7 @@ export class Honcho {
   /**
    * Take a linked account back out of `peer`.
    *
-   * The account maps to the person it was linked from again. During the dry
+   * The account maps to the peer it was linked from again. During the dry
    * run its stored records go back too; once the dry run has ended, its
    * records must not be imported yet: call `ingestReset()` first.
    *
@@ -2035,7 +2035,7 @@ export class Honcho {
    * keeping the one in its `keeps` (or `keep`): during the dry run their stored
    * records move, and after it it is refused as a link is. Accepting an
    * `applied` suggestion confirms it. For `bot` it
-   * turns `observeMe` off for the account's person (refused when that person
+   * turns `observeMe` off for the account's peer (refused when that peer
    * holds other accounts too); for `noisy_session` it turns reasoning off for
    * the session. `keep` applies to `same_person` only.
    *
@@ -2080,7 +2080,7 @@ export class Honcho {
    * Take back the link an applied or accepted `same_person` suggestion made.
    *
    * Only during the dry run (`ConflictError` after it). Every account the link
-   * moved goes back to the person it was on before, with its stored records,
+   * moved goes back to the peer it was on before, with its stored records,
    * and the suggestion becomes `dismissed`, so the organizer never applies it
    * again.
    *
@@ -2107,9 +2107,9 @@ export class Honcho {
    * Every suggestion the organizer applied, and every one a person accepted,
    * dismissed or undid, with its evidence as it was then; every suggestion a
    * refresh promoted or dropped; and every direct link and unlink. `peer`
-   * keeps only decisions about that person; `recordId` (an ingested record's
+   * keeps only decisions about that peer; `recordId` (an ingested record's
    * `recordId`) only those about the account that wrote it, which say why the
-   * record is on the person it is.
+   * record is on the peer it is.
    *
    * @experimental Ingest may change or stop working without notice.
    */

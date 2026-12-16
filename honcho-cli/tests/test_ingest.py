@@ -2163,10 +2163,10 @@ def test_decisions_list_the_log_for_a_person(cfg, runner):
     assert decisions.call_args.kwargs["peer"] is None
 
     # A listed person resolves by display name.
-    assert run("--person", "Jessica", "--json").exit_code == 0
+    assert run("--peer", "Jessica", "--json").exit_code == 0
     assert decisions.call_args.kwargs["peer"] == "jess-1"
     # A person merged away is no longer listed; their ID is taken as it is.
-    assert run("--person", "alexdev-1", "--json").exit_code == 0
+    assert run("--peer", "alexdev-1", "--json").exit_code == 0
     assert decisions.call_args.kwargs["peer"] == "alexdev-1"
 
 

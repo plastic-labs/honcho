@@ -393,7 +393,7 @@ class Peer(PeerBase):
         validation_alias=AliasPath("internal_metadata", "ingest", "merged_into"),
         description=(
             "Experimental. In an auto workspace, the ID of the peer this peer "
-            "was linked into as the same person: its imported records and session memberships "
+            "was linked into as the same peer: its imported records and session memberships "
             "moved there, and ingest refuses records sent to this peer's ID. "
             "Null for every other peer."
         ),
@@ -657,17 +657,17 @@ _Email = Annotated[str | None, BeforeValidator(_email_or_none)]
 
 
 class IngestParticipant(BaseModel):
-    """A person on a record. The `id` is what connects them across records."""
+    """An account on a record. The `id` is what connects it across records."""
 
     id: _ExternalId | None = Field(
-        default=None, description="The person's ID in the source, if it has one"
+        default=None, description="The account's ID in the source, if it has one"
     )
-    name: _DisplayName = Field(..., description="The person's display name")
+    name: _DisplayName = Field(..., description="The account's display name")
     handle: _DisplayName | None = Field(
         default=None,
         description="The account's username in the source, unique there: a GitHub"
         + " login, a Discord username. Used only to suggest which accounts are one"
-        + " person.",
+        + " peer.",
     )
     aliases: list[_DisplayName] = Field(
         default_factory=list,
@@ -902,7 +902,7 @@ class IngestRecordCounts(BaseModel):
     held: int = Field(
         default=0,
         description="From accounts first seen after the dry run, waiting for review:"
-        + " written once the person is linked or released",
+        + " written once the peer is linked or released",
     )
     discarded: int = Field(
         default=0, description="From accounts a person discarded: never written"
@@ -1090,20 +1090,20 @@ class IngestHoldResult(BaseModel):
 
 
 class IngestLinkResult(BaseModel):
-    """The kept person and every account that now maps to it."""
+    """The kept peer and every account that now maps to it."""
 
     peer_id: str
     merged: list[str] = Field(..., description="The peers linked into it")
     accounts: list[IngestAccount]
     moved_records: int = Field(
         default=0,
-        description="Stored records that now have the kept person as author:"
+        description="Stored records that now have the kept peer as author:"
         + " during the dry run, a link moves the merged peers' records instead"
         + " of waiting for the next import",
     )
     sessions: list[str] = Field(
         default_factory=list,
-        description="Sessions whose members changed: the kept person took the"
+        description="Sessions whose members changed: the kept peer took the"
         + " merged peers' places",
     )
 
@@ -1117,22 +1117,22 @@ class IngestAccountRef(BaseModel):
 
 
 class IngestUnlink(BaseModel):
-    """An account to take back out of the person it was linked into."""
+    """An account to take back out of the peer it was linked into."""
 
     peer: str = Field(
-        ..., min_length=1, max_length=512, description="The person it was linked into"
+        ..., min_length=1, max_length=512, description="The peer it was linked into"
     )
     account: IngestAccountRef
 
 
 class IngestUnlinkResult(BaseModel):
-    """The person the account maps to again."""
+    """The peer the account maps to again."""
 
     peer_id: str
     account: IngestAccount
     moved_records: int = Field(
         default=0,
-        description="Stored records that went back to the account's person:"
+        description="Stored records that went back to the account's peer:"
         + " during the dry run, an unlink moves them instead of waiting for the"
         + " next import",
     )
@@ -1155,7 +1155,7 @@ class IngestSuggestionAccount(BaseModel):
         default=None, description="Its username in the source, when the source sent one"
     )
     peer_id: str | None = Field(
-        default=None, description="The person it maps to now; null if it's gone"
+        default=None, description="The peer it maps to now; null if it's gone"
     )
     records: int = Field(
         ..., description="Records it had written when the suggestion was made"
@@ -1235,7 +1235,7 @@ class IngestSuggestion(BaseModel):
     )
     excluded: bool = Field(
         default=False,
-        description="For `bot`: the account's person isn't modeled now. For"
+        description="For `bot`: the account's peer isn't modeled now. For"
         + " `noisy_session`: the session isn't reasoned about now",
     )
     keeps: str | None = Field(
@@ -1306,7 +1306,7 @@ class IngestDecision(BaseModel):
         description="What was decided. `promoted` and `dropped` are a refresh's:"
         + " a suggestion that rose to `high`, or one that fell back to `low`, was"
         + " withdrawn while `high`, or (an applied link) was taken back."
-        + " `released` and `discarded` are about a person whose accounts were"
+        + " `released` and `discarded` are about a peer whose accounts were"
         + " held for review:"
         + " their records were written, or dropped",
     )
@@ -1315,8 +1315,8 @@ class IngestDecision(BaseModel):
     )
     peer_id: str | None = Field(
         default=None,
-        description="For a link, the person kept; for an unlink or an undo, the"
-        + " person kept before",
+        description="For a link, the peer kept; for an unlink or an undo, the"
+        + " peer kept before",
     )
     merged: list[str] = Field(
         default_factory=list,

@@ -3,14 +3,14 @@
 Read by `GET /v3/workspaces/{workspace_id}/ingest/status`, `/ingest/peers` and
 `/ingest/sessions`, so a user can review an import before deriving it.
 
-Peers and sessions come from the records themselves: a person is the author of
+Peers and sessions come from the records themselves: a peer is the author of
 an ingested record or an account an ingest binding maps to them, and a session
 holds ingested records. Bindings add the source accounts and names, and only
 bindings ingest trusts count (it created the target for that binding, or a
-person confirmed it), the same rule ingest follows when it reuses one.
+peer confirmed it), the same rule ingest follows when it reuses one.
 
 "Modeled" mirrors what the deriver does with the settings it reads when records
-are released: a person's `observe_me`, and a session's reasoning setting as
+are released: a peer's `observe_me`, and a session's reasoning setting as
 `utils.config_helpers.get_configuration` resolves it (the session's, else the
 workspace's, else the server default). A session-level `observe_me` for one
 member, or a record's own configuration, still overrides them for that member
@@ -139,8 +139,8 @@ def _peers(
                         "display_name",
                         binding.display_name,
                     ),
-                    # The account the import created the person for first: it
-                    # names the person, and linked accounts follow.
+                    # The account the import created the peer for first: it
+                    # names the peer, and linked accounts follow.
                     case(
                         (
                             peer.internal_metadata["ingest"]["binding_id"].astext
@@ -326,7 +326,7 @@ def peers_query(
 ) -> Select[Any]:
     """The workspace's imported peers, most records first.
 
-    With `since` (inclusive) or `until` (exclusive), each person's `messages`
+    With `since` (inclusive) or `until` (exclusive), each peer's `messages`
     counts only the records whose message is from that window, by the
     message's own time, so the order is by activity in the window. Peers with
     none there stay listed, with 0.

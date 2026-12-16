@@ -85,7 +85,7 @@ Mark accounts the source flags as bots or integrations with `bot: true` on the a
 
 Mark an account that must never be linked with another one with `linkable: false`: the voices in a meeting room that nobody can be named for, or a notes service that writes summaries. Unlike a bot, it is still modeled, so memory about what it wrote builds up on it. But no identity rule, model call or suggestion links it with another account, even when its text says "I'm alexdev on GitHub", and it is never suggested as a bot.
 
-Bots also post a lot that nobody answers, and that text still costs tokens as context. The Python SDK's `filter_bot_records(records)` keeps a bot's record only when a person interacted with it: a reply chain with a person in it (`metadata.reply_to` names the `source_id` replied to), or a person @-mentioning the bot in the same conversation (the bot is in their `participants` and their text names it, `@name` or Discord's `<@id>`), which keeps the bot's post before the mention and its answer after. A conversation is the session the record goes to (its `session_id`, else its container, else the record on its own), narrowed by `metadata.thread` when it has one. It returns the records to send and how many it held back; `keep="all"` or `keep="none"` keep every bot record or none. `honcho ingest import` applies it by default (`--bots interacted`).
+Bots also post a lot that nobody answers, and that text still costs tokens as context. The Python SDK's `filter_bot_records(records)` keeps a bot's record only when a person interacted with it: a reply chain with a peer in it (`metadata.reply_to` names the `source_id` replied to), or a peer @-mentioning the bot in the same conversation (the bot is in their `participants` and their text names it, `@name` or Discord's `<@id>`), which keeps the bot's post before the mention and its answer after. A conversation is the session the record goes to (its `session_id`, else its container, else the record on its own), narrowed by `metadata.thread` when it has one. It returns the records to send and how many it held back; `keep="all"` or `keep="none"` keep every bot record or none. `honcho ingest import` applies it by default (`--bots interacted`).
 
 ## Load first, derive later
 
@@ -150,7 +150,7 @@ await honcho.ingestSaveSyncState(
 ```
 </CodeGroup>
 
-The Discord, Slack, GitHub, Linear and Granola connectors do this from the CLI. `honcho ingest from discord --follow` catches up from the saved position, then takes new messages, edits and deletes from Discord's live connection until stopped; `honcho ingest from slack --follow` does the same over Slack's Socket Mode, with an app-level token (`--app-token-file`); `honcho ingest from github --follow` polls the repositories every five minutes for issues, pull requests and commits that changed; `honcho ingest from linear --follow` polls the teams every five minutes for issues, project updates and documents that changed; `honcho ingest from granola --follow` polls every five minutes for meeting notes that were added, edited or deleted. All five send with `derive="auto"` unless `--derive` says otherwise, and hold a bot's record for up to `--bot-window` minutes (60 by default) for a person to answer it.
+The Discord, Slack, GitHub, Linear and Granola connectors do this from the CLI. `honcho ingest from discord --follow` catches up from the saved position, then takes new messages, edits and deletes from Discord's live connection until stopped; `honcho ingest from slack --follow` does the same over Slack's Socket Mode, with an app-level token (`--app-token-file`); `honcho ingest from github --follow` polls the repositories every five minutes for issues, pull requests and commits that changed; `honcho ingest from linear --follow` polls the teams every five minutes for issues, project updates and documents that changed; `honcho ingest from granola --follow` polls every five minutes for meeting notes that were added, edited or deleted. All five send with `derive="auto"` unless `--derive` says otherwise, and hold a bot's record for up to `--bot-window` minutes (60 by default) for a peer to answer it.
 
 The position is the connector's own cursor; Honcho stores it as sent. A save that names the revision it read is refused if another runner saved since, so two runners on one source notice each other. `ingest_status()` lists each synced source with its last sync, its newest record and its last error. A reset forgets every sync state, so connectors read their sources again from the start.
 
@@ -165,8 +165,8 @@ from honcho.api_types import PeerConfig
 status = honcho.ingest_status()
 print(status.records.deferred, status.deferred_tokens, status.peers, status.sessions)
 
-for person in honcho.ingest_peers():
-    print(person.display_name, person.peer_id, person.messages, person.modeled)
+for peer in honcho.ingest_peers():
+    print(peer.display_name, peer.peer_id, peer.messages, peer.modeled)
 
 # A bot the source didn't flag: derive nothing about it.
 honcho.peer("usage-stats-9a1b2c3d4e").set_configuration(PeerConfig(observe_me=False))
@@ -176,8 +176,8 @@ honcho.peer("usage-stats-9a1b2c3d4e").set_configuration(PeerConfig(observe_me=Fa
 const status = await honcho.ingestStatus();
 console.log(status.records.deferred, status.deferredTokens, status.peers, status.sessions);
 
-for await (const person of await honcho.ingestPeers()) {
-  console.log(person.displayName, person.peerId, person.messages, person.modeled);
+for await (const peer of await honcho.ingestPeers()) {
+  console.log(peer.displayName, peer.peerId, peer.messages, peer.modeled);
 }
 
 // A bot the source didn't flag: derive nothing about it.
@@ -187,7 +187,7 @@ await (await honcho.peer('usage-stats-9a1b2c3d4e')).setConfiguration({ observeMe
 
 `ingest_peers(since=..., until=...)` (`ingestPeers({ since, until })`) counts each peer's records in a window instead, by the messages' own times, and ranks by that count: who was most active last month, for instance. Peers with nothing in the window are listed with 0.
 
-Excluding a person (`observe_me` off) or a session (reasoning off) before `ingest_derive()` keeps it out of what is derived: configuration is read when records are released. After release, an exclusion only affects records released later; conclusions already derived stay.
+Excluding a peer (`observe_me` off) or a session (reasoning off) before `ingest_derive()` keeps it out of what is derived: configuration is read when records are released. After release, an exclusion only affects records released later; conclusions already derived stay.
 
 ### What it will cost
 
@@ -223,7 +223,7 @@ await honcho.ingestDerive({ createdBefore: estimate.asOf });
 
 ## One person, several accounts
 
-The same person can show up as two accounts: Alex on Discord and alexdev on GitHub. Linking them makes every account of the other peers map to the first. During the dry run, before anything is derived, a link also moves the records already stored for review to the first person, with their sessions; the result says how many (`moved_records`). `ingest_unlink()` takes one account back out the same way, with its records.
+The same peer can show up as two accounts: Alex on Discord and alexdev on GitHub. Linking them makes every account of the other peers map to the first. During the dry run, before anything is derived, a link also moves the records already stored for review to the first peer, with their sessions; the result says how many (`moved_records`). `ingest_unlink()` takes one account back out the same way, with its records.
 
 <CodeGroup>
 ```python Python
@@ -237,7 +237,7 @@ console.log(linked.movedRecords);
 ```
 </CodeGroup>
 
-After the dry run a link never moves what was already imported: it is refused while the peers being merged have imported messages, so you reset, link, and import again, and it is refused once anything has been derived about them. A person held for review (below) has nothing imported yet: linked into someone, their held records are written onto that person. A link in the dry run is refused too when a person being merged has messages that aren't stored records, such as ones written through the messages API. A reset deletes the imported sessions in the background, with their messages; peers, their exclusions and links stay, and a session's own settings go with it.
+After the dry run a link never moves what was already imported: it is refused while the peers being merged have imported messages, so you reset, link, and import again, and it is refused once anything has been derived about them. A peer held for review (below) has nothing imported yet: linked into someone, their held records are written onto that peer. A link in the dry run is refused too when a peer being merged has messages that aren't stored records, such as ones written through the messages API. A reset deletes the imported sessions in the background, with their messages; peers, their exclusions and links stay, and a session's own settings go with it.
 
 ### New accounts after the dry run
 
@@ -259,9 +259,9 @@ await honcho.ingestDiscard(['spam-4ae065949f']);
 ```
 </CodeGroup>
 
-A release writes the records as messages by the person, at the end of their sessions with their source timestamps, adds the person to the sessions of the records it wrote or took part in, and queues their derivation. A held record takes edits and deletes at any time before then. `ingest_status()` counts held records, their tokens and the peers they belong to, and `ingest_peers()` gives each peer's `held` records. Both decisions are logged as `released` and `discarded`. A workspace turns holding off with `{"organizer": {"hold_new_accounts": false}}` and sets its window with `{"organizer": {"hold_minutes": 15}}`; see [Configuration](/v3/contributing/configuration) for the server's defaults.
+A release writes the records as messages by the peer, at the end of their sessions with their source timestamps, adds the peer to the sessions of the records it wrote or took part in, and queues their derivation. A held record takes edits and deletes at any time before then. `ingest_status()` counts held records, their tokens and the peers they belong to, and `ingest_peers()` gives each peer's `held` records. Both decisions are logged as `released` and `discarded`. A workspace turns holding off with `{"organizer": {"hold_new_accounts": false}}` and sets its window with `{"organizer": {"hold_minutes": 15}}`; see [Configuration](/v3/contributing/configuration) for the server's defaults.
 
-A person merged away by a link stays as a peer, emptied, so the link can be undone; ingest refuses records sent to its ID with a 409. Peer responses carry `merged_into`: the ID of the peer it was linked into, or null for every other peer, and null again once an unlink or undo takes it back. The peer list includes merged peers unless you pass `exclude_merged`. `honcho peer list` adds a `merged_into` column when any peer was merged away, and `honcho peer inspect` shows it.
+A peer merged away by a link stays as a peer, emptied, so the link can be undone; ingest refuses records sent to its ID with a 409. Peer responses carry `merged_into`: the ID of the peer it was linked into, or null for every other peer, and null again once an unlink or undo takes it back. The peer list includes merged peers unless you pass `exclude_merged`. `honcho peer list` adds a `merged_into` column when any peer was merged away, and `honcho peer inspect` shows it.
 
 <CodeGroup>
 ```python Python
@@ -345,7 +345,7 @@ An account gets a `bot` suggestion from these signals:
 
 The behavior signals need 5 or more messages. Two signals make a suggestion `rules:high`, and one makes it `rules:low`. A session gets a `noisy_session` suggestion when at least 80% of its records, and 10 or more, come from bots: accounts the source flags, peers already excluded, and accounts suggested as bots at `rules:high`. At 95% and 20 records it is `rules:high`.
 
-Every bot and noisy-session suggestion waits for a person: calling a person a bot costs more than missing a bot. Accepting a `bot` suggestion turns `observe_me` off for the account's person, as excluding it by hand does; it is refused when that person holds other accounts too. Accepting a `noisy_session` suggestion turns reasoning off for the session; its summaries go on. Neither needs a reset. `excluded` says whether the account's person or the session is already out of what is modeled.
+Every bot and noisy-session suggestion waits for a person: calling a person a bot costs more than missing a bot. Accepting a `bot` suggestion turns `observe_me` off for the account's peer, as excluding it by hand does; it is refused when that peer holds other accounts too. Accepting a `noisy_session` suggestion turns reasoning off for the session; its summaries go on. Neither needs a reset. `excluded` says whether the account's peer or the session is already out of what is modeled.
 
 <CodeGroup>
 ```python Python
@@ -354,7 +354,7 @@ for s in bots:
     print(s.confidence, s.accounts[0].display_name, [e.detail for e in s.evidence])
 for s in honcho.ingest_suggestions(kind="noisy_session"):
     print(s.confidence, s.session.display_name, s.session.records)
-honcho.ingest_accept_suggestion(bots[0].id)  # observe_me off for its person
+honcho.ingest_accept_suggestion(bots[0].id)  # observe_me off for its peer
 ```
 
 ```typescript TypeScript
@@ -384,10 +384,10 @@ honcho ingest suggestions accept rules:low -w acme   # every rules:low link
 honcho ingest suggestions --kind bot -w acme     # only the bots
 honcho ingest suggestions accept 3 -w acme       # a bot: stops modeling it
 honcho ingest link 1 2 -w acme                  # or link two peers yourself
-honcho ingest release 7 -w acme                  # after the dry run: a held person is someone new
+honcho ingest release 7 -w acme                  # after the dry run: a held peer is someone new
 honcho ingest discard 8 -w acme                  # or never write them
 honcho ingest decisions -w acme                  # who decided who is who, and why
-honcho ingest decisions --record RECORD_ID -w acme   # why one record is on its person
+honcho ingest decisions --record RECORD_ID -w acme   # why one record is on its peer
 honcho ingest status -w acme                     # numbers change after a link
 honcho peer exclude "Usage Stats" -w acme
 honcho session exclude 12 -w acme                # after the last reset: a reset deletes sessions
