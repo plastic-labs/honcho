@@ -1,6 +1,6 @@
 """What an import produced: its records, the people and sessions they map to.
 
-Read by `GET /v3/workspaces/{workspace_id}/ingest/status`, `/ingest/people` and
+Read by `GET /v3/workspaces/{workspace_id}/ingest/status`, `/ingest/peers` and
 `/ingest/sessions`, so a user can review an import before deriving it.
 
 People and sessions come from the records themselves: a person is the author of
@@ -318,7 +318,7 @@ def _sessions(workspace_name: str) -> Any:
     )
 
 
-def people_query(
+def peers_query(
     workspace_name: str,
     *,
     since: datetime.datetime | None = None,
@@ -497,7 +497,7 @@ async def _suggestions(
 
 __all__ = [
     "get_ingest_status",
-    "people_query",
+    "peers_query",
     "require_auto_workspace",
     "require_auto_workspaces_enabled",
     "session_summaries",

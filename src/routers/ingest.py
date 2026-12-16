@@ -56,7 +56,7 @@ from src.crud.ingest_link import link_directly, reset_import, unlink_account
 from src.crud.ingest_refresh import queue_refresh
 from src.crud.ingest_status import (
     get_ingest_status,
-    people_query,
+    peers_query,
     require_auto_workspace,
     require_auto_workspaces_enabled,
     session_summaries,
@@ -438,15 +438,22 @@ async def estimate(
 
 
 @router.get(
+    # Older SDKs call it `/people`; it stays served, unadvertised.
     "/people",
-    response_model=Page[schemas.IngestPerson] | CursorPage[schemas.IngestPerson],
+    response_model=Page[schemas.IngestPeer] | CursorPage[schemas.IngestPeer],
+    dependencies=[Depends(require_auth(workspace_name="workspace_id"))],
+    include_in_schema=False,
+)
+@router.get(
+    "/peers",
+    response_model=Page[schemas.IngestPeer] | CursorPage[schemas.IngestPeer],
     dependencies=[Depends(require_auth(workspace_name="workspace_id"))],
     responses={
         404: {"model": schemas.ErrorResponse, "description": "Workspace not found"},
         409: {"model": schemas.ErrorResponse, "description": "Not an auto workspace"},
     },
 )
-async def people(
+async def peers(
     workspace_id: str = Path(..., description="ID of the workspace"),
     since: datetime.datetime | None = Query(
         None,
@@ -480,7 +487,7 @@ async def people(
     # column holds JSON, which can't be hashed.
     return await paginate_offset_or_cursor(
         db,
-        people_query(workspace_id, since=since, until=until),
+        peers_query(workspace_id, since=since, until=until),
         params,
         unique=False,
     )

@@ -976,7 +976,7 @@ class IngestAccount(BaseModel):
     display_name: str | None = None
 
 
-class IngestPerson(BaseModel):
+class IngestPeer(BaseModel):
     """A peer created for imported accounts."""
 
     peer_id: str

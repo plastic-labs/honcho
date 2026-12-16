@@ -145,13 +145,13 @@ describe('ingest', () => {
     // Records 0-4 are from before 10:00:05: Person 0 wrote 0 and 4.
     const until = new Date(Date.UTC(2026, 10, 4, 10, 0, 5))
     const people = await (
-      await client.ingestPeople({ until, size: 2 })
+      await client.ingestPeers({ until, size: 2 })
     ).toArray()
     expect([people[0].displayName, people[0].messages]).toEqual(['Person 0', 2])
     expect(people.map((p) => p.messages).sort()).toEqual([1, 1, 1, 2])
 
     const recent = await (
-      await client.ingestPeople({ since: '2026-11-04T10:00:10Z' })
+      await client.ingestPeers({ since: '2026-11-04T10:00:10Z' })
     ).toArray()
     expect(
       Object.fromEntries(recent.map((p) => [p.displayName, p.messages]))
@@ -167,7 +167,7 @@ describe('ingest', () => {
     expect([status.people, status.sessions]).toEqual([4, 3])
     expect(status.deferredTokens).toBeGreaterThan(0)
 
-    const people = await (await client.ingestPeople({ size: 2 })).toArray()
+    const people = await (await client.ingestPeers({ size: 2 })).toArray()
     expect(people.map((p) => p.messages)).toEqual([3, 3, 3, 3])
     expect(new Set(people.map((p) => p.displayName))).toEqual(
       new Set(['Person 0', 'Person 1', 'Person 2', 'Person 3'])
@@ -182,7 +182,7 @@ describe('ingest', () => {
     const excluded = people[0].peerId
     await (await client.peer(excluded)).setConfiguration({ observeMe: false })
     expect((await client.ingestStatus()).peopleNotModeled).toBe(1)
-    const after = await (await client.ingestPeople()).toArray()
+    const after = await (await client.ingestPeers()).toArray()
     expect(after.filter((p) => !p.modeled).map((p) => p.peerId)).toEqual([
       excluded,
     ])
@@ -223,7 +223,7 @@ describe('ingest', () => {
   test('in the dry run, link and unlink move stored records and are logged', async () => {
     const client = sdk(generateWorkspaceId('ingest-link'), true)
     const stored = await client.ingest(records(8), { derive: 'later' })
-    const people = await (await client.ingestPeople()).toArray()
+    const people = await (await client.ingestPeers()).toArray()
     const [keep, merge] = people.map((p) => p.peerId)
     const account = people[1].accounts[0]
 
@@ -231,7 +231,7 @@ describe('ingest', () => {
     expect(linked.merged).toEqual([merge])
     expect(linked.movedRecords).toBe(2)
     expect(linked.sessions.length).toBeGreaterThan(0)
-    expect((await (await client.ingestPeople()).toArray()).length).toBe(3)
+    expect((await (await client.ingestPeers()).toArray()).length).toBe(3)
 
     const unlinked = await client.ingestUnlink({
       peer: keep,
@@ -269,7 +269,7 @@ describe('ingest', () => {
   test('a linked-away peer shows mergedInto and can be left out of the list', async () => {
     const client = sdk(generateWorkspaceId('ingest-merged'), true)
     await client.ingest(records(8), { derive: 'later' })
-    const people = await (await client.ingestPeople()).toArray()
+    const people = await (await client.ingestPeers()).toArray()
     const [keep, merge] = people.map((p) => p.peerId)
     const account = people[1].accounts[0]
     const mergedInto = async (options?: { excludeMerged?: boolean }) =>

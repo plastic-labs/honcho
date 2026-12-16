@@ -78,7 +78,7 @@ export type {
   IngestEstimateTotals,
   IngestHoldResult,
   IngestLinkResult,
-  IngestPerson,
+  IngestPeer,
   IngestRecordResult,
   IngestResult,
   IngestSession,

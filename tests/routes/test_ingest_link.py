@@ -54,7 +54,7 @@ def _import(client: TestClient, workspace: str) -> dict[int, dict[str, Any]]:
 
 
 def _people(client: TestClient, workspace: str) -> dict[str, dict[str, Any]]:
-    response = client.get(f"/v3/workspaces/{workspace}/ingest/people")
+    response = client.get(f"/v3/workspaces/{workspace}/ingest/peers")
     assert response.status_code == 200, response.text
     return {p["display_name"]: p for p in response.json()["items"]}
 

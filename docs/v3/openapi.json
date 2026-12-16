@@ -4395,14 +4395,14 @@
         }
       }
     },
-    "/v3/workspaces/{workspace_id}/ingest/people": {
+    "/v3/workspaces/{workspace_id}/ingest/peers": {
       "get": {
         "tags": [
           "ingest"
         ],
-        "summary": "People",
+        "summary": "Peers",
         "description": "The peers created for imported accounts, most records first.\n\nEach lists its accounts (source, ID and display name), how many records\nthey wrote, and whether the peer is modeled. With `since` or `until`,\n`messages` counts the records in that window and the list is ranked by it;\npeople with none there are listed with 0. Only workspace and admin keys may\ncall it.\nExperimental: ingest may change or stop working without notice.",
-        "operationId": "people_v3_workspaces__workspace_id__ingest_people_get",
+        "operationId": "peers_v3_workspaces__workspace_id__ingest_peers_get",
         "security": [
           {
             "HTTPBearer": []
@@ -4513,13 +4513,13 @@
                 "schema": {
                   "anyOf": [
                     {
-                      "$ref": "#/components/schemas/Page_IngestPerson_"
+                      "$ref": "#/components/schemas/Page_IngestPeer_"
                     },
                     {
-                      "$ref": "#/components/schemas/CursorPage_IngestPerson_"
+                      "$ref": "#/components/schemas/CursorPage_IngestPeer_"
                     }
                   ],
-                  "title": "Response People V3 Workspaces  Workspace Id  Ingest People Get"
+                  "title": "Response Peers V3 Workspaces  Workspace Id  Ingest Peers Get"
                 }
               }
             }
@@ -8224,11 +8224,11 @@
         ],
         "title": "CursorPage[IngestDecision]"
       },
-      "CursorPage_IngestPerson_": {
+      "CursorPage_IngestPeer_": {
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/IngestPerson"
+              "$ref": "#/components/schemas/IngestPeer"
             },
             "type": "array",
             "title": "Items"
@@ -8297,7 +8297,7 @@
         "required": [
           "items"
         ],
-        "title": "CursorPage[IngestPerson]"
+        "title": "CursorPage[IngestPeer]"
       },
       "CursorPage_IngestSessionSummary_": {
         "properties": {
@@ -10356,30 +10356,7 @@
         "title": "IngestParticipant",
         "description": "A person on a record. The `id` is what connects them across records."
       },
-      "IngestPeople": {
-        "properties": {
-          "peers": {
-            "items": {
-              "type": "string",
-              "maxLength": 512,
-              "minLength": 1,
-              "pattern": "^[a-zA-Z0-9_-]+$"
-            },
-            "type": "array",
-            "maxItems": 100,
-            "minItems": 1,
-            "title": "Peers",
-            "description": "Peer IDs"
-          }
-        },
-        "type": "object",
-        "required": [
-          "peers"
-        ],
-        "title": "IngestPeople",
-        "description": "People whose held accounts to release or discard."
-      },
-      "IngestPerson": {
+      "IngestPeer": {
         "properties": {
           "peer_id": {
             "type": "string",
@@ -10428,8 +10405,31 @@
           "messages",
           "modeled"
         ],
-        "title": "IngestPerson",
+        "title": "IngestPeer",
         "description": "A peer created for imported accounts."
+      },
+      "IngestPeople": {
+        "properties": {
+          "peers": {
+            "items": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1,
+              "pattern": "^[a-zA-Z0-9_-]+$"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Peers",
+            "description": "Peer IDs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "peers"
+        ],
+        "title": "IngestPeople",
+        "description": "People whose held accounts to release or discard."
       },
       "IngestRecordCounts": {
         "properties": {
@@ -12084,11 +12084,11 @@
         ],
         "title": "Page[IngestDecision]"
       },
-      "Page_IngestPerson_": {
+      "Page_IngestPeer_": {
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/IngestPerson"
+              "$ref": "#/components/schemas/IngestPeer"
             },
             "type": "array",
             "title": "Items"
@@ -12147,7 +12147,7 @@
           "size",
           "pages"
         ],
-        "title": "Page[IngestPerson]"
+        "title": "Page[IngestPeer]"
       },
       "Page_IngestSessionSummary_": {
         "properties": {

@@ -22,7 +22,7 @@ from honcho.api_types import (
     IngestEstimateTotal,
     IngestEstimateTotalPace,
     IngestEstimateTotals,
-    IngestPerson,
+    IngestPeer,
     IngestRecordCounts,
     IngestRecordResult,
     IngestResponse,
@@ -257,10 +257,8 @@ def test_an_unknown_derive_mode_is_refused(cfg, runner, tmp_path):
 # --- status and exclusions ------------------------------------------------------
 
 
-def _person(
-    peer_id: str, name: str, messages: int, modeled: bool = True
-) -> IngestPerson:
-    return IngestPerson(
+def _person(peer_id: str, name: str, messages: int, modeled: bool = True) -> IngestPeer:
+    return IngestPeer(
         peer_id=peer_id,
         display_name=name,
         accounts=[
@@ -310,7 +308,7 @@ STATUS = IngestStatusResponse(
 def _review_client(**extra) -> MagicMock:
     methods = {
         "ingest_status": MagicMock(return_value=STATUS),
-        "ingest_people": MagicMock(return_value=iter(PEOPLE)),
+        "ingest_peers": MagicMock(return_value=iter(PEOPLE)),
         "ingest_sessions": MagicMock(return_value=iter(SESSIONS)),
         "ingest_estimate": MagicMock(return_value=ESTIMATE),
     }
@@ -500,9 +498,7 @@ def test_numbers_from_another_credential_are_not_used(cfg, runner):
 
 
 def test_exclusions_need_an_auto_workspace(cfg, runner):
-    client = _client(
-        ingest_people=MagicMock(side_effect=_api_error(ConflictError, 409))
-    )
+    client = _client(ingest_peers=MagicMock(side_effect=_api_error(ConflictError, 409)))
     result = _exclude(runner, ["peer", "exclude", "Jessica"], client)
 
     assert result.exit_code == 1
@@ -1043,7 +1039,7 @@ def test_unlink_finds_the_account_by_name_or_source_and_id(cfg, runner):
             )
         )
         client = _client(
-            ingest_people=MagicMock(return_value=iter([linked])), ingest_unlink=unlink
+            ingest_peers=MagicMock(return_value=iter([linked])), ingest_unlink=unlink
         )
         with patch(
             "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
@@ -1059,7 +1055,7 @@ def test_unlink_finds_the_account_by_name_or_source_and_id(cfg, runner):
 
 
 def test_unlink_of_an_unknown_account_lists_the_persons_accounts(cfg, runner):
-    client = _client(ingest_people=MagicMock(return_value=iter(PEOPLE)))
+    client = _client(ingest_peers=MagicMock(return_value=iter(PEOPLE)))
     with patch(
         "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
     ):
@@ -1103,7 +1099,7 @@ def test_unlink_reads_an_account_id_that_contains_a_colon(cfg, runner):
             return_value=IngestUnlinkResponse(peer_id="x-1", account=account)
         )
         client = _client(
-            ingest_people=MagicMock(return_value=iter([person])), ingest_unlink=unlink
+            ingest_peers=MagicMock(return_value=iter([person])), ingest_unlink=unlink
         )
         with patch(
             "honcho_cli.commands.ingest.get_client", return_value=(client, _config())

@@ -165,7 +165,7 @@ from honcho.api_types import PeerConfig
 status = honcho.ingest_status()
 print(status.records.deferred, status.deferred_tokens, status.people, status.sessions)
 
-for person in honcho.ingest_people():
+for person in honcho.ingest_peers():
     print(person.display_name, person.peer_id, person.messages, person.modeled)
 
 # A bot the source didn't flag: derive nothing about it.
@@ -176,7 +176,7 @@ honcho.peer("usage-stats-9a1b2c3d4e").set_configuration(PeerConfig(observe_me=Fa
 const status = await honcho.ingestStatus();
 console.log(status.records.deferred, status.deferredTokens, status.people, status.sessions);
 
-for await (const person of await honcho.ingestPeople()) {
+for await (const person of await honcho.ingestPeers()) {
   console.log(person.displayName, person.peerId, person.messages, person.modeled);
 }
 
@@ -185,7 +185,7 @@ await (await honcho.peer('usage-stats-9a1b2c3d4e')).setConfiguration({ observeMe
 ```
 </CodeGroup>
 
-`ingest_people(since=..., until=...)` (`ingestPeople({ since, until })`) counts each person's records in a window instead, by the messages' own times, and ranks by that count: who was most active last month, for instance. People with nothing in the window are listed with 0.
+`ingest_peers(since=..., until=...)` (`ingestPeers({ since, until })`) counts each person's records in a window instead, by the messages' own times, and ranks by that count: who was most active last month, for instance. People with nothing in the window are listed with 0.
 
 Excluding a person (`observe_me` off) or a session (reasoning off) before `ingest_derive()` keeps it out of what is derived: configuration is read when records are released. After release, an exclusion only affects records released later; conclusions already derived stay.
 
@@ -259,7 +259,7 @@ await honcho.ingestDiscard(['spam-4ae065949f']);
 ```
 </CodeGroup>
 
-A release writes the records as messages by the person, at the end of their sessions with their source timestamps, adds the person to the sessions of the records it wrote or took part in, and queues their derivation. A held record takes edits and deletes at any time before then. `ingest_status()` counts held records, their tokens and the people they belong to, and `ingest_people()` gives each person's `held` records. Both decisions are logged as `released` and `discarded`. A workspace turns holding off with `{"organizer": {"hold_new_accounts": false}}` and sets its window with `{"organizer": {"hold_minutes": 15}}`; see [Configuration](/v3/contributing/configuration) for the server's defaults.
+A release writes the records as messages by the person, at the end of their sessions with their source timestamps, adds the person to the sessions of the records it wrote or took part in, and queues their derivation. A held record takes edits and deletes at any time before then. `ingest_status()` counts held records, their tokens and the people they belong to, and `ingest_peers()` gives each person's `held` records. Both decisions are logged as `released` and `discarded`. A workspace turns holding off with `{"organizer": {"hold_new_accounts": false}}` and sets its window with `{"organizer": {"hold_minutes": 15}}`; see [Configuration](/v3/contributing/configuration) for the server's defaults.
 
 A person merged away by a link stays as a peer, emptied, so the link can be undone; ingest refuses records sent to its ID with a 409. Peer responses carry `merged_into`: the ID of the peer it was linked into, or null for every other peer, and null again once an unlink or undo takes it back. The peer list includes merged peers unless you pass `exclude_merged`. `honcho peer list` adds a `merged_into` column when any peer was merged away, and `honcho peer inspect` shows it.
 

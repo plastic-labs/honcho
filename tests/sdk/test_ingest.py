@@ -249,7 +249,7 @@ def test_an_account_that_is_unlinkable_goes_through_the_sdk(
 
     sdk = _sdk(client, _name(), auto=True)
     sdk.ingest([record.model_dump(mode="json")], derive="later")
-    [room] = list(sdk.ingest_people())
+    [room] = list(sdk.ingest_peers())
     assert room.display_name == "Product Sync (room)"
     assert room.modeled
 
@@ -259,7 +259,7 @@ def test_review_an_import_before_deriving_it(client: TestClient) -> None:
     sdk.ingest(_records(12), derive="later")
 
     status = sdk.ingest_status()
-    people = list(sdk.ingest_people(size=2))
+    people = list(sdk.ingest_peers(size=2))
     sessions = list(sdk.ingest_sessions())
 
     assert (status.records.deferred, status.people, status.sessions) == (12, 4, 3)
@@ -274,7 +274,7 @@ def test_review_an_import_before_deriving_it(client: TestClient) -> None:
     sdk.peer(excluded.peer_id).set_configuration(PeerConfig(observe_me=False))
 
     assert sdk.ingest_status().people_not_modeled == 1
-    assert {p.peer_id for p in sdk.ingest_people() if not p.modeled} == {
+    assert {p.peer_id for p in sdk.ingest_peers() if not p.modeled} == {
         excluded.peer_id
     }
 
@@ -285,7 +285,7 @@ def test_people_in_a_window(client: TestClient) -> None:
 
     # Records 0-4 are from before 10:05: Person 0 wrote 0 and 4.
     until = datetime.datetime(2026, 11, 4, 10, 5, tzinfo=datetime.UTC)
-    people = list(sdk.ingest_people(until=until, size=2))
+    people = list(sdk.ingest_peers(until=until, size=2))
 
     assert (people[0].display_name, people[0].messages) == ("Person 0", 2)
     assert sorted(p.messages for p in people) == [1, 1, 1, 2]
@@ -305,11 +305,11 @@ async def test_async_review(client: TestClient) -> None:
     )
     try:
         status = await sdk.aio.ingest_status()
-        people = (await sdk.aio.ingest_people()).items
+        people = (await sdk.aio.ingest_peers()).items
         sessions = (await sdk.aio.ingest_sessions()).items
         # Records 4 and 5 are from 10:04 on: Persons 0 and 1.
         recent = (
-            await sdk.aio.ingest_people(
+            await sdk.aio.ingest_peers(
                 since=datetime.datetime(2026, 11, 4, 10, 4, tzinfo=datetime.UTC)
             )
         ).items
@@ -351,14 +351,14 @@ def test_link_and_unlink_move_stored_records_in_the_dry_run(
 ) -> None:
     sdk = _sdk(client, _name(), auto=True)
     stored = sdk.ingest(_two_accounts(), derive="later")
-    people = {p.display_name: p.peer_id for p in sdk.ingest_people()}
+    people = {p.display_name: p.peer_id for p in sdk.ingest_peers()}
 
     linked = sdk.ingest_link([people["Alex"], people["alexdev"]])
 
     assert linked.merged == [people["alexdev"]]
     assert linked.moved_records == 1
     assert len(linked.sessions) == 1
-    assert {p.display_name for p in sdk.ingest_people()} == {"Alex"}
+    assert {p.display_name for p in sdk.ingest_peers()} == {"Alex"}
 
     unlinked = sdk.ingest_unlink(
         people["Alex"], source="github", source_instance="acme", account_id="g1"
@@ -385,7 +385,7 @@ def test_a_linked_away_peer_shows_merged_into_and_can_be_left_out(
 ) -> None:
     sdk = _sdk(client, _name(), auto=True)
     sdk.ingest(_two_accounts(), derive="later")
-    people = {p.display_name: p.peer_id for p in sdk.ingest_people()}
+    people = {p.display_name: p.peer_id for p in sdk.ingest_peers()}
     alex, alexdev = people["Alex"], people["alexdev"]
     sdk.ingest_link([alex, alexdev])
 
@@ -412,7 +412,7 @@ def test_a_linked_away_peer_shows_merged_into_and_can_be_left_out(
 async def test_async_merged_into_and_exclude_merged(client: TestClient) -> None:
     sdk = _sdk(client, _name(), auto=True)
     sdk.ingest(_two_accounts(), derive="later")
-    people = {p.display_name: p.peer_id for p in sdk.ingest_people()}
+    people = {p.display_name: p.peer_id for p in sdk.ingest_peers()}
     alex, alexdev = people["Alex"], people["alexdev"]
     sdk.ingest_link([alex, alexdev])
     async_client = httpx.AsyncClient(
@@ -443,7 +443,7 @@ async def test_link_after_the_dry_run_waits_for_a_reset(
 ) -> None:
     sdk = _sdk(client, _name(), auto=True)
     sdk.ingest(_two_accounts(), derive="later")
-    people = {p.display_name: p.peer_id for p in sdk.ingest_people()}
+    people = {p.display_name: p.peer_id for p in sdk.ingest_peers()}
     await end_dry_run(db_session, sdk.workspace_id)
 
     with pytest.raises(ConflictError):
@@ -490,7 +490,7 @@ async def test_async_undo_of_a_suggestion_the_organizer_applied(
 
     assert undone.suggestion.status == "dismissed"
     assert [u.moved_records for u in undone.unlinked] == [1]
-    assert {p.display_name for p in sdk.ingest_people()} == {"Alex", "alexdev"}
+    assert {p.display_name for p in sdk.ingest_peers()} == {"Alex", "alexdev"}
     assert [(d.action, d.actor) for d in decisions] == [
         ("undone", "person"),
         ("applied", "organizer"),
@@ -536,7 +536,7 @@ async def test_bot_and_noisy_session_suggestions(client: TestClient) -> None:
 
     accepted = sdk.ingest_accept_suggestion(bot.id)
     assert accepted.link is None and accepted.suggestion.excluded
-    assert not any(p.modeled for p in sdk.ingest_people())
+    assert not any(p.modeled for p in sdk.ingest_peers())
 
 
 def test_the_organizer_can_be_told_to_only_suggest_and_skip_the_model(

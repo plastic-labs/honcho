@@ -792,7 +792,7 @@ export interface IngestAccountResponse {
   display_name?: string | null
 }
 
-export interface IngestPersonResponse {
+export interface IngestPeerResponse {
   peer_id: string
   display_name?: string | null
   accounts: IngestAccountResponse[]
@@ -888,7 +888,7 @@ export interface IngestAccount {
 }
 
 /** A peer created for imported accounts. */
-export interface IngestPerson {
+export interface IngestPeer {
   peerId: string
   /** The first account's display name. */
   displayName?: string

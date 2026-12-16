@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import datetime
 import asyncio
+import datetime
 import logging
 import os
 import weakref
@@ -23,10 +23,7 @@ from .api_types import (
     IngestEstimateResponse,
     IngestHoldResult,
     IngestLinkResponse,
-    IngestSuggestion,
-    IngestSuggestionAccepted,
-    IngestSuggestionUndone,
-    IngestPerson,
+    IngestPeer,
     IngestRecord,
     IngestRecordDelete,
     IngestRecordResult,
@@ -34,6 +31,9 @@ from .api_types import (
     IngestResponse,
     IngestSession,
     IngestStatusResponse,
+    IngestSuggestion,
+    IngestSuggestionAccepted,
+    IngestSuggestionUndone,
     IngestSyncSource,
     IngestSyncState,
     IngestUnlinkResponse,
@@ -1437,14 +1437,14 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         )
         return bool(data.get("forgotten"))
 
-    def ingest_people(
+    def ingest_peers(
         self,
         *,
         page: int = 1,
         size: int = 50,
         since: datetime.datetime | None = None,
         until: datetime.datetime | None = None,
-    ) -> SyncPage[IngestPerson, IngestPerson]:
+    ) -> SyncPage[IngestPeer, IngestPeer]:
         """
         The peers created for imported accounts, most records first.
 
@@ -1470,22 +1470,22 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
         def fetch(next_page: int) -> dict[str, Any]:
             return self._http.get(
-                routes.workspace_ingest_people(self.workspace_id),
+                routes.workspace_ingest_peers(self.workspace_id),
                 query={"page": next_page, "size": size, **window},
             )
 
         def fetch_cursor(cursor: str) -> dict[str, Any]:
             return self._http.get(
-                routes.workspace_ingest_people(self.workspace_id),
+                routes.workspace_ingest_peers(self.workspace_id),
                 query={"cursor": cursor, "size": size, **window},
             )
 
-        def fetch_next(next_page: int) -> SyncPage[IngestPerson, IngestPerson]:
+        def fetch_next(next_page: int) -> SyncPage[IngestPeer, IngestPeer]:
             return SyncPage(
-                fetch(next_page), IngestPerson, None, fetch_next, fetch_cursor
+                fetch(next_page), IngestPeer, None, fetch_next, fetch_cursor
             )
 
-        return SyncPage(fetch(page), IngestPerson, None, fetch_next, fetch_cursor)
+        return SyncPage(fetch(page), IngestPeer, None, fetch_next, fetch_cursor)
 
     def ingest_refresh_suggestions(self) -> bool:
         """

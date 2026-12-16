@@ -932,7 +932,7 @@ def ingest_status(
     size = min(limit, 100)
     try:
         st = client.ingest_status()
-        people = _first(client.ingest_people(size=size), limit)
+        people = _first(client.ingest_peers(size=size), limit)
         sessions = _first(client.ingest_sessions(size=size), limit)
     except Exception as e:
         _ingest_error(e, wid)
@@ -1235,7 +1235,7 @@ def set_peer_modeled(ref: str, modeled: bool) -> None:
     client, config = get_client()
     wid = config.workspace_id
     try:
-        people = [(p.peer_id, p.display_name) for p in client.ingest_people(size=100)]
+        people = [(p.peer_id, p.display_name) for p in client.ingest_peers(size=100)]
     except Exception as e:
         _ingest_error(e, wid)
     peer_id = resolve(
@@ -1374,7 +1374,7 @@ def _reset(client: Honcho, wid: str, *, yes: bool, wait: bool = True) -> Any:
 
 
 def _people(client: Honcho) -> list[Any]:
-    return list(client.ingest_people(size=100))
+    return list(client.ingest_peers(size=100))
 
 
 @app.command("reset")

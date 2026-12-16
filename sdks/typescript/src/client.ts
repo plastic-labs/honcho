@@ -28,8 +28,8 @@ import type {
   IngestHoldResult,
   IngestLinkResponse,
   IngestLinkResult,
-  IngestPerson,
-  IngestPersonResponse,
+  IngestPeer,
+  IngestPeerResponse,
   IngestRecordResult,
   IngestResponse,
   IngestResult,
@@ -2157,12 +2157,12 @@ export class Honcho {
    *
    * @experimental Ingest may change or stop working without notice.
    */
-  async ingestPeople(options?: {
+  async ingestPeers(options?: {
     page?: number
     size?: number
     since?: Date | string
     until?: Date | string
-  }): Promise<Page<IngestPerson, IngestPersonResponse>> {
+  }): Promise<Page<IngestPeer, IngestPeerResponse>> {
     const iso = (value: Date | string): string =>
       value instanceof Date ? value.toISOString() : value
     const window = {
@@ -2172,17 +2172,17 @@ export class Honcho {
     const fetchPage = (
       page?: number,
       size?: number
-    ): Promise<PageResponse<IngestPersonResponse>> =>
-      this._http.get<PageResponse<IngestPersonResponse>>(
-        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/people`,
+    ): Promise<PageResponse<IngestPeerResponse>> =>
+      this._http.get<PageResponse<IngestPeerResponse>>(
+        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/peers`,
         { query: { page, size, ...window } }
       )
     const fetchByCursor = (
       cursor: string,
       size: number
-    ): Promise<CursorPageResponse<IngestPersonResponse>> =>
-      this._http.get<CursorPageResponse<IngestPersonResponse>>(
-        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/people`,
+    ): Promise<CursorPageResponse<IngestPeerResponse>> =>
+      this._http.get<CursorPageResponse<IngestPeerResponse>>(
+        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/peers`,
         { query: { cursor, size, ...window } }
       )
     return new Page(

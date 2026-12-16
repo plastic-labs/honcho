@@ -1013,7 +1013,7 @@ class IngestAccount(BaseModel):
     )
 
 
-class IngestPerson(BaseModel):
+class IngestPeer(BaseModel):
     """A peer created for imported accounts."""
 
     peer_id: str
