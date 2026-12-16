@@ -2150,19 +2150,32 @@ export class Honcho {
    * the peer is modeled. Exclude one with
    * `peer.setConfiguration({ observeMe: false })` before `ingestDerive()`.
    *
+   * @param options.since - Count only records whose message is from this time
+   *   on (inclusive), by the message's own time, and rank by that count
+   * @param options.until - Count only records whose message is from before
+   *   this time. People with no records in the window are listed with 0
+   *
    * @experimental Ingest may change or stop working without notice.
    */
   async ingestPeople(options?: {
     page?: number
     size?: number
+    since?: Date | string
+    until?: Date | string
   }): Promise<Page<IngestPerson, IngestPersonResponse>> {
+    const iso = (value: Date | string): string =>
+      value instanceof Date ? value.toISOString() : value
+    const window = {
+      ...(options?.since !== undefined ? { since: iso(options.since) } : {}),
+      ...(options?.until !== undefined ? { until: iso(options.until) } : {}),
+    }
     const fetchPage = (
       page?: number,
       size?: number
     ): Promise<PageResponse<IngestPersonResponse>> =>
       this._http.get<PageResponse<IngestPersonResponse>>(
         `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/people`,
-        { query: { page, size } }
+        { query: { page, size, ...window } }
       )
     const fetchByCursor = (
       cursor: string,
@@ -2170,7 +2183,7 @@ export class Honcho {
     ): Promise<CursorPageResponse<IngestPersonResponse>> =>
       this._http.get<CursorPageResponse<IngestPersonResponse>>(
         `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/people`,
-        { query: { cursor, size } }
+        { query: { cursor, size, ...window } }
       )
     return new Page(
       await fetchPage(options?.page, options?.size),

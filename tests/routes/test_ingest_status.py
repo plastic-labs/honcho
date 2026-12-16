@@ -117,6 +117,63 @@ def test_people_list_each_peer_with_its_accounts_most_records_first(
     assert people[0]["peer_id"] != "Jessica"
 
 
+def test_people_count_and_rank_by_the_records_in_a_window(client: TestClient) -> None:
+    workspace = _workspace(client)
+    _import(client, workspace)
+
+    since = _people(client, workspace, since="2026-11-04T10:03:00Z")["items"]
+    until = _people(client, workspace, until="2026-11-04T10:03:00Z")["items"]
+    both = _people(
+        client, workspace, since="2026-11-04T10:02:00Z", until="2026-11-04T10:05:00Z"
+    )["items"]
+
+    # Maya wrote 3 and 6, Jessica 5 and Sentry 4 from 10:03 on.
+    assert since[0]["display_name"] == "Maya"
+    assert {p["display_name"]: p["messages"] for p in since} == {
+        "Maya": 2,
+        "Jessica": 1,
+        "Sentry": 1,
+    }
+    # Before 10:03 only Jessica wrote; the others stay listed, with none.
+    assert [(p["display_name"], p["messages"]) for p in until][0] == ("Jessica", 2)
+    assert {p["display_name"]: p["messages"] for p in until} == {
+        "Jessica": 2,
+        "Maya": 0,
+        "Sentry": 0,
+    }
+    # since is inclusive, until exclusive: records 2, 3 and 4.
+    assert {p["display_name"]: p["messages"] for p in both} == {
+        "Jessica": 1,
+        "Maya": 1,
+        "Sentry": 1,
+    }
+
+
+def test_a_people_window_without_an_offset_is_utc(client: TestClient) -> None:
+    workspace = _workspace(client)
+    _import(client, workspace)
+
+    naive = _people(client, workspace, since="2026-11-04T10:03:00")["items"]
+    utc = _people(client, workspace, since="2026-11-04T10:03:00Z")["items"]
+
+    assert [(p["peer_id"], p["messages"]) for p in naive] == [
+        (p["peer_id"], p["messages"]) for p in utc
+    ]
+
+
+def test_a_people_window_that_ends_before_it_starts_is_refused(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client)
+
+    response = client.get(
+        f"/v3/workspaces/{workspace}/ingest/people",
+        params={"since": "2026-11-04T10:03:00Z", "until": "2026-11-04T10:03:00Z"},
+    )
+
+    assert response.status_code == 422, response.text
+
+
 def test_people_page_in_both_pagination_modes(client: TestClient) -> None:
     workspace = _workspace(client)
     _import(client, workspace)

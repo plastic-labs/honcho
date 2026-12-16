@@ -279,6 +279,18 @@ def test_review_an_import_before_deriving_it(client: TestClient) -> None:
     }
 
 
+def test_people_in_a_window(client: TestClient) -> None:
+    sdk = _sdk(client, _name(), auto=True)
+    sdk.ingest(_records(12), derive="later")
+
+    # Records 0-4 are from before 10:05: Person 0 wrote 0 and 4.
+    until = datetime.datetime(2026, 11, 4, 10, 5, tzinfo=datetime.UTC)
+    people = list(sdk.ingest_people(until=until, size=2))
+
+    assert (people[0].display_name, people[0].messages) == ("Person 0", 2)
+    assert sorted(p.messages for p in people) == [1, 1, 1, 2]
+
+
 @pytest.mark.asyncio
 async def test_async_review(client: TestClient) -> None:
     sdk = _sdk(client, _name(), auto=True)
@@ -295,10 +307,22 @@ async def test_async_review(client: TestClient) -> None:
         status = await sdk.aio.ingest_status()
         people = (await sdk.aio.ingest_people()).items
         sessions = (await sdk.aio.ingest_sessions()).items
+        # Records 4 and 5 are from 10:04 on: Persons 0 and 1.
+        recent = (
+            await sdk.aio.ingest_people(
+                since=datetime.datetime(2026, 11, 4, 10, 4, tzinfo=datetime.UTC)
+            )
+        ).items
     finally:
         await async_client.aclose()
 
     assert (status.records.deferred, len(people), len(sessions)) == (6, 4, 3)
+    assert {p.display_name: p.messages for p in recent} == {
+        "Person 0": 1,
+        "Person 1": 1,
+        "Person 2": 0,
+        "Person 3": 0,
+    }
 
 
 def _two_accounts() -> list[dict[str, Any]]:

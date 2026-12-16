@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `since` and `until` on `honcho.ingestPeople()`, each a `Date` or an ISO 8601 string: each person's `messages` counts only the records whose message is from that window, and the people are ranked by that count. Needs a server with the window on `GET /ingest/people` (#PR)
+
 ## [2.12.0] - 2026-12-14
 
 ### Added

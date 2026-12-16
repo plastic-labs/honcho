@@ -138,6 +138,26 @@ describe('ingest', () => {
     expect(sessions.total).toBe(0)
   })
 
+  test('people in a window', async () => {
+    const client = sdk(generateWorkspaceId('ingest-window'), true)
+    await client.ingest(records(12), { derive: 'later' })
+
+    // Records 0-4 are from before 10:00:05: Person 0 wrote 0 and 4.
+    const until = new Date(Date.UTC(2026, 10, 4, 10, 0, 5))
+    const people = await (
+      await client.ingestPeople({ until, size: 2 })
+    ).toArray()
+    expect([people[0].displayName, people[0].messages]).toEqual(['Person 0', 2])
+    expect(people.map((p) => p.messages).sort()).toEqual([1, 1, 1, 2])
+
+    const recent = await (
+      await client.ingestPeople({ since: '2026-11-04T10:00:10Z' })
+    ).toArray()
+    expect(
+      Object.fromEntries(recent.map((p) => [p.displayName, p.messages]))
+    ).toEqual({ 'Person 0': 0, 'Person 1': 0, 'Person 2': 1, 'Person 3': 1 })
+  })
+
   test('review an import before deriving it', async () => {
     const client = sdk(generateWorkspaceId('ingest-review'), true)
     await client.ingest(records(12), { derive: 'later' })

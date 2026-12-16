@@ -1438,7 +1438,12 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         return bool(data.get("forgotten"))
 
     def ingest_people(
-        self, *, page: int = 1, size: int = 50
+        self,
+        *,
+        page: int = 1,
+        size: int = 50,
+        since: datetime.datetime | None = None,
+        until: datetime.datetime | None = None,
     ) -> SyncPage[IngestPerson, IngestPerson]:
         """
         The peers created for imported accounts, most records first.
@@ -1449,18 +1454,30 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         whether the peer is modeled. Exclude one with
         ``peer.set_configuration(PeerConfig(observe_me=False))`` before
         ``ingest_derive()``.
+
+        With ``since`` (inclusive) or ``until`` (exclusive), each person's
+        ``messages`` counts only the records whose message is from that window,
+        by the message's own time, and the people are ranked by that count.
+        People with none there are listed with 0. A time without an offset is
+        UTC.
         """
+
+        window = {
+            key: value.isoformat()
+            for key, value in (("since", since), ("until", until))
+            if value is not None
+        }
 
         def fetch(next_page: int) -> dict[str, Any]:
             return self._http.get(
                 routes.workspace_ingest_people(self.workspace_id),
-                query={"page": next_page, "size": size},
+                query={"page": next_page, "size": size, **window},
             )
 
         def fetch_cursor(cursor: str) -> dict[str, Any]:
             return self._http.get(
                 routes.workspace_ingest_people(self.workspace_id),
-                query={"cursor": cursor, "size": size},
+                query={"cursor": cursor, "size": size, **window},
             )
 
         def fetch_next(next_page: int) -> SyncPage[IngestPerson, IngestPerson]:

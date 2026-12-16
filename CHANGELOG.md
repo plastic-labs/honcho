@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `GET /workspaces/{workspace_id}/ingest/people` takes `since` (inclusive) and `until` (exclusive). With either, each person's `messages` counts only the records whose message is from that window, by the message's own time, and the list is ranked by that count; people with none in the window are listed with 0. A time without an offset is UTC, and a window whose `since` is not before its `until` is a 422. Without them the list is unchanged. Experimental, like the rest of ingest (#PR)
+
 ### Changed
 
 - Scope peers are hidden from more of the API, as the peer list already hides them. `POST /workspaces/{workspace_id}/conclusions/list` leaves out conclusions whose observer is a scope peer, which covers the copies a scope keeps of its member sessions' conclusions and what dreams write under a scope, and `POST /workspaces/{workspace_id}/dreams/list` leaves out runs whose observer is a scope peer. Callers that list all conclusions or dream runs get fewer rows, and naming a scope as the observer (`filters.observer`, `observer_id`) returns nothing. There is no option to list them again. `GET /peers/{peer_id}/card` refuses a scope as the peer or the `target`, and `POST /peers/{peer_id}/sessions` refuses a scope as the peer, both with 422, as peer chat, representation and context already do; a scope's sessions are listed through `POST /scopes/{scope_id}/sessions/list`. `GET /conclusions/{conclusion_id}` is unchanged (#1747)

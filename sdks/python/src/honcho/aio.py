@@ -1056,7 +1056,12 @@ class HonchoAio(AsyncMetadataConfigMixin):
         return bool(data.get("forgotten"))
 
     async def ingest_people(
-        self, *, page: int = 1, size: int = 50
+        self,
+        *,
+        page: int = 1,
+        size: int = 50,
+        since: datetime | None = None,
+        until: datetime | None = None,
     ) -> AsyncPage[IngestPerson, IngestPerson]:
         """The peers created for imported accounts, asynchronously.
 
@@ -1065,16 +1070,22 @@ class HonchoAio(AsyncMetadataConfigMixin):
         See `Honcho.ingest_people`.
         """
 
+        window = {
+            key: value.isoformat()
+            for key, value in (("since", since), ("until", until))
+            if value is not None
+        }
+
         async def fetch(next_page: int) -> dict[str, Any]:
             return await self._honcho._async_http_client.get(
                 routes.workspace_ingest_people(self._honcho.workspace_id),
-                query={"page": next_page, "size": size},
+                query={"page": next_page, "size": size, **window},
             )
 
         async def fetch_cursor(cursor: str) -> dict[str, Any]:
             return await self._honcho._async_http_client.get(
                 routes.workspace_ingest_people(self._honcho.workspace_id),
-                query={"cursor": cursor, "size": size},
+                query={"cursor": cursor, "size": size, **window},
             )
 
         async def fetch_next(next_page: int) -> AsyncPage[IngestPerson, IngestPerson]:

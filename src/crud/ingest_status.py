@@ -20,6 +20,7 @@ Every statement filters each table on `tenant_id` itself: several tables are
 named only in joins and aggregates, where the ORM tenant hook doesn't reach.
 """
 
+import datetime
 from collections.abc import Iterable
 from typing import Any
 
@@ -109,7 +110,12 @@ def _first(source: Any, instance: Any, name: Any, *order: Any) -> Any:
     ).op("->")(0)
 
 
-def _people(workspace_name: str) -> Any:
+def _people(
+    workspace_name: str,
+    *,
+    since: datetime.datetime | None = None,
+    until: datetime.datetime | None = None,
+) -> Any:
     tenant_id = models.scoped_tenant_id()
     binding = models.IngestPeerBinding
     record = models.IngestRecord
@@ -176,6 +182,8 @@ def _people(workspace_name: str) -> Any:
             record.tenant_id == tenant_id,
             record.workspace_name == workspace_name,
             _in_active_session(record),
+            *([message.created_at >= since] if since is not None else []),
+            *([message.created_at < until] if until is not None else []),
         )
         .group_by(message.peer_name)
         .subquery("written")
@@ -301,9 +309,20 @@ def _sessions(workspace_name: str) -> Any:
     )
 
 
-def people_query(workspace_name: str) -> Select[Any]:
-    """The workspace's imported people, most records first."""
-    people = _people(workspace_name)
+def people_query(
+    workspace_name: str,
+    *,
+    since: datetime.datetime | None = None,
+    until: datetime.datetime | None = None,
+) -> Select[Any]:
+    """The workspace's imported people, most records first.
+
+    With `since` (inclusive) or `until` (exclusive), each person's `messages`
+    counts only the records whose message is from that window, by the
+    message's own time, so the order is by activity in the window. People with
+    none there stay listed, with 0.
+    """
+    people = _people(workspace_name, since=since, until=until)
     return select(people).order_by(people.c.messages.desc(), people.c.peer_id)
 
 

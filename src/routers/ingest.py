@@ -10,6 +10,7 @@ the new records' derivation (src/deriver/ingest_enqueue.py).
 `derive: "later"` and queues them the same way.
 """
 
+import datetime
 import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
@@ -447,22 +448,41 @@ async def estimate(
 )
 async def people(
     workspace_id: str = Path(..., description="ID of the workspace"),
+    since: datetime.datetime | None = Query(
+        None,
+        description="Count only records whose message is from this time on, by the"
+        + " message's own time, and rank by that count",
+    ),
+    until: datetime.datetime | None = Query(
+        None,
+        description="Count only records whose message is from before this time",
+    ),
     params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
 ):
     """The peers created for imported accounts, most records first.
 
     Each lists its accounts (source, ID and display name), how many records
-    they wrote, and whether the peer is modeled. Only workspace and admin keys
-    may call it.
+    they wrote, and whether the peer is modeled. With `since` or `until`,
+    `messages` counts the records in that window and the list is ranked by it;
+    people with none there are listed with 0. Only workspace and admin keys may
+    call it.
     Experimental: ingest may change or stop working without notice.
 
     """
+    # A time without an offset is UTC.
+    since = since.replace(tzinfo=datetime.UTC) if since and not since.tzinfo else since
+    until = until.replace(tzinfo=datetime.UTC) if until and not until.tzinfo else until
+    if since is not None and until is not None and since >= until:
+        raise ValidationException("since must be before until")
     await require_auto_workspace(db, workspace_id)
     # Rows, not entities: there is nothing to deduplicate, and the accounts
     # column holds JSON, which can't be hashed.
     return await paginate_offset_or_cursor(
-        db, people_query(workspace_id), params, unique=False
+        db,
+        people_query(workspace_id, since=since, until=until),
+        params,
+        unique=False,
     )
 
 

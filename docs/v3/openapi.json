@@ -4401,7 +4401,7 @@
           "ingest"
         ],
         "summary": "People",
-        "description": "The peers created for imported accounts, most records first.\n\nEach lists its accounts (source, ID and display name), how many records\nthey wrote, and whether the peer is modeled. Only workspace and admin keys\nmay call it.\nExperimental: ingest may change or stop working without notice.",
+        "description": "The peers created for imported accounts, most records first.\n\nEach lists its accounts (source, ID and display name), how many records\nthey wrote, and whether the peer is modeled. With `since` or `until`,\n`messages` counts the records in that window and the list is ranked by it;\npeople with none there are listed with 0. Only workspace and admin keys may\ncall it.\nExperimental: ingest may change or stop working without notice.",
         "operationId": "people_v3_workspaces__workspace_id__ingest_people_get",
         "security": [
           {
@@ -4419,6 +4419,44 @@
               "title": "Workspace Id"
             },
             "description": "ID of the workspace"
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Count only records whose message is from this time on, by the message's own time, and rank by that count",
+              "title": "Since"
+            },
+            "description": "Count only records whose message is from this time on, by the message's own time, and rank by that count"
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Count only records whose message is from before this time",
+              "title": "Until"
+            },
+            "description": "Count only records whose message is from before this time"
           },
           {
             "name": "page",
