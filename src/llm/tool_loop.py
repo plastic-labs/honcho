@@ -423,6 +423,10 @@ async def _execute_tool_call(
     )
 
 
+# Most read-only calls one response can have in flight at once.
+MAX_CONCURRENT_READ_TOOL_CALLS = 4
+
+
 async def _execute_tool_calls(
     tool_calls: list[dict[str, Any]],
     tool_executor: Callable[[str, dict[str, Any]], Any],
@@ -434,18 +438,24 @@ async def _execute_tool_calls(
     `read_only_tools` (an optional attribute), otherwise one after another, so
     a turn that writes keeps its order. Each concurrent call is its own task
     with its own copy of the context, so the per-call ContextVars the executor
-    reads and sets stay separate. Results keep the order of the calls.
+    reads and sets stay separate, and at most `MAX_CONCURRENT_READ_TOOL_CALLS`
+    run at once. Results keep the order of the calls.
 
     Successful calls are appended to `all_tool_calls`. Returns the results to
     send back to the model and the names of the tools that succeeded.
     """
     read_only: Collection[str] = getattr(tool_executor, "read_only_tools", ())
     if len(tool_calls) > 1 and all(call["name"] in read_only for call in tool_calls):
+        # Each read-only handler opens its own pooled DB session, so cap how
+        # many run at once to keep one chat from draining the shared pool.
+        limit = asyncio.Semaphore(MAX_CONCURRENT_READ_TOOL_CALLS)
+
+        async def _run_limited(seq: int, call: dict[str, Any]) -> _ToolCallOutcome:
+            async with limit:
+                return await _execute_tool_call(seq, call, tool_executor)
+
         outcomes = await asyncio.gather(
-            *(
-                _execute_tool_call(seq, call, tool_executor)
-                for seq, call in enumerate(tool_calls)
-            )
+            *(_run_limited(seq, call) for seq, call in enumerate(tool_calls))
         )
     else:
         outcomes = [

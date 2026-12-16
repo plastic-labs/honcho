@@ -7,7 +7,10 @@ from typing import Any
 
 import pytest
 
-from src.llm.tool_loop import _execute_tool_calls  # pyright: ignore[reportPrivateUsage]
+from src.llm.tool_loop import (
+    MAX_CONCURRENT_READ_TOOL_CALLS,
+    _execute_tool_calls,  # pyright: ignore[reportPrivateUsage]
+)
 from src.utils.types import (
     get_current_tool_call_seq,
     set_last_tool_error,
@@ -152,3 +155,14 @@ def test_read_only_tools_names_every_tool_the_dialectic_advertises():
 
     advertised = {tool["name"] for tool in DIALECTIC_TOOLS + WORKSPACE_DIALECTIC_TOOLS}
     assert advertised <= READ_ONLY_TOOLS
+
+
+@pytest.mark.asyncio
+async def test_read_only_fan_out_is_capped_and_keeps_its_order():
+    executor = _Executor(frozenset({"search"}))
+    count = MAX_CONCURRENT_READ_TOOL_CALLS * 2 + 1
+
+    results, _ = await _execute_tool_calls(_calls(*["search"] * count), executor, [])
+
+    assert executor.max_in_flight == MAX_CONCURRENT_READ_TOOL_CALLS
+    assert [r.content for r in results] == [f"search:k{i}" for i in range(count)]
