@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Changed
 
-- Scope peers are hidden from more of the API, as the peer list already hides them. `POST /workspaces/{workspace_id}/conclusions/list` leaves out conclusions whose observer is a scope peer, which covers the copies a scope keeps of its member sessions' conclusions and what dreams write under a scope, and `POST /workspaces/{workspace_id}/dreams/list` leaves out runs whose observer is a scope peer. Callers that list all conclusions or dream runs get fewer rows. Both take `include_scopes=true` as a query parameter, as the session list does, to list them again; without it, naming a scope as the observer (`filters.observer`, `observer_id`) returns nothing. `GET /peers/{peer_id}/card` refuses a scope as the peer or the `target`, and `POST /peers/{peer_id}/sessions` refuses a scope as the peer, both with 422, as peer chat, representation and context already do; a scope's sessions are listed through `POST /scopes/{scope_id}/sessions/list`. `GET /conclusions/{conclusion_id}` is unchanged
+- Scope peers are hidden from more of the API, as the peer list already hides them. `POST /workspaces/{workspace_id}/conclusions/list` leaves out conclusions whose observer is a scope peer, which covers the copies a scope keeps of its member sessions' conclusions and what dreams write under a scope, and `POST /workspaces/{workspace_id}/dreams/list` leaves out runs whose observer is a scope peer. Callers that list all conclusions or dream runs get fewer rows. Both take `include_scopes=true` as a query parameter, as the session list does, to list them again; without it, naming a scope as the observer (`filters.observer`, `observer_id`) returns nothing. `GET /peers/{peer_id}/card` refuses a scope as the peer or the `target`, and `POST /peers/{peer_id}/sessions` refuses a scope as the peer, both with 422, as peer chat, representation and context already do; a scope's sessions are listed through `POST /scopes/{scope_id}/sessions/list`. `GET /conclusions/{conclusion_id}` is unchanged (#1747)
+
+### Fixed
+
+- The queue cleanup erases the write receipts of deleted sessions that the deletion's own erasure left. That erasure is best effort, and when it failed the entries stayed as written in storage, `pending` ones included, until retention deleted their receipt; reads already reported such a receipt as `erased`. The cleanup skips a receipt another transaction holds and takes it on a later run (#1740)
 
 ## [3.9.0] - 2026-12-14
 

@@ -6717,7 +6717,7 @@
           "graph"
         ],
         "summary": "Graph Overview",
-        "description": "Perspectives and conclusion counts for a workspace graph. Experimental.",
+        "description": "Perspectives and conclusion counts for a workspace graph. Experimental.\n\n`conclusions` is what a graph that names no observer holds and what its limit\ncounts: every live conclusion except those in scope perspectives, which it\nnever counts, even when include_scopes lists them.",
         "operationId": "graph_overview_v3_workspaces__workspace_id__graph_overview_get",
         "security": [
           {
@@ -6745,6 +6745,18 @@
               "title": "Days"
             },
             "description": "Also return, for each perspective, its conclusions per UTC day as [day, explicit, derived] rows. Only days with a conclusion are listed."
+          },
+          {
+            "name": "include_scopes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Also list perspectives whose observer is a scope. They are left out by default, as scope peers are from the peer list.",
+              "default": false,
+              "title": "Include Scopes"
+            },
+            "description": "Also list perspectives whose observer is a scope. They are left out by default, as scope peers are from the peer list."
           }
         ],
         "responses": {

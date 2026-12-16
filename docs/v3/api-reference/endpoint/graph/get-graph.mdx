@@ -23,12 +23,14 @@ The response is an [Arrow IPC stream](https://arrow.apache.org/docs/format/Colum
 | `unresolved_deleted` | uint32 | Sources that were deleted |
 | `unresolved_unknown` | uint32 | Other missing sources, such as an ID with no row in this workspace |
 | `lineage` | dictionary | `not_applicable` for an explicit conclusion, `complete` when every source is in the response, `partial` when any is missing, `unknown` for an inference with no recorded sources |
-| `is_copy` | bool | A scope backfill copied this conclusion from another perspective |
+| `is_copy` | bool | A scope backfill copied this conclusion from another perspective. Only a request that names the scope as its observer gets copies |
 | `copied_from` | uint32, nullable | Row number of the original, when it is in the response |
 
 The schema metadata key `honcho.graph.version` changes when a column changes meaning or type. New columns don't change it.
 
-A graph with more conclusions than the server's `GRAPH_MAX_CONCLUSIONS` (150,000 by default, provisional) returns a 422. Filter by `observer` or `observed`, and use `GET /graph/overview` to see each pair's count.
+A request that names no observer (no `observer` and no `perspective`) leaves out every perspective whose observer is a scope, as the peer list leaves out scope peers. That drops the conclusions a scope backfill copied in, each of which repeats a conclusion already in the graph, and the conclusions a scope derived from them, so no conclusion left in cites one that was dropped. Name a scope as `observer`, or in a `perspective`, to get its conclusions, copies included.
+
+A graph with more conclusions than the server's `GRAPH_MAX_CONCLUSIONS` (150,000 by default, provisional) returns a 422. The count is of the conclusions the request returns, so a scope's conclusions count only when the request names that scope. Filter by `observer` or `observed`, and use `GET /graph/overview` to see each pair's count.
 
 Each response carries an `ETag`. Send it back in `If-None-Match` to get a 304 when nothing changed. The server still runs the full query before it compares.
 
