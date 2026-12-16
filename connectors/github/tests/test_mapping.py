@@ -291,6 +291,49 @@ def test_commits_without_a_person_or_meaning_are_skipped() -> None:
     assert bot["author"] == {"name": "dependabot[bot]", "bot": True}
 
 
+def test_a_coding_agents_commit_is_a_bots_even_with_a_linked_account() -> None:
+    # Claude Code commits as `Claude <noreply@anthropic.com>`, an email GitHub
+    # links to an ordinary user account.
+    record = commit_record(
+        _commit(
+            author={
+                "name": "Claude",
+                "email": "noreply@anthropic.com",
+                "user": {"login": "claude", "databaseId": 81847},
+            }
+        ),
+        REPO,
+        "github-com",
+        resolve,
+    )
+
+    assert record is not None
+    assert record["author"] == {
+        "name": "claude",
+        "handle": "claude",
+        "id": "81847",
+        "bot": True,
+    }
+
+
+def test_a_person_with_a_linked_account_is_no_bot() -> None:
+    record = commit_record(
+        _commit(
+            author={
+                "name": "Alex",
+                "email": "alex@acme.dev",
+                "user": {"login": "alex", "databaseId": 11},
+            }
+        ),
+        REPO,
+        "github-com",
+        resolve,
+    )
+
+    assert record is not None
+    assert "bot" not in record["author"]
+
+
 def test_touched_dirs_ranks_top_directories() -> None:
     paths = ["src/a/x.py", "src/a/y.py", "src/b/z.py", "README.md", "tests/t.py"]
 

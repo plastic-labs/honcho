@@ -52,7 +52,7 @@ _ACTOR = (
 _PAGE = "pageInfo { hasNextPage endCursor }"
 _COMMIT = (
     "id oid url committedDate message"
-    + " author { name user { databaseId login name } }"
+    + " author { name email user { databaseId login name } }"
     + " associatedPullRequests(first: 1) {"
     + " nodes { number files(first: 100) { nodes { path } } } }"
 )
