@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `--since YYYY-MM-DD` on the Discord connector (`honcho ingest from discord` and `honcho-discord export`), as the GitHub, Linear and Granola connectors have: only messages sent since that date (UTC) are read. Without it a server's whole history is read. With `--follow` it bounds each channel's first read; after that the saved position is used (#PR)
+
 ### Changed
 
 - Scope peers are hidden from more of the API, as the peer list already hides them. `POST /workspaces/{workspace_id}/conclusions/list` leaves out conclusions whose observer is a scope peer, which covers the copies a scope keeps of its member sessions' conclusions and what dreams write under a scope, and `POST /workspaces/{workspace_id}/dreams/list` leaves out runs whose observer is a scope peer. Callers that list all conclusions or dream runs get fewer rows, and naming a scope as the observer (`filters.observer`, `observer_id`) returns nothing. There is no option to list them again. `GET /peers/{peer_id}/card` refuses a scope as the peer or the `target`, and `POST /peers/{peer_id}/sessions` refuses a scope as the peer, both with 422, as peer chat, representation and context already do; a scope's sessions are listed through `POST /scopes/{scope_id}/sessions/list`. `GET /conclusions/{conclusion_id}` is unchanged (#1747)
