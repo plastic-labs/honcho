@@ -427,25 +427,53 @@ async def _execute_tool_call(
 MAX_CONCURRENT_READ_TOOL_CALLS = 4
 
 
+def _not_offered(tool_call: dict[str, Any]) -> _ToolCallOutcome:
+    tool_name = tool_call["name"]
+    logger.warning(
+        f"Model called {tool_name}, which it was not offered; not running it"
+    )
+    return _ToolCallOutcome(
+        message=ToolMessage(
+            tool_call_id=tool_call.get("id", ""),
+            name=tool_name,
+            content=f"Error: the tool {tool_name} is not available.",
+            is_error=True,
+        ),
+        record=None,
+        succeeded=False,
+    )
+
+
 async def _execute_tool_calls(
     tool_calls: list[dict[str, Any]],
     tool_executor: Callable[[str, dict[str, Any]], Any],
     all_tool_calls: list[dict[str, Any]],
+    offered: Collection[str] | None = None,
 ) -> tuple[list[ToolMessage], set[str]]:
     """Run one response's tool calls.
 
-    They run concurrently when every call names a tool in the executor's
-    `read_only_tools` (an optional attribute), otherwise one after another, so
-    a turn that writes keeps its order. Each concurrent call is its own task
-    with its own copy of the context, so the per-call ContextVars the executor
-    reads and sets stay separate, and at most `MAX_CONCURRENT_READ_TOOL_CALLS`
-    run at once. Results keep the order of the calls.
+    A call naming a tool outside `offered` is not run: the executor can resolve
+    any registered tool, writes included, so the model must not reach one it
+    was not given. It gets an error result instead, since every call needs one.
+
+    The calls that run go concurrently when every one names a tool in the
+    executor's `read_only_tools` (an optional attribute), otherwise one after
+    another, so a turn that writes keeps its order. Each concurrent call is its
+    own task with its own copy of the context, so the per-call ContextVars the
+    executor reads and sets stay separate, and at most
+    `MAX_CONCURRENT_READ_TOOL_CALLS` run at once. Results keep the order of the
+    calls.
 
     Successful calls are appended to `all_tool_calls`. Returns the results to
     send back to the model and the names of the tools that succeeded.
     """
+    runnable = [
+        (seq, call)
+        for seq, call in enumerate(tool_calls)
+        if offered is None or call["name"] in offered
+    ]
     read_only: Collection[str] = getattr(tool_executor, "read_only_tools", ())
-    if len(tool_calls) > 1 and all(call["name"] in read_only for call in tool_calls):
+    if len(runnable) > 1 and all(call["name"] in read_only for _, call in runnable):
         # Each read-only handler opens its own pooled DB session, so cap how
         # many run at once to keep one chat from draining the shared pool.
         limit = asyncio.Semaphore(MAX_CONCURRENT_READ_TOOL_CALLS)
@@ -455,17 +483,18 @@ async def _execute_tool_calls(
                 return await _execute_tool_call(seq, call, tool_executor)
 
         outcomes = await asyncio.gather(
-            *(_run_limited(seq, call) for seq, call in enumerate(tool_calls))
+            *(_run_limited(seq, call) for seq, call in runnable)
         )
     else:
         outcomes = [
-            await _execute_tool_call(seq, call, tool_executor)
-            for seq, call in enumerate(tool_calls)
+            await _execute_tool_call(seq, call, tool_executor) for seq, call in runnable
         ]
+    ran = {seq: outcome for (seq, _), outcome in zip(runnable, outcomes, strict=True)}
 
     tool_results: list[ToolMessage] = []
     succeeded_tools: set[str] = set()
-    for call, outcome in zip(tool_calls, outcomes, strict=True):
+    for seq, call in enumerate(tool_calls):
+        outcome = ran[seq] if seq in ran else _not_offered(call)
         tool_results.append(outcome.message)
         if outcome.record is not None:
             all_tool_calls.append(outcome.record)
@@ -784,7 +813,10 @@ async def execute_tool_loop(
             set_current_iteration(iteration + 1)
 
             tool_results, succeeded_tools = await _execute_tool_calls(
-                response.tool_calls_made, tool_executor, all_tool_calls
+                response.tool_calls_made,
+                tool_executor,
+                all_tool_calls,
+                offered={t["name"] for t in tools},
             )
 
             conversation_messages.extend(tool_results)
