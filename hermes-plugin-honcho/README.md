@@ -24,11 +24,11 @@ Check it with `hermes honcho status`.
 
 - **Sessions:** one Honcho session per Hermes chat. `/new`, `/resume` and `/branch` start a new one; compression continues the current one. This holds on Telegram, Discord and other gateways too.
 - **Scopes:** a new session joins its git repository's scope and this machine's scope, so `honcho_chat` can answer from one project or one machine. Messaging chats join the machine scope only.
-- **Saving:** every user and assistant message, in the background. Cron runs and the output they deliver to Bot Chat, heartbeats and the gateway's own notifications are skipped.
+- **Saving:** every user and assistant message, in the background. Cron runs are skipped. When Hermes wrote the user side itself (cron output delivered to Bot Chat, heartbeats, background-process and delegation notices, hosted-room rounds), only the agent's reply is saved.
 - **Memory files:** the first time Honcho runs in a profile, Hermes' `MEMORY.md`, `USER.md` and `SOUL.md` are uploaded once, for the profile's owner (`peerName`). The host block records it as `memoryFilesUploaded`.
 - **At session start:** the memory directives and the user's profile card go into the system prompt.
 - **Each turn:** Honcho's answer about the user is added to the turn (see `autoRecall` below).
-- **When memory is paused:** if the Honcho account is out of credits or the credential is rejected, each turn reminds the agent until memory resumes, and the agent tells the user.
+- **When memory is paused:** if the Honcho account is out of credits or the credential is rejected, each turn reminds the agent until memory resumes, and the agent tells the user. Hermes itself also says when memory pauses, including when Honcho can't be reached, and when it resumes (on the CLI, and elsewhere on Hermes v1.0.5 and later).
 
 ## Tools
 
