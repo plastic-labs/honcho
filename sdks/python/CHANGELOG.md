@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
-- `derived` and `failed` on `IngestRecordCounts` (`Honcho.ingest_status().records`): released records whose derivation finished, and those some of whose work failed; `queued` counts only those still in flight on a server that reports them. 0 from an older server (#PR)
+- `derived` and `failed` on `IngestRecordCounts` (`Honcho.ingest_status().records`): released records whose derivation finished, and those some of whose work failed; `queued` counts only those still in flight on a server that reports them. 0 from an older server (#1762)
 
 ## [2.12.0] - 2026-12-14
 
