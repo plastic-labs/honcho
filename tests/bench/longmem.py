@@ -295,7 +295,7 @@ class LongMemEvalRunner(BaseRunner[TestResult]):
             # Add messages in batches
             for i in range(0, len(all_messages), 100):
                 batch = all_messages[i : i + 100]
-                await ctx.session.aio.add_messages(batch)
+                await ctx.add_messages(ctx.session, batch)
 
             total_messages = len(all_messages)
         else:
@@ -375,7 +375,7 @@ class LongMemEvalRunner(BaseRunner[TestResult]):
 
                 for i in range(0, len(honcho_messages), 100):
                     batch = honcho_messages[i : i + 100]
-                    await session.aio.add_messages(batch)
+                    await ctx.add_messages(session, batch)
 
                 total_messages += len(honcho_messages)
 

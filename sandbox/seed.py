@@ -146,6 +146,37 @@ def drain(honcho: Honcho, what: str) -> None:
     )
 
 
+def wait_for_messages(honcho: Honcho, session: Any, created: list[Any]) -> None:
+    """Block until the posted messages' background work has ended, or fail loudly.
+
+    The write's receipt says how its own work ended, so work that failed, or a
+    write that queued none, is reported as exactly that. A server that returns no
+    receipt (an image built before receipts) is waited on by the queue draining.
+    """
+    receipt_id = next((msg.receipt_id for msg in created if msg.receipt_id), None)
+    if receipt_id is None:
+        drain(honcho, "messages")
+        return
+
+    receipt = session.wait_for_receipt(receipt_id, timeout=DRAIN_TIMEOUT_SECONDS)
+    if receipt.status == "failed":
+        raise SeedError(
+            f"the messages' work failed. Receipt: {receipt}. Check the deriver's log."
+        )
+    if receipt.status == "pending":
+        raise SeedError(
+            f"the messages' work was still pending after {DRAIN_TIMEOUT_SECONDS:.0f}s. "
+            f"Receipt: {receipt}. Check that the deriver is running and that the "
+            "provider base URL resolves."
+        )
+    if not receipt.entries:
+        raise SeedError(
+            "the messages queued no work, so nothing will be derived from them. "
+            "Check the peers' observation settings in the fixture."
+        )
+    log(f"messages processed ({len(receipt.entries)} receipt entries)")
+
+
 def main() -> int:
     phase = sys.argv[1] if len(sys.argv) > 1 else "seed"
     if phase not in ("seed", "verify"):
@@ -194,14 +225,14 @@ def main() -> int:
     )
     log(f"created {len(peers)} peers with explicit observation topology")
 
-    session.add_messages(
+    created = session.add_messages(
         [
             MessageCreateParams(peer_id=msg["peer"], content=msg["content"])
             for msg in fixture["messages"]
         ]
     )
     log(f"posted {len(fixture['messages'])} messages")
-    drain(honcho, "messages")
+    wait_for_messages(honcho, session, created)
 
     for dream in fixture.get("dreams", []):
         honcho.schedule_dream(
@@ -218,8 +249,8 @@ def main() -> int:
     derived = count_conclusions(peers)
     if derived == 0:
         raise SeedError(
-            "no conclusions were derived. The queue drained, so the deriver ran and "
-            "produced nothing - check the provider wiring "
+            "no conclusions were derived. The background work ended, so the deriver "
+            "ran and produced nothing - check the provider wiring "
             "(LLM_OPENAI_BASE_URL / EMBEDDING_MODEL_CONFIG__OVERRIDES__BASE_URL) "
             "and the deriver logs."
         )
