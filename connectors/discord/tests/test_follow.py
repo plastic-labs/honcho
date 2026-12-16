@@ -11,6 +11,7 @@ import pytest
 from honcho_discord.follow import (
     Follower,
     GatewayEvents,
+    snowflake_at,
     snowflake_before,
     snowflake_time,
 )
@@ -169,6 +170,7 @@ def follow(
     *,
     channel_ids: set[str] | None = None,
     clock: Clock | None = None,
+    start_after: int = 0,
 ) -> tuple[Follower, Script]:
     script = Script(sink, steps)
     with client_for(fake) as client:
@@ -179,6 +181,7 @@ def follow(
             script,
             channel_ids=channel_ids,
             clock=clock or Clock(),
+            start_after=start_after,
         )
         follower.run()
     return follower, script
@@ -214,6 +217,31 @@ def test_a_restart_carries_on_from_the_saved_position() -> None:
     # What's at or before the cursor is read again as context only.
     assert sink.context_ids == ["1", "2", "3", "4", "5", "20", "30"]
     assert sink.cursors() == {"200": "8", "210": "30", "300": "20"}
+
+
+def test_a_first_run_reads_from_a_starting_id() -> None:
+    fake, sink = FakeDiscord(), FakeSink()
+    follow(fake, sink, [READY], channel_ids={"200", "210"}, start_after=5)
+
+    assert sink.ids() == ["6", "7", "20", "30"]
+
+
+def test_a_saved_position_wins_over_a_starting_id() -> None:
+    fake = FakeDiscord()
+    sink = FakeSink({"messages": {"200": "2", "300": "20", "210": "30"}})
+    follow(fake, sink, [READY], channel_ids={"200", "210"}, start_after=5)
+
+    assert sink.ids() == ["3", "4", "5", "6", "7"]
+
+
+def test_a_date_is_the_first_message_id_made_at_it() -> None:
+    when = datetime.datetime(2026, 9, 11, tzinfo=datetime.UTC)
+
+    sid = snowflake_at(when)
+
+    assert snowflake_time(sid) == when
+    assert snowflake_time(sid - 1) < when
+    assert snowflake_at(datetime.datetime(2014, 1, 1, tzinfo=datetime.UTC)) == 0
 
 
 def test_catch_up_stops_at_the_newest_message_when_it_began() -> None:

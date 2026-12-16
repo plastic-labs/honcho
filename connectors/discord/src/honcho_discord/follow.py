@@ -91,6 +91,12 @@ def snowflake_time(snowflake: int) -> datetime.datetime:
     )
 
 
+def snowflake_at(when: datetime.datetime) -> int:
+    """The first ID Discord made at `when` (0 before Discord's epoch)."""
+    ms = int(when.timestamp() * 1000) - DISCORD_EPOCH_MS
+    return max(0, ms) << 22
+
+
 def snowflake_before(snowflake: int, span: datetime.timedelta) -> int:
     """The first ID made `span` before this one (0 before Discord's epoch)."""
     ms = (snowflake >> 22) - int(span.total_seconds() * 1000)
@@ -315,8 +321,12 @@ class Follower:
         *,
         channel_ids: Collection[str] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        start_after: int = 0,
     ) -> None:
+        """`start_after` is the message ID a channel with no saved position is
+        first read after (`--since`); a saved position always wins."""
         self.client: DiscordClient = client
+        self.start_after: int = start_after
         self.guild: str = guild_id
         self.sink: FollowSink = sink
         self.events: Events = events
@@ -549,7 +559,11 @@ class Follower:
             newest = self.client.newest_message_id(cid)
             if newest is not None:
                 cutoff = int(newest)
-                start = snowflake_before(before, self.sink.window) if before else 0
+                start = (
+                    snowflake_before(before, self.sink.window)
+                    if before
+                    else self.start_after
+                )
                 self.sink.container(f"#{container.name}")
                 for message in self.client.messages(cid, after=str(start)):
                     mid = int(message["id"])

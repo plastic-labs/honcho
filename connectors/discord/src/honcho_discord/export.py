@@ -171,9 +171,13 @@ def export(
     *,
     channel_ids: Collection[str] | None = None,
     limit_per_container: int | None = None,
+    after: int = 0,
     progress: Callable[[str], None] = logger.info,
 ) -> tuple[Stats, Sink]:
     """Read the selected history into a sink, oldest first per container.
+
+    Only messages whose ID is above `after` are read; an ID carries the time it
+    was made, so `--since` is a starting ID.
 
     The sink is made only once the selection is known to be valid, so a bad
     selection never creates a workspace or an output file.
@@ -195,7 +199,7 @@ def export(
         stats.containers += 1
         count = 0
         try:
-            for message in client.messages(container.id):
+            for message in client.messages(container.id, after=str(after)):
                 author = message["author"]
                 author_id = str(author["id"])
                 if author_id not in accounts:
