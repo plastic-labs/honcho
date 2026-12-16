@@ -897,12 +897,13 @@ class IngestRecordCounts(BaseModel):
     derived: int = Field(
         default=0,
         description="Derived: the work their release queued has finished. Also"
-        + " records whose receipt retention deleted",
+        + " records whose write receipt retention deleted"
+        + " (`DERIVER_RECEIPT_RETENTION_SECONDS`), finished or not",
     )
     failed: int = Field(
         default=0,
-        description="Queued, and some of their derivation failed. Failed work"
-        + " isn't retried",
+        description="Some of their derivation failed, and isn't retried. Other"
+        + " work for the same records may still be running",
     )
     deleted: int = Field(
         default=0,

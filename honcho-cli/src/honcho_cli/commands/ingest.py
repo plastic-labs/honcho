@@ -1202,7 +1202,13 @@ def _watch_records(client: Honcho, released: int, first: Any) -> None:
         while True:
             left = r.pending + r.queued
             if left == 0:
-                break
+                # A receipt can settle while some of its queue rows still run (a
+                # failure is recorded on the first errored row), so finish only
+                # once the queue is empty too.
+                queue = client.queue_status()
+                left = queue.pending_work_units + queue.in_progress_work_units
+                if left == 0:
+                    break
             if left != last_left:
                 last_left, last_change = left, time.monotonic()
                 if not use_json():

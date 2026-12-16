@@ -567,6 +567,15 @@ def test_derive_watch_follows_the_queue_until_it_is_empty(cfg, runner):
     assert client.queue_status.call_count == 4
 
 
+def _queue_left(n: int) -> QueueStatusResponse:
+    return QueueStatusResponse(
+        total_work_units=10,
+        completed_work_units=10 - n,
+        in_progress_work_units=n,
+        pending_work_units=0,
+    )
+
+
 def _records(**counts: int) -> IngestRecordCounts:
     """Record counts as a server that reports derived and failed sends them."""
     return IngestRecordCounts.model_validate(
@@ -580,6 +589,7 @@ def test_derive_watch_follows_the_records_until_derived(cfg, runner, monkeypatch
         _records(pending=5, queued=53),
         _records(queued=10, derived=48),
         _records(derived=56, failed=2),
+        _records(derived=56, failed=2),
     ]
     client = _client(
         ingest_derive=MagicMock(
@@ -589,6 +599,8 @@ def test_derive_watch_follows_the_records_until_derived(cfg, runner, monkeypatch
         ingest_status=MagicMock(
             side_effect=[STATUS.model_copy(update={"records": r}) for r in steps]
         ),
+        # The receipts settled with one queue item still running: not done yet.
+        queue_status=MagicMock(side_effect=[_queue_left(1), _queue_left(0)]),
     )
     with (
         patch(
@@ -601,8 +613,8 @@ def test_derive_watch_follows_the_records_until_derived(cfg, runner, monkeypatch
         )
 
     assert result.exit_code == 0, result.stderr
-    # This import's own records, not the whole queue.
-    client.queue_status.assert_not_called()
+    # Progress is this import's own records; the queue only confirms the end.
+    assert client.queue_status.call_count == 2
     assert "48 derived · 10 to go" in result.stderr
     out = " ".join(result.stdout.split())
     assert "Derivation finished: 56 records derived, 2 failed." in out

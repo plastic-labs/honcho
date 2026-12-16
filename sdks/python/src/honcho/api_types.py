@@ -878,7 +878,8 @@ class IngestRecordCounts(BaseModel):
     derived: int = 0
     """Derived: the work their release queued has finished."""
     failed: int = 0
-    """Queued, and some of their derivation failed. Failed work isn't retried."""
+    """Some of their derivation failed, and isn't retried. Other work for the
+    same records may still be running."""
     deleted: int = 0
     """Tombstones: records the source deleted, kept so they don't come back."""
     held: int = 0
