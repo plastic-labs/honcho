@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 This package versions independently of the Honcho API, `@honcho-ai/sdk`, and host plugins.
 
-## [3.4.1] - 2026-12-14
+## [3.5.0] - 2026-12-14
 
 ### Added
 
@@ -19,6 +19,15 @@ This package versions independently of the Honcho API, `@honcho-ai/sdk`, and hos
 - `add_messages_to_session` returns the write's `receipt_id` to pass to
   `get_receipt`, next to its result. Surfaces once `@honcho-ai/sdk` carries
   `Message.receiptId`; earlier SDKs report null (#1720)
+
+### Fixed
+
+- The HTTP host checks an initialize request's bearer token with Honcho before
+  the session takes a slot, and answers 401 if Honcho refuses it. Before, made-up
+  tokens could fill the session table and lock new clients out for up to 30
+  minutes. Named-scope keys pass the check. A new `MCP_SESSION_MAX_PER_KEY`
+  (default 32) caps sessions per token: a key at its cap gives up its least
+  recently used idle session, and answers 429 only when all of them are busy.
 
 ### Changed
 

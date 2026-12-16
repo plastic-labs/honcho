@@ -16,12 +16,12 @@
 /src/telemetry/              @akattelu @Rajat-Ahuja1997
 
 # Data model, connections, configuration, LLM transport.
-/src/db.py                   @akattelu @eisene
-/src/models.py               @akattelu @eisene
-/src/config.py               @akattelu @eisene
-/src/cache/                  @akattelu @eisene
-/src/crud/                   @akattelu @eisene
-/migrations/                 @akattelu @eisene
+/src/db.py                   @akattelu @jessdecker
+/src/models.py               @akattelu @jessdecker
+/src/config.py               @akattelu @jessdecker
+/src/cache/                  @akattelu @jessdecker
+/src/crud/                   @akattelu @jessdecker
+/migrations/                 @akattelu @jessdecker @Rajat-Ahuja1997
 /src/llm/                    @akattelu @eisene @jessdecker
 
 # Client-facing surfaces and API shape.
@@ -32,18 +32,18 @@
 /src/schemas/                @ajspig @akattelu
 
 # The reasoning agents, their prompts, and shared agent tooling.
-/src/deriver/                @eisene @akattelu
-/src/dreamer/                @eisene @akattelu
-/src/dialectic/              @eisene @akattelu
-/src/utils/                  @eisene @akattelu
+/src/deriver/                @eisene @akattelu @jessdecker
+/src/dreamer/                @eisene @akattelu @jessdecker
+/src/dialectic/              @eisene @akattelu @jessdecker
+/src/utils/                  @eisene @akattelu @jessdecker
 
 # Deployment, and swappable storage and inference backends.
 # /src/llm/backends/ must stay below /src/llm/ above — last match wins.
-/docker/                     @eisene @Rajat-Ahuja1997
-/Dockerfile                  @eisene @Rajat-Ahuja1997
-/docker-compose.yml.example  @eisene @Rajat-Ahuja1997
-/src/vector_store/           @eisene @Rajat-Ahuja1997
-/src/llm/backends/           @eisene @jessdecker
+/docker/                     @akattelu @eisene @Rajat-Ahuja1997
+/Dockerfile                  @akattelu @eisene @Rajat-Ahuja1997
+/docker-compose.yml.example  @akattelu @eisene @Rajat-Ahuja1997
+/src/vector_store/           @akattelu @eisene @Rajat-Ahuja1997
+/src/llm/backends/           @akattelu @eisene @jessdecker
 
 # Harness integrations shipped from this repo.
 /hermes-plugin-honcho/       @akattelu @erosika @ajspig
@@ -62,7 +62,7 @@
 
 # Reviewers auto-requested on changes under .github/ (workflows, this file,
 # templates).
-/.github/ @akattelu @eisene @Rajat-Ahuja1997 @VVoruganti
+/.github/ @akattelu @Rajat-Ahuja1997 @VVoruganti
 
 # CI-trigger allowlist only: this path matches no real file, so these people
 # are never auto-requested for review, but the workflow gates still pick
