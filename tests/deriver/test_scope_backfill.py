@@ -1365,6 +1365,172 @@ async def test_removal_clears_dream_notes_but_keeps_the_cursor(
         assert EPOCH_KEY in notes
 
 
+async def test_removal_statements_do_not_grow_with_the_scopes_collections(
+    db_session: AsyncSession,
+    sample_data: tuple[models.Workspace, models.Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A removal runs a fixed number of statements however many collections the
+    scope holds. It soft-deletes the session's explicit documents and their
+    dependents in every collection that has them, resets notes in all of the
+    scope's collections, and refreshes the cache and dreams of only the
+    collections that lost documents."""
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    from src.dreamer.working_memory import EPOCH_KEY, load_map_entries
+
+    test_workspace, sender = sample_data
+    workspace_name, sender_name = test_workspace.name, sender.name
+    scope_peer = await _create_scope_peer(
+        db_session, workspace_name, str(generate_nanoid())
+    )
+    session = await _create_session(db_session, workspace_name)
+    other_session = await _create_session(db_session, workspace_name)
+    observer, session_name = scope_peer.name, session.name
+    others = [await _create_peer(db_session, workspace_name) for _ in range(20)]
+    other_names = [p.name for p in others]
+    observed_peers = sorted([sender_name, *other_names])
+    for observed in observed_peers:
+        await _create_collection(db_session, workspace_name, observer, observed)
+
+    # Two collections hold the session's documents, each with a dependent.
+    touched = sorted([sender_name, other_names[0]])
+    removed_ids: set[str] = set()
+    for observed in touched:
+        explicit = await _create_document(
+            db_session,
+            workspace_name,
+            observer=observer,
+            observed=observed,
+            session_name=session_name,
+        )
+        dependent = await _create_document(
+            db_session,
+            workspace_name,
+            observer=observer,
+            observed=observed,
+            session_name=None,
+            content="deduction resting on removed evidence",
+            level="deductive",
+            source_ids=[explicit.id],
+        )
+        removed_ids |= {explicit.id, dependent.id}
+    # Kept: another session's document, and the session's own document in a
+    # collection outside the scope.
+    kept = await _create_document(
+        db_session,
+        workspace_name,
+        observer=observer,
+        observed=sender_name,
+        session_name=other_session.name,
+    )
+    await _create_collection(db_session, workspace_name, sender_name, sender_name)
+    global_doc = await _create_document(
+        db_session,
+        workspace_name,
+        observer=sender_name,
+        observed=sender_name,
+        session_name=session_name,
+    )
+    kept_id, global_id = kept.id, global_doc.id
+
+    # An untouched collection holds notes from before the removal, and its
+    # cached row (warmed here) keeps them, since only touched collections'
+    # caches are dropped. The note reader must still see the reset.
+    untouched = other_names[1]
+    await db_session.execute(
+        update(models.Collection)
+        .where(
+            models.Collection.workspace_name == workspace_name,
+            models.Collection.observer == observer,
+            models.Collection.observed == untouched,
+        )
+        .values(
+            internal_metadata={
+                NOTES_KEY: {
+                    "entries": [
+                        {
+                            "id": "n1",
+                            "kind": "map",
+                            "specialist": "deduction",
+                            "text": "written from the removed session",
+                            "created_dream": 1,
+                            "updated_at": "2026-10-01T00:00:00+00:00",
+                        }
+                    ]
+                }
+            }
+        )
+    )
+    await db_session.commit()
+    warmed = await crud.get_collection(
+        db_session, workspace_name, observer=observer, observed=untouched
+    )
+    assert warmed.internal_metadata[NOTES_KEY]["entries"]
+    assert await load_map_entries(workspace_name, observer=observer, observed=untouched)
+
+    invalidated: list[str] = []
+
+    async def record_invalidation(_ws: str, _observer: str, observed: str) -> None:
+        invalidated.append(observed)
+
+    monkeypatch.setattr(crud, "invalidate_collection_cache", record_invalidation)
+    statements: list[str] = []
+
+    def count(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        statements.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", count)
+    try:
+        await process_scope_removal(
+            ScopeRemovalPayload(scope_peer=observer, session_name=session_name),
+            workspace_name,
+        )
+    finally:
+        event.remove(Engine, "before_cursor_execute", count)
+
+    # Every statement, reads included, stays below one per collection: the
+    # old per-collection loop ran two per collection.
+    assert len(statements) < len(observed_peers), statements
+
+    db_session.expire_all()
+    result = await db_session.execute(
+        select(models.Document.id, models.Document.deleted_at).where(
+            models.Document.workspace_name == workspace_name,
+            models.Document.observer.in_([observer, sender_name]),
+        )
+    )
+    deleted = {row[0] for row in result.all() if row[1] is not None}
+    assert deleted == removed_ids
+    assert kept_id not in deleted and global_id not in deleted
+
+    epochs: set[str] = set()
+    for observed in observed_peers:
+        notes = await crud.get_collection_internal_metadata_value(
+            db_session, workspace_name, observer, observed, NOTES_KEY
+        )
+        assert notes is not None and notes["entries"] == []
+        epochs.add(notes[EPOCH_KEY])
+    assert len(epochs) == 1
+
+    assert sorted(invalidated) == touched
+    assert (
+        await load_map_entries(workspace_name, observer=observer, observed=untouched)
+        == []
+    )
+    removal_dreams = [
+        d.payload
+        for d in await _dream_items(db_session, workspace_name)
+        if d.payload.get("trigger_reason") == "scope_removal"
+    ]
+    assert sorted((d["observed"], d["dream_type"]) for d in removal_dreams) == sorted(
+        (observed, dream_type.value)
+        for observed in touched
+        for dream_type in (DreamType.CARD_REFRESH, DreamType.OMNI)
+    )
+
+
 # ---------------------------------------------------------------------------
 # 6. Status endpoint
 # ---------------------------------------------------------------------------
