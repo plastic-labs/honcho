@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
-- `since` and `until` on `honcho.ingestPeople()`, each a `Date` or an ISO 8601 string: each person's `messages` counts only the records whose message is from that window, and the people are ranked by that count. Needs a server with the window on `GET /ingest/people` (#PR)
+- `since` and `until` on `honcho.ingestPeople()`, each a `Date` or an ISO 8601 string: each person's `messages` counts only the records whose message is from that window, and the people are ranked by that count. Needs a server with the window on `GET /ingest/people` (#1759)
 
 ## [2.12.0] - 2026-12-14
 

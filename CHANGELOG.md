@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
-- `GET /workspaces/{workspace_id}/ingest/people` takes `since` (inclusive) and `until` (exclusive). With either, each person's `messages` counts only the records whose message is from that window, by the message's own time, and the list is ranked by that count; people with none in the window are listed with 0. A time without an offset is UTC, and a window whose `since` is not before its `until` is a 422. Without them the list is unchanged. Experimental, like the rest of ingest (#PR)
+- `GET /workspaces/{workspace_id}/ingest/people` takes `since` (inclusive) and `until` (exclusive). With either, each person's `messages` counts only the records whose message is from that window, by the message's own time, and the list is ranked by that count; people with none in the window are listed with 0. A time without an offset is UTC, and a window whose `since` is not before its `until` is a 422. Without them the list is unchanged. Experimental, like the rest of ingest (#1759)
 
 ### Changed
 
