@@ -58,7 +58,7 @@ Each Hermes profile keeps its settings in its own file, `$HERMES_HOME/honcho.jso
 
 | Setting | Default | Description |
 |---|---|---|
-| `apiKey` | — | API key, or the OAuth access token when signed in. Falls back to `HONCHO_API_KEY`. |
+| `apiKey` | — | API key, or the OAuth access token when signed in. Falls back to `HONCHO_API_KEY`; in a gateway serving several profiles, only from the profile's own `.env`. |
 | `baseUrl` | Honcho cloud | Self-hosted server URL. |
 | `workspace` | host name (`hermes`) | Honcho workspace. |
 | `peerName` | — | Your name in Honcho. |

@@ -74,6 +74,16 @@ class SessionPeersMixin:
         aliases = self._cfg("user_peer_aliases", {})
         return aliases if isinstance(aliases, dict) else {}
 
+    def _alias_for(self, runtime_id: str) -> str | None:
+        """The userPeerAliases target for ``runtime_id``, keyed by its raw spelling or by the peer ID
+        Honcho shows for it (#1565)."""
+        aliases = self._peer_aliases()
+        for key in (runtime_id, self._sanitize_id(runtime_id)):
+            alias = aliases.get(key)
+            if isinstance(alias, str) and alias.strip():
+                return alias.strip()
+        return None
+
     def _explicit_user_peer_ids(self) -> set[str]:
         """Return sanitized user peer IDs that came from explicit config."""
         explicit_ids = {
@@ -119,11 +129,9 @@ class SessionPeersMixin:
 
         runtime_ids = self._runtime_user_ids()
         if runtime_ids:
-            aliases = self._peer_aliases()
             for runtime_id in runtime_ids:
-                alias = aliases.get(runtime_id)
-                if isinstance(alias, str) and alias.strip():
-                    return self._sanitize_id(alias.strip())
+                if alias := self._alias_for(runtime_id):
+                    return self._sanitize_id(alias)
             if peer_name and machine_owner_id() in runtime_ids:
                 return self._sanitize_id(peer_name)
             prefix = self._cfg("runtime_peer_prefix", "")
@@ -167,9 +175,8 @@ class SessionPeersMixin:
         without an alias, its peer is derived from everything after ``bot:`` with the same digest suffix
         rule as prefixed runtime users, so it never lands on ``peerName``, an alias target, or the peer
         the session's human writes under."""
-        alias = self._peer_aliases().get(runtime_id)
-        if isinstance(alias, str) and alias.strip():
-            return self._sanitize_id(alias.strip())
+        if alias := self._alias_for(runtime_id):
+            return self._sanitize_id(alias)
         if runtime_id.startswith(BOT_AUTHOR_PREFIX):
             ident = runtime_id[len(BOT_AUTHOR_PREFIX) :].strip()
             return self._generated_runtime_peer_id(

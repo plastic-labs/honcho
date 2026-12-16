@@ -151,6 +151,13 @@ class TestSeenGatewayAccounts:
             ),
             "alice",
         ),
+        (
+            "basic:sghng",
+            dict(
+                pin=False, aliases={"basic-sghng": "samuel"}, prefix="tg_", peer_name=""
+            ),
+            "samuel",
+        ),
     ],
     ids=[
         "pin-wins",
@@ -160,6 +167,7 @@ class TestSeenGatewayAccounts:
         "raw-sanitized",
         "alt-id-alias",
         "primary-alias-over-alt",
+        "alias-keyed-by-peer-id",
     ],
 )
 def test_preview_peer_resolution(user_id, kwargs, expected):

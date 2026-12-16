@@ -45,7 +45,7 @@ Settings live in `$HERMES_HOME/honcho.json`, under `hosts.hermes` (or `hosts.her
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `apiKey` | — | API key, or the OAuth access token when signed in. Falls back to `HONCHO_API_KEY` |
+| `apiKey` | — | API key, or the OAuth access token when signed in. Falls back to `HONCHO_API_KEY`; in a gateway serving several profiles, only from the profile's own `.env` |
 | `baseUrl` | Honcho cloud | Self-hosted server URL |
 | `workspace` | `hermes` | Honcho workspace |
 | `peerName` | — | Your name in Honcho |
