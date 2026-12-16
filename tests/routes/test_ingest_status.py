@@ -303,7 +303,7 @@ async def test_edits_before_release_change_what_is_derived(
 
 def test_status_needs_an_auto_workspace(client: TestClient) -> None:
     regular = _workspace(client, auto=False)
-    for path in ("status", "people", "sessions"):
+    for path in ("status", "peers", "sessions"):
         assert client.get(f"/v3/workspaces/{regular}/ingest/{path}").status_code == 409
         assert client.get(f"/v3/workspaces/missing-ws/ingest/{path}").status_code == 404
 
