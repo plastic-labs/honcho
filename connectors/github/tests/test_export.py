@@ -9,6 +9,7 @@ from typing import Any, final
 import httpx
 import pytest
 from honcho import HonchoError
+from honcho.bot_records import filter_bot_records
 from honcho_github.__main__ import main
 from honcho_github.client import GitHubClient, GitHubError, graphql_url
 from honcho_github.export import (
@@ -21,7 +22,7 @@ from honcho_github.export import (
 )
 from honcho_github.mapping import NO_REASONING, Repo
 
-from .fakes import TOKEN, FakeGitHub
+from .fakes import ALEX, TOKEN, FakeGitHub, item, page
 from .fakes import client_for as _client
 
 
@@ -580,3 +581,47 @@ def test_an_unreadable_token_file_is_the_sources_error(tmp_path: Path) -> None:
     binary.write_bytes(b"\xff\xfe")
     with pytest.raises(SystemExit, match="one line"):
         SOURCE.main(["--token-file", str(binary), "--repo", "acme/web"], _CliSink())
+
+
+def test_a_mentioned_coding_agent_keeps_its_commit(tmp_path: Path) -> None:
+    """`@claude` in a pull request names the agent its commits come from, so a
+    person mentioning it keeps the commit (`--bots interacted`)."""
+    fake = FakeGitHub()
+    # GitHub knows `claude` as an ordinary user, so a lookup would make it a person.
+    fake.users["claude"] = {
+        "__typename": "User",
+        "login": "claude",
+        "databaseId": 81847,
+        "name": "Claude",
+    }
+    fake.commits.append(
+        {
+            "id": "C_agent",
+            "oid": "2222222222222222",
+            "url": "u",
+            "committedDate": "2026-11-03T07:00:00Z",
+            "message": "feat: login form (#12)",
+            "author": {
+                "name": "Claude",
+                "email": "noreply@anthropic.com",
+                "user": {"login": "claude", "databaseId": 81847},
+            },
+            "associatedPullRequests": {"nodes": [{"number": 12, "files": page([])}]},
+        }
+    )
+    fake.pulls[0]["comments"] = page(
+        [item("PC_9", "2026-11-03T09:00:00Z", ALEX, "@claude can you add tests?")]
+    )
+    out = tmp_path / "export"
+
+    export(_client(fake), ["acme/web"], [], lambda: JsonlSink(out))
+
+    records = _read(out, "records.jsonl")
+    by_id = {r["source_id"]: r for r in records}
+    agent = {"name": "claude", "handle": "claude", "id": "81847", "bot": True}
+    assert by_id["PC_9"]["participants"] == [agent]
+    assert "claude" not in fake.looked_up
+    accounts = {a["login"]: a for a in _read(out, "accounts.jsonl")}
+    assert accounts["claude"]["bot"] is True
+    kept, _ = filter_bot_records(records)
+    assert "C_agent" in {r["source_id"] for r in kept}

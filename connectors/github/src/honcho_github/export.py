@@ -553,6 +553,18 @@ def records_for(
         user = obj(obj(commit.get("author")).get("user"))
         if user:
             note({"__typename": "User", **user})
+            agent = commit_author(commit)
+            if agent is not None and agent.get("bot"):
+                # A coding agent's account (`claude`) is a bot wherever it
+                # appears, and `@claude` names it: keyed by its plain login,
+                # a mention finds it and it is never looked up as a person.
+                known[agent["name"].casefold()] = agent
+                found = account({"__typename": "User", **user})
+                if found is not None:
+                    accounts[found["id"] or f"login:{found['login']}"] = {
+                        **found,
+                        "bot": True,
+                    }
         texts.append(clean(commit.get("message")))
 
     def resolve(login: str) -> Person | None:
