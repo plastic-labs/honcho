@@ -66,6 +66,8 @@ class PerspectiveSummary:
 @dataclass
 class GraphOverview:
     workspace: str
+    # what a graph that names no observer holds, and what its limit counts: every
+    # live conclusion outside scope perspectives, listed or not
     conclusions: int
     perspectives: list[PerspectiveSummary]
 
@@ -159,10 +161,41 @@ async def require_graph_names(
             )
 
 
+def _keeps_scopes(observer: str | None, only: GraphSlice | None) -> bool:
+    """Whether a graph request names its observer, and so gets scope perspectives.
+
+    A scope is shown as a facade, not a peer, so a graph that names no observer
+    leaves out every perspective a scope peer observes: the copies its backfill made,
+    each of which repeats a conclusion already in the workspace, and what its dreams
+    derived from them. They neither double the graph's rows nor count toward
+    GRAPH_MAX_CONCLUSIONS, and no conclusion left in cites one of them. A request that
+    names an observer asked for that perspective, copies and all, and they count.
+    """
+    return observer is not None or bool(only and only.perspectives)
+
+
+def _scope_peers(workspace_name: str) -> Select[Any]:
+    """The names of the workspace's scope peers, as a subquery of fixed size."""
+    P = models.Peer
+    return select(P.name).where(
+        P.tenant_id == models.scoped_tenant_id(),
+        P.workspace_name == workspace_name,
+        scope_peer_clause(),
+    )
+
+
 async def get_graph_overview(
-    db: AsyncSession, workspace_name: str, days: bool = False
+    db: AsyncSession,
+    workspace_name: str,
+    days: bool = False,
+    include_scopes: bool = False,
 ) -> GraphOverview:
-    """Conclusion counts per perspective, largest first, and per UTC day when asked."""
+    """Conclusion counts per perspective, largest first, and per UTC day when asked.
+
+    A perspective whose observer is a scope peer is left out unless include_scopes,
+    the way the peer list leaves scope peers out. The total never counts those
+    perspectives, so that it is the size of the graph that names no observer.
+    """
     D = models.Document
     n = func.count()
     derived = func.count().filter(D.level != "explicit")
@@ -222,9 +255,15 @@ async def get_graph_overview(
         perspectives = summarize_days(
             (r.observer, r.observed, r.day, r.n, r.derived, r.newest) for r in rows
         )
+    # every scope peer in the workspace, not just those observing: a list of the
+    # observers would grow with the workspace past Postgres' bind parameter cap
+    scopes = set(await db.scalars(_scope_peers(workspace_name)))
+    total = sum(p.conclusions for p in perspectives if p.observer not in scopes)
+    if not include_scopes:
+        perspectives = [p for p in perspectives if p.observer not in scopes]
     return GraphOverview(
         workspace=workspace_name,
-        conclusions=sum(p.conclusions for p in perspectives),
+        conclusions=total,
         perspectives=perspectives,
     )
 
@@ -319,7 +358,18 @@ def _live(
     return [
         live_document_row(workspace_name),
         *_narrowed(models.Document, observer, observed, only, None),
+        *_scopes_left_out(models.Document, workspace_name, observer, only),
     ]
+
+
+def _scopes_left_out(
+    D: Any, workspace_name: str, observer: str | None, only: GraphSlice
+) -> list[ColumnElement[bool]]:
+    """The condition that drops scope perspectives from a graph that names no
+    observer."""
+    if _keeps_scopes(observer, only):
+        return []
+    return [D.observer.not_in(_scope_peers(workspace_name))]
 
 
 def _without_pairs(only: GraphSlice) -> GraphSlice:
@@ -394,7 +444,11 @@ def _newest(
     R = aliased(D, recent, adapt_on_names=True)
     return (
         select(*_node_columns(R))
-        .where(live_document_row(workspace_name, R, peer_pair=pair))
+        .where(
+            live_document_row(workspace_name, R, peer_pair=pair),
+            # outside the ordered read too, which keeps to the index's columns
+            *_scopes_left_out(R, workspace_name, observer, only),
+        )
         .order_by(R.created_at.desc(), R.id.desc())
         .limit(newest)
     )
@@ -528,7 +582,11 @@ async def graph_exceeds(
     max_conclusions: int,
     only: GraphSlice | None = None,
 ) -> bool:
-    """Whether the graph is over max_conclusions, checked without loading it."""
+    """Whether the graph is over max_conclusions, checked without loading it.
+
+    Scope perspectives count only when the request names an observer; see
+    _keeps_scopes.
+    """
     D = models.Document
     over = await db.scalar(
         select(D.id)

@@ -269,6 +269,24 @@ def test_a_plain_graph_reads_one_row_past_the_limit_in_no_order():
     assert LIMIT + 1 in values
 
 
+def test_only_a_graph_that_names_its_observer_reads_scope_perspectives():
+    # the condition that leaves scope perspectives out; the liveness filter has one
+    # observer NOT IN of its own, for deleted peers
+    def leaves_scopes_out(sql: str) -> bool:
+        return sql.count("observer NOT IN") > 1
+
+    assert leaves_scopes_out(_node_query(observer=None)[0])
+    assert leaves_scopes_out(_node_query(observer=None, observed=None)[0])
+    assert not leaves_scopes_out(_node_query(observer="alice", observed=None)[0])
+    assert not leaves_scopes_out(_node_query()[0])
+    named = GraphSlice(perspectives=[("alice", "bob"), ("scope.team", "bob")])
+    assert not leaves_scopes_out(_node_query(named, None, None, None)[0])
+    # under newest, outside the ordered read, which keeps to the index's columns
+    read, rest = _ordered_read(_node_query(newest=3, observer=None, observed=None)[0])
+    assert "observer NOT IN" not in read
+    assert leaves_scopes_out(rest)
+
+
 def _ordered_read(sql: str) -> tuple[str, str]:
     """The newest query's two levels: the ordered read of documents, and the rest."""
     start = sql.index("FROM (SELECT")
@@ -308,9 +326,10 @@ def test_newest_reads_documents_in_the_order_of_the_recency_index():
         " ORDER BY public.documents.created_at DESC, public.documents.id DESC"
         + " LIMIT ALL OFFSET 0"
     )
-    # liveness and the cut come after the ordered read
+    # liveness, the scope perspectives left out and the cut come after the
+    # ordered read
     assert "NOT IN" not in read and "EXISTS" not in read
-    assert rest.count("NOT IN") == 3
+    assert rest.count("NOT IN") == 4
     assert rest.endswith(
         "ORDER BY recent.created_at DESC, recent.id DESC LIMIT %(param_3)s),"
     )
