@@ -303,6 +303,62 @@ async def merge_collection_internal_metadata_value(
     return written
 
 
+async def merge_observer_collections_internal_metadata_value(
+    db: AsyncSession,
+    workspace_name: str,
+    observer: str,
+    key: str,
+    patch: dict[str, Any],
+) -> int:
+    """Merge `patch` under `key` in every collection of `observer`, in one UPDATE.
+
+    The merge is `merge_collection_internal_metadata_value`'s, applied to all
+    of one observer's collections at once rather than one statement each. The
+    rows are locked first, in `observed` order by code point (`COLLATE "C"`,
+    which matches Python's `sorted()`): the order `record_explicit_documents`
+    and every other writer of several of one observer's collections take them
+    in. The lock is `FOR NO KEY UPDATE`, what the UPDATE itself takes, so a
+    concurrent document insert's foreign-key check on these rows doesn't wait.
+
+    Joins the caller's transaction. The caller commits, and invalidates the
+    cache of any collection whose cached row it needs refreshed.
+
+    Returns:
+        The number of collections written.
+    """
+    collection = models.Collection
+    current = func.coalesce(
+        collection.internal_metadata[key], func.jsonb_build_object()
+    )
+    tenant_match = collection.tenant_id == models.scoped_tenant_id()
+    locked_in_order = (
+        select(collection.id)
+        .where(
+            tenant_match,
+            collection.workspace_name == workspace_name,
+            collection.observer == observer,
+        )
+        .order_by(collection.observed.collate("C"))
+        .with_for_update(key_share=True)
+    )
+    result = cast(
+        CursorResult[Any],
+        await db.execute(
+            update(collection)
+            .where(tenant_match, collection.id.in_(locked_in_order))
+            .values(
+                internal_metadata=collection.internal_metadata.op("||")(
+                    func.jsonb_build_object(
+                        key, current.op("||")(literal(patch, JSONB))
+                    )
+                )
+            )
+            .execution_options(synchronize_session=False)
+        ),
+    )
+    return result.rowcount
+
+
 async def invalidate_collection_cache(
     workspace_name: str, observer: str, observed: str
 ) -> None:
