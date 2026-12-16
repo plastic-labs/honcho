@@ -947,12 +947,12 @@ class IngestStatusResponse(BaseModel):
     """Tokens in the messages of deferred records."""
     held_tokens: int = 0
     """Tokens in the messages of held records."""
-    people: int
+    peers: int
     """Peers created for imported accounts."""
-    people_held: int = 0
-    """Of those, people with accounts held for review: ``ingest_link()``,
+    peers_held: int = 0
+    """Of those, peers with accounts held for review: ``ingest_link()``,
     ``ingest_release()`` or ``ingest_discard()`` them."""
-    people_not_modeled: int
+    peers_not_modeled: int
     """Of those, peers with ``observe_me`` off: nothing is derived about them."""
     sessions: int
     """Sessions created for imported containers."""
@@ -1009,7 +1009,7 @@ class IngestHoldResult(BaseModel):
     """What ``ingest_release()`` or ``ingest_discard()`` did."""
 
     peers: list[str]
-    """The people it applied to."""
+    """The peers it applied to."""
     records: int
     """Held records written (a release) or dropped (a discard)."""
 
@@ -1019,7 +1019,7 @@ class IngestLinkResponse(BaseModel):
 
     peer_id: str
     merged: list[str]
-    """The people linked into it."""
+    """The peers linked into it."""
     accounts: list[IngestAccount]
     moved_records: int = 0
     """Stored records that now have the kept person as author: during the dry
@@ -1152,8 +1152,8 @@ class IngestDecision(BaseModel):
     """For a link, the person kept; for an unlink or an undo, the person kept
     before."""
     merged: list[str] = Field(default_factory=list)
-    """For a link, the people merged into ``peer_id``; for an unlink or an
-    undo, the people given their accounts back."""
+    """For a link, the peers merged into ``peer_id``; for an unlink or an
+    undo, the peers given their accounts back."""
     accounts: list[IngestSuggestionAccount]
     """The accounts it was about, each with the person it mapped to when
     decided."""

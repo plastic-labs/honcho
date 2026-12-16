@@ -871,7 +871,7 @@ class HonchoAio(AsyncMetadataConfigMixin):
                 return IngestDeriveResponse(pending=released, remaining=step.remaining)
 
     async def ingest_link(self, peers: Sequence[str | PeerBase]) -> IngestLinkResponse:
-        """Link imported people into one, asynchronously. See `Honcho.ingest_link`.
+        """Link imported peers into one, asynchronously. See `Honcho.ingest_link`.
 
         Experimental: ingest may change or stop working without notice.
         """
@@ -883,7 +883,7 @@ class HonchoAio(AsyncMetadataConfigMixin):
         )
 
     async def ingest_release(self, peers: Sequence[str | PeerBase]) -> IngestHoldResult:
-        """Release people whose accounts were held for review, asynchronously.
+        """Release peers whose accounts were held for review, asynchronously.
         See `Honcho.ingest_release`.
 
         Experimental: ingest may change or stop working without notice.
@@ -896,7 +896,7 @@ class HonchoAio(AsyncMetadataConfigMixin):
         )
 
     async def ingest_discard(self, peers: Sequence[str | PeerBase]) -> IngestHoldResult:
-        """Discard people whose accounts were held for review, asynchronously.
+        """Discard peers whose accounts were held for review, asynchronously.
         See `Honcho.ingest_discard`.
 
         Experimental: ingest may change or stop working without notice.

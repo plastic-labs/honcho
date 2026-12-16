@@ -1,4 +1,4 @@
-"""Reviewing an import before deriving it: the ingest status, people and sessions."""
+"""Reviewing an import before deriving it: the ingest status, peers and sessions."""
 
 from typing import Any
 
@@ -56,7 +56,7 @@ def _import(client: TestClient, workspace: str) -> None:
     assert response.status_code == 200, response.text
 
 
-def _people(client: TestClient, workspace: str, **params: Any) -> dict[str, Any]:
+def _peers(client: TestClient, workspace: str, **params: Any) -> dict[str, Any]:
     response = client.get(f"/v3/workspaces/{workspace}/ingest/peers", params=params)
     assert response.status_code == 200, response.text
     return response.json()
@@ -89,7 +89,7 @@ def test_status_counts_an_import_waiting_to_be_derived(client: TestClient) -> No
         "discarded": 0,
     }
     assert status["deferred_tokens"] > 0
-    assert (status["people"], status["people_not_modeled"]) == (3, 1)
+    assert (status["peers"], status["peers_not_modeled"]) == (3, 1)
     assert (status["sessions"], status["sessions_not_modeled"]) == (2, 0)
 
 
@@ -99,14 +99,14 @@ def test_people_list_each_peer_with_its_accounts_most_records_first(
     workspace = _workspace(client)
     _import(client, workspace)
 
-    people = _people(client, workspace)["items"]
+    peers = _peers(client, workspace)["items"]
 
-    assert [(p["display_name"], p["messages"], p["modeled"]) for p in people] == [
+    assert [(p["display_name"], p["messages"], p["modeled"]) for p in peers] == [
         ("Jessica", 3, True),
         ("Maya", 2, True),
         ("Sentry", 1, False),
     ]
-    assert people[0]["accounts"] == [
+    assert peers[0]["accounts"] == [
         {
             "source": "discord",
             "source_instance": "guild1",
@@ -114,16 +114,16 @@ def test_people_list_each_peer_with_its_accounts_most_records_first(
             "display_name": "Jessica",
         }
     ]
-    assert people[0]["peer_id"] != "Jessica"
+    assert peers[0]["peer_id"] != "Jessica"
 
 
 def test_people_count_and_rank_by_the_records_in_a_window(client: TestClient) -> None:
     workspace = _workspace(client)
     _import(client, workspace)
 
-    since = _people(client, workspace, since="2026-11-04T10:03:00Z")["items"]
-    until = _people(client, workspace, until="2026-11-04T10:03:00Z")["items"]
-    both = _people(
+    since = _peers(client, workspace, since="2026-11-04T10:03:00Z")["items"]
+    until = _peers(client, workspace, until="2026-11-04T10:03:00Z")["items"]
+    both = _peers(
         client, workspace, since="2026-11-04T10:02:00Z", until="2026-11-04T10:05:00Z"
     )["items"]
 
@@ -153,8 +153,8 @@ def test_a_people_window_without_an_offset_is_utc(client: TestClient) -> None:
     workspace = _workspace(client)
     _import(client, workspace)
 
-    naive = _people(client, workspace, since="2026-11-04T10:03:00")["items"]
-    utc = _people(client, workspace, since="2026-11-04T10:03:00Z")["items"]
+    naive = _peers(client, workspace, since="2026-11-04T10:03:00")["items"]
+    utc = _peers(client, workspace, since="2026-11-04T10:03:00Z")["items"]
 
     assert [(p["peer_id"], p["messages"]) for p in naive] == [
         (p["peer_id"], p["messages"]) for p in utc
@@ -178,15 +178,15 @@ def test_people_page_in_both_pagination_modes(client: TestClient) -> None:
     workspace = _workspace(client)
     _import(client, workspace)
 
-    offset = [p["display_name"] for p in _people(client, workspace, size=2)["items"]]
+    offset = [p["display_name"] for p in _peers(client, workspace, size=2)["items"]]
     offset += [
-        p["display_name"] for p in _people(client, workspace, size=2, page=2)["items"]
+        p["display_name"] for p in _peers(client, workspace, size=2, page=2)["items"]
     ]
-    first = _people(client, workspace, size=2, cursor="")
+    first = _peers(client, workspace, size=2, cursor="")
     cursor = [p["display_name"] for p in first["items"]]
     cursor += [
         p["display_name"]
-        for p in _people(client, workspace, size=2, cursor=first["next_page"])["items"]
+        for p in _peers(client, workspace, size=2, cursor=first["next_page"])["items"]
     ]
 
     assert offset == cursor == ["Jessica", "Maya", "Sentry"]
@@ -210,8 +210,8 @@ def test_sessions_list_each_container_most_records_first(client: TestClient) -> 
 def test_status_shows_edits_made_before_release(client: TestClient) -> None:
     workspace = _workspace(client)
     _import(client, workspace)
-    people = {
-        p["display_name"]: p["peer_id"] for p in _people(client, workspace)["items"]
+    peers = {
+        p["display_name"]: p["peer_id"] for p in _peers(client, workspace)["items"]
     }
     sessions = {
         s["display_name"]: s["session_id"] for s in _sessions(client, workspace)
@@ -219,7 +219,7 @@ def test_status_shows_edits_made_before_release(client: TestClient) -> None:
 
     assert (
         client.put(
-            f"/v3/workspaces/{workspace}/peers/{people['Maya']}",
+            f"/v3/workspaces/{workspace}/peers/{peers['Maya']}",
             json={"configuration": {"observe_me": False}},
         ).status_code
         == 200
@@ -233,9 +233,9 @@ def test_status_shows_edits_made_before_release(client: TestClient) -> None:
     )
 
     status = _status(client, workspace)
-    assert (status["people_not_modeled"], status["sessions_not_modeled"]) == (2, 1)
+    assert (status["peers_not_modeled"], status["sessions_not_modeled"]) == (2, 1)
     modeled = {
-        p["display_name"]: p["modeled"] for p in _people(client, workspace)["items"]
+        p["display_name"]: p["modeled"] for p in _peers(client, workspace)["items"]
     }
     assert modeled == {"Jessica": True, "Maya": False, "Sentry": False}
 
@@ -261,14 +261,14 @@ async def test_edits_before_release_change_what_is_derived(
     """An excluded person is observed by no one; an excluded channel gets summaries only."""
     workspace = _workspace(client)
     _import(client, workspace)
-    people = {
-        p["display_name"]: p["peer_id"] for p in _people(client, workspace)["items"]
+    peers = {
+        p["display_name"]: p["peer_id"] for p in _peers(client, workspace)["items"]
     }
     sessions = {
         s["display_name"]: s["session_id"] for s in _sessions(client, workspace)
     }
     client.put(
-        f"/v3/workspaces/{workspace}/peers/{people['Maya']}",
+        f"/v3/workspaces/{workspace}/peers/{peers['Maya']}",
         json={"configuration": {"observe_me": False}},
     )
     client.put(
@@ -296,7 +296,7 @@ async def test_edits_before_release_change_what_is_derived(
     )
     random_id = session_ids.one()
 
-    assert observed == {people["Jessica"]}
+    assert observed == {peers["Jessica"]}
     assert random_id not in {session_id for session_id, _ in rows}
     assert _status(client, workspace)["records"]["deferred"] == 0
 
@@ -322,9 +322,9 @@ def test_an_empty_auto_workspace_has_an_empty_status(client: TestClient) -> None
         },
         "deferred_tokens": 0,
         "held_tokens": 0,
-        "people": 0,
-        "people_not_modeled": 0,
-        "people_held": 0,
+        "peers": 0,
+        "peers_not_modeled": 0,
+        "peers_held": 0,
         "sessions": 0,
         "sessions_not_modeled": 0,
         "sessions_being_deleted": 0,
@@ -337,7 +337,7 @@ def test_an_empty_auto_workspace_has_an_empty_status(client: TestClient) -> None
         },
         "sources": [],
     }
-    assert _people(client, workspace)["items"] == []
+    assert _peers(client, workspace)["items"] == []
 
 
 def test_records_with_explicit_targets_are_reviewed_too(client: TestClient) -> None:
@@ -354,11 +354,11 @@ def test_records_with_explicit_targets_are_reviewed_too(client: TestClient) -> N
     )
     assert response.status_code == 200, response.text
 
-    people = {p["peer_id"]: p for p in _people(client, workspace)["items"]}
+    peers = {p["peer_id"]: p for p in _peers(client, workspace)["items"]}
     sessions = {s["session_id"]: s for s in _sessions(client, workspace)}
 
-    assert people["alice"]["messages"] == 2
-    assert people["alice"]["accounts"] == []
+    assert peers["alice"]["messages"] == 2
+    assert peers["alice"]["accounts"] == []
     assert sessions["planning"]["messages"] == 2
     assert (
         sessions["planning"]["source"],
@@ -385,10 +385,10 @@ def test_a_person_without_accounts_stays_listed_outside_a_window(
     )
     assert response.status_code == 200, response.text
 
-    people = _people(client, workspace, since="2026-11-04T10:03:00Z")["items"]
+    peers = _peers(client, workspace, since="2026-11-04T10:03:00Z")["items"]
 
-    assert {p["peer_id"]: p["messages"] for p in people}["alice"] == 0
-    assert len(people) == 2
+    assert {p["peer_id"]: p["messages"] for p in peers}["alice"] == 0
+    assert len(peers) == 2
 
 
 @pytest.mark.asyncio
@@ -411,11 +411,11 @@ async def test_an_untrusted_binding_lends_no_accounts(
     )
     await db_session.commit()
 
-    people = {p["peer_id"]: p for p in _people(client, workspace)["items"]}
+    peers = {p["peer_id"]: p for p in _peers(client, workspace)["items"]}
 
-    assert "someone-else" not in people
+    assert "someone-else" not in peers
     # Maya's records still count under the peer that wrote them.
-    maya = next(p for p in people.values() if p["messages"] == 2)
+    maya = next(p for p in peers.values() if p["messages"] == 2)
     assert maya["accounts"] == []
 
 

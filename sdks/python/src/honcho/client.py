@@ -1223,14 +1223,14 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
     def ingest_link(self, peers: Sequence[str | PeerBase]) -> IngestLinkResponse:
         """
-        Link imported people into one.
+        Link imported peers into one.
 
         Experimental: ingest may change or stop working without notice.
 
         Every account of ``peers[1:]`` maps to ``peers[0]`` from now on, so
         every later import puts their records on one person. During the dry
         run the records already stored move too (``moved_records``). Once the
-        dry run has ended nothing already imported moves: the people being
+        dry run has ended nothing already imported moves: the peers being
         merged must have no imported messages, so call ``ingest_reset()``,
         link, then import again (``ConflictError`` otherwise).
         """
@@ -1243,7 +1243,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
     def ingest_release(self, peers: Sequence[str | PeerBase]) -> IngestHoldResult:
         """
-        Release people whose accounts were held for review.
+        Release peers whose accounts were held for review.
 
         Experimental: ingest may change or stop working without notice.
 
@@ -1263,7 +1263,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
     def ingest_discard(self, peers: Sequence[str | PeerBase]) -> IngestHoldResult:
         """
-        Discard people whose accounts were held for review.
+        Discard peers whose accounts were held for review.
 
         Experimental: ingest may change or stop working without notice.
 
@@ -1315,7 +1315,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         Experimental: ingest may change or stop working without notice.
 
         The sessions are deleted in the background; ``ingest_status()`` shows
-        them gone at once. People, their configuration and links stay.
+        them gone at once. Peers, their configuration and links stay.
         """
         return IngestResetResponse.model_validate(
             self._http.post(routes.workspace_ingest_reset(self.workspace_id))
@@ -1359,7 +1359,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         Experimental: ingest may change or stop working without notice.
 
         Records by derivation state, the tokens still deferred, and how many
-        people and sessions the records map to, with how many of each are not
+        peers and sessions the records map to, with how many of each are not
         modeled.
         """
         return IngestStatusResponse.model_validate(
@@ -1457,8 +1457,8 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
         With ``since`` (inclusive) or ``until`` (exclusive), each person's
         ``messages`` counts only the records whose message is from that window,
-        by the message's own time, and the people are ranked by that count.
-        People with none there are listed with 0. A time without an offset is
+        by the message's own time, and the peers are ranked by that count.
+        Peers with none there are listed with 0. A time without an offset is
         UTC.
         """
 
@@ -1558,7 +1558,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         Experimental: ingest may change or stop working without notice.
 
         For ``same_person`` it is ``ingest_link`` for the suggestion's two
-        people, keeping the one in its ``keeps`` (or ``keep``): during the dry
+        peers, keeping the one in its ``keeps`` (or ``keep``): during the dry
         run their stored records move, and after it it is refused as a link is
         (``ConflictError``). Accepting an ``applied`` suggestion confirms it.
         For ``bot`` it turns

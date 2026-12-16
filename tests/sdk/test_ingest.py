@@ -259,21 +259,21 @@ def test_review_an_import_before_deriving_it(client: TestClient) -> None:
     sdk.ingest(_records(12), derive="later")
 
     status = sdk.ingest_status()
-    people = list(sdk.ingest_peers(size=2))
+    peers = list(sdk.ingest_peers(size=2))
     sessions = list(sdk.ingest_sessions())
 
-    assert (status.records.deferred, status.people, status.sessions) == (12, 4, 3)
+    assert (status.records.deferred, status.peers, status.sessions) == (12, 4, 3)
     assert status.deferred_tokens > 0
-    assert [p.messages for p in people] == [3, 3, 3, 3]
-    assert {p.display_name for p in people} == {f"Person {n}" for n in range(4)}
-    assert people[0].accounts[0].source == "discord"
+    assert [p.messages for p in peers] == [3, 3, 3, 3]
+    assert {p.display_name for p in peers} == {f"Person {n}" for n in range(4)}
+    assert peers[0].accounts[0].source == "discord"
     assert {s.display_name for s in sessions} == {f"channel {n}" for n in range(3)}
-    assert all(p.modeled for p in people) and all(s.modeled for s in sessions)
+    assert all(p.modeled for p in peers) and all(s.modeled for s in sessions)
 
-    excluded = people[0]
+    excluded = peers[0]
     sdk.peer(excluded.peer_id).set_configuration(PeerConfig(observe_me=False))
 
-    assert sdk.ingest_status().people_not_modeled == 1
+    assert sdk.ingest_status().peers_not_modeled == 1
     assert {p.peer_id for p in sdk.ingest_peers() if not p.modeled} == {
         excluded.peer_id
     }
@@ -285,10 +285,10 @@ def test_people_in_a_window(client: TestClient) -> None:
 
     # Records 0-4 are from before 10:05: Person 0 wrote 0 and 4.
     until = datetime.datetime(2026, 11, 4, 10, 5, tzinfo=datetime.UTC)
-    people = list(sdk.ingest_peers(until=until, size=2))
+    peers = list(sdk.ingest_peers(until=until, size=2))
 
-    assert (people[0].display_name, people[0].messages) == ("Person 0", 2)
-    assert sorted(p.messages for p in people) == [1, 1, 1, 2]
+    assert (peers[0].display_name, peers[0].messages) == ("Person 0", 2)
+    assert sorted(p.messages for p in peers) == [1, 1, 1, 2]
 
 
 @pytest.mark.asyncio
@@ -305,7 +305,7 @@ async def test_async_review(client: TestClient) -> None:
     )
     try:
         status = await sdk.aio.ingest_status()
-        people = (await sdk.aio.ingest_peers()).items
+        peers = (await sdk.aio.ingest_peers()).items
         sessions = (await sdk.aio.ingest_sessions()).items
         # Records 4 and 5 are from 10:04 on: Persons 0 and 1.
         recent = (
@@ -316,7 +316,7 @@ async def test_async_review(client: TestClient) -> None:
     finally:
         await async_client.aclose()
 
-    assert (status.records.deferred, len(people), len(sessions)) == (6, 4, 3)
+    assert (status.records.deferred, len(peers), len(sessions)) == (6, 4, 3)
     assert {p.display_name: p.messages for p in recent} == {
         "Person 0": 1,
         "Person 1": 1,
@@ -351,26 +351,26 @@ def test_link_and_unlink_move_stored_records_in_the_dry_run(
 ) -> None:
     sdk = _sdk(client, _name(), auto=True)
     stored = sdk.ingest(_two_accounts(), derive="later")
-    people = {p.display_name: p.peer_id for p in sdk.ingest_peers()}
+    peers = {p.display_name: p.peer_id for p in sdk.ingest_peers()}
 
-    linked = sdk.ingest_link([people["Alex"], people["alexdev"]])
+    linked = sdk.ingest_link([peers["Alex"], peers["alexdev"]])
 
-    assert linked.merged == [people["alexdev"]]
+    assert linked.merged == [peers["alexdev"]]
     assert linked.moved_records == 1
     assert len(linked.sessions) == 1
     assert {p.display_name for p in sdk.ingest_peers()} == {"Alex"}
 
     unlinked = sdk.ingest_unlink(
-        people["Alex"], source="github", source_instance="acme", account_id="g1"
+        peers["Alex"], source="github", source_instance="acme", account_id="g1"
     )
 
-    assert unlinked.peer_id == people["alexdev"]
+    assert unlinked.peer_id == peers["alexdev"]
     assert unlinked.moved_records == 1
     assert [(d.action, d.actor) for d in sdk.ingest_decisions()] == [
         ("unlinked", "person"),
         ("linked", "person"),
     ]
-    assert len(list(sdk.ingest_decisions(peer=people["alexdev"]))) == 2
+    assert len(list(sdk.ingest_decisions(peer=peers["alexdev"]))) == 2
     # Why the GitHub record is where it is: the link, then the unlink.
     github = stored.records[1].record_id
     assert github is not None
@@ -385,8 +385,8 @@ def test_a_linked_away_peer_shows_merged_into_and_can_be_left_out(
 ) -> None:
     sdk = _sdk(client, _name(), auto=True)
     sdk.ingest(_two_accounts(), derive="later")
-    people = {p.display_name: p.peer_id for p in sdk.ingest_peers()}
-    alex, alexdev = people["Alex"], people["alexdev"]
+    peers = {p.display_name: p.peer_id for p in sdk.ingest_peers()}
+    alex, alexdev = peers["Alex"], peers["alexdev"]
     sdk.ingest_link([alex, alexdev])
 
     listed = {p.id: p.merged_into for p in sdk.peers()}
@@ -412,8 +412,8 @@ def test_a_linked_away_peer_shows_merged_into_and_can_be_left_out(
 async def test_async_merged_into_and_exclude_merged(client: TestClient) -> None:
     sdk = _sdk(client, _name(), auto=True)
     sdk.ingest(_two_accounts(), derive="later")
-    people = {p.display_name: p.peer_id for p in sdk.ingest_peers()}
-    alex, alexdev = people["Alex"], people["alexdev"]
+    peers = {p.display_name: p.peer_id for p in sdk.ingest_peers()}
+    alex, alexdev = peers["Alex"], peers["alexdev"]
     sdk.ingest_link([alex, alexdev])
     async_client = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=client.app),
@@ -443,22 +443,22 @@ async def test_link_after_the_dry_run_waits_for_a_reset(
 ) -> None:
     sdk = _sdk(client, _name(), auto=True)
     sdk.ingest(_two_accounts(), derive="later")
-    people = {p.display_name: p.peer_id for p in sdk.ingest_peers()}
+    peers = {p.display_name: p.peer_id for p in sdk.ingest_peers()}
     await end_dry_run(db_session, sdk.workspace_id)
 
     with pytest.raises(ConflictError):
-        sdk.ingest_link([people["Alex"], people["alexdev"]])
+        sdk.ingest_link([peers["Alex"], peers["alexdev"]])
 
     reset = sdk.ingest_reset()
     for name in reset.sessions:
         await crud.delete_session(db_session, sdk.workspace_id, name)
     await db_session.commit()
-    linked = sdk.ingest_link([people["Alex"], people["alexdev"]])
+    linked = sdk.ingest_link([peers["Alex"], peers["alexdev"]])
     again = sdk.ingest(_two_accounts(), derive="later")
 
-    assert linked.merged == [people["alexdev"]]
+    assert linked.merged == [peers["alexdev"]]
     assert linked.moved_records == 0
-    assert {r.peer_id for r in again.records} == {people["Alex"]}
+    assert {r.peer_id for r in again.records} == {peers["Alex"]}
 
 
 @pytest.mark.asyncio
@@ -700,7 +700,7 @@ async def test_async_release(client: TestClient) -> None:
         await async_client.aclose()
 
     assert released.records == 1
-    assert status.people_held == 0
+    assert status.peers_held == 0
 
 
 def test_the_hold_settings_round_trip_through_the_sdk(client: TestClient) -> None:

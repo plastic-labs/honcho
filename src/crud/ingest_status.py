@@ -1,9 +1,9 @@
-"""What an import produced: its records, the people and sessions they map to.
+"""What an import produced: its records, the peers and sessions they map to.
 
 Read by `GET /v3/workspaces/{workspace_id}/ingest/status`, `/ingest/peers` and
 `/ingest/sessions`, so a user can review an import before deriving it.
 
-People and sessions come from the records themselves: a person is the author of
+Peers and sessions come from the records themselves: a person is the author of
 an ingested record or an account an ingest binding maps to them, and a session
 holds ingested records. Bindings add the source accounts and names, and only
 bindings ingest trusts count (it created the target for that binding, or a
@@ -110,7 +110,7 @@ def _first(source: Any, instance: Any, name: Any, *order: Any) -> Any:
     ).op("->")(0)
 
 
-def _people(
+def _peers(
     workspace_name: str,
     *,
     since: datetime.datetime | None = None,
@@ -241,7 +241,7 @@ def _people(
             & (peer.workspace_name == workspace_name)
             & (peer.name == peer_name),
         )
-        .subquery("people")
+        .subquery("peers")
     )
 
 
@@ -324,15 +324,15 @@ def peers_query(
     since: datetime.datetime | None = None,
     until: datetime.datetime | None = None,
 ) -> Select[Any]:
-    """The workspace's imported people, most records first.
+    """The workspace's imported peers, most records first.
 
     With `since` (inclusive) or `until` (exclusive), each person's `messages`
     counts only the records whose message is from that window, by the
-    message's own time, so the order is by activity in the window. People with
+    message's own time, so the order is by activity in the window. Peers with
     none there stay listed, with 0.
     """
-    people = _people(workspace_name, since=since, until=until)
-    return select(people).order_by(people.c.messages.desc(), people.c.peer_id)
+    peers = _peers(workspace_name, since=since, until=until)
+    return select(peers).order_by(peers.c.messages.desc(), peers.c.peer_id)
 
 
 def sessions_query(workspace_name: str) -> Select[Any]:
@@ -370,7 +370,7 @@ def session_summaries(
 async def get_ingest_status(
     db: AsyncSession, workspace: models.Workspace
 ) -> schemas.IngestStatus:
-    """Counts for the workspace's import: records, tokens, people and sessions."""
+    """Counts for the workspace's import: records, tokens, peers and sessions."""
     tenant_id = models.scoped_tenant_id()
     workspace_name = workspace.name
     record = models.IngestRecord
@@ -411,14 +411,14 @@ async def get_ingest_status(
             _in_active_session(record),
         )
     )
-    people = _people(workspace_name)
-    people_total, people_off, people_held = (
+    peers = _peers(workspace_name)
+    people_total, people_off, peers_held = (
         await db.execute(
             select(
                 func.count(),
-                func.count().filter(people.c.modeled.is_(False)),
-                func.count().filter(people.c.held > 0),
-            ).select_from(people)
+                func.count().filter(peers.c.modeled.is_(False)),
+                func.count().filter(peers.c.held > 0),
+            ).select_from(peers)
         )
     ).one()
     sessions = session_summaries(
@@ -452,9 +452,9 @@ async def get_ingest_status(
         ),
         deferred_tokens=int(deferred_tokens or 0),
         held_tokens=int(held_tokens or 0),
-        people=people_total,
-        people_held=people_held,
-        people_not_modeled=people_off,
+        peers=people_total,
+        peers_held=peers_held,
+        peers_not_modeled=people_off,
         sessions=len(sessions),
         sessions_not_modeled=sum(1 for s in sessions if not s.modeled),
         sessions_being_deleted=int(being_deleted or 0),

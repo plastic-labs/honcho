@@ -332,7 +332,7 @@ async def status(
 ) -> schemas.IngestStatus:
     """What the workspace's imports produced, for review before deriving.
 
-    Records by derivation state, the tokens still deferred, and how many people
+    Records by derivation state, the tokens still deferred, and how many peers
     and sessions the records map to, with how many of each are not modeled.
     Only workspace and admin keys may call it.
 
@@ -465,7 +465,7 @@ async def peers(
     Each lists its accounts (source, ID and display name), how many records
     they wrote, and whether the peer is modeled. With `since` or `until`,
     `messages` counts the records in that window and the list is ranked by it;
-    people with none there are listed with 0. Only workspace and admin keys may
+    peers with none there are listed with 0. Only workspace and admin keys may
     call it.
     Experimental: ingest may change or stop working without notice.
 
@@ -526,7 +526,7 @@ _LINK_RESPONSES: dict[int | str, dict[str, Any]] = {
     404: {"model": schemas.ErrorResponse, "description": "Workspace or peer not found"},
     409: {
         "model": schemas.ErrorResponse,
-        "description": "Not an auto workspace, or the people involved already have"
+        "description": "Not an auto workspace, or the peers involved already have"
         + " imported messages: reset the import first",
     },
     503: {
@@ -548,14 +548,14 @@ async def link(
     body: schemas.IngestLink = Body(...),
     db: AsyncSession = db,
 ) -> schemas.IngestLinkResult:
-    """Link imported people into one.
+    """Link imported peers into one.
 
-    Every account of the other people maps to the first from now on, so every
+    Every account of the other peers maps to the first from now on, so every
     later import puts their records on one person. During the dry run, the
     records already stored move too: the kept person becomes their author and
-    takes the merged people's places in sessions (`moved_records`,
+    takes the merged peers' places in sessions (`moved_records`,
     `sessions`). Once the dry run has ended nothing already imported moves:
-    the people being merged must have no imported messages, so reset the
+    the peers being merged must have no imported messages, so reset the
     import (`POST /ingest/reset`), link, then import again. Either way,
     nothing may have been derived about them. Logged in
     `GET /ingest/decisions`. Only workspace and admin keys may call it.
@@ -636,10 +636,10 @@ _HOLD_RESPONSES: dict[int | str, dict[str, Any]] = {
 )
 async def release(
     workspace_id: str = Path(..., description="ID of the workspace"),
-    body: schemas.IngestPeople = Body(...),
+    body: schemas.IngestPeers = Body(...),
     db: AsyncSession = db,
 ) -> schemas.IngestHoldResult:
-    """Release people whose accounts were held for review.
+    """Release peers whose accounts were held for review.
 
     After the dry run, records from an account the workspace hadn't seen wait,
     unwritten, until someone decides who it is. Releasing writes them as
@@ -668,10 +668,10 @@ async def release(
 )
 async def discard(
     workspace_id: str = Path(..., description="ID of the workspace"),
-    body: schemas.IngestPeople = Body(...),
+    body: schemas.IngestPeers = Body(...),
     db: AsyncSession = db,
 ) -> schemas.IngestHoldResult:
-    """Discard people whose accounts were held for review.
+    """Discard peers whose accounts were held for review.
 
     Their held records are dropped, with nothing kept, and every later record
     from those accounts is dropped as it arrives. Logged in
@@ -704,7 +704,7 @@ async def reset(
 
     Each session is marked inactive at once and deleted in the background, as
     `DELETE /sessions/{id}` does, with its messages, memberships and ingest
-    records. People, their configuration and links stay; a session's own
+    records. Peers, their configuration and links stay; a session's own
     configuration goes with it. `GET /ingest/status` counts only active
     sessions, so it shows the reset straight away. Only workspace and admin
     keys may call it.
@@ -892,7 +892,7 @@ _SUGGESTION_RESPONSES: dict[int | str, dict[str, Any]] = {
     409: {
         "model": schemas.ErrorResponse,
         "description": "Not an auto workspace; the suggestion was already decided the"
-        + " other way; the people have imported messages (reset the import first);"
+        + " other way; the peers have imported messages (reset the import first);"
         + " or a bot's person holds other accounts too",
     },
     422: {
@@ -1024,7 +1024,7 @@ async def accept(
 ) -> schemas.IngestSuggestionAccepted:
     """Accept a suggestion.
 
-    A `same_person` suggestion is `POST /ingest/link` for its two people,
+    A `same_person` suggestion is `POST /ingest/link` for its two peers,
     keeping the one in its `keeps` (or `keep`): during the dry run their
     stored records move, and after it the import must be reset first, as for
     a link. Accepting a pair that is already one person just marks it

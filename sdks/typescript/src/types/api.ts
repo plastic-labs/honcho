@@ -738,9 +738,9 @@ export interface IngestStatusResponse {
   }
   deferred_tokens: number
   held_tokens?: number
-  people: number
-  people_not_modeled: number
-  people_held?: number
+  peers: number
+  peers_not_modeled: number
+  peers_held?: number
   sessions: number
   sessions_not_modeled: number
   sessions_being_deleted?: number
@@ -831,14 +831,14 @@ export interface IngestStatus {
   /** Tokens in the messages of held records. */
   heldTokens: number
   /** Peers created for imported accounts. */
-  people: number
+  peers: number
   /** Of those, peers with `observeMe` off: nothing is derived about them. */
-  peopleNotModeled: number
+  peersNotModeled: number
   /**
-   * Of those, people with accounts held for review: `ingestLink()`,
+   * Of those, peers with accounts held for review: `ingestLink()`,
    * `ingestRelease()` or `ingestDiscard()` them.
    */
-  peopleHeld: number
+  peersHeld: number
   /** Sessions created for imported containers. */
   sessions: number
   /** Of those, sessions whose reasoning is off. */
@@ -931,7 +931,7 @@ export interface IngestUnlinkResponse {
 
 /** What `ingestRelease()` or `ingestDiscard()` did. */
 export interface IngestHoldResult {
-  /** The people it applied to. */
+  /** The peers it applied to. */
   peers: string[]
   /** Held records written (a release) or dropped (a discard). */
   records: number
@@ -940,7 +940,7 @@ export interface IngestHoldResult {
 /** The kept person and every account that now maps to it. */
 export interface IngestLinkResult {
   peerId: string
-  /** The people linked into it. */
+  /** The peers linked into it. */
   merged: string[]
   accounts: IngestAccount[]
   /**
@@ -1138,8 +1138,8 @@ export interface IngestDecision {
   /** For a link, the person kept; for an unlink or an undo, the person kept before. */
   peerId?: string
   /**
-   * For a link, the people merged into `peerId`; for an unlink or an undo,
-   * the people given their accounts back.
+   * For a link, the peers merged into `peerId`; for an unlink or an undo,
+   * the peers given their accounts back.
    */
   merged: string[]
   /** The accounts it was about, each with the person it mapped to when decided. */

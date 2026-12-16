@@ -968,13 +968,13 @@ class IngestStatus(BaseModel):
     held_tokens: int = Field(
         default=0, description="Tokens in the messages of held records"
     )
-    people: int = Field(..., description="Peers created for imported accounts")
-    people_held: int = Field(
+    peers: int = Field(..., description="Peers created for imported accounts")
+    peers_held: int = Field(
         default=0,
-        description="Of those, people with accounts held for review: link, release"
+        description="Of those, peers with accounts held for review: link, release"
         + " or discard them (POST /ingest/link, /ingest/release, /ingest/discard)",
     )
-    people_not_modeled: int = Field(
+    peers_not_modeled: int = Field(
         ...,
         description="Of those, peers with `observe_me` off: nothing is derived"
         + " about them",
@@ -1054,7 +1054,7 @@ class IngestSessionSummary(BaseModel):
 
 
 class IngestLink(BaseModel):
-    """People to link into one: the first is kept."""
+    """Peers to link into one: the first is kept."""
 
     peers: list[
         Annotated[
@@ -1069,8 +1069,8 @@ class IngestLink(BaseModel):
     )
 
 
-class IngestPeople(BaseModel):
-    """People whose held accounts to release or discard."""
+class IngestPeers(BaseModel):
+    """Peers whose held accounts to release or discard."""
 
     peers: list[
         Annotated[
@@ -1082,7 +1082,7 @@ class IngestPeople(BaseModel):
 class IngestHoldResult(BaseModel):
     """What a release or a discard did."""
 
-    peers: list[str] = Field(..., description="The people it applied to")
+    peers: list[str] = Field(..., description="The peers it applied to")
     records: int = Field(
         ...,
         description="Held records written (a release) or dropped (a discard)",
@@ -1093,18 +1093,18 @@ class IngestLinkResult(BaseModel):
     """The kept person and every account that now maps to it."""
 
     peer_id: str
-    merged: list[str] = Field(..., description="The people linked into it")
+    merged: list[str] = Field(..., description="The peers linked into it")
     accounts: list[IngestAccount]
     moved_records: int = Field(
         default=0,
         description="Stored records that now have the kept person as author:"
-        + " during the dry run, a link moves the merged people's records instead"
+        + " during the dry run, a link moves the merged peers' records instead"
         + " of waiting for the next import",
     )
     sessions: list[str] = Field(
         default_factory=list,
         description="Sessions whose members changed: the kept person took the"
-        + " merged people's places",
+        + " merged peers' places",
     )
 
 
@@ -1320,8 +1320,8 @@ class IngestDecision(BaseModel):
     )
     merged: list[str] = Field(
         default_factory=list,
-        description="For a link, the people merged into `peer_id`; for an unlink or"
-        + " an undo, the people given their accounts back",
+        description="For a link, the peers merged into `peer_id`; for an unlink or"
+        + " an undo, the peers given their accounts back",
     )
     accounts: list[IngestSuggestionAccount] = Field(
         ..., description="The accounts it was about, as they were when decided"

@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Changed
 
-- `ingest_people()` is `ingest_peers()` (sync and async), and `IngestPerson` is `IngestPeer`, calling `GET /ingest/peers`. Rename the calls when upgrading; ingest is experimental (#1759)
+- `ingest_people()` is `ingest_peers()` (sync and async), and `IngestPerson` is `IngestPeer`, calling `GET /ingest/peers`. `IngestStatus.people`, `people_held` and `people_not_modeled` are `peers`, `peers_held` and `peers_not_modeled`. Rename the calls when upgrading; ingest is experimental (#1759)
 
 ## [2.12.0] - 2026-12-14
 

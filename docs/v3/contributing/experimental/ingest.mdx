@@ -156,14 +156,14 @@ The position is the connector's own cursor; Honcho stores it as sent. A save tha
 
 ## Review an import before deriving it
 
-Between loading and deriving, check what the records became: how many are waiting, which people and sessions they map to, and which of those are modeled. People and sessions are listed most records first.
+Between loading and deriving, check what the records became: how many are waiting, which peers and sessions they map to, and which of those are modeled. Peers and sessions are listed most records first.
 
 <CodeGroup>
 ```python Python
 from honcho.api_types import PeerConfig
 
 status = honcho.ingest_status()
-print(status.records.deferred, status.deferred_tokens, status.people, status.sessions)
+print(status.records.deferred, status.deferred_tokens, status.peers, status.sessions)
 
 for person in honcho.ingest_peers():
     print(person.display_name, person.peer_id, person.messages, person.modeled)
@@ -174,7 +174,7 @@ honcho.peer("usage-stats-9a1b2c3d4e").set_configuration(PeerConfig(observe_me=Fa
 
 ```typescript TypeScript
 const status = await honcho.ingestStatus();
-console.log(status.records.deferred, status.deferredTokens, status.people, status.sessions);
+console.log(status.records.deferred, status.deferredTokens, status.peers, status.sessions);
 
 for await (const person of await honcho.ingestPeers()) {
   console.log(person.displayName, person.peerId, person.messages, person.modeled);
@@ -185,7 +185,7 @@ await (await honcho.peer('usage-stats-9a1b2c3d4e')).setConfiguration({ observeMe
 ```
 </CodeGroup>
 
-`ingest_peers(since=..., until=...)` (`ingestPeers({ since, until })`) counts each person's records in a window instead, by the messages' own times, and ranks by that count: who was most active last month, for instance. People with nothing in the window are listed with 0.
+`ingest_peers(since=..., until=...)` (`ingestPeers({ since, until })`) counts each peer's records in a window instead, by the messages' own times, and ranks by that count: who was most active last month, for instance. Peers with nothing in the window are listed with 0.
 
 Excluding a person (`observe_me` off) or a session (reasoning off) before `ingest_derive()` keeps it out of what is derived: configuration is read when records are released. After release, an exclusion only affects records released later; conclusions already derived stay.
 
@@ -223,7 +223,7 @@ await honcho.ingestDerive({ createdBefore: estimate.asOf });
 
 ## One person, several accounts
 
-The same person can show up as two accounts: Alex on Discord and alexdev on GitHub. Linking them makes every account of the other people map to the first. During the dry run, before anything is derived, a link also moves the records already stored for review to the first person, with their sessions; the result says how many (`moved_records`). `ingest_unlink()` takes one account back out the same way, with its records.
+The same person can show up as two accounts: Alex on Discord and alexdev on GitHub. Linking them makes every account of the other peers map to the first. During the dry run, before anything is derived, a link also moves the records already stored for review to the first person, with their sessions; the result says how many (`moved_records`). `ingest_unlink()` takes one account back out the same way, with its records.
 
 <CodeGroup>
 ```python Python
@@ -237,7 +237,7 @@ console.log(linked.movedRecords);
 ```
 </CodeGroup>
 
-After the dry run a link never moves what was already imported: it is refused while the people being merged have imported messages, so you reset, link, and import again, and it is refused once anything has been derived about them. A person held for review (below) has nothing imported yet: linked into someone, their held records are written onto that person. A link in the dry run is refused too when a person being merged has messages that aren't stored records, such as ones written through the messages API. A reset deletes the imported sessions in the background, with their messages; people, their exclusions and links stay, and a session's own settings go with it.
+After the dry run a link never moves what was already imported: it is refused while the peers being merged have imported messages, so you reset, link, and import again, and it is refused once anything has been derived about them. A person held for review (below) has nothing imported yet: linked into someone, their held records are written onto that person. A link in the dry run is refused too when a person being merged has messages that aren't stored records, such as ones written through the messages API. A reset deletes the imported sessions in the background, with their messages; peers, their exclusions and links stay, and a session's own settings go with it.
 
 ### New accounts after the dry run
 
@@ -259,7 +259,7 @@ await honcho.ingestDiscard(['spam-4ae065949f']);
 ```
 </CodeGroup>
 
-A release writes the records as messages by the person, at the end of their sessions with their source timestamps, adds the person to the sessions of the records it wrote or took part in, and queues their derivation. A held record takes edits and deletes at any time before then. `ingest_status()` counts held records, their tokens and the people they belong to, and `ingest_peers()` gives each person's `held` records. Both decisions are logged as `released` and `discarded`. A workspace turns holding off with `{"organizer": {"hold_new_accounts": false}}` and sets its window with `{"organizer": {"hold_minutes": 15}}`; see [Configuration](/v3/contributing/configuration) for the server's defaults.
+A release writes the records as messages by the person, at the end of their sessions with their source timestamps, adds the person to the sessions of the records it wrote or took part in, and queues their derivation. A held record takes edits and deletes at any time before then. `ingest_status()` counts held records, their tokens and the peers they belong to, and `ingest_peers()` gives each peer's `held` records. Both decisions are logged as `released` and `discarded`. A workspace turns holding off with `{"organizer": {"hold_new_accounts": false}}` and sets its window with `{"organizer": {"hold_minutes": 15}}`; see [Configuration](/v3/contributing/configuration) for the server's defaults.
 
 A person merged away by a link stays as a peer, emptied, so the link can be undone; ingest refuses records sent to its ID with a 409. Peer responses carry `merged_into`: the ID of the peer it was linked into, or null for every other peer, and null again once an unlink or undo takes it back. The peer list includes merged peers unless you pass `exclude_merged`. `honcho peer list` adds a `merged_into` column when any peer was merged away, and `honcho peer inspect` shows it.
 
@@ -267,14 +267,14 @@ A person merged away by a link stays as a peer, emptied, so the link can be undo
 ```python Python
 for peer in honcho.peers():
     print(peer.id, peer.merged_into)  # alexdev-41c0b2d7e1 alex-018a0fc9e0
-people = honcho.peers(exclude_merged=True)  # leaves alexdev out
+peers = honcho.peers(exclude_merged=True)  # leaves alexdev out
 ```
 
 ```typescript TypeScript
 for (const peer of await (await honcho.peers()).toArray()) {
   console.log(peer.id, peer.mergedInto);
 }
-const people = await honcho.peers({ excludeMerged: true });
+const peers = await honcho.peers({ excludeMerged: true });
 ```
 </CodeGroup>
 
@@ -314,7 +314,7 @@ for (const s of low.items) await honcho.ingestAcceptSuggestion(s.id);
 
 ### The decision log
 
-Every decision about who is who is logged: each link the organizer applied, each suggestion a person accepted, dismissed or undid, and each direct link and unlink. A refresh logs what it changes about a same-person suggestion too: `promoted` when one goes from `low` to `high`, `dropped` when one goes from `high` to `low`, is withdrawn while `high`, or is a link the organizer takes back. A `low` suggestion that is withdrawn isn't logged, as a new one isn't. A decision keeps the accounts it was about, the person each mapped to then, the evidence and confidence as they were, who decided (`organizer` or `person`), and how many records moved. `ingest_decisions()` lists them newest first. `peer` narrows them to the decisions about one person, including people merged away since; `record_id`, the ID an ingest result gives each stored record, narrows them to the decisions about the account that wrote it, which answers why that record is on its person.
+Every decision about who is who is logged: each link the organizer applied, each suggestion a person accepted, dismissed or undid, and each direct link and unlink. A refresh logs what it changes about a same-person suggestion too: `promoted` when one goes from `low` to `high`, `dropped` when one goes from `high` to `low`, is withdrawn while `high`, or is a link the organizer takes back. A `low` suggestion that is withdrawn isn't logged, as a new one isn't. A decision keeps the accounts it was about, the person each mapped to then, the evidence and confidence as they were, who decided (`organizer` or `person`), and how many records moved. `ingest_decisions()` lists them newest first. `peer` narrows them to the decisions about one peer, including peers merged away since; `record_id`, the ID an ingest result gives each stored record, narrows them to the decisions about the account that wrote it, which answers why that record is on its person.
 
 <CodeGroup>
 ```python Python
@@ -343,7 +343,7 @@ An account gets a `bot` suggestion from these signals:
 - **A schedule:** its latest messages come at a fixed interval.
 - **Never replying:** others address it and it addresses no one. This counts only with another signal, because someone who files an issue looks the same.
 
-The behavior signals need 5 or more messages. Two signals make a suggestion `rules:high`, and one makes it `rules:low`. A session gets a `noisy_session` suggestion when at least 80% of its records, and 10 or more, come from bots: accounts the source flags, people already excluded, and accounts suggested as bots at `rules:high`. At 95% and 20 records it is `rules:high`.
+The behavior signals need 5 or more messages. Two signals make a suggestion `rules:high`, and one makes it `rules:low`. A session gets a `noisy_session` suggestion when at least 80% of its records, and 10 or more, come from bots: accounts the source flags, peers already excluded, and accounts suggested as bots at `rules:high`. At 95% and 20 records it is `rules:high`.
 
 Every bot and noisy-session suggestion waits for a person: calling a person a bot costs more than missing a bot. Accepting a `bot` suggestion turns `observe_me` off for the account's person, as excluding it by hand does; it is refused when that person holds other accounts too. Accepting a `noisy_session` suggestion turns reasoning off for the session; its summaries go on. Neither needs a reset. `excluded` says whether the account's person or the session is already out of what is modeled.
 
@@ -383,7 +383,7 @@ honcho ingest suggestions accept 1 -w acme       # links them: their records mov
 honcho ingest suggestions accept rules:low -w acme   # every rules:low link
 honcho ingest suggestions --kind bot -w acme     # only the bots
 honcho ingest suggestions accept 3 -w acme       # a bot: stops modeling it
-honcho ingest link 1 2 -w acme                  # or link two people yourself
+honcho ingest link 1 2 -w acme                  # or link two peers yourself
 honcho ingest release 7 -w acme                  # after the dry run: a held person is someone new
 honcho ingest discard 8 -w acme                  # or never write them
 honcho ingest decisions -w acme                  # who decided who is who, and why

@@ -298,8 +298,8 @@ SESSIONS = [
 STATUS = IngestStatusResponse(
     records=IngestRecordCounts(deferred=58, pending=0, queued=0),
     deferred_tokens=1234,
-    people=4,
-    people_not_modeled=0,
+    peers=4,
+    peers_not_modeled=0,
     sessions=2,
     sessions_not_modeled=0,
 )
@@ -328,7 +328,7 @@ def test_status_lists_people_and_sessions(cfg, runner):
     assert result.exit_code == 0, result.stderr
     out = json.loads(result.stdout)
     assert out["status"]["records"]["deferred"] == 58
-    assert [p["peer_id"] for p in out["people"]] == [
+    assert [p["peer_id"] for p in out["peers"]] == [
         "jess-1",
         "alex-1",
         "alex-2",
@@ -410,7 +410,7 @@ def test_an_unknown_person_is_never_created(cfg, runner):
     )
 
     assert result.exit_code == 1
-    assert json.loads(result.stderr)["error"]["code"] == "PERSON_NOT_FOUND"
+    assert json.loads(result.stderr)["error"]["code"] == "PEER_NOT_FOUND"
     peer_cls.assert_not_called()
 
 

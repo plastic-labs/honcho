@@ -1675,12 +1675,12 @@ export class Honcho {
   }
 
   /**
-   * Link imported people into one, from the next import on.
+   * Link imported peers into one, from the next import on.
    *
    * Every account of `peers.slice(1)` maps to `peers[0]` from now on, so every
    * later import puts their records on one person. During the dry run the
    * records already stored move too (`movedRecords`). Once the dry run has
-   * ended nothing already imported moves: the people being merged must have no
+   * ended nothing already imported moves: the peers being merged must have no
    * imported messages, so call `ingestReset()`, link, then import again
    * (`ConflictError` otherwise).
    *
@@ -1695,7 +1695,7 @@ export class Honcho {
   }
 
   /**
-   * Release people whose accounts were held for review.
+   * Release peers whose accounts were held for review.
    *
    * After the dry run, records from an account the workspace hadn't seen wait,
    * unwritten (`derivation` `'held'`), until someone decides who it is.
@@ -1713,7 +1713,7 @@ export class Honcho {
   }
 
   /**
-   * Discard people whose accounts were held for review: their held records
+   * Discard peers whose accounts were held for review: their held records
    * are dropped, and so is every later record from those accounts.
    * `ConflictError` if a person has nothing held.
    *
@@ -1759,7 +1759,7 @@ export class Honcho {
    * Delete every session holding imported records, to import again.
    *
    * The sessions are deleted in the background; `ingestStatus()` shows them
-   * gone at once. People, their configuration and links stay.
+   * gone at once. Peers, their configuration and links stay.
    *
    * @returns The sessions whose deletion was started
    *
@@ -1834,7 +1834,7 @@ export class Honcho {
    * What this workspace's imports produced, for review before deriving.
    *
    * Records by derivation state, the tokens still deferred, and how many
-   * people and sessions the records map to, with how many of each are not
+   * peers and sessions the records map to, with how many of each are not
    * modeled.
    *
    * @experimental Ingest may change or stop working without notice.
@@ -1852,9 +1852,9 @@ export class Honcho {
       },
       deferredTokens: s.deferred_tokens,
       heldTokens: s.held_tokens ?? 0,
-      people: s.people,
-      peopleNotModeled: s.people_not_modeled,
-      peopleHeld: s.people_held ?? 0,
+      peers: s.peers,
+      peersNotModeled: s.peers_not_modeled,
+      peersHeld: s.peers_held ?? 0,
       sessions: s.sessions,
       sessionsNotModeled: s.sessions_not_modeled,
       sessionsBeingDeleted: s.sessions_being_deleted ?? 0,
@@ -2031,7 +2031,7 @@ export class Honcho {
   /**
    * Accept a suggestion.
    *
-   * For `same_person` it is `ingestLink` for the suggestion's two people,
+   * For `same_person` it is `ingestLink` for the suggestion's two peers,
    * keeping the one in its `keeps` (or `keep`): during the dry run their stored
    * records move, and after it it is refused as a link is. Accepting an
    * `applied` suggestion confirms it. For `bot` it
@@ -2153,7 +2153,7 @@ export class Honcho {
    * @param options.since - Count only records whose message is from this time
    *   on (inclusive), by the message's own time, and rank by that count
    * @param options.until - Count only records whose message is from before
-   *   this time. People with no records in the window are listed with 0
+   *   this time. Peers with no records in the window are listed with 0
    *
    * @experimental Ingest may change or stop working without notice.
    */
