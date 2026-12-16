@@ -164,6 +164,7 @@ Use honcho_chat to find out what you know about me.
 - **Credential rejected:** run `hermes honcho setup` to sign in again.
 - **A plugin update has no effect:** Hermes keeps a background gateway per profile that holds the plugin code it loaded first. Quit Hermes fully (or stop its `gateway run` process) after updating.
 - **What was injected, and why:** set `logging: true` and read `~/.honcho/injection.log`.
+- **A new machine scope after every Docker recreate:** the machine scope is named after the hostname, which in Docker is the container ID unless the compose file sets `hostname:`. Set it to keep one machine scope across recreates.
 - **Environment variables:** `HONCHO_API_KEY` and `HONCHO_BASE_URL` fill in `apiKey` and `baseUrl` when the block doesn't set them; `HONCHO_TIMEOUT` sets the request timeout in seconds; `HERMES_HONCHO_HOST` overrides the host block name.
 
 ## Reporting issues
