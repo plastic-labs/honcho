@@ -139,3 +139,16 @@ async def test_only_dialectic_executors_allow_concurrent_reads():
     assert dialectic.read_only_tools == READ_ONLY_TOOLS
     assert workspace.read_only_tools == READ_ONLY_TOOLS
     assert dream.read_only_tools == frozenset()
+
+
+def test_read_only_tools_names_every_tool_the_dialectic_advertises():
+    # The model calls a tool by its advertised name, which can differ from
+    # its key in TOOLS.
+    from src.utils.agent_tools import (
+        DIALECTIC_TOOLS,
+        READ_ONLY_TOOLS,
+        WORKSPACE_DIALECTIC_TOOLS,
+    )
+
+    advertised = {tool["name"] for tool in DIALECTIC_TOOLS + WORKSPACE_DIALECTIC_TOOLS}
+    assert advertised <= READ_ONLY_TOOLS

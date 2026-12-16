@@ -855,10 +855,12 @@ WORKSPACE_RECALL_TOOLS: frozenset[str] = frozenset(
     }
 )
 
-# Tools that only read. When every call in one model response names one of
-# these, a dialectic executor's calls run concurrently (see ToolExecutor).
+# Names the model calls for tools that only read. When every call in one model
+# response names one of these, a dialectic executor's calls run concurrently
+# (see ToolExecutor). A tool's advertised name can differ from its TOOLS key.
 READ_ONLY_TOOLS: frozenset[str] = frozenset(
-    {
+    TOOLS[key]["name"]
+    for key in (
         "search_memory",
         "search_memory_workspace",
         "search_messages",
@@ -868,7 +870,7 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
         "search_messages_temporal",
         "get_reasoning_chain",
         "get_peer_card_by_name",
-    }
+    )
 )
 
 
