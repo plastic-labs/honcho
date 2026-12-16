@@ -144,20 +144,18 @@ def get_documents_with_filters(
     *,
     filters: dict[str, Any] | None = None,
     reverse: bool = False,
-    include_scopes: bool = False,
 ) -> Select[tuple[models.Document]]:
     """
     Get all documents using custom filters.
 
     Returns a Select query for pagination support via apaginate().
-    Results are ordered by created_at timestamp.
+    Results are ordered by created_at timestamp. Documents whose observer is a
+    scope peer are left out (see ``exclude_scope_observers``).
 
     Args:
         workspace_name: Name of the workspace
         filters: Optional filters to apply
         reverse: Whether to reverse the order (oldest first)
-        include_scopes: Also list documents whose observer is a scope peer,
-            which are left out by default (see ``exclude_scope_observers``).
 
     Returns:
         Select query for documents
@@ -168,8 +166,7 @@ def get_documents_with_filters(
         .where(models.Document.workspace_name == workspace_name)
         .where(live_document_row(workspace_name))
     )
-    if not include_scopes:
-        stmt = exclude_scope_observers(stmt, models.Document.observer, workspace_name)
+    stmt = exclude_scope_observers(stmt, models.Document.observer, workspace_name)
 
     # Apply additional filters if provided
     stmt = apply_filter(stmt, models.Document, filters)

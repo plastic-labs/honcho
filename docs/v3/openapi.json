@@ -6398,7 +6398,7 @@
           "conclusions"
         ],
         "summary": "List Conclusions",
-        "description": "List Conclusions using optional filters, ordered by recency unless `reverse` is true. Results are paginated.\n\nConclusions whose observer is a scope are left out unless `include_scopes`\nis true, including when `filters` names a scope as the observer.\n\nPass `cursor` (empty for the first page) to use cursor pagination, which\nskips the total count and stays fast at any depth.",
+        "description": "List Conclusions using optional filters, ordered by recency unless `reverse` is true. Results are paginated.\n\nConclusions whose observer is a scope are left out, as scope peers are\nfrom the peer list, including when `filters` names a scope as the observer.\n\nPass `cursor` (empty for the first page) to use cursor pagination, which\nskips the total count and stays fast at any depth.",
         "operationId": "list_conclusions_v3_workspaces__workspace_id__conclusions_list_post",
         "security": [
           {
@@ -6433,18 +6433,6 @@
               "title": "Reverse"
             },
             "description": "Whether to reverse the order of results"
-          },
-          {
-            "name": "include_scopes",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean",
-              "description": "Also list conclusions whose observer is a scope. They are left out by default, as scope peers are from the peer list.",
-              "default": false,
-              "title": "Include Scopes"
-            },
-            "description": "Also list conclusions whose observer is a scope. They are left out by default, as scope peers are from the peer list."
           },
           {
             "name": "page",
@@ -7072,7 +7060,7 @@
           "dreams"
         ],
         "summary": "List Dreams",
-        "description": "List dream runs, newest first. Results are paginated.\n\nEach run records what one dream changed in a representation. Filter by\n`observed_id` for a peer's history, and add `observer_id` for a single\nrepresentation. `filters` takes the shared filter object, e.g.\n`{\"started_at\": {\"gte\": \"2026-01-01\"}}` for the runs that started in a date\nrange. Runs are not pruned unless the server sets a retention window.\n\nRuns whose observer is a scope are left out unless `include_scopes` is\ntrue, including when `observer_id` names a scope.",
+        "description": "List dream runs, newest first. Results are paginated.\n\nEach run records what one dream changed in a representation. Filter by\n`observed_id` for a peer's history, and add `observer_id` for a single\nrepresentation. `filters` takes the shared filter object, e.g.\n`{\"started_at\": {\"gte\": \"2026-01-01\"}}` for the runs that started in a date\nrange. Runs are not pruned unless the server sets a retention window.\n\nRuns whose observer is a scope are left out, as scope peers are from the\npeer list, including when `observer_id` names a scope.",
         "operationId": "list_dreams_v3_workspaces__workspace_id__dreams_list_post",
         "security": [
           {
@@ -7088,18 +7076,6 @@
               "type": "string",
               "title": "Workspace Id"
             }
-          },
-          {
-            "name": "include_scopes",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean",
-              "description": "Also list runs whose observer is a scope. They are left out by default, as scope peers are from the peer list.",
-              "default": false,
-              "title": "Include Scopes"
-            },
-            "description": "Also list runs whose observer is a scope. They are left out by default, as scope peers are from the peer list."
           },
           {
             "name": "page",

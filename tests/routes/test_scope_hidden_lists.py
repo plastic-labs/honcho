@@ -1,10 +1,10 @@
-"""Scope peers are hidden from the conclusions and dreams lists by default.
+"""Scope peers are hidden from the conclusions and dreams lists.
 
 A scope is a facade over a peer with the reserved `scope.` prefix and the
 `{"kind": "scope"}` flag. The peer list already leaves those peers out; these
 lists leave out rows whose *observer* is one, which covers both the copies a
-scope backfill keeps and what dreams write under a scope. `include_scopes` opts
-back in, as on the session list and the graph overview.
+scope backfill keeps and what dreams write under a scope. There is no opt-in:
+naming a scope as the observer lists nothing.
 """
 
 import pytest
@@ -109,22 +109,13 @@ async def scoped_workspace(
     return ws, scope, ids
 
 
-def _listed(
-    client: TestClient,
-    ws: str,
-    body: dict[str, object] | None,
-    *,
-    include_scopes: bool | None = None,
-) -> set[str]:
-    params = {} if include_scopes is None else {"include_scopes": include_scopes}
-    response = client.post(
-        f"/v3/workspaces/{ws}/conclusions/list", json=body, params=params
-    )
+def _listed(client: TestClient, ws: str, body: dict[str, object] | None) -> set[str]:
+    response = client.post(f"/v3/workspaces/{ws}/conclusions/list", json=body)
     assert response.status_code == 200, response.text
     return {item["id"] for item in response.json()["items"]}
 
 
-async def test_conclusions_list_leaves_out_scope_observers_by_default(
+async def test_conclusions_list_leaves_out_scope_observers(
     client: TestClient, scoped_workspace: tuple[str, str, dict[str, str]]
 ):
     ws, _, ids = scoped_workspace
@@ -132,26 +123,14 @@ async def test_conclusions_list_leaves_out_scope_observers_by_default(
     assert _listed(client, ws, None) == expected
     assert _listed(client, ws, {}) == expected
     assert _listed(client, ws, {"filters": {}}) == expected
-    assert _listed(client, ws, {}, include_scopes=False) == expected
-
-
-async def test_conclusions_list_opts_in_to_scope_observers(
-    client: TestClient, scoped_workspace: tuple[str, str, dict[str, str]]
-):
-    ws, _, ids = scoped_workspace
-    assert _listed(client, ws, {}, include_scopes=True) == set(ids.values())
-    assert _listed(client, ws, None, include_scopes=True) == set(ids.values())
 
 
 async def test_conclusions_list_hides_a_scope_named_in_filters(
     client: TestClient,
     scoped_workspace: tuple[str, str, dict[str, str]],
 ):
-    ws, scope, ids = scoped_workspace
+    ws, scope, _ = scoped_workspace
     assert _listed(client, ws, {"filters": {"observer": scope}}) == set()
-    assert _listed(
-        client, ws, {"filters": {"observer": scope}}, include_scopes=True
-    ) == {ids["scope_copy"], ids["scope_own"]}
 
 
 async def test_conclusions_list_cursor_pages_leave_out_scope_observers(
@@ -174,18 +153,6 @@ async def test_conclusions_list_cursor_pages_leave_out_scope_observers(
     assert seen == {ids["plain"], ids["squatter"]}
 
 
-async def test_conclusions_list_rejects_a_non_boolean_include_scopes(
-    client: TestClient, sample_data: tuple[Workspace, Peer]
-):
-    workspace, _ = sample_data
-    response = client.post(
-        f"/v3/workspaces/{workspace.name}/conclusions/list",
-        params={"include_scopes": "sometimes"},
-        json={},
-    )
-    assert response.status_code == 422
-
-
 async def _run(workspace_name: str, *, observer: str, observed: str) -> str:
     target = await crud.open_run(
         run_id=generate_nanoid(),
@@ -199,20 +166,13 @@ async def _run(workspace_name: str, *, observer: str, observed: str) -> str:
     return target.run_id
 
 
-def _runs(
-    client: TestClient,
-    ws: str,
-    body: dict[str, object] | None,
-    *,
-    include_scopes: bool | None = None,
-) -> set[str]:
-    params = {} if include_scopes is None else {"include_scopes": include_scopes}
-    response = client.post(f"/v3/workspaces/{ws}/dreams/list", json=body, params=params)
+def _runs(client: TestClient, ws: str, body: dict[str, object] | None) -> set[str]:
+    response = client.post(f"/v3/workspaces/{ws}/dreams/list", json=body)
     assert response.status_code == 200, response.text
     return {item["id"] for item in response.json()["items"]}
 
 
-async def test_dreams_list_leaves_out_scope_observers_unless_asked(
+async def test_dreams_list_leaves_out_scope_observers(
     client: TestClient,
     db_session: AsyncSession,
     sample_data: tuple[Workspace, Peer],
@@ -230,7 +190,5 @@ async def test_dreams_list_leaves_out_scope_observers_unless_asked(
 
     assert _runs(client, ws, None) == {plain, squatted}
     assert _runs(client, ws, {"observed_id": peer.name}) == {plain, squatted}
-    # Naming the scope doesn't opt in; include_scopes does.
     assert _runs(client, ws, {"observer_id": scope}) == set()
-    assert _runs(client, ws, {"observer_id": scope}, include_scopes=True) == {scoped}
-    assert _runs(client, ws, None, include_scopes=True) == {plain, scoped, squatted}
+    assert scoped not in _runs(client, ws, {"observed_id": peer.name})
