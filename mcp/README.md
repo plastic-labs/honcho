@@ -187,6 +187,22 @@ bunx mcp-remote http://localhost:8787 \
   --header "Authorization:Bearer <key>"
 ```
 
+### Conformance
+
+CI runs the official [MCP conformance suite](https://github.com/modelcontextprotocol/conformance)
+against both HTTP hosts. No Honcho key is needed: a stand-in Honcho answers the
+token check. Arguments after the host go to the suite.
+
+```bash
+bun run conformance worker    # the Worker, under wrangler dev
+bun run conformance http      # src/http.ts
+bun run conformance http --scenario tools-list
+```
+
+Failures for features this server does not have (prompts, resources, logging,
+and so on) are listed in `conformance/expected-failures/`. Remove an entry when
+its feature lands: the run fails on a listed failure that starts passing.
+
 ### Deploy
 
 ```bash
