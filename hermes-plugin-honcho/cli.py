@@ -1170,7 +1170,9 @@ def _setup_wizard(args) -> None:
 
     print("  Testing connection... ", end="", flush=True)
     try:
-        hcfg, _client = _connect(_host_key(), reset=True)
+        hcfg, client = _connect(_host_key(), reset=True)
+        # Building the client sends nothing; this request proves the server answers and takes the key (#1312).
+        client.peer(hcfg.ai_peer)
         print("OK")
     except Exception as e:
         return print(f"FAILED\n  Error: {e}")
@@ -1499,11 +1501,7 @@ def _preview_peer_resolution(
     if pin and peer_name:
         return f"{resolved} (pinned)"
     # The runtime resolver tries the alt ID (Signal UUID, Feishu union_id) after the primary.
-    aliased = any(
-        isinstance(aliases.get(rid), str) and aliases[rid].strip()
-        for rid in (user_id, user_id_alt)
-        if rid
-    )
+    aliased = any(manager._alias_for(rid) for rid in (user_id, user_id_alt) if rid)
     if not aliased and prefix.strip():
         return f"{resolved} (prefixed)"
     return resolved

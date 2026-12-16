@@ -51,6 +51,32 @@ class TestResolveAuthorPeerId:
         mgr = _manager(_config(), runtime_id="7654321")
         assert mgr.resolve_author_peer_id("telegram:group1", "7654321") is None
 
+    def test_alias_keyed_by_the_peer_id_honcho_shows_matches(self):
+        """An operator copies the key from Honcho, where ``basic:sghng`` reads ``basic-sghng`` (#1565)."""
+        cfg = _config(user_peer_aliases={"basic-sghng": "samuel"})
+        for runtime_id in ("basic:sghng", "basic sghng", "basic@sghng"):
+            assert (
+                _manager(cfg, runtime_id=runtime_id)._resolve_user_peer_id("k")
+                == "samuel"
+            )
+            assert (
+                _manager(cfg, runtime_id="7654321").resolve_author_peer_id(
+                    "telegram:group1", runtime_id
+                )
+                == "samuel"
+            )
+
+    def test_alias_in_peer_id_spelling_never_merges_prefixed_runtime_ids(self):
+        """With a runtimePeerPrefix, IDs that sanitize alike get peers of their own; an alias can't merge them."""
+        cfg = _config(
+            user_peer_aliases={"alice-bob": "owner"}, runtime_peer_prefix="tg_"
+        )
+        assert (
+            _manager(cfg, runtime_id="alice-bob")._resolve_user_peer_id("k") == "owner"
+        )
+        peer = _manager(cfg, runtime_id="alice.bob")._resolve_user_peer_id("k")
+        assert peer.startswith("tg_alice-bob-")
+
     def test_other_participant_gets_its_own_peer(self):
         mgr = _manager(_config(), runtime_id="7654321")
         assert mgr.resolve_author_peer_id("telegram:group1", "111222") == "111222"

@@ -2,6 +2,7 @@
 
 import json
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -112,6 +113,32 @@ class TestCmdSetupLocalJwt:
         host_block = (cfg.get("hosts") or {}).get("hermes") or {}
         assert host_block.get("baseUrl") == "http://localhost:8000"
         assert host_block.get("apiKey") == "my-local-jwt-token"
+
+    def test_setup_says_ok_only_after_the_server_takes_the_key(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        """Building the client sends nothing, so setup makes one request before it says OK (#1312)."""
+        import hermes_plugin_honcho.cli as honcho_cli
+        from honcho.http.exceptions import AuthenticationError
+
+        client = MagicMock()
+        hcfg = SimpleNamespace(ai_peer="hermes", workspace_id="hermes", peer_name="eri")
+        monkeypatch.setattr(
+            honcho_cli, "_connect", lambda host, reset=False: (hcfg, client)
+        )
+        answers = ["local", "http://localhost:8000", "wrong-jwt"]
+
+        client.peer.side_effect = AuthenticationError("Invalid or expired access token")
+        self._run_setup(monkeypatch, tmp_path, {}, answers)
+        out = capsys.readouterr().out
+        assert "Testing connection... FAILED" in out
+        assert "Honcho is ready" not in out
+
+        client.peer.side_effect = None
+        self._run_setup(monkeypatch, tmp_path, {}, answers)
+        out = capsys.readouterr().out
+        assert "Testing connection... OK" in out and "Honcho is ready" in out
+        client.peer.assert_called_with("hermes")
 
 
 class TestCmdStatus:
