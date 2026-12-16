@@ -76,6 +76,7 @@ class Container:
     id: str
     name: str
     private: bool = False
+    archived: bool = False
 
     @classmethod
     def from_channel(cls, channel: Json) -> "Container":
@@ -83,6 +84,7 @@ class Container:
             id=str(channel["id"]),
             name=clean_name(channel.get("name")) or str(channel["id"]),
             private=bool(channel.get("is_private")),
+            archived=bool(channel.get("is_archived")),
         )
 
     def as_record(self) -> dict[str, Any]:
@@ -166,6 +168,20 @@ def _bot_author(message: Json, bots: Mapping[str, Json]) -> dict[str, Any]:
     return {"id": bot_id, "name": name, "bot": True}
 
 
+def _is_preview(attachment: Json) -> bool:
+    """A preview Slack or an app unfurled from a link in the message: the
+    linked page's words, not the author's. The link itself stays in the text.
+    A shared or forwarded message also carries `from_url` (its permalink), but
+    its text is what was shared, so it is kept."""
+    if attachment.get("is_share") or attachment.get("is_msg_unfurl"):
+        return False
+    return bool(
+        attachment.get("from_url")
+        or attachment.get("original_url")
+        or attachment.get("is_app_unfurl")
+    )
+
+
 def _attachment_text(attachment: Json) -> str:
     parts = [
         attachment.get("pretext"),
@@ -212,9 +228,12 @@ def _rich_text(elements: list[Json]) -> str:
     lines: list[str] = []
     for element in elements:
         if element.get("type") == "rich_text_list":
+            ordered = element.get("style") == "ordered"
+            # A sub-list splits an ordered list; Slack gives the rest an offset.
+            first = int(element.get("offset") or 0) + 1
             lines.extend(
-                f"- {_inline(items(item.get('elements')))}"
-                for item in items(element.get("elements"))
+                f"{f'{n}.' if ordered else '-'} {_inline(items(item.get('elements')))}"
+                for n, item in enumerate(items(element.get("elements")), start=first)
             )
         else:
             lines.append(_inline(items(element.get("elements"))))
@@ -242,7 +261,7 @@ def _body(message: Json) -> str:
     """Everything a message says, as text.
 
     The text as written (or, when empty, its blocks' text), then attachments'
-    text and a note for each file.
+    text, leaving out link previews, and a note for each file.
     """
     lines: list[str] = []
     text = message.get("text")
@@ -251,6 +270,8 @@ def _body(message: Json) -> str:
     else:
         lines.extend(_block_text(items(message.get("blocks"))))
     for attachment in items(message.get("attachments")):
+        if _is_preview(attachment):
+            continue
         body = _attachment_text(attachment)
         if body:
             lines.append(body)

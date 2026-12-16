@@ -1,13 +1,13 @@
-import { expect, test } from "bun:test"
+import { expect, test } from 'bun:test'
 
-import { __testing } from "../dist/index.js"
+import { __testing } from '../dist/index.js'
 
-test("root sessions model the user and leave agent observeMe off by default", () => {
+test('root sessions model the user and leave agent observeMe off by default', () => {
   const topology = __testing.buildPeerTopology({
     config: {},
-    userPeerId: "user",
-    rootAgentPeerId: "kilo",
-    activeAgentPeerId: "kilo",
+    userPeerId: 'user',
+    rootAgentPeerId: 'kilo',
+    activeAgentPeerId: 'kilo',
     childAgentPeerId: null,
     parentAgentObserverPeerId: null,
   })
@@ -18,12 +18,12 @@ test("root sessions model the user and leave agent observeMe off by default", ()
   })
 })
 
-test("agentObserveMe true turns on self-observation on the root agent peer", () => {
+test('agentObserveMe true turns on self-observation on the root agent peer', () => {
   const topology = __testing.buildPeerTopology({
     config: { agentObserveMe: true },
-    userPeerId: "user",
-    rootAgentPeerId: "kilo",
-    activeAgentPeerId: "kilo",
+    userPeerId: 'user',
+    rootAgentPeerId: 'kilo',
+    activeAgentPeerId: 'kilo',
     childAgentPeerId: null,
     parentAgentObserverPeerId: null,
   })
@@ -31,16 +31,22 @@ test("agentObserveMe true turns on self-observation on the root agent peer", () 
   expect(topology.sessionPeerConfigs.kilo.observeMe).toBe(true)
 })
 
-test("unified mode stops the agent deriving its own copy of the user", () => {
+test('unified mode stops the agent deriving its own copy of the user', () => {
   const handle = (observationMode) => ({
     config: { observationMode },
-    userPeerId: "eri",
-    rootAgentPeerId: "kilo",
-    activeAgentPeerId: "kilo",
+    userPeerId: 'eri',
+    rootAgentPeerId: 'kilo',
+    activeAgentPeerId: 'kilo',
     childAgentPeerId: null,
     parentAgentObserverPeerId: null,
   })
 
-  expect(__testing.buildPeerTopology(handle("unified")).sessionPeerConfigs.kilo.observeOthers).toBe(false)
-  expect(__testing.buildPeerTopology(handle("directional")).sessionPeerConfigs.kilo.observeOthers).toBe(true)
+  expect(
+    __testing.buildPeerTopology(handle('unified')).sessionPeerConfigs.kilo
+      .observeOthers
+  ).toBe(false)
+  expect(
+    __testing.buildPeerTopology(handle('directional')).sessionPeerConfigs.kilo
+      .observeOthers
+  ).toBe(true)
 })

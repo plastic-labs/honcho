@@ -23,10 +23,10 @@
  * - POST /v3/workspaces/:workspaceId/sessions/:sessionId/search (search)
  */
 
-import { describe, test, expect, beforeAll, afterAll } from 'bun:test'
-import { Honcho, Session, SessionPeerConfig } from '../src'
-import { createTestClient, generateId, requireServer } from './setup'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { type Honcho, Session, SessionPeerConfig } from '../src'
 import { assertMessageShape, testMetadata } from './helpers'
+import { createTestClient, generateId, requireServer } from './setup'
 
 describe('Session', () => {
   let client: Honcho
@@ -79,7 +79,9 @@ describe('Session', () => {
 
     test('creates session with configuration', async () => {
       const config = { summary: { enabled: true } }
-      const session = await client.session('session-with-config', { configuration: config })
+      const session = await client.session('session-with-config', {
+        configuration: config,
+      })
 
       expect(session.configuration).toEqual(config)
     })
@@ -179,7 +181,9 @@ describe('Session', () => {
 
   describe('PUT /sessions/:id (update)', () => {
     test('setMetadata updates session metadata', async () => {
-      const session = await client.session('update-meta-session', { metadata: {} })
+      const session = await client.session('update-meta-session', {
+        metadata: {},
+      })
 
       await session.setMetadata({ updated: true, step: 2 })
       const metadata = await session.getMetadata()
@@ -188,7 +192,9 @@ describe('Session', () => {
     })
 
     test('setConfiguration updates session configuration', async () => {
-      const session = await client.session('update-config-session', { metadata: {} })
+      const session = await client.session('update-config-session', {
+        metadata: {},
+      })
 
       await session.setConfiguration({ summary: { enabled: false } })
       const config = await session.getConfiguration()
@@ -220,7 +226,9 @@ describe('Session', () => {
 
   describe('DELETE /sessions/:id', () => {
     test('delete removes session', async () => {
-      const session = await client.session('delete-me-session', { metadata: {} })
+      const session = await client.session('delete-me-session', {
+        metadata: {},
+      })
 
       await session.delete()
 
@@ -253,7 +261,9 @@ describe('Session', () => {
     })
 
     test('clone up to specific message', async () => {
-      const original = await client.session('clone-partial-session', { metadata: {} })
+      const original = await client.session('clone-partial-session', {
+        metadata: {},
+      })
       const peer = await client.peer('clone-partial-peer')
       await original.addPeers([peer.id])
 
@@ -278,7 +288,9 @@ describe('Session', () => {
   describe('Peer management', () => {
     describe('POST /sessions/:id/peers/add', () => {
       test('addPeers with string array', async () => {
-        const session = await client.session('add-peers-string', { metadata: {} })
+        const session = await client.session('add-peers-string', {
+          metadata: {},
+        })
 
         await session.addPeers(['peer-a', 'peer-b'])
 
@@ -289,7 +301,9 @@ describe('Session', () => {
       })
 
       test('addPeers with Peer objects', async () => {
-        const session = await client.session('add-peers-objects', { metadata: {} })
+        const session = await client.session('add-peers-objects', {
+          metadata: {},
+        })
         const peerA = await client.peer('obj-peer-a')
         const peerB = await client.peer('obj-peer-b')
 
@@ -302,7 +316,9 @@ describe('Session', () => {
       })
 
       test('addPeers with config tuples', async () => {
-        const session = await client.session('add-peers-config', { metadata: {} })
+        const session = await client.session('add-peers-config', {
+          metadata: {},
+        })
 
         await session.addPeers([
           ['config-peer-a', { observeMe: true, observeOthers: false }],
@@ -315,7 +331,9 @@ describe('Session', () => {
       })
 
       test('addPeers with single peer', async () => {
-        const session = await client.session('add-single-peer', { metadata: {} })
+        const session = await client.session('add-single-peer', {
+          metadata: {},
+        })
 
         await session.addPeers('single-peer')
 
@@ -326,7 +344,9 @@ describe('Session', () => {
 
     describe('POST /sessions/:id/peers/set', () => {
       test('setPeers replaces all peers', async () => {
-        const session = await client.session('set-peers-session', { metadata: {} })
+        const session = await client.session('set-peers-session', {
+          metadata: {},
+        })
         await session.addPeers(['old-peer-a', 'old-peer-b'])
 
         await session.setPeers(['new-peer-a', 'new-peer-b'])
@@ -341,7 +361,9 @@ describe('Session', () => {
 
     describe('POST /sessions/:id/peers/remove', () => {
       test('removePeers removes specified peers', async () => {
-        const session = await client.session('remove-peers-session', { metadata: {} })
+        const session = await client.session('remove-peers-session', {
+          metadata: {},
+        })
         await session.addPeers(['keep-peer', 'remove-peer'])
 
         await session.removePeers(['remove-peer'])
@@ -353,7 +375,9 @@ describe('Session', () => {
       })
 
       test('removePeers with Peer objects', async () => {
-        const session = await client.session('remove-peer-objects', { metadata: {} })
+        const session = await client.session('remove-peer-objects', {
+          metadata: {},
+        })
         const peer = await client.peer('peer-to-remove')
         await session.addPeers([peer])
 
@@ -366,7 +390,9 @@ describe('Session', () => {
 
     describe('GET /sessions/:id/peers', () => {
       test('peers returns Peer instances', async () => {
-        const session = await client.session('get-peers-session', { metadata: {} })
+        const session = await client.session('get-peers-session', {
+          metadata: {},
+        })
         await session.addPeers(['list-peer-1', 'list-peer-2'])
 
         const peers = await session.peers()
@@ -378,7 +404,9 @@ describe('Session', () => {
 
     describe('GET/PUT /sessions/:id/peers/:id/config', () => {
       test('getPeerConfiguration returns configuration', async () => {
-        const session = await client.session('get-peer-config-session', { metadata: {} })
+        const session = await client.session('get-peer-config-session', {
+          metadata: {},
+        })
         await session.addPeers([
           ['peer-with-config', { observeMe: true, observeOthers: false }],
         ])
@@ -390,13 +418,15 @@ describe('Session', () => {
       })
 
       test('setPeerConfiguration updates configuration', async () => {
-        const session = await client.session('set-peer-config-session', { metadata: {} })
+        const session = await client.session('set-peer-config-session', {
+          metadata: {},
+        })
         await session.addPeers(['peer-update-config'])
 
-        await session.setPeerConfiguration(
-          'peer-update-config',
-          { observeMe: false, observeOthers: true }
-        )
+        await session.setPeerConfiguration('peer-update-config', {
+          observeMe: false,
+          observeOthers: true,
+        })
 
         const config = await session.getPeerConfiguration('peer-update-config')
         expect(config.observeMe).toBe(false)
@@ -404,7 +434,9 @@ describe('Session', () => {
       })
 
       test('setPeerConfiguration with Peer object', async () => {
-        const session = await client.session('set-config-peer-obj', { metadata: {} })
+        const session = await client.session('set-config-peer-obj', {
+          metadata: {},
+        })
         const peer = await client.peer('config-obj-peer')
         await session.addPeers([peer])
 
@@ -423,7 +455,9 @@ describe('Session', () => {
   describe('Message operations', () => {
     describe('POST /sessions/:id/messages', () => {
       test('addMessages creates messages', async () => {
-        const session = await client.session('add-messages-session', { metadata: {} })
+        const session = await client.session('add-messages-session', {
+          metadata: {},
+        })
         const peer = await client.peer('add-messages-peer')
         await session.addPeers([peer.id])
 
@@ -438,7 +472,9 @@ describe('Session', () => {
       })
 
       test('addMessages with single message', async () => {
-        const session = await client.session('single-message-session', { metadata: {} })
+        const session = await client.session('single-message-session', {
+          metadata: {},
+        })
         const peer = await client.peer('single-message-peer')
         await session.addPeers([peer.id])
 
@@ -451,7 +487,9 @@ describe('Session', () => {
 
     describe('PUT /sessions/:id/messages/:id', () => {
       test('updateMessage updates message metadata', async () => {
-        const session = await client.session('update-msg-session', { metadata: {} })
+        const session = await client.session('update-msg-session', {
+          metadata: {},
+        })
         const peer = await client.peer('update-msg-peer')
         await session.addPeers([peer.id])
         const [message] = await session.addMessages([
@@ -477,7 +515,9 @@ describe('Session', () => {
           peer.message('Another message'),
         ])
 
-        const updated = await session.updateMessage(message.id, { fromId: true })
+        const updated = await session.updateMessage(message.id, {
+          fromId: true,
+        })
 
         expect(updated.metadata.fromId).toBe(true)
       })
@@ -485,7 +525,9 @@ describe('Session', () => {
 
     describe('POST /sessions/:id/messages/list', () => {
       test('messages returns paginated list', async () => {
-        const session = await client.session('list-messages-session', { metadata: {} })
+        const session = await client.session('list-messages-session', {
+          metadata: {},
+        })
         const peer = await client.peer('list-messages-peer')
         await session.addPeers([peer.id])
         await session.addMessages([
@@ -500,7 +542,9 @@ describe('Session', () => {
       })
 
       test('messages with filters', async () => {
-        const session = await client.session('filter-messages-session', { metadata: {} })
+        const session = await client.session('filter-messages-session', {
+          metadata: {},
+        })
         const peer = await client.peer('filter-messages-peer')
         await session.addPeers([peer.id])
         await session.addMessages([
@@ -508,7 +552,9 @@ describe('Session', () => {
           peer.message('Not this one'),
         ])
 
-        const page = await session.messages({ filters: { metadata: { tag: 'special' } } })
+        const page = await session.messages({
+          filters: { metadata: { tag: 'special' } },
+        })
 
         expect(page.items.length).toBe(1)
         expect(page.items[0].metadata.tag).toBe('special')
@@ -535,7 +581,9 @@ describe('Session', () => {
     })
 
     test('context with options object', async () => {
-      const session = await client.session('context-options-session', { metadata: {} })
+      const session = await client.session('context-options-session', {
+        metadata: {},
+      })
       const peer = await client.peer('context-options-peer')
       await session.addPeers([peer.id])
       await session.addMessages([peer.message('Some content')])
@@ -550,7 +598,9 @@ describe('Session', () => {
     })
 
     test('context with summary and tokens options', async () => {
-      const session = await client.session('context-options-2-session', { metadata: {} })
+      const session = await client.session('context-options-2-session', {
+        metadata: {},
+      })
       const peer = await client.peer('context-options-2-peer')
       await session.addPeers([peer.id])
 
@@ -562,7 +612,9 @@ describe('Session', () => {
 
   describe('GET /sessions/:id/summaries', () => {
     test('summaries returns summary object', async () => {
-      const session = await client.session('summaries-session', { metadata: {} })
+      const session = await client.session('summaries-session', {
+        metadata: {},
+      })
 
       const summaries = await session.summaries()
 
@@ -598,7 +650,9 @@ describe('Session', () => {
     })
 
     test('search with limit', async () => {
-      const session = await client.session('search-limit-session', { metadata: {} })
+      const session = await client.session('search-limit-session', {
+        metadata: {},
+      })
 
       const results = await session.search('test', { limit: 5 })
 
@@ -612,17 +666,22 @@ describe('Session', () => {
 
   describe('Queue status', () => {
     test('queueStatus returns status for session', async () => {
-      const session = await client.session('queue-status-session', { metadata: {} })
+      const session = await client.session('queue-status-session', {
+        metadata: {},
+      })
 
       const status = await session.queueStatus()
 
       expect(typeof status.totalWorkUnits).toBe('number')
       expect(typeof status.completedWorkUnits).toBe('number')
+      expect(typeof status.failedWorkUnits).toBe('number')
       expect(typeof status.pendingWorkUnits).toBe('number')
     })
 
     test('queueStatus with observer filter', async () => {
-      const session = await client.session('queue-observer-session', { metadata: {} })
+      const session = await client.session('queue-observer-session', {
+        metadata: {},
+      })
       const peer = await client.peer('queue-observer-peer')
 
       const status = await session.queueStatus({ observer: peer })
@@ -648,7 +707,9 @@ describe('Session', () => {
     })
 
     test('representation with target', async () => {
-      const session = await client.session('repr-target-session', { metadata: {} })
+      const session = await client.session('repr-target-session', {
+        metadata: {},
+      })
       const observer = await client.peer('repr-observer')
       const target = await client.peer('repr-target')
       await session.addPeers([observer.id, target.id])

@@ -5,7 +5,7 @@
  * client-chosen `id`, and keep the same `uid` across fetch paths.
  */
 
-import { describe, test, expect, beforeAll, afterAll } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { Honcho, Peer } from '../src'
 import {
   createTestClient,

@@ -1,5 +1,6 @@
-import type { TuiPluginModule } from "@kilocode/plugin/tui"
-import { recallMessage, sidebarRows } from "./tui/activity-view.js"
+import type { TuiPluginModule } from '@kilocode/plugin/tui'
+import { PACKAGE_ID } from './honcho-client.js'
+import { recallMessage, sidebarRows } from './tui/activity-view.js'
 import {
   modeEditableFieldPaths,
   normalizeSettings,
@@ -14,10 +15,13 @@ import {
   sharedConfigPresetOptions,
   statusMessage,
   validateCloudApiKey,
-} from "./tui/commands.js"
-import { buildCommands, deriveLiveStatus, dialogsFromApi, tui } from "./tui/kilo.js"
-import { PACKAGE_ID } from "./honcho-client.js"
-
+} from './tui/commands.js'
+import {
+  buildCommands,
+  deriveLiveStatus,
+  dialogsFromApi,
+  tui,
+} from './tui/kilo.js'
 
 const plugin: TuiPluginModule & { id: string } = {
   id: PACKAGE_ID,

@@ -14,6 +14,7 @@ import tiktoken
 from pydantic import (
     AfterValidator,
     AliasChoices,
+    AliasPath,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -194,7 +195,8 @@ class TenantUpdate(BaseModel):
 
     # region ai
     # The allowlist's two entries mutate differently. derivation_paused is
-    # fully mutable and idempotent: any value may follow any value.
+    # mutable and idempotent: any value may follow any value, except that a
+    # tenant being deleted accepts only true (409; crud.tenant).
     # vector_correlation_id is set-once: a NULL row accepts a value, an equal
     # value is a no-op, and a row that already holds a different value is a
     # 409 (src/crud/tenant.py, under a row lock). Set-once is what makes the
@@ -224,6 +226,8 @@ class Tenant(BaseModel):
     tenant_id: str
     vector_correlation_id: str | None = None
     derivation_paused: bool
+    # ai: set when the tenant's deletion was requested; the tenant 404s once it is gone.
+    purge_requested_at: datetime.datetime | None = None
     created_at: datetime.datetime
 
     model_config = ConfigDict(from_attributes=True)  # pyright: ignore
@@ -355,6 +359,13 @@ class PeerGet(PeerBase):
             "(scope peers are excluded). 'scope': scope peers only. 'all': every peer."
         ),
     )
+    exclude_merged: bool = Field(
+        default=False,
+        description=(
+            "Experimental. Leave out peers that were linked into another peer "
+            "(those whose `merged_into` is set). By default they are listed."
+        ),
+    )
 
 
 class PeerUpdate(PeerBase):
@@ -377,10 +388,26 @@ class Peer(PeerBase):
         default_factory=dict, serialization_alias="metadata"
     )
     configuration: dict[str, Any] = Field(default_factory=dict)
+    merged_into: str | None = Field(
+        default=None,
+        validation_alias=AliasPath("internal_metadata", "ingest", "merged_into"),
+        description=(
+            "Experimental. In an auto workspace, the ID of the peer this peer "
+            "was linked into as the same person: its imported records and session memberships "
+            "moved there, and ingest refuses records sent to this peer's ID. "
+            "Null for every other peer."
+        ),
+    )
 
     model_config = ConfigDict(  # pyright: ignore
         from_attributes=True, populate_by_name=True
     )
+
+    @field_validator("merged_into", mode="before")
+    @classmethod
+    def _merged_into_name(cls, value: Any) -> str | None:
+        """Read only a peer name; anything else in the marker reads as unmerged."""
+        return value if isinstance(value, str) else None
 
 
 class PeerRepresentationGet(BaseModel):
@@ -520,10 +547,61 @@ class Message(MessageBase):
     created_at: datetime.datetime
     workspace_name: str = Field(serialization_alias="workspace_id")
     token_count: int
+    receipt_id: str | None = Field(
+        default=None,
+        description="The write receipt of the background work this message's "
+        + "write queued, read at GET /sessions/{session_id}/receipts/{receipt_id}. "
+        + "Set only in the response to the write that created the message.",
+    )
 
     model_config = ConfigDict(  # pyright: ignore
         from_attributes=True, populate_by_name=True
     )
+
+
+WriteReceiptStatus = Literal["pending", "applied", "failed", "erased"]
+
+
+class WriteReceiptEntry(BaseModel):
+    """One thing a write's queued work covers, and how it ended."""
+
+    kind: Literal["representation", "summary_short", "summary_long"] = Field(
+        ...,
+        description="A representation (one observer of one observed peer), or "
+        + "one tier of the session summary",
+    )
+    observer: str | None = Field(
+        default=None, description="The observing peer, for a representation"
+    )
+    observed: str | None = Field(
+        default=None, description="The observed peer, for a representation"
+    )
+    status: Literal["pending", "applied", "failed", "cancelled"] = Field(
+        ...,
+        description="pending until the work ends; applied once its result is "
+        + "stored (not necessarily searchable yet); failed if it ended without one",
+    )
+    error: str | None = Field(
+        default=None, description="The type of failure, without its details"
+    )
+    completed_at: datetime.datetime | None = None
+    erased: bool = Field(
+        ..., description="The session was deleted; the entry will not change again"
+    )
+
+
+class WriteReceipt(BaseModel):
+    """What a message write's queued background work covers, and how it ended."""
+
+    id: str
+    created_at: datetime.datetime
+    status: WriteReceiptStatus = Field(
+        ...,
+        description="erased if the session was deleted; otherwise pending while "
+        + "any entry is, failed if any entry failed, else applied (also when the "
+        + "write queued nothing)",
+    )
+    entries: list[WriteReceiptEntry]
 
 
 class MessageBatchCreate(BaseModel):
@@ -610,6 +688,13 @@ class IngestParticipant(BaseModel):
         description="The source marks this account as a bot or an integration. "
         + "Ingest creates its peer with `observe_me` off, so nothing is derived "
         + "about it; its messages are still stored and read as context.",
+    )
+    linkable: bool = Field(
+        default=True,
+        description="False for an account that must never be linked with another"
+        + " one, such as a meeting room's voices or a notes service. Unlike a bot it"
+        + " is still modeled, so memory builds up on it; the organizer never links"
+        + " it, never suggests a link for it, and never suggests it as a bot.",
     )
 
 
@@ -760,7 +845,9 @@ class IngestBatch(BaseModel):
 
 
 IngestOutcome = Literal["created", "updated", "deleted", "duplicate", "rejected"]
-IngestDerivation = Literal["pending", "queued", "deferred", "deleted"]
+IngestDerivation = Literal[
+    "pending", "queued", "deferred", "deleted", "held", "discarded"
+]
 IngestRejectionReason = Literal[
     "stale_revision",
     # Never sent; in the type so clients that match on it still validate.
@@ -811,6 +898,14 @@ class IngestRecordCounts(BaseModel):
         default=0,
         description="Tombstones: records the source deleted, kept so they don't"
         + " come back",
+    )
+    held: int = Field(
+        default=0,
+        description="From accounts first seen after the dry run, waiting for review:"
+        + " written once the person is linked or released",
+    )
+    discarded: int = Field(
+        default=0, description="From accounts a person discarded: never written"
     )
 
 
@@ -866,9 +961,19 @@ class IngestStatus(BaseModel):
 
     records: IngestRecordCounts
     deferred_tokens: int = Field(
-        ..., description="Tokens in the messages of deferred records"
+        ...,
+        description="Tokens in the messages of deferred records, modeled or not."
+        + " `GET /ingest/estimate` counts only what will be derived",
+    )
+    held_tokens: int = Field(
+        default=0, description="Tokens in the messages of held records"
     )
     people: int = Field(..., description="Peers created for imported accounts")
+    people_held: int = Field(
+        default=0,
+        description="Of those, people with accounts held for review: link, release"
+        + " or discard them (POST /ingest/link, /ingest/release, /ingest/discard)",
+    )
     people_not_modeled: int = Field(
         ...,
         description="Of those, peers with `observe_me` off: nothing is derived"
@@ -917,6 +1022,11 @@ class IngestPerson(BaseModel):
     )
     accounts: list[IngestAccount]
     messages: int = Field(..., description="Records its accounts wrote")
+    held: int = Field(
+        default=0,
+        description="Records its accounts wrote that are held for review, not"
+        + " written yet",
+    )
     modeled: bool = Field(
         ..., description="False when `observe_me` is off: nothing is derived about it"
     )
@@ -956,6 +1066,26 @@ class IngestLink(BaseModel):
         max_length=20,
         description="Peer IDs. Every account of the others maps to the first from the"
         + " next import on",
+    )
+
+
+class IngestPeople(BaseModel):
+    """People whose held accounts to release or discard."""
+
+    peers: list[
+        Annotated[
+            str, Field(min_length=1, max_length=512, pattern=RESOURCE_NAME_PATTERN)
+        ]
+    ] = Field(..., min_length=1, max_length=100, description="Peer IDs")
+
+
+class IngestHoldResult(BaseModel):
+    """What a release or a discard did."""
+
+    peers: list[str] = Field(..., description="The people it applied to")
+    records: int = Field(
+        ...,
+        description="Held records written (a release) or dropped (a discard)",
     )
 
 
@@ -1160,7 +1290,26 @@ class IngestDecision(BaseModel):
         description="The suggestion decided, or null for a direct link or unlink",
     )
     kind: Literal["same_person", "bot", "noisy_session"]
-    action: Literal["applied", "accepted", "dismissed", "undone", "linked", "unlinked"]
+    action: Literal[
+        "applied",
+        "accepted",
+        "dismissed",
+        "undone",
+        "linked",
+        "unlinked",
+        "promoted",
+        "dropped",
+        "released",
+        "discarded",
+    ] = Field(
+        ...,
+        description="What was decided. `promoted` and `dropped` are a refresh's:"
+        + " a suggestion that rose to `high`, or one that fell back to `low`, was"
+        + " withdrawn while `high`, or (an applied link) was taken back."
+        + " `released` and `discarded` are about a person whose accounts were"
+        + " held for review:"
+        + " their records were written, or dropped",
+    )
     actor: Literal["organizer", "person"] = Field(
         ..., description="Who decided: the organizer, or a person through the API"
     )
@@ -1249,6 +1398,104 @@ class IngestResetResponse(BaseModel):
     """The imported sessions whose deletion was started."""
 
     sessions: list[str]
+
+
+class IngestDeriveRequest(BaseModel):
+    """Which deferred records a derive call releases; all of them when empty."""
+
+    source: str | None = Field(
+        default=None,
+        description="Release the deferred records of every session holding a record"
+        + " of this source, whole: its other sources' records in those sessions too",
+    )
+    source_instance: str | None = Field(
+        default=None, description="With `source`: only this instance of it"
+    )
+    created_before: datetime.datetime | None = Field(
+        default=None,
+        description="Only records stored before this time, such as an estimate's"
+        + " `as_of`, so a confirmed estimate covers what is released",
+    )
+
+    @model_validator(mode="after")
+    def _instance_needs_source(self) -> Self:
+        if self.source_instance is not None and self.source is None:
+            raise ValueError("source_instance needs source")
+        return self
+
+
+class IngestEstimateTotals(BaseModel):
+    """Records and their tokens."""
+
+    records: int
+    tokens: int = Field(..., description="Their messages' stored token counts")
+
+
+class IngestEstimatePace(BaseModel):
+    """A source's going-forward pace over one window."""
+
+    days: int = Field(..., description="The window, in days")
+    window_end: datetime.datetime | None = Field(
+        ...,
+        description="The source's newest message: the window ends there, so a"
+        + " stalled source still shows its pace",
+    )
+    covered_days: float = Field(
+        ...,
+        description="Days the window covers: `days`, or the source's shorter"
+        + " history (at least 1)",
+    )
+    partial: bool = Field(
+        ..., description="The source's history is shorter than the window"
+    )
+    records: int = Field(..., description="Modeled records in the window")
+    tokens: int = Field(..., description="Their tokens")
+    tokens_per_month: int = Field(
+        ..., description="`tokens / covered_days * 30`, rounded"
+    )
+
+
+class IngestEstimateSource(BaseModel):
+    """One source instance's estimate."""
+
+    source: str
+    source_instance: str
+    first_import: IngestEstimateTotals = Field(
+        ..., description="Deferred records that will be derived"
+    )
+    pace: list[IngestEstimatePace]
+
+
+class IngestEstimateTotalPace(BaseModel):
+    days: int
+    tokens_per_month: int = Field(..., description="The sources' sum")
+
+
+class IngestEstimateTotal(BaseModel):
+    first_import: IngestEstimateTotals
+    pace: list[IngestEstimateTotalPace]
+
+
+class IngestEstimate(BaseModel):
+    """The tokens an import will derive, per source instance.
+
+    Only what the deriver will model is counted: records whose sender is modeled
+    (`observe_me`) in a session, or with a record configuration, that has
+    reasoning on. These are the tokens hosted Honcho bills for ingestion.
+    """
+
+    sources: list[IngestEstimateSource]
+    total: IngestEstimateTotal
+    as_of: datetime.datetime = Field(
+        ...,
+        description="When the estimate was read; pass it to derive as"
+        + " `created_before` to release only what it counted",
+    )
+    dry_run: bool = Field(
+        ...,
+        description="The workspace's dry run is still on. Any derive ends it for"
+        + " every source",
+    )
 
 
 class IngestDeriveResponse(BaseModel):
@@ -1726,6 +1973,15 @@ _INCLUDE_EVIDENCE_DESCRIPTION = (
 )
 
 
+_AS_OF_DESCRIPTION = (
+    "The time the question is asked from. The answer treats its date as today, "
+    "so 'this week' or 'the most recent' count back from it: use it when the "
+    "workspace's data is from the past, or to replay a question asked earlier. "
+    "A time without a timezone is UTC. Defaults to the current time. It does not "
+    "limit which messages or conclusions are read."
+)
+
+
 class DialecticOptions(BaseModel):
     session_id: str | None = Field(
         None, description="ID of the session to scope the representation to"
@@ -1792,6 +2048,9 @@ class DialecticOptions(BaseModel):
     include_evidence: bool = Field(
         default=False, description=_INCLUDE_EVIDENCE_DESCRIPTION
     )
+    as_of: datetime.datetime | None = Field(
+        default=None, description=_AS_OF_DESCRIPTION
+    )
 
 
 class WorkspaceChatOptions(BaseModel):
@@ -1836,6 +2095,9 @@ class WorkspaceChatOptions(BaseModel):
     )
     include_evidence: bool = Field(
         default=False, description=_INCLUDE_EVIDENCE_DESCRIPTION
+    )
+    as_of: datetime.datetime | None = Field(
+        default=None, description=_AS_OF_DESCRIPTION
     )
 
 
@@ -1978,6 +2240,9 @@ class SessionQueueStatus(BaseModel):
     )
     total_work_units: int = Field(description="Total work units")
     completed_work_units: int = Field(description="Completed work units")
+    failed_work_units: int = Field(
+        description="Work units that ended in an error and won't be retried"
+    )
     in_progress_work_units: int = Field(
         description="Work units currently being processed"
     )
@@ -2014,12 +2279,18 @@ class QueueStatus(BaseModel):
     Internal infrastructure tasks (reconciler, webhook, deletion) are excluded.
 
     Note: completed_work_units reflects items since the last periodic queue
-    cleanup, not lifetime totals.
+    cleanup, and failed_work_units items within the error retention window
+    (DERIVER_QUEUE_ERROR_RETENTION_SECONDS, 30 days by default), not lifetime
+    totals.
     """
 
     total_work_units: int = Field(description="Total work units")
     completed_work_units: int = Field(
         description="Completed work units (since last periodic cleanup)"
+    )
+    failed_work_units: int = Field(
+        description="Work units that ended in an error and won't be retried"
+        + " (within the error retention window)"
     )
     in_progress_work_units: int = Field(
         description="Work units currently being processed"

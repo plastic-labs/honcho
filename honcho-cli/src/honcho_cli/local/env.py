@@ -137,9 +137,7 @@ def upsert_env(
             extras.append(line)
 
     managed = [f"{k}={updates[k]}" for k in MANAGED_KEYS if k in updates]
-    extra_updates = [
-        f"{k}={v}" for k, v in updates.items() if k not in MANAGED_KEYS
-    ]
+    extra_updates = [f"{k}={v}" for k, v in updates.items() if k not in MANAGED_KEYS]
     body = [_HEADER, *managed]
     if extra_updates:
         if not body[-1].startswith("#"):

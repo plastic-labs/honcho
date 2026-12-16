@@ -1,6 +1,7 @@
 import type { LegacySettings } from '../config.js'
 
-const isObj = (v: unknown): v is Record<string, any> => v !== null && typeof v === 'object' && !Array.isArray(v)
+const isObj = (v: unknown): v is Record<string, any> =>
+  v !== null && typeof v === 'object' && !Array.isArray(v)
 const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
 
 /**
@@ -15,17 +16,31 @@ const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
  *   block's; only with no block at all, the top-level `workspace` and `claudePeer`
  *   (`cursorPeer` for Cursor).
  */
-export function claudeHonchoReader(file: Record<string, any>, host: string): LegacySettings {
+export function claudeHonchoReader(
+  file: Record<string, any>,
+  host: string
+): LegacySettings {
   const hosts = isObj(file.hosts) ? file.hosts : {}
-  const found = hosts[host] ?? hosts[host.replace(/_/g, '-')] ?? hosts[host.replace(/-/g, '_')]
+  const found =
+    hosts[host] ??
+    hosts[host.replace(/_/g, '-')] ??
+    hosts[host.replace(/-/g, '_')]
   const block = isObj(found) ? found : undefined
   const endpoint = block?.endpoint ?? file.endpoint
   const override = file.globalOverride === true
   return {
     apiKey: str(block?.apiKey) ?? str(file.apiKey),
-    baseUrl: str(endpoint?.baseUrl)?.replace(/\/v3\/?$/, '') ?? (endpoint?.environment === 'local' ? 'http://localhost:8000' : undefined),
+    baseUrl:
+      str(endpoint?.baseUrl)?.replace(/\/v3\/?$/, '') ??
+      (endpoint?.environment === 'local' ? 'http://localhost:8000' : undefined),
     peerName: str(file.peerName),
     workspace: str(override || !block ? file.workspace : block.workspace),
-    aiPeer: str(override ? (file.aiPeer ?? block?.aiPeer) : block ? block.aiPeer : file[host === 'cursor' ? 'cursorPeer' : 'claudePeer']),
+    aiPeer: str(
+      override
+        ? (file.aiPeer ?? block?.aiPeer)
+        : block
+          ? block.aiPeer
+          : file[host === 'cursor' ? 'cursorPeer' : 'claudePeer']
+    ),
   }
 }

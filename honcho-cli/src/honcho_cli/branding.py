@@ -1,5 +1,4 @@
-"""Honcho CLI brand constants — colours, icons, and the ASCII banner.
-"""
+"""Honcho CLI brand constants — colours, icons, and the ASCII banner."""
 
 BRAND = "#B6DAFD"
 

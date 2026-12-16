@@ -124,7 +124,15 @@ def drain(honcho: Honcho, what: str) -> None:
     while time.monotonic() < deadline:
         last = honcho.queue_status()
         outstanding = last.pending_work_units + last.in_progress_work_units
-        if outstanding == 0 and last.completed_work_units > 0:
+        # A unit that ended in an error counts as failed, never as completed, so
+        # the queue has drained once nothing is pending or in progress.
+        finished = last.completed_work_units + last.failed_work_units
+        if outstanding == 0 and finished > 0:
+            if last.failed_work_units:
+                raise SeedError(
+                    f"{last.failed_work_units} of {finished} work units failed "
+                    f"after {what}. Last status: {last}. Check the deriver's log."
+                )
             log(f"drained after {what} ({last.completed_work_units} work units)")
             return
         time.sleep(DRAIN_POLL_SECONDS)
@@ -132,9 +140,41 @@ def drain(honcho: Honcho, what: str) -> None:
     raise SeedError(
         f"queue did not drain after {what} within {DRAIN_TIMEOUT_SECONDS:.0f}s. "
         f"Last status: {last}. "
-        "If completed_work_units is 0, nothing was ever enqueued - check that the "
-        "deriver is running and that the provider base URL resolves."
+        "If completed_work_units and failed_work_units are both 0, nothing was "
+        "ever enqueued - check that the deriver is running and that the provider "
+        "base URL resolves."
     )
+
+
+def wait_for_messages(honcho: Honcho, session: Any, created: list[Any]) -> None:
+    """Block until the posted messages' background work has ended, or fail loudly.
+
+    The write's receipt says how its own work ended, so work that failed, or a
+    write that queued none, is reported as exactly that. A server that returns no
+    receipt (an image built before receipts) is waited on by the queue draining.
+    """
+    receipt_id = next((msg.receipt_id for msg in created if msg.receipt_id), None)
+    if receipt_id is None:
+        drain(honcho, "messages")
+        return
+
+    receipt = session.wait_for_receipt(receipt_id, timeout=DRAIN_TIMEOUT_SECONDS)
+    if receipt.status == "failed":
+        raise SeedError(
+            f"the messages' work failed. Receipt: {receipt}. Check the deriver's log."
+        )
+    if receipt.status == "pending":
+        raise SeedError(
+            f"the messages' work was still pending after {DRAIN_TIMEOUT_SECONDS:.0f}s. "
+            f"Receipt: {receipt}. Check that the deriver is running and that the "
+            "provider base URL resolves."
+        )
+    if not receipt.entries:
+        raise SeedError(
+            "the messages queued no work, so nothing will be derived from them. "
+            "Check the peers' observation settings in the fixture."
+        )
+    log(f"messages processed ({len(receipt.entries)} receipt entries)")
 
 
 def main() -> int:
@@ -185,14 +225,14 @@ def main() -> int:
     )
     log(f"created {len(peers)} peers with explicit observation topology")
 
-    session.add_messages(
+    created = session.add_messages(
         [
             MessageCreateParams(peer_id=msg["peer"], content=msg["content"])
             for msg in fixture["messages"]
         ]
     )
     log(f"posted {len(fixture['messages'])} messages")
-    drain(honcho, "messages")
+    wait_for_messages(honcho, session, created)
 
     for dream in fixture.get("dreams", []):
         honcho.schedule_dream(
@@ -209,8 +249,8 @@ def main() -> int:
     derived = count_conclusions(peers)
     if derived == 0:
         raise SeedError(
-            "no conclusions were derived. The queue drained, so the deriver ran and "
-            "produced nothing - check the provider wiring "
+            "no conclusions were derived. The background work ended, so the deriver "
+            "ran and produced nothing - check the provider wiring "
             "(LLM_OPENAI_BASE_URL / EMBEDDING_MODEL_CONFIG__OVERRIDES__BASE_URL) "
             "and the deriver logs."
         )

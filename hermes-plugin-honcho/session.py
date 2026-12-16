@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
-import queue
 import logging
+import queue
 import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from .client import spawn_context_thread
-from .client import get_honcho_client
-from .session_auth import HonchoAuthError, HonchoCreditsError, SessionAuthMixin  # noqa: F401 — re-exported
+from .client import get_honcho_client, spawn_context_thread
+from .session_auth import (  # noqa: F401 — re-exported
+    HonchoAuthError,
+    HonchoCreditsError,
+    SessionAuthMixin,
+)
 from .session_context import SessionContextMixin
 from .session_migration import SessionMigrationMixin
 from .session_peers import SessionPeersMixin, observe_self
@@ -48,21 +51,35 @@ class HonchoSession:
     updated_at: datetime = field(default_factory=datetime.now)
     metadata: dict[str, Any] = field(default_factory=dict)
     # Held by _flush_session across select, send and the _synced flip. It lives with the message list it guards.
-    _flush_lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
+    _flush_lock: threading.RLock = field(
+        default_factory=threading.RLock, repr=False, compare=False
+    )
 
     def add_message(self, role: str, content: str, **kwargs: Any) -> None:
         """Add a message to the local cache."""
-        self.messages.append({"role": role, "content": content, "timestamp": datetime.now().isoformat(), **kwargs})
+        self.messages.append(
+            {
+                "role": role,
+                "content": content,
+                "timestamp": datetime.now().isoformat(),
+                **kwargs,
+            }
+        )
         self.updated_at = datetime.now()
 
 
-class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMixin, SessionMigrationMixin):
+class HonchoSessionManager(
+    SessionAuthMixin, SessionPeersMixin, SessionContextMixin, SessionMigrationMixin
+):
     """Conversation sessions backed by Honcho, alongside hermes' SQLite state and file memory.
     Auth retry, peer-ID resolution, recall and memory-file migration live in the mixins."""
 
     def __init__(
-        self, honcho: Honcho | None = None, config: Any | None = None,
-        runtime_user_peer_name: str | None = None, runtime_user_peer_name_alt: str | None = None,
+        self,
+        honcho: Honcho | None = None,
+        config: Any | None = None,
+        runtime_user_peer_name: str | None = None,
+        runtime_user_peer_name_alt: str | None = None,
         scopes: list[str] | None = None,
     ):
         """``honcho`` defaults to the per-identity cached client; the runtime peer names are the gateway
@@ -82,9 +99,11 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
         self._joined_author_peers: dict[str, set[str]] = {}
         self._sessions_cache: dict[str, Any] = {}
         self._last_idle_sweep_ts: float = 0.0
-        # Bumped (under _cache_lock) whenever _force_reauth rebuilds the client, so an
+        # Bumped (under _cache_lock) whenever the client changes (see _drop_sdk_objects_locked), so an
         # in-flight resolver never stores an object bound to the discarded client.
         self._client_generation = 0
+        # The client the cached peers/sessions were built from: the last one ``honcho`` returned.
+        self._cache_client: Honcho | None = None
 
         # Set when a call still fails auth after a forced token refresh; cleared on the next success.
         self._auth_failure: str | None = None
@@ -109,19 +128,35 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
         1h access token, and daemon threads can't see the ambient ContextVar profile, so a bare
         ``get_honcho_client()`` would migrate them onto the first-built profile.
 
+        A different client than last time (its slot was evicted, reset or rebuilt) drops the cached peers
+        and sessions: each keeps the client it was built from, and with it a bearer no later refresh reaches.
+
         See #69123, #74065.
         """
-        self._honcho = get_honcho_client(self._config)
-        return self._honcho
+        client = get_honcho_client(self._config)
+        with self._cache_lock:
+            if self._cache_client is not None and client is not self._cache_client:
+                self._drop_sdk_objects_locked()
+            self._honcho = self._cache_client = client
+        return client
 
     # ----- SDK object caches (generation-guarded against client rebuilds) -----
+
+    def _drop_sdk_objects_locked(self) -> None:
+        """Forget the SDK objects bound to a replaced client; resolvers in flight won't store theirs.
+        Caller holds _cache_lock."""
+        self._client_generation += 1
+        self._peers_cache.clear()
+        self._sessions_cache.clear()
 
     def _cached_sdk_object(self, cache: dict[str, Any], key: str, fetch: Any) -> Any:
         """Get-or-fetch from ``cache``; a fetch that straddles a client rebuild is not cached."""
         while True:
             with self._cache_lock:
                 if key in cache:
-                    cache[key] = cache.pop(key)  # dict order is the LRU order the caps evict from
+                    cache[key] = cache.pop(
+                        key
+                    )  # dict order is the LRU order the caps evict from
                     return cache[key]
                 generation = self._client_generation
             obj = fetch()
@@ -141,12 +176,17 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
 
     def _sdk_session(self, session_id: str) -> Any:
         """Get or create the SDK session (cached until a client rebuild clears the cache)."""
-        return self._cached_sdk_object(self._sessions_cache, session_id, lambda: self.honcho.session(session_id))
+        return self._cached_sdk_object(
+            self._sessions_cache, session_id, lambda: self.honcho.session(session_id)
+        )
 
     def _get_or_create_peer(self, peer_id: str) -> Any:
         """Get or create a Honcho peer (one get-or-create API call, then cached)."""
         return self._cached_sdk_object(
-            self._peers_cache, peer_id, lambda: self._authed_call("peer setup", lambda: self.honcho.peer(peer_id)))
+            self._peers_cache,
+            peer_id,
+            lambda: self._authed_call("peer setup", lambda: self.honcho.peer(peer_id)),
+        )
 
     def _peer_ref(self, peer_id: str) -> Any:
         """A peer handle for read-only calls. Built locally with no API call, so a read never
@@ -157,29 +197,51 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
 
     # ----- Session creation -----
 
-    def _configure_session_peers(self, session_id: str, user_peer: Any, assistant_peer: Any, *, existing: bool) -> bool:
+    def _configure_session_peers(
+        self, session_id: str, user_peer: Any, assistant_peer: Any, *, existing: bool
+    ) -> bool:
         """Join both peers to the session observing only themselves: each peer's memory is its own view, and
-        nobody observes the other. A session that already had messages may hold older flags (the AI peer used
-        to observe the user), and joining keeps stored flags, so those are set explicitly. False when auth died
-        mid-way (already recorded by _authed_call)."""
+        nobody observes the other. With ``observeAi: false`` the agent's peer is not observed at all (#1707): a
+        session-level flag overrides the peer's own on the server, so this is the only place it can be turned
+        off. A session that already had messages may hold older flags (the AI peer used to observe the user),
+        and joining keeps stored flags, so those are set explicitly. False when auth died mid-way (already
+        recorded by _authed_call)."""
         try:
-            peers = (user_peer, assistant_peer)
-            self._authed_call("session peer setup",
-                              lambda: self._sdk_session(session_id).add_peers([(peer, observe_self()) for peer in peers]))
+            observe_ai = getattr(self._config, "observe_ai", True) is not False
+            joins = (
+                (user_peer, observe_self()),
+                (assistant_peer, observe_self(observe_me=observe_ai)),
+            )
+            self._authed_call(
+                "session peer setup",
+                lambda: self._sdk_session(session_id).add_peers(list(joins)),
+            )
             if existing:
-                self._authed_call("session peer configuration", lambda: [
-                    self._sdk_session(session_id).set_peer_configuration(peer, observe_self()) for peer in peers])
+                self._authed_call(
+                    "session peer configuration",
+                    lambda: [
+                        self._sdk_session(session_id).set_peer_configuration(
+                            peer, config
+                        )
+                        for peer, config in joins
+                    ],
+                )
         except HonchoAuthError:
             return False
         except Exception as e:
-            logger.warning("Honcho session '%s' add_peers failed (non-fatal): %s", session_id, e)
+            logger.warning(
+                "Honcho session '%s' add_peers failed (non-fatal): %s", session_id, e
+            )
         return True
 
     def _session_has_messages(self, session_id: str) -> bool:
         """Whether the session already holds a message (one page of one); True when the check fails, so a
         failure never sends scopes, which would copy an existing session's memory into them again."""
         try:
-            page = self._authed_call("session message check", lambda: self._sdk_session(session_id).messages(size=1))
+            page = self._authed_call(
+                "session message check",
+                lambda: self._sdk_session(session_id).messages(size=1),
+            )
             return bool(list(getattr(page, "items", None) or []))
         except HonchoAuthError:
             raise
@@ -187,7 +249,9 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
             logger.debug("Honcho session '%s' message check failed: %s", session_id, e)
             return True
 
-    def _get_or_create_honcho_session(self, session_id: str, user_peer: Any, assistant_peer: Any) -> Any:
+    def _get_or_create_honcho_session(
+        self, session_id: str, user_peer: Any, assistant_peer: Any
+    ) -> Any:
         """The SDK session with its peers configured. A session with no messages yet joins this manager's
         scopes: sending them for one that has messages would queue a copy of its memory into each scope again."""
         with self._cache_lock:
@@ -199,17 +263,31 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
         existing = self._session_has_messages(session_id)
         if self._scopes and not existing:
             scopes = list(self._scopes)
-            created = self._authed_call("session scopes", lambda: self.honcho.session(session_id, scopes=scopes))
             with self._cache_lock:
-                self._sessions_cache[session_id] = created
-        if self._configure_session_peers(session_id, user_peer, assistant_peer, existing=existing):
-            logger.info("Honcho session '%s' %s", session_id, "retrieved" if existing else "created")
+                generation = self._client_generation
+            created = self._authed_call(
+                "session scopes", lambda: self.honcho.session(session_id, scopes=scopes)
+            )
+            with self._cache_lock:
+                # Not across a client change: the object would keep the discarded client's bearer.
+                if self._client_generation == generation:
+                    self._sessions_cache[session_id] = created
+        if self._configure_session_peers(
+            session_id, user_peer, assistant_peer, existing=existing
+        ):
+            logger.info(
+                "Honcho session '%s' %s",
+                session_id,
+                "retrieved" if existing else "created",
+            )
 
         with self._cache_lock:
             honcho_session = self._sessions_cache.get(session_id)
         if honcho_session is None:
             # A mid-init client rebuild dropped the cached session; resolve a fresh one.
-            honcho_session = self._authed_call("session setup", lambda: self._sdk_session(session_id))
+            honcho_session = self._authed_call(
+                "session setup", lambda: self._sdk_session(session_id)
+            )
         return honcho_session
 
     @staticmethod
@@ -235,7 +313,11 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
                 break
             if session_id not in live_ids:
                 del self._sessions_cache[session_id]
-        live_peers = {p for s in self._cache.values() for p in (s.user_peer_id, s.assistant_peer_id)}
+        live_peers = {
+            p
+            for s in self._cache.values()
+            for p in (s.user_peer_id, s.assistant_peer_id)
+        }
         for peer_id in list(self._peers_cache):
             if len(self._peers_cache) <= _PEERS_CACHE_MAX_SIZE:
                 break
@@ -264,9 +346,13 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
             self._last_idle_sweep_ts = now
             evicted = self._sweep_idle_sessions_locked()
         if evicted:
-            logger.info("Honcho session cache idle sweep evicted %d session(s)", evicted)
+            logger.info(
+                "Honcho session cache idle sweep evicted %d session(s)", evicted
+            )
 
-    def get_or_create(self, key: str, *, user_peer_id: str | None = None) -> HonchoSession:
+    def get_or_create(
+        self, key: str, *, user_peer_id: str | None = None
+    ) -> HonchoSession:
         """Get an existing session or create a new one for ``key`` (usually channel:chat_id).
         ``user_peer_id`` replaces the resolved user peer when the session's participant is not the
         runtime user, e.g. the sender bot of an a2a session."""
@@ -288,8 +374,12 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
         assistant_peer = self._get_or_create_peer(assistant_peer_id)
         self._get_or_create_honcho_session(honcho_session_id, user_peer, assistant_peer)
 
-        session = HonchoSession(key=key, user_peer_id=user_peer_id, assistant_peer_id=assistant_peer_id,
-                                honcho_session_id=honcho_session_id)
+        session = HonchoSession(
+            key=key,
+            user_peer_id=user_peer_id,
+            assistant_peer_id=assistant_peer_id,
+            honcho_session_id=honcho_session_id,
+        )
         with self._cache_lock:
             self._cache[key] = session
             self._enforce_cache_caps_locked()
@@ -297,7 +387,9 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
 
     # ----- Writes -----
 
-    def _author_peer_for_session(self, honcho_session: Any, honcho_session_id: str, author_peer_id: str) -> Any:
+    def _author_peer_for_session(
+        self, honcho_session: Any, honcho_session_id: str, author_peer_id: str
+    ) -> Any:
         """The author's peer, joined to the session the first time it writes.
 
         Joins are remembered per session, so this costs one API call per author."""
@@ -312,10 +404,13 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
             logger.debug("Honcho author peer join failed for %s: %s", author_peer_id, e)
             return peer
         with self._cache_lock:
-            self._joined_author_peers.setdefault(honcho_session_id, set()).add(author_peer_id)
+            self._joined_author_peers.setdefault(honcho_session_id, set()).add(
+                author_peer_id
+            )
             while len(self._joined_author_peers) > _SESSION_CACHE_MAX_SIZE:
                 self._joined_author_peers.pop(next(iter(self._joined_author_peers)))
         return peer
+
     @staticmethod
     def _trim_synced_messages(session: HonchoSession) -> None:
         """Drop the oldest synced messages beyond _SESSION_MESSAGE_RETENTION. Messages are appended in
@@ -331,7 +426,9 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
         with session._flush_lock:
             return self._flush_session_locked(session)
 
-    def _flush_session_before(self, session: HonchoSession, deadline: float | None) -> bool:
+    def _flush_session_before(
+        self, session: HonchoSession, deadline: float | None
+    ) -> bool:
         """_flush_session that starts only while ``deadline`` has time left and waits for the session's lock no
         longer than that; False, with nothing sent, otherwise. An upload that has started is not interrupted: the
         SDK has no per-call timeout, so it runs to the client's HTTP timeout."""
@@ -358,21 +455,32 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
             assistant_peer = self._get_or_create_peer(session.assistant_peer_id)
             honcho_session = self._sessions_cache.get(session.honcho_session_id)
             if honcho_session is None:
-                honcho_session = self._get_or_create_honcho_session(session.honcho_session_id, user_peer, assistant_peer)
+                honcho_session = self._get_or_create_honcho_session(
+                    session.honcho_session_id, user_peer, assistant_peer
+                )
             honcho_messages = []
             for m in new_messages:
                 if m["role"] != "user":
                     honcho_messages.append(assistant_peer.message(m["content"]))
                     continue
                 author_peer_id = m.get("author_peer_id")
-                peer = (self._author_peer_for_session(honcho_session, session.honcho_session_id, author_peer_id)
-                        if author_peer_id else user_peer)
+                peer = (
+                    self._author_peer_for_session(
+                        honcho_session, session.honcho_session_id, author_peer_id
+                    )
+                    if author_peer_id
+                    else user_peer
+                )
                 honcho_messages.append(peer.message(m["content"]))
             honcho_session.add_messages(honcho_messages)
             return len(honcho_messages)
 
         try:
-            logger.debug("Synced %d messages to Honcho for %s", self._authed_call("message sync", _sync_messages), session.key)
+            logger.debug(
+                "Synced %d messages to Honcho for %s",
+                self._authed_call("message sync", _sync_messages),
+                session.key,
+            )
             ok = True
         except Exception as e:
             logger.error("Failed to sync messages to Honcho: %s", e)
@@ -396,21 +504,29 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
         return False
 
     def _async_writer_loop(self) -> None:
-        """Background daemon thread: drains the async write queue, retrying each batch once."""
+        """Background daemon thread: drains the async write queue, retrying each batch once. Idle, it blocks until
+        a batch or the shutdown sentinel arrives, with no periodic wake-up: a gateway keeps one writer per cached
+        agent, and each wake-up takes the GIL from its event loop (#1585)."""
         while True:
             try:
-                item = self._async_queue.get(timeout=5)
+                item = self._async_queue.get()
                 if item is _ASYNC_SHUTDOWN:
                     break
-                if not self._try_flush(item, logging.WARNING, "Honcho async write failed, retrying once"):
+                if not self._try_flush(
+                    item, logging.WARNING, "Honcho async write failed, retrying once"
+                ):
                     if self._shutting_down:
                         # The shutdown flush is already attempting this session within its own budget.
-                        logger.error("Honcho async write failed while shutting down, so the batch stays unsynced")
+                        logger.error(
+                            "Honcho async write failed while shutting down, so the batch stays unsynced"
+                        )
                         continue
                     time.sleep(2)
-                    self._try_flush(item, logging.ERROR, "Honcho async write retry failed, dropping batch")
-            except queue.Empty:
-                continue
+                    self._try_flush(
+                        item,
+                        logging.ERROR,
+                        "Honcho async write retry failed, dropping batch",
+                    )
             except Exception as e:
                 logger.error("Honcho async writer error: %s", e)
 
@@ -428,7 +544,9 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
         """An evicted key takes the session back; a key a newer object owns keeps that object, and this one
         waits in the retry list."""
         with self._cache_lock:
-            if self._reclaim_key_locked(session) is not None and not any(s is session for s in self._retry_sessions):
+            if self._reclaim_key_locked(session) is not None and not any(
+                s is session for s in self._retry_sessions
+            ):
                 self._retry_sessions.append(session)
 
     def _flush_now(self, session: HonchoSession) -> None:
@@ -459,7 +577,9 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
         """Flush every cached and retry-listed session that ``deadline`` allows; returns the ones it did not."""
         with self._cache_lock:
             sessions = list(self._cache.values())
-            sessions += [s for s in self._retry_sessions if not any(s is c for c in sessions)]
+            sessions += [
+                s for s in self._retry_sessions if not any(s is c for c in sessions)
+            ]
         skipped: list[HonchoSession] = []
         for session in sessions:
             try:
@@ -468,31 +588,52 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
             except Exception as e:
                 logger.error("Honcho flush_all error for %s: %s", session.key, e)
         with self._cache_lock:
-            self._retry_sessions = [s for s in self._retry_sessions if self._has_unsynced(s)]
+            self._retry_sessions = [
+                s for s in self._retry_sessions if self._has_unsynced(s)
+            ]
         return skipped
 
-    def _warn_unsynced(self, skipped: list[HonchoSession], timeout: float | None) -> None:
-        left = [s for s in {id(s): s for s in skipped}.values() if self._has_unsynced(s)]
+    def _warn_unsynced(
+        self, skipped: list[HonchoSession], timeout: float | None
+    ) -> None:
+        left = [
+            s for s in {id(s): s for s in skipped}.values() if self._has_unsynced(s)
+        ]
         if left:
-            unsynced = sum(1 for s in left for m in list(s.messages) if not m.get("_synced"))
-            logger.warning("Honcho flush ran out of time after %.1fs with %d message(s) in %d session(s) still unsynced",
-                           timeout or 0.0, unsynced, len(left))
+            unsynced = sum(
+                1 for s in left for m in list(s.messages) if not m.get("_synced")
+            )
+            logger.warning(
+                "Honcho flush ran out of time after %.1fs with %d message(s) in %d session(s) still unsynced",
+                timeout or 0.0,
+                unsynced,
+                len(left),
+            )
 
     def _drain_async_queue(self, deadline: float | None = None) -> list[HonchoSession]:
         """Flush every queued session inline. Returns the sessions ``deadline`` left unflushed."""
         skipped: list[HonchoSession] = []
+        took_shutdown = False
         while not self._async_queue.empty():
             try:
                 item = self._async_queue.get_nowait()
             except queue.Empty:
                 break
-            if item is not _ASYNC_SHUTDOWN and not self._flush_session_before(item, deadline):
+            if item is _ASYNC_SHUTDOWN:
+                took_shutdown = True
+            elif not self._flush_session_before(item, deadline):
                 skipped.append(item)
+        if took_shutdown:
+            # The writer may still be inside an upload the shutdown join gave up on. It blocks on the queue, so it
+            # needs the sentinel back to stop once that upload returns.
+            self._async_queue.put(_ASYNC_SHUTDOWN)
         return skipped
 
     def _ensure_async_writer_locked(self) -> None:
         if self._async_thread is None or not self._async_thread.is_alive():
-            self._async_thread = spawn_context_thread(self._async_writer_loop, name="honcho-async-writer", owner=self)
+            self._async_thread = spawn_context_thread(
+                self._async_writer_loop, name="honcho-async-writer", owner=self
+            )
             self._async_thread.start()
 
     def _stop_async_writer_before(self, deadline: float) -> list[HonchoSession]:
@@ -523,8 +664,8 @@ class HonchoSessionManager(SessionAuthMixin, SessionPeersMixin, SessionContextMi
 # Names external plugins imported from this module before the Sep 2026 decomposition.
 # Internal code MUST NOT use these (scripts/check_compat_pointers.py fails CI if it does).
 # The whole block is removed by reverting the commit that added it.
-from typing import Callable  # noqa: F401,E402
-from pathlib import Path  # noqa: F401,E402
 import hashlib  # noqa: F401,E402
 import re  # noqa: F401,E402
+from collections.abc import Callable  # noqa: F401,E402
+from pathlib import Path  # noqa: F401,E402
 # ---- END PLUGIN-COMPAT ----

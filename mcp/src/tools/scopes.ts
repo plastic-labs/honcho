@@ -1,16 +1,19 @@
-import { z } from "zod";
-import { Scope } from "@honcho-ai/sdk";
-import type { Honcho } from "@honcho-ai/sdk";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { ToolContext } from "../types.js";
-import { textResult, workspaceIdSchema, failedResult } from "../types.js";
+import type { Honcho } from '@honcho-ai/sdk'
+import { Scope } from '@honcho-ai/sdk'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { z } from 'zod'
+import type { ToolContext } from '../types.js'
+import { failedResult, textResult, workspaceIdSchema } from '../types.js'
 
 // Match the SDK's scope ID rules; the constructor bypasses honcho.scope() validation.
 const scopeIdSchema = z
   .string()
   .min(1)
-  .max(512 - "scope.".length)
-  .regex(/^[a-zA-Z0-9_-]+$/, "Scope ID may only contain letters, numbers, underscores, and hyphens");
+  .max(512 - 'scope.'.length)
+  .regex(
+    /^[a-zA-Z0-9_-]+$/,
+    'Scope ID may only contain letters, numbers, underscores, and hyphens'
+  )
 
 /**
  * Reference an existing scope without the get-or-create round trip that
@@ -18,32 +21,41 @@ const scopeIdSchema = z
  * side effect. The server returns 404 if the scope does not exist.
  */
 function existingScope(honcho: Honcho, scopeId: string): Scope {
-  return new Scope(scopeIdSchema.parse(scopeId), honcho.workspaceId, honcho.http);
+  return new Scope(
+    scopeIdSchema.parse(scopeId),
+    honcho.workspaceId,
+    honcho.http
+  )
 }
 
-const pageSchema = z.number().int().min(1).optional().describe("Page number (1-indexed).");
+const pageSchema = z
+  .number()
+  .int()
+  .min(1)
+  .optional()
+  .describe('Page number (1-indexed).')
 const sizeSchema = z
   .number()
   .int()
   .min(1)
   .max(100)
   .optional()
-  .describe("Results per page (max 100).");
+  .describe('Results per page (max 100).')
 
 export function register(server: McpServer, ctx: ToolContext) {
   // ── list_scopes ─────────────────────────────────────────────────────
   server.registerTool(
-    "list_scopes",
+    'list_scopes',
     {
       annotations: {
-        title: "List Scopes",
+        title: 'List Scopes',
         readOnlyHint: true,
       },
       description: [
-        "List the scopes in a workspace (paginated).",
+        'List the scopes in a workspace (paginated).',
         "A scope is a named set of sessions that acts as a recall boundary: chat with scope=<name> answers only from that scope's sessions.",
         "Returns each scope's id, metadata, and created_at.",
-      ].join("\n"),
+      ].join('\n'),
       inputSchema: {
         workspace_id: workspaceIdSchema(ctx),
         page: pageSchema,
@@ -52,7 +64,9 @@ export function register(server: McpServer, ctx: ToolContext) {
     },
     async ({ workspace_id, page: pageNum, size }) => {
       try {
-        const page = await ctx.clientFor(workspace_id).scopes({ page: pageNum, size });
+        const page = await ctx
+          .clientFor(workspace_id)
+          .scopes({ page: pageNum, size })
         return textResult({
           scopes: page.items.map((s) => ({
             id: s.id,
@@ -62,192 +76,198 @@ export function register(server: McpServer, ctx: ToolContext) {
           total: page.total,
           page: page.page,
           pages: page.pages,
-        });
+        })
       } catch (e) {
-        return failedResult(ctx, `Failed to list scopes`, e);
+        return failedResult(ctx, `Failed to list scopes`, e)
       }
-    },
-  );
+    }
+  )
 
   // ── create_scope ────────────────────────────────────────────────────
   server.registerTool(
-    "create_scope",
+    'create_scope',
     {
       annotations: {
-        title: "Create Scope",
+        title: 'Create Scope',
         readOnlyHint: false,
         destructiveHint: false,
       },
       description: [
-        "Get or create a scope with the given ID.",
-        "A scope is a named set of sessions that acts as a recall boundary. Optional metadata (e.g. a label, description, example queries) is stored with it.",
+        'Get or create a scope with the given ID.',
+        'A scope is a named set of sessions that acts as a recall boundary. Optional metadata (e.g. a label, description, example queries) is stored with it.',
         "Sessions are added separately with add_sessions_to_scope. Returns the scope's id, metadata, and created_at.",
-      ].join("\n"),
+      ].join('\n'),
       inputSchema: {
         workspace_id: workspaceIdSchema(ctx),
         scope_id: z
           .string()
-          .describe("Scope name, unique within the workspace (e.g. 'therapy', 'honcho-core')."),
+          .describe(
+            "Scope name, unique within the workspace (e.g. 'therapy', 'honcho-core')."
+          ),
         metadata: z
           .looseObject({})
           .optional()
-          .describe("Optional metadata to store with the scope."),
+          .describe('Optional metadata to store with the scope.'),
       },
     },
     async ({ workspace_id, scope_id, metadata }) => {
       try {
         const scope = await ctx
           .clientFor(workspace_id)
-          .scope(scope_id, metadata ? { metadata } : undefined);
+          .scope(scope_id, metadata ? { metadata } : undefined)
         return textResult({
           id: scope.id,
           metadata: scope.metadata ?? {},
           created_at: scope.createdAt,
-        });
+        })
       } catch (e) {
-        return failedResult(ctx, `Failed to create scope`, e);
+        return failedResult(ctx, `Failed to create scope`, e)
       }
-    },
-  );
+    }
+  )
 
   // ── add_sessions_to_scope ───────────────────────────────────────────
   server.registerTool(
-    "add_sessions_to_scope",
+    'add_sessions_to_scope',
     {
       annotations: {
-        title: "Add Sessions to Scope",
+        title: 'Add Sessions to Scope',
         readOnlyHint: false,
         destructiveHint: false,
       },
       description: [
-        "Add sessions to a scope. Every session must already exist; re-adding a member is a no-op.",
-        "Sessions that already hold messages are backfilled into the scope asynchronously — poll get_scope_status before relying on scoped recall for them.",
-        "At most 100 sessions per call.",
-      ].join("\n"),
+        'Add sessions to a scope. Every session must already exist; re-adding a member is a no-op.',
+        'Sessions that already hold messages are backfilled into the scope asynchronously — poll get_scope_status before relying on scoped recall for them.',
+        'At most 100 sessions per call.',
+      ].join('\n'),
       inputSchema: {
         workspace_id: workspaceIdSchema(ctx),
-        scope_id: z.string().describe("The scope to add sessions to."),
+        scope_id: z.string().describe('The scope to add sessions to.'),
         session_ids: z
           .array(z.string())
           .min(1)
           .max(100)
-          .describe("Session IDs to add (max 100)."),
+          .describe('Session IDs to add (max 100).'),
       },
     },
     async ({ workspace_id, scope_id, session_ids }) => {
       try {
-        const scope = await ctx.clientFor(workspace_id).scope(scope_id);
-        await scope.addSessions(session_ids);
-        return textResult({ scope_id, added: session_ids.length });
+        const scope = await ctx.clientFor(workspace_id).scope(scope_id)
+        await scope.addSessions(session_ids)
+        return textResult({ scope_id, added: session_ids.length })
       } catch (e) {
-        return failedResult(ctx, `Failed to add sessions to scope`, e);
+        return failedResult(ctx, `Failed to add sessions to scope`, e)
       }
-    },
-  );
+    }
+  )
 
   // ── remove_session_from_scope ───────────────────────────────────────
   server.registerTool(
-    "remove_session_from_scope",
+    'remove_session_from_scope',
     {
       annotations: {
-        title: "Remove Session from Scope",
+        title: 'Remove Session from Scope',
         readOnlyHint: false,
         destructiveHint: true,
       },
       description: [
-        "Remove a session from a scope.",
-        "Conclusions derived while it was a member are reconciled out asynchronously; the session itself is untouched.",
-      ].join("\n"),
+        'Remove a session from a scope.',
+        'Conclusions derived while it was a member are reconciled out asynchronously; the session itself is untouched.',
+      ].join('\n'),
       inputSchema: {
         workspace_id: workspaceIdSchema(ctx),
-        scope_id: z.string().describe("The scope to remove the session from."),
-        session_id: z.string().describe("The session to remove."),
+        scope_id: z.string().describe('The scope to remove the session from.'),
+        session_id: z.string().describe('The session to remove.'),
       },
     },
     async ({ workspace_id, scope_id, session_id }) => {
       try {
-        const scope = existingScope(ctx.clientFor(workspace_id), scope_id);
-        await scope.removeSession(session_id);
-        return textResult({ scope_id, removed: session_id });
+        const scope = existingScope(ctx.clientFor(workspace_id), scope_id)
+        await scope.removeSession(session_id)
+        return textResult({ scope_id, removed: session_id })
       } catch (e) {
-        return failedResult(ctx, `Failed to remove session from scope`, e);
+        return failedResult(ctx, `Failed to remove session from scope`, e)
       }
-    },
-  );
+    }
+  )
 
   // ── get_scope_status ────────────────────────────────────────────────
   server.registerTool(
-    "get_scope_status",
+    'get_scope_status',
     {
       annotations: {
-        title: "Get Scope Status",
+        title: 'Get Scope Status',
         readOnlyHint: true,
       },
       description: [
-        "Get backfill progress for a scope, keyed by session ID.",
-        "Each entry is pending, completed, or failed. Only sessions with a backfill enqueued appear, so an empty result means nothing is outstanding.",
+        'Get backfill progress for a scope, keyed by session ID.',
+        'Each entry is pending, completed, or failed. Only sessions with a backfill enqueued appear, so an empty result means nothing is outstanding.',
         "Use this after add_sessions_to_scope to tell 'the scope hasn't caught up yet' apart from 'there is nothing to recall'.",
-      ].join("\n"),
+      ].join('\n'),
       inputSchema: {
         workspace_id: workspaceIdSchema(ctx),
-        scope_id: z.string().describe("The scope to check."),
+        scope_id: z.string().describe('The scope to check.'),
       },
     },
     async ({ workspace_id, scope_id }) => {
       try {
-        const scope = existingScope(ctx.clientFor(workspace_id), scope_id);
-        const status = await scope.status();
-        const entries = Object.entries(status.backfillStatus);
-        const counts = { pending: 0, completed: 0, failed: 0 };
-        const sessions: Record<string, { state: string; updated_at: string; docs_copied?: number }> = {};
+        const scope = existingScope(ctx.clientFor(workspace_id), scope_id)
+        const status = await scope.status()
+        const entries = Object.entries(status.backfillStatus)
+        const counts = { pending: 0, completed: 0, failed: 0 }
+        const sessions: Record<
+          string,
+          { state: string; updated_at: string; docs_copied?: number }
+        > = {}
         for (const [sid, st] of entries) {
           if (Object.hasOwn(counts, st.state)) {
-            counts[st.state] += 1;
+            counts[st.state] += 1
           }
-          sessions[sid] = { state: st.state, updated_at: st.updatedAt };
-          if (st.docsCopied !== undefined) sessions[sid].docs_copied = st.docsCopied;
+          sessions[sid] = { state: st.state, updated_at: st.updatedAt }
+          if (st.docsCopied !== undefined)
+            sessions[sid].docs_copied = st.docsCopied
         }
-        return textResult({ scope_id, ...counts, sessions });
+        return textResult({ scope_id, ...counts, sessions })
       } catch (e) {
-        return failedResult(ctx, `Failed to get scope status`, e);
+        return failedResult(ctx, `Failed to get scope status`, e)
       }
-    },
-  );
+    }
+  )
 
   // ── get_scope_sessions ──────────────────────────────────────────────
   server.registerTool(
-    "get_scope_sessions",
+    'get_scope_sessions',
     {
       annotations: {
-        title: "Get Scope Sessions",
+        title: 'Get Scope Sessions',
         readOnlyHint: true,
       },
       description: [
-        "List the sessions that belong to a scope (paginated).",
-        "Use this to see which conversations a recall boundary covers.",
-        "Returns session IDs with pagination metadata.",
-      ].join("\n"),
+        'List the sessions that belong to a scope (paginated).',
+        'Use this to see which conversations a recall boundary covers.',
+        'Returns session IDs with pagination metadata.',
+      ].join('\n'),
       inputSchema: {
         workspace_id: workspaceIdSchema(ctx),
-        scope_id: z.string().describe("The scope to list sessions for."),
+        scope_id: z.string().describe('The scope to list sessions for.'),
         page: pageSchema,
         size: sizeSchema,
       },
     },
     async ({ workspace_id, scope_id, page: pageNum, size }) => {
       try {
-        const scope = existingScope(ctx.clientFor(workspace_id), scope_id);
-        const page = await scope.sessions({ page: pageNum, size });
+        const scope = existingScope(ctx.clientFor(workspace_id), scope_id)
+        const page = await scope.sessions({ page: pageNum, size })
         return textResult({
           scope_id,
           sessions: page.items.map((s) => ({ id: s.id })),
           total: page.total,
           page: page.page,
           pages: page.pages,
-        });
+        })
       } catch (e) {
-        return failedResult(ctx, `Failed to list scope sessions`, e);
+        return failedResult(ctx, `Failed to list scope sessions`, e)
       }
-    },
-  );
+    }
+  )
 }

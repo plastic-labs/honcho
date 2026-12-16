@@ -17,7 +17,6 @@ from src.dreamer.working_memory import (
     WorkItem,
     WorkList,
     advance_cursor,
-    clear_position,
     format_work_list,
     load_dream_state,
     plan_cursor_move,
@@ -295,24 +294,6 @@ def test_backlog_counts_what_the_next_dream_must_show(
         all_specialists_succeeded=all_succeeded,
     )
     assert due == backlog
-
-
-def test_clear_position_keeps_entries_and_count():
-    stored = {
-        "entries": [{"id": "n1"}],
-        "cursor": {
-            "through_created_at": T0.isoformat(),
-            "through_id": "x",
-            "dreams": 3,
-        },
-    }
-    cleared = clear_position(stored)
-    assert cleared is not None
-    assert cleared["entries"] == [{"id": "n1"}]
-    cursor = NotesCursor.model_validate(cleared["cursor"])
-    assert (cursor.position(), cursor.dreams) == (None, 3)
-    assert clear_position(cleared) is None
-    assert clear_position(None) is None
 
 
 @pytest.mark.asyncio

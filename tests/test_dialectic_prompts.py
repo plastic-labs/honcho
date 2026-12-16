@@ -17,6 +17,7 @@ from src.utils.agent_tools import (
     WORKSPACE_DIALECTIC_TOOLS,
     WORKSPACE_TOOLS_MINIMAL,
 )
+from src.utils.memory_brief import memory_layout_section
 
 _ALL_TOOL_NAMES = {spec["name"] for spec in TOOLS.values()}
 
@@ -90,9 +91,10 @@ class TestPairAgentPrompt:
         offered = _loadout_names(DIALECTIC_TOOLS_MINIMAL)
         catalog = _tools_catalog(agent.messages[0]["content"])
         assert _mentioned_tools(catalog) == offered
+        # The memory-layout section follows the base prompt.
         assert agent.messages[0]["content"] == agent_system_prompt(
             "alice", "alice", None, None, available_tools=offered
-        )
+        ) + "\n\n" + memory_layout_section(available_tools=offered, cite_ids=False)
 
 
 class TestWorkspaceAgentPrompt:

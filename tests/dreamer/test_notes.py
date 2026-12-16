@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models
 from src.config import settings
+from src.crud.document import DocumentLevelSummary
 from src.dreamer.specialists import DeductionSpecialist
 from src.dreamer.working_memory import (
     NOTES_KEY,
@@ -254,40 +255,6 @@ async def test_cap_is_shared_per_specialist_and_lets_edits_shrink(
 
 
 @pytest.mark.asyncio
-async def test_shadow_mode_evicts_the_oldest_own_entries(
-    db_session: AsyncSession,
-    sample_data: tuple[models.Workspace, models.Peer],
-    monkeypatch: pytest.MonkeyPatch,
-):
-    monkeypatch.setattr(settings.DREAM, "NOTES_MAX_TOKENS", 100)
-    monkeypatch.setattr(settings.DREAM, "NOTES_MODE", "shadow")
-    ctx = await _seed_collection(
-        db_session,
-        sample_data,
-        {
-            "entries": [
-                _sized("n1", "deduction", 12, 0),
-                _sized("n2", "induction", 40, 1),
-                _sized("n3", "deduction", 12, 2),
-            ]
-        },
-    )
-    handle = make_update_notes_handler(
-        specialist="deduction", run_id="r1", dream_number=1
-    )
-    result = await handle(
-        ctx, {"operations": [{"op": "add", "kind": "open", "text": "word " * 12}]}
-    )
-    assert isinstance(result, ToolResult)
-    # n1 is deduction's oldest; induction's entry is never evicted.
-    assert [e.id for e in parse_entries(await _stored(db_session, ctx))] == [
-        "n2",
-        "n3",
-        "n4",
-    ]
-
-
-@pytest.mark.asyncio
 async def test_handler_reports_malformed_calls(
     db_session: AsyncSession,
     sample_data: tuple[models.Workspace, models.Peer],
@@ -312,6 +279,14 @@ async def _run(state: DreamState | None) -> tuple[Any, Any]:
         patch("src.dreamer.specialists.tracked_db") as tracked_db,
         patch("src.dreamer.specialists.crud.get_peer", new=AsyncMock()),
         patch("src.dreamer.specialists.crud.get_peer_card", new=AsyncMock()),
+        patch(
+            "src.dreamer.specialists.crud.summarize_documents_by_level",
+            new=AsyncMock(
+                return_value=DocumentLevelSummary(
+                    counts_by_level={}, earliest=None, latest=None
+                )
+            ),
+        ),
         patch("src.dreamer.specialists.create_tool_executor", new=make_executor),
         patch("src.dreamer.specialists.honcho_llm_call", new=llm_call),
     ):
@@ -334,9 +309,7 @@ def _no_metrics(  # pyright: ignore[reportUnusedFunction]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["shadow", "on"])
-async def test_notes_mode_offers_the_tool(mode: str, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(settings.DREAM, "NOTES_MODE", mode)
+async def test_notes_offer_the_tool():
     kwargs, resolver = await _run(DreamState(cursor=NotesCursor(dreams=2)))
     assert "update_notes" in [t["name"] for t in kwargs["tools"]]
     assert "## WORKING NOTES" in kwargs["messages"][0]["content"]
@@ -344,18 +317,11 @@ async def test_notes_mode_offers_the_tool(mode: str, monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.asyncio
-async def test_notes_need_the_loaded_state(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(settings.DREAM, "NOTES_MODE", "on")
+async def test_notes_need_the_loaded_state():
     kwargs, resolver = await _run(None)
     assert "update_notes" not in [t["name"] for t in kwargs["tools"]]
-    assert resolver is None
-
-
-@pytest.mark.asyncio
-async def test_notes_off_by_default():
-    kwargs, _ = await _run(DreamState(cursor=NotesCursor()))
-    assert "update_notes" not in [t["name"] for t in kwargs["tools"]]
     assert "WORKING NOTES" not in kwargs["messages"][0]["content"]
+    assert resolver is not None and resolver("update_notes") is None
 
 
 @pytest.mark.asyncio
@@ -456,13 +422,9 @@ async def test_dialectic_reads_only_map_entries(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("mode", "loaded"), [("on", True), ("shadow", False)])
-async def test_notes_are_loaded_only_when_on(
-    mode: str, loaded: bool, monkeypatch: pytest.MonkeyPatch
-):
+async def test_notes_are_loaded_into_the_pass():
     from src.dreamer.working_memory import LoadedNotes
 
-    monkeypatch.setattr(settings.DREAM, "NOTES_MODE", mode)
     load = AsyncMock(
         return_value=LoadedNotes(entries=[_entry("n1", "pending")], pending_expired=2)
     )
@@ -472,20 +434,16 @@ async def test_notes_are_loaded_only_when_on(
     ):
         kwargs, _ = await _run(DreamState(cursor=NotesCursor(dreams=6)))
     user = kwargs["messages"][1]["content"]
-    assert ("## YOUR NOTES FROM EARLIER DREAMS" in user) is loaded
-    assert load.await_count == (1 if loaded else 0)
-    if loaded:
-        assert load.await_args is not None
-        assert load.await_args.kwargs["dream_number"] == 7
-        event = emit.call_args.args[0]
-        assert (event.pending_loaded, event.pending_expired) == (1, 2)
+    assert "## YOUR NOTES FROM EARLIER DREAMS" in user
+    assert load.await_count == 1
+    assert load.await_args is not None
+    assert load.await_args.kwargs["dream_number"] == 7
+    event = emit.call_args.args[0]
+    assert (event.pending_loaded, event.pending_expired) == (1, 2)
 
 
 @pytest.mark.asyncio
-async def test_a_failed_notes_load_runs_the_pass_without_them(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    monkeypatch.setattr(settings.DREAM, "NOTES_MODE", "on")
+async def test_a_failed_notes_load_runs_the_pass_without_them():
     load = AsyncMock(side_effect=RuntimeError("db down"))
     with patch("src.dreamer.specialists.load_notes_for_pass", new=load):
         kwargs, _ = await _run(DreamState(cursor=NotesCursor(dreams=1)))

@@ -1,6 +1,6 @@
 [project]
 name = "honcho"
-version = "3.8.0"
+version = "3.9.0"
 description = "Honcho Server"
 authors = [
   {name = "Plastic Labs", email = "hello@plasticlabs.ai"},
@@ -13,7 +13,7 @@ dependencies = [
     "sqlalchemy>=2.0.30",
     "fastapi-pagination>=0.14.2",
     "pgvector>=0.2.5",
-    "sentry-sdk[anthropic,fastapi,sqlalchemy]>=2.3.1",
+    "sentry-sdk[anthropic,fastapi,sqlalchemy]>=2.3.1,<3",
     "greenlet>=3.0.3",
     "psycopg[binary]>=3.1.19",
     "httpx>=0.27.0",
@@ -31,7 +31,8 @@ dependencies = [
     "pypdf>=6.21.2",
     "typing-extensions>=4.11.0",
     "json-repair>=0.49.0",
-    "turbopuffer>=1.8.1",
+    "turbopuffer>=3.2.2",
+    "httpx2>=2.18.0",
     "redis>=8.0.1,<9.0.0",
     "cashews[redis]==7.5.0",
     "prometheus_client>=0.21.0",
@@ -82,7 +83,9 @@ dev = [
 
 [tool.uv]
 exclude-newer = "5 days"
-exclude-newer-package = { certifi = "2026-10-21T00:00:00Z" }
+# TODO: drop the turbopuffer and meteorjson entries once their releases clear
+# the cooldown (turbopuffer 3.2.2 on 2026-12-15), so later upgrades are not skipped.
+exclude-newer-package = { certifi = "2026-10-21T00:00:00Z", turbopuffer = "2026-12-11T00:00:00Z", meteorjson = "2026-12-11T00:00:00Z" }
 
 [tool.uv.workspace]
 members = [
@@ -90,12 +93,21 @@ members = [
     "honcho-cli",
     "connectors/discord",
     "connectors/github",
+    "connectors/granola",
+    "connectors/linear",
     "connectors/slack",
 ]
 
 [tool.uv.sources]
 honcho-ai = { workspace = true }
 honcho-cli = { workspace = true }
+
+[tool.ruff]
+# The root requires-python (3.13) is ruff's default target. Packages that ship
+# to older interpreters get their own, so pyupgrade fixes never emit syntax
+# their users can't run. Keep in step with each package's requires-python.
+# examples/ holds standalone scripts, so it targets the oldest Python one uses.
+per-file-target-version = { "honcho-cli/**" = "py311", "hermes-plugin-honcho/**" = "py311", "connectors/**" = "py311", "examples/**" = "py39" }
 
 [tool.ruff.lint]
 # from https://docs.astral.sh/ruff/linter/#rule-selection example

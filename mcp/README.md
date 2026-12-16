@@ -38,7 +38,7 @@ Set `X-Honcho-Plugin` on the connection to name whatever configured it: `<name>/
 
 **Peers:** `create_peer`, `list_peers`, `chat` (reasoned answer about one peer; optional session / scope / sessions recall bounds), `get_peer_card`, `set_peer_card`, `get_peer_context`, `get_representation` (optional session / scope / sessions recall bounds)
 
-**Sessions:** `create_session` (optional `scopes` to join at creation), `list_sessions`, `delete_session`, `clone_session`, `add_peers_to_session`, `remove_peers_from_session`, `get_session_peers`, `inspect_session`, `add_messages_to_session`, `get_session_messages`, `get_session_message`, `get_session_context` (optional `peer_target` with `peer_perspective` / `scope` / `limit_to_session` to include a peer's representation and card)
+**Sessions:** `create_session` (optional `scopes` to join at creation), `list_sessions`, `delete_session`, `clone_session`, `add_peers_to_session`, `remove_peers_from_session`, `get_session_peers`, `inspect_session`, `add_messages_to_session` (returns the write's `receipt_id`), `get_receipt` (whether a write's background work has been stored), `get_session_messages`, `get_session_message`, `get_session_context` (optional `peer_target` with `peer_perspective` / `scope` / `limit_to_session` to include a peer's representation and card)
 
 **Scopes:** `list_scopes`, `get_scope_sessions`, `create_scope` (get-or-create with optional metadata), `add_sessions_to_scope`, `remove_session_from_scope`, `get_scope_status` (backfill progress per session)
 
@@ -116,7 +116,13 @@ fills `workspace_id` when the tool argument is omitted, and optional
 `HOST` defaults to `0.0.0.0`, `PORT` to `3000`. `GET /health` is unauthenticated.
 MCP is served at `/` and `/mcp`. Idle sessions expire after
 `MCP_SESSION_IDLE_MS` (default 30 minutes); `MCP_SESSION_MAX` (default 128)
-caps concurrent sessions.
+caps concurrent sessions, and `MCP_SESSION_MAX_PER_KEY` (default 32) caps them
+per bearer token. A key at its cap gives up its least recently used idle
+session for the new one (that client gets 404 and reinitializes), and gets 429
+only when every one of its sessions is busy. Before a session takes a slot, the host checks its token with
+`GET /v3/experimental` and answers 401 if Honcho refuses it. A self-hosted
+Honcho older than 3.8.0 has no such route, so there the check lets every token
+through.
 
 A platform start command is `bun src/http.ts` (or `bun run http` from `mcp/`).
 This repo does not ship a `vercel.json`; serverless replicas do not share the

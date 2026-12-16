@@ -11,15 +11,14 @@ malformed key into the AI-peer column.
 These tests drive the real cmd_peers / _all_profile_host_configs against
 a real honcho.json (temp HERMES_HOME, no network).
 """
+
 import io
 import json
 import sys
 from types import SimpleNamespace
-from unittest.mock import patch
-
-import pytest
 
 import hermes_plugin_honcho.cli as honcho_cli
+import pytest
 
 
 @pytest.fixture
@@ -35,6 +34,7 @@ def honcho_home(tmp_path, monkeypatch):
     # The default profile's file, where 1.1.0 kept every profile's block; each profile reads its block from
     # there until it has a honcho.json of its own.
     from hermes_constants import get_hermes_home
+
     path = get_hermes_home() / "honcho.json"
     path.write_text(json.dumps(cfg))
     return path.parent
@@ -71,8 +71,10 @@ class TestAllProfileHostConfigs:
         the inline dot form never could."""
         monkeypatch.setattr(
             "hermes_cli.profiles.list_profiles",
-            lambda: [SimpleNamespace(name="default"),
-                     SimpleNamespace(name="my.profile")],
+            lambda: [
+                SimpleNamespace(name="default"),
+                SimpleNamespace(name="my.profile"),
+            ],
         )
         rows = honcho_cli._all_profile_host_configs()
         by_name = {name: block for name, _, block in rows}
@@ -99,7 +101,8 @@ class TestAllProfileHostConfigs:
 
 class TestCmdPeers:
     def test_peers_shows_populated_identity_not_host_key_leak(
-            self, honcho_home, monkeypatch):
+        self, honcho_home, monkeypatch
+    ):
         """Issue #76414's visible symptom: the AI-peer column showed the
         raw malformed key 'hermes.work' (or '(not set)')."""
         monkeypatch.setattr(
@@ -110,11 +113,12 @@ class TestCmdPeers:
         assert "hermes.work" not in out
         assert "(not set)" not in out
         # work row shows the populated block's values
-        work_line = [l for l in out.splitlines() if l.strip().startswith("work")][0]
+        work_line = [ln for ln in out.splitlines() if ln.strip().startswith("work")][0]
         assert "alice" in work_line and "hermes" in work_line
 
     def test_peers_falls_back_cleanly_when_block_missing(
-            self, honcho_home, monkeypatch):
+        self, honcho_home, monkeypatch
+    ):
         """A profile with no host block still falls back to the top-level
         peerName and the (well-formed) host key — not a crash or a leak."""
         monkeypatch.setattr(
@@ -123,5 +127,5 @@ class TestCmdPeers:
         )
         out = _peers_output(SimpleNamespace())
         assert "hermes.new" not in out  # well-formed key, no dot-form leak
-        new_line = [l for l in out.splitlines() if l.strip().startswith("new")][0]
+        new_line = [ln for ln in out.splitlines() if ln.strip().startswith("new")][0]
         assert "alice" in new_line  # top-level peerName fallback

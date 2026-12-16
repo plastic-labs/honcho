@@ -7,11 +7,11 @@
 import { expect } from 'bun:test'
 import type { Message } from '../src/message'
 import type {
+  ConclusionResponse,
+  PageResponse,
   PeerResponse,
   SessionResponse,
   WorkspaceResponse,
-  ConclusionResponse,
-  PageResponse,
 } from '../src/types/api'
 
 function expectValidDateString(value: string): void {

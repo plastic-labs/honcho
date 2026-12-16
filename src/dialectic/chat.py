@@ -5,6 +5,7 @@ Provides the agentic_chat function for answering queries about peers
 using the DialecticAgent.
 """
 
+import datetime
 import logging
 from collections.abc import AsyncIterator
 
@@ -57,6 +58,7 @@ async def agentic_chat(
     session_allowlist: list[str] | None = None,
     response_model: type[BaseModel] | None = None,
     evidence: EvidenceAccumulator | None = None,
+    as_of: datetime.datetime | None = None,
 ) -> str:
     """
     Answer a query about a peer using the agentic dialectic.
@@ -71,6 +73,7 @@ async def agentic_chat(
         session_allowlist: Optional session allowlist restricting all recall
         response_model: Optional Pydantic model the answer must conform to.
             When set, the returned string is JSON matching the model's schema.
+        as_of: The time the question is asked from. None means now.
 
     Returns:
         The synthesized answer string
@@ -125,6 +128,7 @@ async def agentic_chat(
         session_allowlist=session_allowlist,
         evidence=evidence,
         instructions=configuration.dialectic,
+        as_of=as_of,
     )
 
     return await agent.answer(query, response_model=response_model)
@@ -140,6 +144,7 @@ async def agentic_chat_stream(
     session_allowlist: list[str] | None = None,
     response_model: type[BaseModel] | None = None,
     evidence: EvidenceAccumulator | None = None,
+    as_of: datetime.datetime | None = None,
 ) -> AsyncIterator[str]:
     """
     Stream an answer to a query about a peer using the agentic dialectic.
@@ -155,6 +160,7 @@ async def agentic_chat_stream(
         response_model: Optional Pydantic model the answer must conform to.
             When set, the streamed text accumulates to JSON matching the
             model's schema.
+        as_of: The time the question is asked from. None means now.
 
     Yields:
         Chunks of the response text, as described in
@@ -210,6 +216,7 @@ async def agentic_chat_stream(
         session_allowlist=session_allowlist,
         evidence=evidence,
         instructions=configuration.dialectic,
+        as_of=as_of,
     )
 
     async for chunk in agent.answer_stream(query, response_model=response_model):
@@ -224,6 +231,7 @@ async def workspace_chat(
     response_model: type[BaseModel] | None = None,
     evidence: EvidenceAccumulator | None = None,
     session_allowlist: list[str] | None = None,
+    as_of: datetime.datetime | None = None,
 ) -> str:
     """Answer a query across all peers in a workspace."""
     async with tracked_db("dialectic.workspace_preflight", read_only=True) as db:
@@ -245,6 +253,7 @@ async def workspace_chat(
         session_allowlist=session_allowlist,
         evidence=evidence,
         instructions=configuration.dialectic,
+        as_of=as_of,
     )
     return await agent.answer(query, response_model=response_model)
 
@@ -257,6 +266,7 @@ async def workspace_chat_stream(
     response_model: type[BaseModel] | None = None,
     evidence: EvidenceAccumulator | None = None,
     session_allowlist: list[str] | None = None,
+    as_of: datetime.datetime | None = None,
 ) -> AsyncIterator[str]:
     """Streaming variant of :func:`workspace_chat`."""
     async with tracked_db("dialectic.workspace_preflight", read_only=True) as db:
@@ -277,6 +287,7 @@ async def workspace_chat_stream(
         session_allowlist=session_allowlist,
         evidence=evidence,
         instructions=configuration.dialectic,
+        as_of=as_of,
     )
     async for chunk in agent.answer_stream(query, response_model=response_model):
         yield chunk

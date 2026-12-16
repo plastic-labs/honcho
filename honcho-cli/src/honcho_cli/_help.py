@@ -26,7 +26,6 @@ from honcho_cli.branding import BANNER, BRAND
 from honcho_cli.output import use_json
 from honcho_cli.update_check import maybe_print_update_nag
 
-
 # Theme Typer's rich help renderer. Module-level side effect limited to
 # styling — no behavior changes that could surprise other Typer users.
 ru.STYLE_COMMANDS_PANEL_BORDER = "dim"
@@ -67,57 +66,102 @@ def print_welcome(console: Console) -> None:
     console.print(f"  [dim]v{__version__}[/dim]\n", highlight=False)
 
     start_rows = [
-        ("honcho init",                  "configure API key and server URL"),
+        ("honcho init", "configure API key and server URL"),
         ("honcho start [--setup basic]", "run a local Honcho stack (Docker)"),
-        ("honcho doctor",                "verify connection and workspace health"),
-        ("honcho install",               "find your AI agents and add Honcho to them"),
+        ("honcho doctor", "verify connection and workspace health"),
+        ("honcho install", "find your AI agents and add Honcho to them"),
     ]
     stack_rows = [
-        ("honcho start / status / stop",          "lifecycle for the local Docker stack"),
-        ("honcho start --setup basic",            "interactive LLM + feature wizard"),
-        ("HONCHO_BASE_URL=http://127.0.0.1:8000", "prefix any command — CLI stays on api.honcho.dev until you set this"),
+        ("honcho start / status / stop", "lifecycle for the local Docker stack"),
+        ("honcho start --setup basic", "interactive LLM + feature wizard"),
+        (
+            "HONCHO_BASE_URL=http://127.0.0.1:8000",
+            "prefix any command — CLI stays on api.honcho.dev until you set this",
+        ),
     ]
     cmd_rows = [
-        ("[dim]pattern[/dim]", r"[dim]honcho <command> \[args] \[-w workspace] \[-p peer] \[-s session][/dim]"),
-        ("[dim]example[/dim]", "[dim]honcho peer chat \"what does alice prefer?\" -p alice -w agents[/dim]"),
+        (
+            "[dim]pattern[/dim]",
+            r"[dim]honcho <command> \[args] \[-w workspace] \[-p peer] \[-s session][/dim]",
+        ),
+        (
+            "[dim]example[/dim]",
+            '[dim]honcho peer chat "what does alice prefer?" -p alice -w agents[/dim]',
+        ),
         ("", ""),
-        ("workspace",  "list · create · search · chat · delete · inspect · queue-status"),
-        ("",           "replay"),
-        ("peer",       "list · create · search · inspect · card · chat"),
-        ("",           "get-metadata · set-metadata · representation"),
-        ("",           "exclude · include (experimental)"),
-        ("session",    "list · create · search · delete · inspect · view · add-peers"),
-        ("",           "context · get-metadata · set-metadata · peers"),
-        ("",           "remove-peers · representation · summaries"),
-        ("",           "exclude · include (experimental)"),
-        ("scope",      "list · create · inspect · sessions · add-sessions"),
-        ("",           "remove-session · status"),
-        ("message",    "list · create · get"),
+        (
+            "workspace",
+            "list · create · search · chat · delete · inspect · queue-status",
+        ),
+        ("", "replay"),
+        ("peer", "list · create · search · inspect · card · chat"),
+        ("", "get-metadata · set-metadata · representation"),
+        ("", "exclude · include (experimental)"),
+        ("session", "list · create · search · delete · inspect · view · add-peers"),
+        ("", "context · get-metadata · set-metadata · peers"),
+        ("", "remove-peers · representation · summaries"),
+        ("", "exclude · include (experimental)"),
+        ("scope", "list · create · inspect · sessions · add-sessions"),
+        ("", "remove-session · status"),
+        ("message", "list · create · get"),
         ("conclusion", "list · create · search · delete"),
-        ("dream",      "list · inspect"),
-        ("ingest",     "experimental: import · from · status · derive · reset · link · unlink"),
-        ("config",     "inspect current configuration"),
+        ("dream", "list · inspect"),
+        (
+            "ingest",
+            "experimental: import · from · status · derive · reset · link · unlink",
+        ),
+        ("config", "inspect current configuration"),
     ]
     memory_rows = [
-        ("honcho workspace chat \"...\" -w <workspace>", "query the Dialectic across all peers"),
-        ("honcho peer chat \"...\" -p <peer> -w <workspace>", "query the Dialectic about a peer"),
-        ("honcho peer inspect -p <peer> -w <workspace>", "dashboard: peer card + recent conclusions + configuration"),
-        ("honcho peer representation -p <peer> -w <workspace>", "global peer representation"),
-        ("honcho peer representation -p <peer> -w <workspace> -s <session>", "session-scoped peer representation"),
-        ("honcho scope list -w <workspace>", "which session sets exist; inspect one for members + backfill"),
-        ("honcho peer chat \"...\" -p <peer> --scope <scope>", "answer from one scope's sessions only"),
-        ("honcho peer card -p <peer> -w <workspace>", "synthesized identity: traits, preferences, instructions"),
+        (
+            'honcho workspace chat "..." -w <workspace>',
+            "query the Dialectic across all peers",
+        ),
+        (
+            'honcho peer chat "..." -p <peer> -w <workspace>',
+            "query the Dialectic about a peer",
+        ),
+        (
+            "honcho peer inspect -p <peer> -w <workspace>",
+            "dashboard: peer card + recent conclusions + configuration",
+        ),
+        (
+            "honcho peer representation -p <peer> -w <workspace>",
+            "global peer representation",
+        ),
+        (
+            "honcho peer representation -p <peer> -w <workspace> -s <session>",
+            "session-scoped peer representation",
+        ),
+        (
+            "honcho scope list -w <workspace>",
+            "which session sets exist; inspect one for members + backfill",
+        ),
+        (
+            'honcho peer chat "..." -p <peer> --scope <scope>',
+            "answer from one scope's sessions only",
+        ),
+        (
+            "honcho peer card -p <peer> -w <workspace>",
+            "synthesized identity: traits, preferences, instructions",
+        ),
         ("honcho conclusion list -p <peer> -w <workspace>", "browse peer conclusions"),
-        ("honcho dream list -p <peer> -w <workspace>", "dreams about a peer; inspect one to see what it changed"),
-        ("honcho session view / context -s <session>", "transcript, or what an agent would see"),
+        (
+            "honcho dream list -p <peer> -w <workspace>",
+            "dreams about a peer; inspect one to see what it changed",
+        ),
+        (
+            "honcho session view / context -s <session>",
+            "transcript, or what an agent would see",
+        ),
         ("honcho workspace queue-status", "is the deriver processing?"),
     ]
     option_rows = [
         ("-w / --workspace", "target a workspace"),
-        ("-p / --peer",      "target a peer"),
-        ("-s / --session",   "target a session"),
-        ("--json",           "force JSON output for scripts and agents"),
-        ("--help",           "show help for any command (e.g. honcho peer --help)"),
+        ("-p / --peer", "target a peer"),
+        ("-s / --session", "target a session"),
+        ("--json", "force JSON output for scripts and agents"),
+        ("--help", "show help for any command (e.g. honcho peer --help)"),
     ]
 
     console.print(_welcome_panel("getting started", start_rows))
@@ -139,9 +183,15 @@ class HonchoTyperGroup(TyperGroup):
     def get_usage(self, ctx):
         """Replace Click's 'Usage: …' with pattern/example rows."""
         original = click.Command.get_usage(self, ctx)
-        pattern = original.replace("Usage: ", "", 1) if original.startswith("Usage: ") else original
+        pattern = (
+            original.replace("Usage: ", "", 1)
+            if original.startswith("Usage: ")
+            else original
+        )
         subs = self.list_commands(ctx)
-        example = f"{ctx.command_path} {subs[0]}" if subs else f"{ctx.command_path} --help"
+        example = (
+            f"{ctx.command_path} {subs[0]}" if subs else f"{ctx.command_path} --help"
+        )
         return f"pattern: {pattern}\nexample: {example}"
 
     def format_help(self, ctx, formatter):

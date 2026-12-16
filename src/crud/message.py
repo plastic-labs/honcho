@@ -11,7 +11,11 @@ from sqlalchemy.orm import InstrumentedAttribute
 
 from src import models, schemas
 from src.config import settings
-from src.crud.lifecycle import live_message_row, live_session_peer_row
+from src.crud.lifecycle import (
+    live_message_in_session,
+    live_message_row,
+    live_session_peer_row,
+)
 from src.db import tenant_context
 from src.dependencies import tracked_db
 from src.embedding_client import embedding_client
@@ -697,11 +701,7 @@ async def get_messages(
         Select statement for the messages
     """
     # Base query with workspace and session filters
-    base_conditions = [
-        models.Message.workspace_name == workspace_name,
-        models.Message.session_name == session_name,
-        live_message_row(),
-    ]
+    base_conditions = [live_message_in_session(workspace_name, session_name)]
 
     # Apply message count limit
     if message_count_limit is not None:
@@ -758,11 +758,7 @@ async def get_messages_id_range(
     if start_id < 0 or (end_id is not None and (start_id >= end_id or end_id <= 0)):
         return []
 
-    base_conditions = [
-        models.Message.workspace_name == workspace_name,
-        models.Message.session_name == session_name,
-        live_message_row(),
-    ]
+    base_conditions = [live_message_in_session(workspace_name, session_name)]
     if end_id:
         base_conditions.append(
             and_(models.Message.id >= start_id, models.Message.id < end_id)
@@ -778,11 +774,7 @@ async def get_messages_id_range(
         # Thus this range contains only the messages that the walk counted.
         stmt = (
             select(models.Message)
-            .where(
-                models.Message.tenant_id == models.scoped_tenant_id(),
-                *base_conditions,
-                models.Message.id.between(ids[-1], ids[0]),
-            )
+            .where(*base_conditions, models.Message.id.between(ids[-1], ids[0]))
             .order_by(models.Message.id)
         )
     else:
@@ -820,11 +812,7 @@ async def get_messages_by_seq_range(
     if start_seq < 1 or (end_seq is not None and start_seq > end_seq):
         return []
 
-    base_conditions = [
-        models.Message.workspace_name == workspace_name,
-        models.Message.session_name == session_name,
-        live_message_row(),
-    ]
+    base_conditions = [live_message_in_session(workspace_name, session_name)]
 
     if end_seq is not None:
         base_conditions.append(
@@ -883,10 +871,8 @@ async def get_message(
 ) -> models.Message | None:
     stmt = (
         select(models.Message)
-        .where(models.Message.workspace_name == workspace_name)
-        .where(models.Message.session_name == session_name)
+        .where(live_message_in_session(workspace_name, session_name))
         .where(models.Message.public_id == message_id)
-        .where(live_message_row())
     )
     result = await db.execute(stmt)
     return result.scalar_one_or_none()

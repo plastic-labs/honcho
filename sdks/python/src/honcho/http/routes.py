@@ -44,8 +44,20 @@ def workspace_ingest_unlink(workspace_id: str) -> str:
     return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/unlink"
 
 
+def workspace_ingest_release(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/release"
+
+
+def workspace_ingest_discard(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/discard"
+
+
 def workspace_ingest_reset(workspace_id: str) -> str:
     return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/reset"
+
+
+def workspace_ingest_estimate(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/estimate"
 
 
 def workspace_ingest_status(workspace_id: str) -> str:
@@ -162,6 +174,13 @@ def session_context(workspace_id: str, session_id: str) -> str:
 
 def session_summaries(workspace_id: str, session_id: str) -> str:
     return f"/{API_VERSION}/workspaces/{workspace_id}/sessions/{session_id}/summaries"
+
+
+def session_receipt(workspace_id: str, session_id: str, receipt_id: str) -> str:
+    return (
+        f"/{API_VERSION}/workspaces/{workspace_id}/sessions/{session_id}"
+        f"/receipts/{receipt_id}"
+    )
 
 
 def session_search(workspace_id: str, session_id: str) -> str:

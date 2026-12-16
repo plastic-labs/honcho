@@ -15,7 +15,11 @@ from pathlib import Path
 import typer
 from rich.console import Console
 
-from honcho_cli.local.env import is_placeholder_key, read_env_file, settings_from_environ
+from honcho_cli.local.env import (
+    is_placeholder_key,
+    read_env_file,
+    settings_from_environ,
+)
 from honcho_cli.output import print_error
 
 SETUP_MODES = ("basic", "advanced")
@@ -212,9 +216,7 @@ def run_setup(
     _console.print(
         "  [dim]Configure the local stack. Press Enter to keep the default.[/dim]"
     )
-    _console.print(
-        "  [dim]These values go in .env (they override config.toml).[/dim]"
-    )
+    _console.print("  [dim]These values go in .env (they override config.toml).[/dim]")
     _console.print()
 
     inferred = infer_provider(env)
@@ -239,9 +241,7 @@ def run_setup(
     key_env = _PROVIDER_KEY_ENV[provider]
     api_key = _prompt_secret("API key", env.get(key_env))
 
-    chat_default = chat_model_default(
-        provider, env, defaults, inferred=inferred
-    )
+    chat_default = chat_model_default(provider, env, defaults, inferred=inferred)
     chat_model = _prompt_text(
         "Chat model (deriver, dialectic, summary, dream)",
         chat_default,
@@ -285,19 +285,25 @@ def run_setup(
             provider, embedding_transport, env
         )
         deriver_model = _prompt_text("Deriver model", chat_model)
-        dialectic_model = _prompt_text("Dialectic model (all reasoning levels)", chat_model)
+        dialectic_model = _prompt_text(
+            "Dialectic model (all reasoning levels)", chat_model
+        )
         dreams_enabled = _choose_bool(
             "Dreams (periodic deeper reasoning)",
             _env_bool(
                 env.get("DREAM_ENABLED"),
-                default=True if defaults.dreams_enabled is None else defaults.dreams_enabled,
+                default=True
+                if defaults.dreams_enabled is None
+                else defaults.dreams_enabled,
             ),
         )
         flush_enabled = _choose_bool(
             "Snappy local deriver (flush work immediately, skip batching)",
             _env_bool(
                 env.get("DERIVER_FLUSH_ENABLED"),
-                default=False if defaults.flush_enabled is None else defaults.flush_enabled,
+                default=False
+                if defaults.flush_enabled is None
+                else defaults.flush_enabled,
             ),
         )
     elif provider == "anthropic":
@@ -398,7 +404,9 @@ def _choose(label: str, options: list[tuple[str, str]], default: str) -> str:
 
 def _choose_bool(label: str, default: bool) -> bool:
     return (
-        _choose(label, [("true", "On"), ("false", "Off")], "true" if default else "false")
+        _choose(
+            label, [("true", "On"), ("false", "Off")], "true" if default else "false"
+        )
         == "true"
     )
 

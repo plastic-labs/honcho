@@ -24,7 +24,7 @@ Check it with `hermes honcho status`.
 
 - **Sessions:** one Honcho session per Hermes chat. `/new`, `/resume` and `/branch` start a new one; compression continues the current one. This holds on Telegram, Discord and other gateways too.
 - **Scopes:** a new session joins its git repository's scope and this machine's scope, so `honcho_chat` can answer from one project or one machine. Messaging chats join the machine scope only.
-- **Saving:** every user and assistant message, in the background. Cron runs, heartbeats and the gateway's own notifications are skipped.
+- **Saving:** every user and assistant message, in the background. Cron runs and the output they deliver to Bot Chat, heartbeats and the gateway's own notifications are skipped.
 - **Memory files:** the first time Honcho runs in a profile, Hermes' `MEMORY.md`, `USER.md` and `SOUL.md` are uploaded once, for the profile's owner (`peerName`). The host block records it as `memoryFilesUploaded`.
 - **At session start:** the memory directives and the user's profile card go into the system prompt.
 - **Each turn:** Honcho's answer about the user is added to the turn (see `autoRecall` below).
@@ -53,6 +53,7 @@ Settings live in `$HERMES_HOME/honcho.json`, under `hosts.hermes` (or `hosts.her
 | `enabled` | on when a key or URL is set | Turn Honcho on or off for this profile |
 | `pinUserPeer`, `userPeerAliases`, `runtimePeerPrefix` | — | How gateway users (Telegram, Discord, ...) map to Honcho peers; see [Gateways and multiple users](https://docs.honcho.dev/v3/guides/integrations/hermes#gateways-and-multiple-users) |
 | `a2aSessions` | `true` | Save DMs from other bots in their own session per bot |
+| `observeAi` | `true` | Let Honcho model the agent's own peer from its messages. `false` models only the user |
 | `autoRecall` | `true` | Add Honcho's answer about the user to each turn. `false` leaves Honcho to its tools |
 | `logging` | `false` | Write what each turn injected to `~/.honcho/injection.log` |
 | `dialecticReasoningLevel` | `medium` | Reasoning level of the per-turn answer. Edit `honcho.json` to change it |
@@ -91,3 +92,22 @@ The Hermes pin is the `hermes-agent` entry in `tests/pyproject.toml`; bump it to
 with `uv lock` in `tests/`. Keep test dependencies out of the plugin's own
 `pyproject.toml`: Hermes locks that file, and a `hermes-agent` entry there breaks every
 install.
+
+### Releases
+
+Hermes installs this plugin from its catalog entry
+([`plugin-catalog/honcho.yaml`](https://github.com/NousResearch/hermes-agent/blob/main/plugin-catalog/honcho.yaml)),
+which pins a commit and the version `plugin.yaml` carries there. So the version is
+committed, not stamped at release time:
+
+1. In a PR, bump `version` in `plugin.yaml` and `pyproject.toml`, and run `uv lock` in
+   `tests/`. CI checks that the three agree.
+2. After it merges, run the **Release hermes-plugin-honcho** workflow from Actions on
+   `main` with that version. It checks the version is above the catalog's, runs the
+   tests and `hermes plugins validate`, and creates a draft GitHub Release
+   `hermes-plugin-honcho-vX.Y.Z` at that commit.
+3. Its job summary has the `honcho.yaml` change (`sha`, `version`, `image`), a PR title
+   and the commits since the current pin. Propose it on `hermes-agent`; catalog pin
+   bumps are reviewed there.
+4. Publish the draft release once that PR merges. That creates the tag. Users get the
+   new version with `hermes plugins update honcho`.

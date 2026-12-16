@@ -25,7 +25,11 @@ from src.crud.dream_history import (
     record_removed,
 )
 from src.crud.lifecycle import live_document_row
-from src.crud.peer import get_peer, reject_scope_observed
+from src.crud.peer import (
+    exclude_scope_observers,
+    get_peer,
+    reject_scope_observed,
+)
 from src.crud.session import get_session
 from src.dependencies import tracked_db
 from src.embedding_client import EmbeddingTokenLimitError, embedding_client
@@ -145,7 +149,8 @@ def get_documents_with_filters(
     Get all documents using custom filters.
 
     Returns a Select query for pagination support via apaginate().
-    Results are ordered by created_at timestamp.
+    Results are ordered by created_at timestamp. Documents whose observer is a
+    scope peer are left out (see ``exclude_scope_observers``).
 
     Args:
         workspace_name: Name of the workspace
@@ -161,6 +166,7 @@ def get_documents_with_filters(
         .where(models.Document.workspace_name == workspace_name)
         .where(live_document_row(workspace_name))
     )
+    stmt = exclude_scope_observers(stmt, models.Document.observer, workspace_name)
 
     # Apply additional filters if provided
     stmt = apply_filter(stmt, models.Document, filters)
@@ -1219,6 +1225,51 @@ async def _sync_created_documents(
     except DBAPIError:
         await db.rollback()
         raise
+
+
+async def soft_delete_session_explicit_documents(
+    db: AsyncSession,
+    workspace_name: str,
+    observer: str,
+    session_name: str,
+) -> dict[str, list[str]]:
+    """Soft-delete one session's live explicit documents in all of `observer`'s collections.
+
+    One statement however many collections the observer has. The rows are
+    locked in id order first, as every multi-row writer of documents must. The
+    lock is `FOR NO KEY UPDATE`, what the UPDATE itself takes, so a concurrent
+    insert whose foreign key names one of these rows doesn't wait. Joins the
+    caller's transaction.
+
+    Returns:
+        The ids soft-deleted, by `observed`.
+    """
+    document = models.Document
+    tenant_match = document.tenant_id == models.scoped_tenant_id()
+    locked_in_order = (
+        select(document.id)
+        .where(
+            tenant_match,
+            document.workspace_name == workspace_name,
+            document.observer == observer,
+            document.session_name == session_name,
+            document.level == "explicit",
+            document.deleted_at.is_(None),
+        )
+        .order_by(document.id)
+        .with_for_update(key_share=True)
+    )
+    result = await db.execute(
+        update(document)
+        .where(tenant_match, document.id.in_(locked_in_order))
+        .values(deleted_at=func.now())
+        .returning(document.observed, document.id)
+        .execution_options(synchronize_session=False)
+    )
+    by_observed: dict[str, list[str]] = {}
+    for observed, document_id in result.all():
+        by_observed.setdefault(observed, []).append(document_id)
+    return by_observed
 
 
 async def delete_document(

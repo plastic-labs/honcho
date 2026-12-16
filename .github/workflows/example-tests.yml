@@ -1,0 +1,59 @@
+name: Example tests
+
+# Examples with a test suite of their own. Each is a standalone uv project
+# with its own lock (not a workspace member), so it installs the published
+# honcho-ai from that lock, not sdks/python. Tests that need a live Honcho
+# skip themselves when HONCHO_API_KEY is unset, which it is here.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'examples/zo/**'
+      - 'examples/crewai/python/**'
+      - '.github/workflows/example-tests.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'examples/zo/**'
+      - 'examples/crewai/python/**'
+      - '.github/workflows/example-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        example:
+          - dir: examples/zo
+            sync: uv sync --locked --extra dev
+          - dir: examples/crewai/python
+            sync: uv sync --locked
+    name: test (${{ matrix.example.dir }})
+    defaults:
+      run:
+        working-directory: ${{ matrix.example.dir }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "${{ matrix.example.dir }}/uv.lock"
+
+      - name: "Set up Python"
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the project
+        run: ${{ matrix.example.sync }}
+
+      - name: Run tests
+        run: uv run pytest

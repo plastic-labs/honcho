@@ -5,6 +5,7 @@ This agent uses tools to gather context from the memory system
 and synthesize responses to queries about a peer.
 """
 
+import datetime
 import logging
 import time
 from collections.abc import AsyncIterator, Callable
@@ -78,6 +79,17 @@ def _get_dialectic_level_model_config(
     return settings.DIALECTIC.LEVELS[reasoning_level].MODEL_CONFIG
 
 
+def _utc_now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.UTC)
+
+
+def _utc_date(moment: datetime.datetime) -> datetime.date:
+    """The UTC date of a moment; a moment without a timezone is already UTC."""
+    if moment.tzinfo is None:
+        return moment.date()
+    return moment.astimezone(datetime.UTC).date()
+
+
 class DialecticAgent:
     """
     An agentic dialectic that iteratively gathers context to answer queries.
@@ -101,6 +113,7 @@ class DialecticAgent:
         session_allowlist: list[str] | None = None,
         evidence: EvidenceAccumulator | None = None,
         instructions: ResolvedDialecticConfiguration | None = None,
+        as_of: datetime.datetime | None = None,
     ):
         """
         Initialize the dialectic agent.
@@ -123,6 +136,8 @@ class DialecticAgent:
                 Passing None collects nothing.
             instructions: Resolved dialectic configuration carrying the custom
                 instructions and where they were resolved from
+            as_of: The time the question is asked from; its UTC date is the
+                "today" the query carries. None means the current time.
         """
         self.workspace_name: str = workspace_name
         self.session_name: str | None = session_name
@@ -134,6 +149,7 @@ class DialecticAgent:
         self.observed_peer_card: list[str] | None = observed_peer_card
         self.metric_key: str | None = metric_key
         self.reasoning_level: ReasoningLevel = reasoning_level
+        self.as_of: datetime.datetime | None = as_of
         self.instructions: ResolvedDialecticConfiguration = (
             instructions or ResolvedDialecticConfiguration()
         )
@@ -211,7 +227,7 @@ class DialecticAgent:
 
         Pair-scoped only: the workspace agent replaces the system prompt.
         """
-        return settings.DIALECTIC.BRIEF_ENABLED
+        return True
 
     def _pair_brief_enabled(self) -> bool:
         """Whether counts and the dreamer's map notes go in the first message.
@@ -219,10 +235,10 @@ class DialecticAgent:
         Both are drawn from every session of the pair, so a session allowlist
         rules them out: they would reach past the allowed sessions.
         """
-        return settings.DIALECTIC.BRIEF_ENABLED and self.session_allowlist is None
+        return self.session_allowlist is None
 
     async def _pair_brief(self) -> str | None:
-        """Counts and the dreamer's map notes for the first message, if enabled."""
+        """Counts and the dreamer's map notes for the first message, if allowed."""
         if not self._pair_brief_enabled():
             return None
         parts: list[str] = []
@@ -232,23 +248,20 @@ class DialecticAgent:
                     self.workspace_name, observer=self.observer, observed=self.observed
                 )
             )
-            if settings.DREAM.NOTES_MODE == "on":
-                entries = await load_map_entries(
-                    self.workspace_name, observer=self.observer, observed=self.observed
+            entries = await load_map_entries(
+                self.workspace_name, observer=self.observer, observed=self.observed
+            )
+            if entries:
+                parts.append(
+                    "## HOW THIS MEMORY IS ORGANIZED (dreamer's notes)\n"
+                    + "\n".join(f"- {entry.text}" for entry in entries)
                 )
-                if entries:
-                    parts.append(
-                        "## HOW THIS MEMORY IS ORGANIZED (dreamer's notes)\n"
-                        + "\n".join(f"- {entry.text}" for entry in entries)
-                    )
         except Exception:
             logger.warning("Failed to load the memory brief", exc_info=True)
         return "\n\n".join(parts) or None
 
     def _budget_line(self, level_settings: DialecticLevelSettings) -> BudgetLine | None:
-        """Budget line for this query, or None when off or the level is too small."""
-        if not settings.DIALECTIC.BUDGET_ENABLED:
-            return None
+        """Budget line for this query, or None when the level is too small."""
         if self._max_tool_iterations(level_settings) < MIN_ITERATIONS_FOR_BUDGET_LINE:
             return None
         return dialectic_budget_line
@@ -460,9 +473,14 @@ class DialecticAgent:
 
         prefetched_observations = await self._prefetch_relevant_observations(query)
 
+        # Today's date, so "this week" or "the most recent" count back from the
+        # time the question is asked: the caller's as_of, else now. It goes with
+        # the query, not in the system prompt, which is the cached prefix.
+        today = _utc_date(self.as_of or _utc_now())
+        asked = f"Query: {query}\nToday's date: {today:%Y-%m-%d} (UTC)"
         if prefetched_observations:
             user_content = (
-                f"Query: {query}\n\n"
+                f"{asked}\n\n"
                 f"## {self._prefetch_heading()}\n"
                 f"{self._prefetch_intro()}\n\n"
                 f"{prefetched_observations}"
@@ -471,7 +489,7 @@ class DialecticAgent:
                 task_name, "prefetched_observations", prefetched_observations, "blob"
             )
         else:
-            user_content = f"Query: {query}"
+            user_content = asked
 
         brief = await self._pair_brief()
         if brief:

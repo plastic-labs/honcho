@@ -39,25 +39,20 @@ def test_budget_line_wording():
 @pytest.mark.parametrize(
     ("iterations", "shown"), [(1, False), (2, False), (3, True), (10, True)]
 )
-def test_budget_line_only_with_three_or_more_iterations(
-    iterations: int, shown: bool, monkeypatch: pytest.MonkeyPatch
-):
+def test_budget_line_only_with_three_or_more_iterations(iterations: int, shown: bool):
     # Set the count explicitly: deployments (and CI) override per-level limits.
-    monkeypatch.setattr(settings.DIALECTIC, "BUDGET_ENABLED", True)
     level_settings = settings.DIALECTIC.LEVELS["low"].model_copy(
         update={"MAX_TOOL_ITERATIONS": iterations}
     )
     assert (_agent()._budget_line(level_settings) is not None) is shown  # pyright: ignore[reportPrivateUsage]
 
 
-def test_budget_line_off_by_default():
-    level_settings = settings.DIALECTIC.LEVELS["max"]
-    assert _agent("max")._budget_line(level_settings) is None  # pyright: ignore[reportPrivateUsage]
-
-
 @pytest.mark.asyncio
 async def test_answer_passes_the_budget_line(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(settings.DIALECTIC, "BUDGET_ENABLED", True)
+    level_settings = settings.DIALECTIC.LEVELS["high"].model_copy(
+        update={"MAX_TOOL_ITERATIONS": 4}
+    )
+    monkeypatch.setitem(settings.DIALECTIC.LEVELS, "high", level_settings)
     llm_call = AsyncMock(
         return_value=HonchoLLMCallResponse(
             content="answer", input_tokens=1, output_tokens=1, finish_reasons=["stop"]
@@ -100,7 +95,6 @@ class _Stream:
 
 @pytest.mark.asyncio
 async def test_answer_stream_passes_the_budget_line(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(settings.DIALECTIC, "BUDGET_ENABLED", True)
     level_settings = settings.DIALECTIC.LEVELS["high"].model_copy(
         update={"MAX_TOOL_ITERATIONS": 4}
     )
@@ -128,17 +122,14 @@ async def test_answer_stream_passes_the_budget_line(monkeypatch: pytest.MonkeyPa
     assert metrics["budget_line_enabled"] is True
 
 
-def test_layout_section_follows_the_flag(monkeypatch: pytest.MonkeyPatch):
-    assert "HOW MEMORY IS ORGANIZED" not in _agent().messages[0]["content"]
-    monkeypatch.setattr(settings.DIALECTIC, "BRIEF_ENABLED", True)
+def test_layout_section_in_the_system_prompt():
     system = _agent().messages[0]["content"]
     assert "## HOW MEMORY IS ORGANIZED" in system
     # The dialectic doesn't cite ids, so the id instructions are left out.
     assert "To cite one" not in system
 
 
-def test_workspace_agent_never_gets_the_pair_brief(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(settings.DIALECTIC, "BRIEF_ENABLED", True)
+def test_workspace_agent_never_gets_the_pair_brief():
     agent = WorkspaceDialecticAgent(workspace_name="w")
     assert "HOW MEMORY IS ORGANIZED" not in agent.messages[0]["content"]
     assert agent._pair_brief_enabled() is False  # pyright: ignore[reportPrivateUsage]
@@ -156,12 +147,7 @@ def _map_entry(text: str) -> NoteEntry:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("notes_mode", ["on", "shadow"])
-async def test_pair_brief_has_counts_and_map_notes_only_when_on(
-    notes_mode: str, monkeypatch: pytest.MonkeyPatch
-):
-    monkeypatch.setattr(settings.DIALECTIC, "BRIEF_ENABLED", True)
-    monkeypatch.setattr(settings.DREAM, "NOTES_MODE", notes_mode)
+async def test_pair_brief_has_counts_and_map_notes():
     with (
         patch(
             "src.dialectic.core.load_memory_counts",
@@ -174,14 +160,11 @@ async def test_pair_brief_has_counts_and_map_notes_only_when_on(
     ):
         brief = await _agent()._pair_brief()  # pyright: ignore[reportPrivateUsage]
     assert brief is not None and brief.startswith("Memory counts: 3 explicit.")
-    assert ("- Mostly about the sales pipeline" in brief) is (notes_mode == "on")
+    assert "- Mostly about the sales pipeline" in brief
 
 
 @pytest.mark.asyncio
-async def test_session_allowlist_rules_out_the_pair_brief(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    monkeypatch.setattr(settings.DIALECTIC, "BRIEF_ENABLED", True)
+async def test_session_allowlist_rules_out_the_pair_brief():
     counts = AsyncMock(return_value="Memory counts: 3 explicit.")
     with patch("src.dialectic.core.load_memory_counts", new=counts):
         brief = await _agent(session_allowlist=["s1"])._pair_brief()  # pyright: ignore[reportPrivateUsage]

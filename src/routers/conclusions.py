@@ -78,6 +78,9 @@ async def list_conclusions(
     """
     List Conclusions using optional filters, ordered by recency unless `reverse` is true. Results are paginated.
 
+    Conclusions whose observer is a scope are left out, as scope peers are
+    from the peer list, including when `filters` names a scope as the observer.
+
     Pass `cursor` (empty for the first page) to use cursor pagination, which
     skips the total count and stays fast at any depth.
     """

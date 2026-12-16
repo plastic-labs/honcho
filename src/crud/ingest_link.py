@@ -37,6 +37,13 @@ from src import models, schemas
 from src.config import settings
 from src.crud.ingest_decisions import log_decision
 from src.crud.ingest_fence import take_workspace_fence
+from src.crud.ingest_hold import (
+    HoldOutcome,
+    held_bindings,
+    held_peers,
+    held_sessions,
+    release_bindings,
+)
 from src.crud.ingest_sync import forget_all_sync_states
 from src.crud.peer import reject_scope_peers
 from src.crud.peer_card import construct_peer_card_label
@@ -623,14 +630,21 @@ async def link_peers(
 
 
 async def link_peers_logged(
-    db: AsyncSession, workspace_name: str, names: Sequence[str]
+    db: AsyncSession,
+    workspace_name: str,
+    names: Sequence[str],
+    *,
+    released: list[HoldOutcome] | None = None,
 ) -> tuple[schemas.IngestLinkResult, list[dict[str, Any]]]:
     """Map every account of `names[1:]` to `names[0]`.
 
     During the dry run the merged people's stored records and session places
-    move to the kept person too; after it, they must have none. Also returns
-    the merged accounts as the decision log keeps them, each with the person
-    it mapped to before.
+    move to the kept person too; after it, they must have none. A merged person
+    held for review has none: linked into a person who isn't held, its held
+    records are released onto that person (`crud.ingest_hold`), counted in
+    `moved_records`, and what the release wrote is appended to `released` for
+    the caller's work after commit. Also returns the merged accounts as the
+    decision log keeps them, each with the person it mapped to before.
 
     Raises:
         ResourceNotFoundException: A peer doesn't exist.
@@ -654,6 +668,17 @@ async def link_peers_logged(
         name: await _merged_into(db, workspace_name, name) for name in merge_names
     }
     await lock_memberships(db, workspace_name, peers=names)
+    # After the dry run, held people linked into one who isn't held are released
+    # onto them: the membership locks their records' sessions need come first.
+    release_ids: list[str] = []
+    if not await in_dry_run(db, workspace_name):
+        held = await held_peers(db, workspace_name, merge_names)
+        if held and keep_name not in await held_peers(db, workspace_name, [keep_name]):
+            by_peer = await held_bindings(db, workspace_name, held)
+            release_ids = sorted(i for ids in by_peer.values() for i in ids)
+            await lock_session_memberships(
+                db, workspace_name, await held_sessions(db, workspace_name, release_ids)
+            )
     # Every peer this link writes is locked in name order, the order other
     # writers use.
     peers = await _peers(
@@ -712,13 +737,20 @@ async def link_peers_logged(
                 binding.tenant_id == models.scoped_tenant_id(),
                 binding.id.in_([b.id for b in bindings]),
             )
-            .values(peer_name=keep_name, confirmed_at=now)
+            .values(peer_name=keep_name, confirmed_at=now, discarded_at=None)
         )
         # People already linked into this one now belong to the kept person,
         # so unlinking one of their accounts finds where it came from.
         for earlier in chained[name]:
             await _set_merged_into(db, workspace_name, earlier, keep_name)
         await _set_merged_into(db, workspace_name, name, keep_name)
+
+    if release_ids:
+        outcome = await release_bindings(db, workspace_name, release_ids)
+        moved_records += outcome.records
+        moved_sessions.update(outcome.sessions)
+        if released is not None:
+            released.append(outcome)
 
     return (
         schemas.IngestLinkResult(
@@ -733,10 +765,16 @@ async def link_peers_logged(
 
 
 async def link_directly(
-    db: AsyncSession, workspace_name: str, names: Sequence[str]
+    db: AsyncSession,
+    workspace_name: str,
+    names: Sequence[str],
+    *,
+    released: list[HoldOutcome] | None = None,
 ) -> schemas.IngestLinkResult:
     """A person's `POST /ingest/link`: link, and log it."""
-    result, snapshots = await link_peers_logged(db, workspace_name, names)
+    result, snapshots = await link_peers_logged(
+        db, workspace_name, names, released=released
+    )
     await log_decision(
         db,
         workspace_name,

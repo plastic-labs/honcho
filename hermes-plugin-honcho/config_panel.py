@@ -22,7 +22,10 @@ def read_fields() -> dict[str, Any]:
     block = effective_block(resolve_config_path(), host)
     values: dict[str, Any] = {}
     for field in CONFIG_SCHEMA.fields:
-        stored = next((block[k] for k in (field.key, *field.aliases) if block.get(k) is not None), None)
+        stored = next(
+            (block[k] for k in (field.key, *field.aliases) if block.get(k) is not None),
+            None,
+        )
         if stored is not None:
             values[field.key] = stored
     # Blank fields show the resolved host Honcho will actually use.
@@ -46,7 +49,9 @@ def write_fields(values: dict[str, Any]) -> None:
             if field.is_secret:
                 # A grant beats a key: while signed in, the access token owns the apiKey slot.
                 stored = block.get(key)
-                if value and not (isinstance(stored, str) and stored.startswith(ACCESS_TOKEN_PREFIX)):
+                if value and not (
+                    isinstance(stored, str) and stored.startswith(ACCESS_TOKEN_PREFIX)
+                ):
                     patch[key] = value
             elif value is None:
                 patch.update(dict.fromkeys((key, *field.aliases)))

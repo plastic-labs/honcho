@@ -11,14 +11,13 @@ import time
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
-
 from hermes_plugin_honcho.session import (
-    HonchoSession,
-    HonchoSessionManager,
     _PEERS_CACHE_MAX_SIZE,
     _SESSION_CACHE_MAX_SIZE,
     _SESSION_IDLE_TTL_SECONDS,
     _SESSION_MESSAGE_RETENTION,
+    HonchoSession,
+    HonchoSessionManager,
 )
 
 
@@ -149,7 +148,6 @@ def test_get_or_create_triggers_sweep_without_blocking_on_lock_reentrancy():
 # ---------------------------------------------------------------------------
 
 
-
 def _fill_sessions(mgr, count, unsynced_keys=()):
     for i in range(count):
         key = f"k{i}"
@@ -214,7 +212,10 @@ def test_peers_cap_evicts_unreferenced_peers_oldest_first():
         mgr._enforce_cache_caps_locked()
 
     assert len(mgr._peers_cache) == _PEERS_CACHE_MAX_SIZE
-    assert live.user_peer_id in mgr._peers_cache and live.assistant_peer_id in mgr._peers_cache
+    assert (
+        live.user_peer_id in mgr._peers_cache
+        and live.assistant_peer_id in mgr._peers_cache
+    )
     assert "guest0" not in mgr._peers_cache and "guest1" not in mgr._peers_cache
     assert f"guest{_PEERS_CACHE_MAX_SIZE - 1}" in mgr._peers_cache
 
@@ -222,7 +223,9 @@ def test_peers_cap_evicts_unreferenced_peers_oldest_first():
 def test_recall_read_counts_as_activity_for_the_idle_sweep():
     mgr = _manager()
     session = _session(key="read-only")
-    session.updated_at = datetime.now() - timedelta(seconds=_SESSION_IDLE_TTL_SECONDS + 1)
+    session.updated_at = datetime.now() - timedelta(
+        seconds=_SESSION_IDLE_TTL_SECONDS + 1
+    )
     mgr._cache = {"read-only": session}
 
     assert mgr._cached_session("read-only") is session
@@ -248,7 +251,9 @@ def test_flush_does_not_resurrect_an_evicted_session():
     session.add_message("user", "late", _synced=False)
     peer = SimpleNamespace(message=lambda content: content)
     mgr._get_or_create_peer = lambda peer_id: peer
-    mgr._sessions_cache[session.honcho_session_id] = SimpleNamespace(add_messages=lambda messages: None)
+    mgr._sessions_cache[session.honcho_session_id] = SimpleNamespace(
+        add_messages=lambda messages: None
+    )
 
     assert mgr._flush_session(session) is True
     assert "gone" not in mgr._cache
@@ -274,11 +279,17 @@ def _failing_then_recording_uploads(mgr, session):
     def refuse(messages):
         raise ConnectionError("upload refused")
 
-    mgr._get_or_create_peer = lambda peer_id: SimpleNamespace(message=lambda content: content)
-    mgr._sessions_cache[session.honcho_session_id] = SimpleNamespace(add_messages=refuse)
+    mgr._get_or_create_peer = lambda peer_id: SimpleNamespace(
+        message=lambda content: content
+    )
+    mgr._sessions_cache[session.honcho_session_id] = SimpleNamespace(
+        add_messages=refuse
+    )
 
     def restore():
-        mgr._sessions_cache[session.honcho_session_id] = SimpleNamespace(add_messages=lambda ms: uploads.extend(ms))
+        mgr._sessions_cache[session.honcho_session_id] = SimpleNamespace(
+            add_messages=lambda ms: uploads.extend(ms)
+        )
 
     return uploads, restore
 

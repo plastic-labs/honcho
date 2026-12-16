@@ -5,10 +5,11 @@ from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select, update
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import aliased
 
-from src import models, schemas
+from src import crud, models, schemas
 from src.config import settings
 from src.crud.lifecycle import (
     PrimitiveIdentity,
@@ -341,3 +342,22 @@ async def test_empty_tenant_identity_and_context_are_rejected(
         TenantContext(db_session, "")
     with pytest.raises(ValueError, match="requires a tenant_id"):
         PrimitiveIdentity("workspace", "workspace", "workspace", "")
+
+
+async def test_session_read_checks_parents_once_and_keeps_peer_check_a_subplan() -> (
+    None
+):
+    """A session read checks its workspace and session once, and fences the peer check.
+
+    The workspace and session checks take the request's values instead of the
+    message row's, and the peer check carries OFFSET 0, which keeps Postgres from
+    turning it into a join. This checks the SQL shape only, not the plan.
+    """
+    stmt = await crud.get_messages(workspace_name="w", session_name="s", reverse=True)
+    sql = str(stmt.compile(dialect=postgresql.dialect()))
+    workspace_check = sql.split("workspaces AS")[1].split("EXISTS")[0]
+    session_check = sql.split("sessions AS")[1].split("EXISTS")[0]
+    assert "messages." not in workspace_check
+    assert "messages." not in session_check
+    assert "messages.peer_name" in sql.split("peers AS")[1]
+    assert "OFFSET 0" in sql

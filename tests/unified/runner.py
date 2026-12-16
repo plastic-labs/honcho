@@ -36,6 +36,7 @@ from honcho.base import PeerBase
 from honcho.session import SessionPeerConfig as SDKSessionPeerConfig
 
 from tests.bench.harness import HonchoHarness
+from tests.bench.receipts import WriteLog
 from tests.unified.schema import (
     AddMessageAction,
     AddMessagesAction,
@@ -478,6 +479,7 @@ class UnifiedTestExecutor:
     ):
         self.client: Honcho = honcho_client
         self.anthropic: AsyncAnthropic | None = anthropic_client
+        self.writes: WriteLog = WriteLog()
 
     # --- raw HTTP -----------------------------------------------------------
     # Some surfaces (scopes, the `scope` read option) exist in the API before the
@@ -516,6 +518,7 @@ class UnifiedTestExecutor:
     ) -> StepFailure | None:
         """Run every step. Returns None on success, or the failure that stopped it."""
         logger.info(f"Starting test: {test_name}")
+        self.writes = WriteLog()
 
         # 1. Apply workspace config if present
         if test_def.workspace_config:
@@ -582,13 +585,14 @@ class UnifiedTestExecutor:
                 step.config.model_dump(exclude_none=True) if step.config else None
             )
 
-            await session.aio.add_messages(
+            created = await session.aio.add_messages(
                 [
                     peer.message(
                         step.content, created_at=step.created_at, configuration=config
                     )
                 ]
             )
+            self.writes.record(session, created)
 
         elif isinstance(step, AddMessagesAction):
             session = await self.client.aio.session(id=step.session_id)
@@ -610,7 +614,7 @@ class UnifiedTestExecutor:
                         configuration=config,
                     )
                 )
-            await session.aio.add_messages(msgs)
+            self.writes.record(session, await session.aio.add_messages(msgs))
 
         elif isinstance(step, CreateScopeAction):
             await self._request("POST", "/scopes", json={"id": step.scope_id})
@@ -620,6 +624,8 @@ class UnifiedTestExecutor:
                     f"/scopes/{step.scope_id}/sessions",
                     json={"session_ids": step.session_ids},
                 )
+                # The backfill this queues has no receipt.
+                self.writes.queue_only = True
 
         elif isinstance(step, WaitAction):
             if step.duration:
@@ -628,7 +634,7 @@ class UnifiedTestExecutor:
                 # Flush is process-wide, not per-step: the harness starts the
                 # deriver with DERIVER_FLUSH_ENABLED=true so batches never wait
                 # on the token threshold. See tests/bench/harness.py.
-                await self.wait_for_queue(step.timeout)
+                await self.wait_for_background_work(step.timeout)
 
         elif isinstance(step, ScheduleDreamAction):
             await self.client.aio.schedule_dream(
@@ -636,6 +642,8 @@ class UnifiedTestExecutor:
                 session=step.session_id,
                 observed=step.observed,
             )
+            # A dream has no receipt.
+            self.writes.queue_only = True
 
         elif isinstance(step, QueryAction):
             result = await self.perform_query(step)
@@ -709,6 +717,17 @@ class UnifiedTestExecutor:
             if card:
                 cards[(observer, observed)] = card
         return cards
+
+    async def wait_for_background_work(self, timeout: int) -> None:
+        """Wait for the work of everything the test did since its last wait.
+
+        Each message write is waited on through its receipt, so a write whose
+        work failed fails the step. Work no receipt covers (a dream, a scope
+        backfill) is waited on by the queue draining, and so is a wait with no
+        write before it.
+        """
+        if await self.writes.wait(timeout):
+            await self.wait_for_queue(timeout)
 
     async def wait_for_queue(self, timeout: int):
         # Poll deriver status

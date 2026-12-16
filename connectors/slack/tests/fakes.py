@@ -1,5 +1,6 @@
 """A fake Slack Web API, served the way Slack pages it, for the tests."""
 
+import email.utils
 from decimal import Decimal
 from typing import Any, final
 from urllib.parse import parse_qs
@@ -45,6 +46,8 @@ class FakeSlack:
         self.calls: list[str] = []
         self.rate_limit_next: set[str] = set()
         self.refuse: dict[str, str] = {}
+        # Slack's clock, sent as each answer's Date header; None sends none.
+        self.now: float | None = None
         self.users: list[dict[str, Any]] = [JESS, MAYA, CI]
         self.other_users: dict[str, dict[str, Any]] = {}
         self.bots: dict[str, dict[str, Any]] = {
@@ -138,7 +141,12 @@ class FakeSlack:
             "users.info": self._users_info,
             "bots.info": self._bots_info,
         }[method]
-        return httpx.Response(200, json={"ok": True, **handler(params)})
+        headers: dict[str, str] = {}
+        if self.now is not None:
+            headers["Date"] = email.utils.formatdate(self.now, usegmt=True)
+        return httpx.Response(
+            200, json={"ok": True, **handler(params)}, headers=headers
+        )
 
     def _paged(
         self, key: str, found: list[dict[str, Any]], params: dict[str, str]

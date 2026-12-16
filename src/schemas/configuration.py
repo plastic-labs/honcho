@@ -144,6 +144,15 @@ class OrganizerConfiguration(BaseModel):
         default=None,
         description="Whether the organizer links two accounts it is confident are one person (a `high` `same_person` suggestion) on its own during the dry run, instead of waiting for a person. Each one can be undone, and a dismissed suggestion is never applied. `false` leaves every suggestion for a person. Unset means `true`.",
     )
+    hold_new_accounts: bool | None = Field(
+        default=None,
+        description="Whether records from an account first seen after the dry run wait for review (experimental): they stay out of memory until the account is linked into a person, released, or discarded. The organizer links an account it is confident about and releases one that matches no one after `hold_minutes`. `false` writes them right away. Unset follows the server's setting, on by default.",
+    )
+    hold_minutes: int | None = Field(
+        default=None,
+        ge=0,
+        description="How long a held account that matches no one waits before the organizer releases it as a new person (experimental). Unset follows the server's setting, 60 by default.",
+    )
 
 
 class _SharedConfiguration(BaseModel):

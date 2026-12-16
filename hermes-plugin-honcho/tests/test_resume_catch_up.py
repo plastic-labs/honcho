@@ -23,8 +23,12 @@ DIALECTIC_ANSWER = "The user wants every encoder round-trip tested."
 LATENCY = 0.3
 
 
-def _provider(*, prewarm_latency: float = LATENCY, prewarm_answer: str = "Generic prewarm summary.",
-              init_kwargs: dict | None = None) -> HonchoMemoryProvider:
+def _provider(
+    *,
+    prewarm_latency: float = LATENCY,
+    prewarm_answer: str = "Generic prewarm summary.",
+    init_kwargs: dict | None = None,
+) -> HonchoMemoryProvider:
     """A provider over a Honcho that answers slowly."""
     manager = MagicMock()
     manager.get_peer_card.return_value = []
@@ -42,10 +46,19 @@ def _provider(*, prewarm_latency: float = LATENCY, prewarm_answer: str = "Generi
 
     cfg = HonchoClientConfig(api_key="test-key", enabled=True)
     provider = HonchoMemoryProvider()
-    with patch("hermes_plugin_honcho.client.HonchoClientConfig.from_global_config", return_value=cfg), \
-         patch("hermes_plugin_honcho.client.get_honcho_client", return_value=MagicMock()), \
-         patch("hermes_plugin_honcho.session.HonchoSessionManager", return_value=manager), \
-         patch("hermes_constants.get_hermes_home", return_value=MagicMock()):
+    with (
+        patch(
+            "hermes_plugin_honcho.client.HonchoClientConfig.from_global_config",
+            return_value=cfg,
+        ),
+        patch(
+            "hermes_plugin_honcho.client.get_honcho_client", return_value=MagicMock()
+        ),
+        patch(
+            "hermes_plugin_honcho.session.HonchoSessionManager", return_value=manager
+        ),
+        patch("hermes_constants.get_hermes_home", return_value=MagicMock()),
+    ):
         provider.initialize(session_id="resumed-session", **(init_kwargs or {}))
     if provider._init_thread is not None:
         provider._init_thread.join(timeout=5.0)
@@ -98,7 +111,9 @@ def test_first_turn_waits_are_bounded(turn, turn_start_kwargs):
 
     assert elapsed < LATENCY
     injected = memory.prefetch_all(CURRENT)
-    assert DIALECTIC_ANSWER not in injected and "Generic prewarm summary." not in injected
+    assert (
+        DIALECTIC_ANSWER not in injected and "Generic prewarm summary." not in injected
+    )
 
 
 def test_late_prewarm_does_not_replace_the_resumed_dialectic():

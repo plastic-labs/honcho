@@ -4,18 +4,17 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
 from honcho import NotFoundError
 from honcho.api_types import DreamRunDetailResponse, DreamRunResponse
+from honcho_cli.main import app
 from typer.testing import CliRunner
 
-from honcho_cli.main import app
-
-STARTED = datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc)
-FINISHED = datetime(2026, 11, 3, 12, 1, 30, tzinfo=timezone.utc)
+STARTED = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
+FINISHED = datetime(2026, 11, 3, 12, 1, 30, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -34,8 +33,8 @@ def runner():
     return CliRunner()
 
 
-def _run(**overrides) -> DreamRunResponse:
-    fields = {
+def _run(**overrides: object) -> DreamRunResponse:
+    fields: dict[str, object] = {
         "id": "run1",
         "observer_id": "maya",
         "observed_id": "maya",
@@ -49,52 +48,54 @@ def _run(**overrides) -> DreamRunResponse:
         "finished_at": FINISHED,
     }
     fields.update(overrides)
-    return DreamRunResponse(**fields)
+    return DreamRunResponse.model_validate(fields)
 
 
 def _detail() -> DreamRunDetailResponse:
-    return DreamRunDetailResponse(
-        **_run().model_dump(),
-        created=[
-            {
-                "conclusion": {
-                    "id": "c3",
-                    "content": "Maya relies on caffeine to get through night shifts",
-                    "level": "deductive",
-                    "status": "current",
-                },
-                "sources": [
-                    {
-                        "id": "c1",
-                        "content": "Maya drinks coffee daily",
-                        "level": "explicit",
-                        "status": "removed",
-                        "removed_in_run": "run1",
-                    },
-                    {
-                        "id": "c2",
-                        "content": "Maya works night shifts",
-                        "level": "explicit",
+    return DreamRunDetailResponse.model_validate(
+        {
+            **_run().model_dump(),
+            "created": [
+                {
+                    "conclusion": {
+                        "id": "c3",
+                        "content": "Maya relies on caffeine to get through night shifts",
+                        "level": "deductive",
                         "status": "current",
                     },
-                    {"id": "c0", "status": "unavailable"},
-                ],
-                "specialist": "deduction",
-            }
-        ],
-        removed=[
-            {
-                "id": "c1",
-                "content": "Maya drinks coffee daily",
-                "level": "explicit",
-                "replaced_by": "c3",
-                "specialist": "deduction",
-            }
-        ],
-        peer_card={
-            "before": ["IDENTITY: Name: Maya", "ATTRIBUTE: Drinks coffee"],
-            "after": ["IDENTITY: Name: Maya", "ATTRIBUTE: Works night shifts"],
-        },
+                    "sources": [
+                        {
+                            "id": "c1",
+                            "content": "Maya drinks coffee daily",
+                            "level": "explicit",
+                            "status": "removed",
+                            "removed_in_run": "run1",
+                        },
+                        {
+                            "id": "c2",
+                            "content": "Maya works night shifts",
+                            "level": "explicit",
+                            "status": "current",
+                        },
+                        {"id": "c0", "status": "unavailable"},
+                    ],
+                    "specialist": "deduction",
+                }
+            ],
+            "removed": [
+                {
+                    "id": "c1",
+                    "content": "Maya drinks coffee daily",
+                    "level": "explicit",
+                    "replaced_by": "c3",
+                    "specialist": "deduction",
+                }
+            ],
+            "peer_card": {
+                "before": ["IDENTITY: Name: Maya", "ATTRIBUTE: Drinks coffee"],
+                "after": ["IDENTITY: Name: Maya", "ATTRIBUTE: Works night shifts"],
+            },
+        }
     )
 
 
@@ -115,11 +116,24 @@ def test_list_filters_by_peer_and_observer(cfg, runner):
     ):
         result = runner.invoke(
             app,
-            ["dream", "list", "-w", "ws1", "-p", "maya", "--observer", "assistant", "--limit", "5"],
+            [
+                "dream",
+                "list",
+                "-w",
+                "ws1",
+                "-p",
+                "maya",
+                "--observer",
+                "assistant",
+                "--limit",
+                "5",
+            ],
         )
 
     assert result.exit_code == 0, result.stderr
-    dreams.assert_called_once_with(observed="maya", observer="assistant", page=1, size=5)
+    dreams.assert_called_once_with(
+        observed="maya", observer="assistant", page=1, size=5
+    )
     [row] = json.loads(result.stdout)
     assert (row["id"], row["status"], row["created_count"]) == ("run1", "completed", 1)
 
@@ -155,8 +169,12 @@ def test_list_renders_full_run_ids_for_a_terminal(cfg, runner):
         ),
         patch("honcho_cli.commands.dream.use_json", return_value=False),
     ):
-        narrow = runner.invoke(app, ["dream", "list", "-w", "ws1", "-p", "maya"], env={"COLUMNS": "60"})
-        wide = runner.invoke(app, ["dream", "list", "-w", "ws1", "-p", "maya"], env={"COLUMNS": "160"})
+        narrow = runner.invoke(
+            app, ["dream", "list", "-w", "ws1", "-p", "maya"], env={"COLUMNS": "60"}
+        )
+        wide = runner.invoke(
+            app, ["dream", "list", "-w", "ws1", "-p", "maya"], env={"COLUMNS": "160"}
+        )
 
     assert narrow.exit_code == 0, narrow.stderr
     assert run_id in narrow.stdout  # the other columns wrap; the id never does

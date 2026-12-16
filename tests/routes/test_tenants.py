@@ -316,21 +316,26 @@ def test_get_tenant_missing(client: TestClient, enabled: str):
 # ---------------------------------------------------------------------------
 
 
-def test_delete_empty_tenant(client: TestClient, enabled: str):
-    """An empty tenant deletes with 204 and is then gone (404 on GET)."""
+def test_delete_is_asynchronous_and_idempotent(client: TestClient, enabled: str):
+    """DELETE accepts (202), fences and pauses the tenant, and a repeat keeps
+    the first request time; the tenant is gone (404) only once the purge
+    reconciler has finished."""
     tenant_id = generate_nanoid()
-    created = client.post(
-        "/v3/tenants",
-        json=_create_body(tenant_id),
-        headers={HEADER: enabled},
-    )
-    assert created.status_code == 201, created.text
+    _created(client, enabled, tenant_id)
 
-    deleted = client.delete(f"/v3/tenants/{tenant_id}", headers={HEADER: enabled})
-    assert deleted.status_code == 204, deleted.text
+    first = client.delete(f"/v3/tenants/{tenant_id}", headers={HEADER: enabled})
+    assert first.status_code == 202, first.text
+    tenant = first.json()
+    assert tenant["purge_requested_at"] is not None
+    assert tenant["derivation_paused"] is True
 
-    gone = client.get(f"/v3/tenants/{tenant_id}", headers={HEADER: enabled})
-    assert gone.status_code == 404, gone.text
+    again = client.delete(f"/v3/tenants/{tenant_id}", headers={HEADER: enabled})
+    assert again.status_code == 202, again.text
+    assert again.json()["purge_requested_at"] == tenant["purge_requested_at"]
+
+    pending = client.get(f"/v3/tenants/{tenant_id}", headers={HEADER: enabled})
+    assert pending.status_code == 200, pending.text
+    assert pending.json()["purge_requested_at"] == tenant["purge_requested_at"]
 
 
 def test_delete_default_tenant_forbidden(client: TestClient, enabled: str):
@@ -350,26 +355,19 @@ def test_delete_missing_tenant(client: TestClient, enabled: str):
 
 
 @pytest.mark.asyncio
-async def test_delete_non_empty_tenant_conflict(
+async def test_delete_accepts_a_tenant_with_data(
     client: TestClient, enabled: str, db_session: AsyncSession
 ):
-    """A tenant with a dependent row (a Workspace) refuses deletion with 409.
-
-    The tenant-scoped tables FK ``tenants.tenant_id`` with no ON DELETE action,
-    so Postgres refuses the delete and the CRUD layer surfaces it as a conflict.
-    """
+    """A tenant that owns data is accepted for deletion, not refused: the data
+    is what the purge deletes."""
     tenant_id = generate_nanoid()
     db_session.add(models.Tenant(tenant_id=tenant_id))
-    # Workspace.name is unique within a tenant; id defaults to a 21-char nanoid.
+    await db_session.flush()
     db_session.add(models.Workspace(name=generate_nanoid(), tenant_id=tenant_id))
     await db_session.commit()
 
     response = client.delete(f"/v3/tenants/{tenant_id}", headers={HEADER: enabled})
-    assert response.status_code == 409, response.text
-
-    # The tenant survived the refused delete.
-    still_there = client.get(f"/v3/tenants/{tenant_id}", headers={HEADER: enabled})
-    assert still_there.status_code == 200, still_there.text
+    assert response.status_code == 202, response.text
 
 
 # ---------------------------------------------------------------------------
@@ -668,3 +666,58 @@ def test_list_requires_the_service_secret(client: TestClient, enabled: str):
     del enabled
     response = client.get("/v3/tenants", params={"derivation_paused": "true"})
     assert response.status_code == 401, response.text
+
+
+# ---------------------------------------------------------------------------
+# A tenant being deleted is frozen
+# ---------------------------------------------------------------------------
+
+
+def test_patch_cannot_resume_derivation_of_a_tenant_being_deleted(
+    client: TestClient, enabled: str
+):
+    tenant_id = generate_nanoid()
+    _created(client, enabled, tenant_id)
+    deleted = client.delete(f"/v3/tenants/{tenant_id}", headers={HEADER: enabled})
+    assert deleted.status_code == 202, deleted.text
+
+    resumed = _patch(client, enabled, tenant_id, {"derivation_paused": False})
+    assert resumed.status_code == 409, resumed.text
+    # Re-asserting the pause is still the idempotent 200.
+    paused = _patch(client, enabled, tenant_id, {"derivation_paused": True})
+    assert paused.status_code == 200, paused.text
+
+
+def test_create_tenant_conflicts_while_its_deletion_is_pending(
+    client: TestClient, enabled: str
+):
+    """A re-create must not hand back a fenced tenant that is about to be purged."""
+    tenant_id = generate_nanoid()
+    body = _create_body(tenant_id, tier="shared", vector_correlation_id="vec-pending")
+    first = client.post("/v3/tenants", json=body, headers={HEADER: enabled})
+    assert first.status_code == 201, first.text
+    deleted = client.delete(f"/v3/tenants/{tenant_id}", headers={HEADER: enabled})
+    assert deleted.status_code == 202, deleted.text
+
+    again = client.post("/v3/tenants", json=body, headers={HEADER: enabled})
+    assert again.status_code == 409, again.text
+
+
+def test_patch_cannot_set_a_vector_key_on_a_tenant_being_deleted(
+    client: TestClient, enabled: str
+):
+    """A key set mid-purge would name namespaces the purge recorded nothing for."""
+    tenant_id = generate_nanoid()
+    response = client.post(
+        "/v3/tenants",
+        json={"tenant_id": tenant_id, "vector_correlation_id": f"vec-{tenant_id}"},
+        headers={HEADER: enabled},
+    )
+    assert response.status_code == 201, response.text
+    deleted = client.delete(f"/v3/tenants/{tenant_id}", headers={HEADER: enabled})
+    assert deleted.status_code == 202, deleted.text
+
+    same_key = _patch(
+        client, enabled, tenant_id, {"vector_correlation_id": f"vec-{tenant_id}"}
+    )
+    assert same_key.status_code == 409, same_key.text

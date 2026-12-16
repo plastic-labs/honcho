@@ -26,7 +26,11 @@ UTM_MEDIUM = "plugin"
 
 def attribution_params(placement: str) -> dict[str, str]:
     """The UTM parameters for a link shown at ``placement`` (e.g. ``"oauth"``, ``"apikey-prompt"``)."""
-    return {"utm_source": UTM_SOURCE, "utm_medium": UTM_MEDIUM, "utm_content": placement}
+    return {
+        "utm_source": UTM_SOURCE,
+        "utm_medium": UTM_MEDIUM,
+        "utm_content": placement,
+    }
 
 
 def attribution_url(url: str, placement: str) -> str:
@@ -42,12 +46,18 @@ def attribution_url(url: str, placement: str) -> str:
             return url
         query = parse_qsl(parts.query, keep_blank_values=True)
         present = {key for key, _ in query}
-        extra = [(k, v) for k, v in attribution_params(placement).items() if k not in present and v]
+        extra = [
+            (k, v)
+            for k, v in attribution_params(placement).items()
+            if k not in present and v
+        ]
         if not extra:
             return url
         # Append to the original query bytes rather than re-encoding them: a server-supplied link
         # (the device verification URL) may be signed or otherwise byte-sensitive.
-        tagged = f"{parts.query}&{urlencode(extra)}" if parts.query else urlencode(extra)
+        tagged = (
+            f"{parts.query}&{urlencode(extra)}" if parts.query else urlencode(extra)
+        )
         return urlunsplit(parts._replace(path=parts.path or "/", query=tagged))
     except Exception:
         return url

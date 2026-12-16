@@ -48,9 +48,7 @@ async def test_cursor_moves_only_when_both_specialists_succeeded(
     induction: bool,
     recorded: bool,
     moves_position: bool,
-    monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.setattr(settings.DREAM, "BRIEF_ENABLED", True)
     advance = AsyncMock()
     collection = MagicMock(internal_metadata={}, explicit_count=0)
     db = AsyncMock()
@@ -115,33 +113,7 @@ async def _run_process_dream(
 
 
 @pytest.mark.asyncio
-async def test_working_memory_off_clears_a_stored_position(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    monkeypatch.setattr(settings.DREAM, "BRIEF_ENABLED", False)
-    monkeypatch.setattr(settings.DREAM, "NOTES_MODE", "off")
-    stored = {
-        "entries": [{"id": "n1"}],
-        "cursor": {
-            "through_created_at": "2026-10-01T00:00:00+00:00",
-            "through_id": "x",
-            "dreams": 2,
-        },
-    }
-    advance, update = await _run_process_dream(
-        _result(True, True), {NOTES_KEY: stored}, explicit_count=4
-    )
-    assert advance.await_count == 0
-    assert update.await_args is not None
-    written = update.await_args.kwargs["update_data"]
-    assert written[NOTES_KEY]["entries"] == [{"id": "n1"}]
-    assert written[NOTES_KEY]["cursor"]["through_id"] is None
-    assert written[NOTES_KEY]["cursor"]["dreams"] == 2
-
-
-@pytest.mark.asyncio
-async def test_unshown_backlog_stays_counted_as_new(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(settings.DREAM, "BRIEF_ENABLED", True)
+async def test_unshown_backlog_stays_counted_as_new():
     result = _result(True, True)
     result.state = DreamState(
         cursor=NotesCursor(),
@@ -163,8 +135,7 @@ async def test_unshown_backlog_stays_counted_as_new(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.asyncio
-async def test_failed_dream_schedules_no_follow_up(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(settings.DREAM, "BRIEF_ENABLED", True)
+async def test_failed_dream_schedules_no_follow_up():
     result = _result(False, False)
     result.state = DreamState(
         cursor=NotesCursor(),

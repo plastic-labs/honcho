@@ -41,7 +41,9 @@ class TestSaveMemory:
 
     def test_returns_confirmation_string(self):
         """Test that save_memory returns a non-empty confirmation string."""
-        result = save_memory(unique_id("user"), "Hello, I love hiking!", "user", unique_id("session"))
+        result = save_memory(
+            unique_id("user"), "Hello, I love hiking!", "user", unique_id("session")
+        )
 
         assert isinstance(result, str)
         assert len(result) > 0
@@ -49,14 +51,18 @@ class TestSaveMemory:
     def test_saves_user_message(self):
         """Test saving a user-role message."""
         user_id = unique_id("user")
-        result = save_memory(user_id, "I enjoy Python programming", "user", unique_id("session"))
+        result = save_memory(
+            user_id, "I enjoy Python programming", "user", unique_id("session")
+        )
 
         assert isinstance(result, str)
         assert "user" in result.lower() or user_id in result
 
     def test_saves_assistant_message(self):
         """Test saving an assistant-role message."""
-        result = save_memory(unique_id("user"), "That sounds great!", "assistant", unique_id("session"))
+        result = save_memory(
+            unique_id("user"), "That sounds great!", "assistant", unique_id("session")
+        )
 
         assert isinstance(result, str)
         assert len(result) > 0
@@ -74,7 +80,9 @@ class TestSaveMemory:
 
     def test_non_assistant_role_treated_as_user(self):
         """Test that any role other than 'assistant' is treated as user."""
-        result = save_memory(unique_id("user"), "Testing role fallback", "human", unique_id("session"))
+        result = save_memory(
+            unique_id("user"), "Testing role fallback", "human", unique_id("session")
+        )
 
         assert isinstance(result, str)
         assert len(result) > 0
@@ -82,7 +90,11 @@ class TestSaveMemory:
     def test_custom_assistant_id(self):
         """Test that a custom assistant_id is accepted."""
         result = save_memory(
-            unique_id("user"), "Hello!", "assistant", unique_id("session"), assistant_id="my-bot"
+            unique_id("user"),
+            "Hello!",
+            "assistant",
+            unique_id("session"),
+            assistant_id="my-bot",
         )
 
         assert isinstance(result, str)
@@ -156,7 +168,9 @@ class TestGetContext:
         user_id = unique_id("user")
         session_id = unique_id("session")
         for i in range(5):
-            save_memory(user_id, f"Message number {i} with some content", "user", session_id)
+            save_memory(
+                user_id, f"Message number {i} with some content", "user", session_id
+            )
 
         result_small = get_context(user_id, session_id, "assistant", tokens=100)
         result_large = get_context(user_id, session_id, "assistant", tokens=8000)
@@ -179,7 +193,9 @@ class TestToolsWorkTogether:
         """Test saving a message and then querying it."""
         user_id = unique_id("user")
         session_id = unique_id("session")
-        save_memory(user_id, "I am a software engineer who loves Rust", "user", session_id)
+        save_memory(
+            user_id, "I am a software engineer who loves Rust", "user", session_id
+        )
 
         result = query_memory(user_id, "What is the user's profession?", session_id)
 

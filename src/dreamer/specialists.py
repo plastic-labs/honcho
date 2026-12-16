@@ -338,9 +338,16 @@ class BaseSpecialist(ABC):
         "Only update this with durable identity markers via `update_peer_card`.\n"
         + "If you update it, send the full deduplicated list and remove stale entries."
     )
-    # Whether the working-memory settings apply: DREAM.BRIEF_ENABLED (memory
-    # layout, counts, work list), DREAM.BUDGET_ENABLED (budget line, write
-    # window) and DREAM.NOTES_MODE (working notes).
+    # Shown in place of the card when the target observee has none yet, so the
+    # model still knows the card is its job. Without it an empty card left the
+    # section out entirely, and a cleared card stayed empty (DEV-3588).
+    empty_peer_card_instruction: str = (
+        "If the evidence supports durable identity markers, build it with "
+        + "`update_peer_card`. Otherwise leave it empty: an entry that only "
+        + "restates the target observee's id adds nothing."
+    )
+    # Whether the specialist gets working memory: the memory layout, counts and
+    # work list; the budget line and write window; and working notes.
     uses_working_memory: bool = True
     # Offer the write tools on the last call even without a budget line, so a
     # run that spends every round reading can still save its result.
@@ -397,10 +404,24 @@ The target observee is the peer identified above. When created observations need
 
 """
 
-    def _build_peer_card_context(self, peer_card: list[str] | None) -> str:
-        """Build the peer card context section for user prompts."""
+    def _build_peer_card_context(
+        self, peer_card: list[str] | None, *, peer_card_enabled: bool = False
+    ) -> str:
+        """Build the peer card context section for user prompts.
+
+        `peer_card_enabled` means the agent has the card tools and was shown the
+        stored card. Then a missing or empty card gets its own section, so the
+        agent knows there is a card to build rather than seeing no card at all.
+        """
         if not peer_card:
-            return ""
+            if not (peer_card_enabled and self.inject_peer_card):
+                return ""
+            return f"""
+## CURRENT PEER CARD (empty, 0 of {MAX_PEER_CARD_FACTS} entries)
+
+The target observee has no peer card yet. {self.empty_peer_card_instruction}
+
+"""
         facts = "\n".join(f"- {fact}" for fact in peer_card)
         return f"""
 ## CURRENT PEER CARD ({len(peer_card)} of {MAX_PEER_CARD_FACTS} entries)
@@ -498,16 +519,11 @@ The target observee is the peer identified above. When created observations need
         injected_instructions = custom_instructions_prompt(
             configuration, peer_card_enabled=peer_card_enabled
         )
-        brief_enabled = self.uses_working_memory and settings.DREAM.BRIEF_ENABLED
-        budget_enabled = self.uses_working_memory and settings.DREAM.BUDGET_ENABLED
+        working_memory = self.uses_working_memory
         max_iterations = self.get_max_iterations()
         window = write_window_size(max_iterations)
         # Notes need the dream number from the loaded state.
-        notes_enabled = (
-            self.uses_working_memory
-            and settings.DREAM.NOTES_MODE != "off"
-            and state is not None
-        )
+        notes_enabled = working_memory and state is not None
         work_list = state.work_list if state is not None else None
 
         try:
@@ -535,7 +551,7 @@ The target observee is the peer identified above. When created observations need
                     )
 
                 memory_counts: str | None = None
-                if brief_enabled:
+                if working_memory:
                     memory_counts = format_memory_counts(
                         await crud.summarize_documents_by_level(
                             db, workspace_name, observer=observer, observed=observed
@@ -543,13 +559,7 @@ The target observee is the peer identified above. When created observations need
                     )
             # DB session closed — LLM calls happen without holding a connection
 
-            # In shadow mode notes are written but never loaded, so a sample can
-            # be judged before they shape any dream.
-            if (
-                notes_enabled
-                and state is not None
-                and settings.DREAM.NOTES_MODE == "on"
-            ):
+            if notes_enabled and state is not None:
                 # Like the dream state, the notes are optional: a failure here
                 # runs the pass without them rather than failing it.
                 try:
@@ -572,15 +582,15 @@ The target observee is the peer identified above. When created observations need
             system_prompt = self.build_system_prompt(
                 observed, peer_card_enabled=peer_card_enabled
             )
-            if brief_enabled:
+            if working_memory:
                 system_prompt += "\n\n" + memory_layout_section(
                     available_tools=(tool["name"] for tool in tools), cite_ids=True
                 )
-            if budget_enabled:
+            if working_memory:
                 system_prompt += "\n\n" + budget_system_section(max_iterations, window)
             if notes_enabled:
                 system_prompt += "\n\n" + notes_system_section(notes_share_tokens())
-            work_list_shown = brief_enabled and work_list is not None
+            work_list_shown = working_memory and work_list is not None
             user_prompt = self.build_user_prompt(
                 observed=observed,
                 hints=hints,
@@ -622,7 +632,7 @@ The target observee is the peer identified above. When created observations need
                 ),
                 handler_resolver=(
                     _handler_resolver(
-                        max_iterations - window + 1 if budget_enabled else None,
+                        max_iterations - window + 1 if working_memory else None,
                         {
                             "update_notes": make_update_notes_handler(
                                 specialist=self.name,
@@ -634,7 +644,7 @@ The target observee is the peer identified above. When created observations need
                         if notes_enabled and state is not None
                         else {},
                     )
-                    if budget_enabled or notes_enabled
+                    if working_memory
                     else None
                 ),
             )
@@ -665,10 +675,10 @@ The target observee is the peer identified above. When created observations need
                 tool_choice=None,
                 tool_executor=tool_executor,
                 max_tool_iterations=max_iterations,
-                budget_line=dream_budget_line(window) if budget_enabled else None,
+                budget_line=dream_budget_line(window) if working_memory else None,
                 final_call_tools=(
                     [t for t in tools if t["name"] not in SEARCH_TOOL_NAMES]
-                    if budget_enabled or self.final_write_call
+                    if working_memory or self.final_write_call
                     else None
                 ),
                 messages=messages,
@@ -834,8 +844,8 @@ The target observee is the peer identified above. When created observations need
                         error_class=specialist_error_class,
                         hit_iteration_limit=hit_iteration_limit,
                         iteration_limit=max_iterations,
-                        budget_line_enabled=budget_enabled,
-                        write_window_used=budget_enabled
+                        budget_line_enabled=working_memory,
+                        write_window_used=working_memory
                         and iterations >= max_iterations - window + 1,
                         refused_search_count=refused_search_count,
                         notes_added=notes_added,
@@ -852,12 +862,12 @@ The target observee is the peer identified above. When created observations need
                         ),
                         new_conclusions_shown=(
                             len(work_list.items)
-                            if brief_enabled and work_list is not None
+                            if working_memory and work_list is not None
                             else 0
                         ),
                         new_conclusions_remaining=(
                             work_list.remaining
-                            if brief_enabled and work_list is not None
+                            if working_memory and work_list is not None
                             else 0
                         ),
                         # denormalized rollups (all 0 on the failure path)
@@ -884,7 +894,7 @@ The target observee is the peer identified above. When created observations need
 DEDUCTION_CARD_STEP = """
 
 ### Peer Card Upkeep
-Before you output DONE, check the conclusions you reviewed against the peer card: a durable fact the card lacks goes on it, and an entry they show is wrong or has ended comes off. Do this every dream, including when the card is long or full."""
+Before you output DONE, check the conclusions you reviewed against the peer card: a durable fact the card lacks goes on it, and an entry they show is wrong or has ended comes off. Do this every dream, including when the card is empty, long or full."""
 
 
 class DeductionSpecialist(BaseSpecialist):
@@ -901,6 +911,7 @@ class DeductionSpecialist(BaseSpecialist):
 
     name: str = "deduction"
     peer_card_update_instruction: str = "Change this with `edit_peer_card` when the conclusions you review add a durable fact it lacks, or show that an entry is wrong or has ended. See the PEER CARD section in the system prompt for the allowed entry kinds and rules."
+    empty_peer_card_instruction: str = "Use `search_memory` to look for durable facts of each allowed entry kind, since the conclusions you review may not cover them, and start the card with `edit_peer_card` before DONE when the evidence supports entries. When nothing supports an entry, leave the card empty: an entry that only restates the target observee's id adds nothing. See the PEER CARD section in the system prompt for the allowed entry kinds and rules."
 
     def get_tools(self, *, peer_card_enabled: bool = True) -> list[dict[str, Any]]:
         if peer_card_enabled:
@@ -1003,7 +1014,9 @@ Use `create_observations_deductive`.
         peer_card_enabled: bool = False,
     ) -> str:
         target_observee_context = self._build_target_observee_context(observed)
-        peer_card_context = self._build_peer_card_context(peer_card)
+        peer_card_context = self._build_peer_card_context(
+            peer_card, peer_card_enabled=peer_card_enabled
+        )
         card_task = (
             "\n4. Durable facts the peer card lacks, and card entries that are wrong or have ended: change the card with `edit_peer_card` before DONE"
             if peer_card_enabled
@@ -1213,6 +1226,7 @@ class CardRefreshSpecialist(BaseSpecialist):
     uses_working_memory: bool = False
     final_write_call: bool = True
     peer_card_update_instruction: str = "Change this with `edit_peer_card`. See the PEER CARD section in the system prompt for the allowed entry kinds and rules."
+    empty_peer_card_instruction: str = "If the evidence supports durable facts, build it with `edit_peer_card`. Otherwise leave it empty: an entry that only restates the target observee's id adds nothing. See the PEER CARD section in the system prompt for the allowed entry kinds and rules."
 
     # Low iteration ceiling for this lightweight, single-purpose run.
     MAX_ITERATIONS_CEILING: int = 6
@@ -1312,9 +1326,10 @@ Refresh the peer card and nothing else. You cannot create or delete observations
     ) -> str:
         _ = hints
         _ = work_list_shown
-        _ = peer_card_enabled
         target_observee_context = self._build_target_observee_context(observed)
-        peer_card_context = self._build_peer_card_context(peer_card)
+        peer_card_context = self._build_peer_card_context(
+            peer_card, peer_card_enabled=peer_card_enabled
+        )
 
         if self.rebuild:
             return f"""{target_observee_context}Rebuild the peer card from scratch.

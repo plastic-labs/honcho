@@ -3,12 +3,10 @@
 import json
 import os
 import stat
-from pathlib import Path
 
 import pytest
-
-from hermes_plugin_honcho.client import HonchoClientConfig
 from hermes_plugin_honcho import HonchoMemoryProvider
+from hermes_plugin_honcho.client import HonchoClientConfig
 
 
 class TestHonchoClientConfigAutoEnable:
@@ -17,10 +15,14 @@ class TestHonchoClientConfigAutoEnable:
     def test_auto_enables_when_api_key_present_no_explicit_enabled(self, tmp_path):
         """When API key exists and enabled is not set, should auto-enable."""
         config_path = tmp_path / "config.json"
-        config_path.write_text(json.dumps({
-            "apiKey": "test-api-key-12345",
-            # Note: no "enabled" field
-        }))
+        config_path.write_text(
+            json.dumps(
+                {
+                    "apiKey": "test-api-key-12345",
+                    # Note: no "enabled" field
+                }
+            )
+        )
 
         cfg = HonchoClientConfig.from_global_config(config_path=config_path)
 
@@ -30,24 +32,31 @@ class TestHonchoClientConfigAutoEnable:
     def test_respects_explicit_enabled_false(self, tmp_path):
         """When enabled is explicitly False, should stay disabled even with API key."""
         config_path = tmp_path / "config.json"
-        config_path.write_text(json.dumps({
-            "apiKey": "test-api-key-12345",
-            "enabled": False,  # Explicitly disabled
-        }))
+        config_path.write_text(
+            json.dumps(
+                {
+                    "apiKey": "test-api-key-12345",
+                    "enabled": False,  # Explicitly disabled
+                }
+            )
+        )
 
         cfg = HonchoClientConfig.from_global_config(config_path=config_path)
 
         assert cfg.api_key == "test-api-key-12345"
         assert cfg.enabled is False  # Respects explicit setting
 
-
     def test_disabled_when_no_api_key_and_no_explicit_enabled(self, tmp_path):
         """When no API key and enabled not set, should be disabled."""
         config_path = tmp_path / "config.json"
-        config_path.write_text(json.dumps({
-            "workspace": "test",
-            # No apiKey, no enabled
-        }))
+        config_path.write_text(
+            json.dumps(
+                {
+                    "workspace": "test",
+                    # No apiKey, no enabled
+                }
+            )
+        )
 
         # Clear env var if set
         env_key = os.environ.pop("HONCHO_API_KEY", None)
@@ -59,7 +68,6 @@ class TestHonchoClientConfigAutoEnable:
             if env_key:
                 os.environ["HONCHO_API_KEY"] = env_key
 
-
     def test_from_env_always_enabled(self, monkeypatch):
         """from_env() should always set enabled=True."""
         monkeypatch.setenv("HONCHO_API_KEY", "env-test-key")
@@ -70,11 +78,11 @@ class TestHonchoClientConfigAutoEnable:
         assert cfg.enabled is True
 
 
-
 @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits not enforced on Windows")
 def test_save_config_sets_owner_only_permissions(tmp_path, monkeypatch):
     """honcho.json is created atomically with 0o600, not chmod-after-write."""
     import utils
+
     calls = []
     real_atomic = utils.atomic_json_write
 
@@ -94,29 +102,37 @@ def test_save_config_sets_owner_only_permissions(tmp_path, monkeypatch):
 
 class TestHonchoBaseUrlSanitize:
     def test_clean_base_url_accepted(self, tmp_path, monkeypatch):
-        monkeypatch.delenv('HONCHO_BASE_URL', raising=False)
-        config_path = tmp_path / 'config.json'
-        config_path.write_text(json.dumps({
-            'apiKey': 'k',
-            'baseUrl': 'https://honcho.example.com',
-        }))
+        monkeypatch.delenv("HONCHO_BASE_URL", raising=False)
+        config_path = tmp_path / "config.json"
+        config_path.write_text(
+            json.dumps(
+                {
+                    "apiKey": "k",
+                    "baseUrl": "https://honcho.example.com",
+                }
+            )
+        )
         cfg = HonchoClientConfig.from_global_config(config_path=config_path)
-        assert cfg.base_url == 'https://honcho.example.com'
+        assert cfg.base_url == "https://honcho.example.com"
 
     def test_nonprintable_base_url_dropped(self, tmp_path, monkeypatch):
-        monkeypatch.delenv('HONCHO_BASE_URL', raising=False)
-        config_path = tmp_path / 'config.json'
-        bad = 'https://honcho.example.com\x1b'
-        config_path.write_text(json.dumps({
-            'apiKey': 'k',
-            'baseUrl': bad,
-        }))
+        monkeypatch.delenv("HONCHO_BASE_URL", raising=False)
+        config_path = tmp_path / "config.json"
+        bad = "https://honcho.example.com\x1b"
+        config_path.write_text(
+            json.dumps(
+                {
+                    "apiKey": "k",
+                    "baseUrl": bad,
+                }
+            )
+        )
         cfg = HonchoClientConfig.from_global_config(config_path=config_path)
         assert cfg.base_url is None
 
     def test_env_nonprintable_dropped(self, monkeypatch):
-        monkeypatch.setenv('HONCHO_BASE_URL', 'https://x.example\x1b')
-        monkeypatch.delenv('HONCHO_API_KEY', raising=False)
+        monkeypatch.setenv("HONCHO_BASE_URL", "https://x.example\x1b")
+        monkeypatch.delenv("HONCHO_API_KEY", raising=False)
         cfg = HonchoClientConfig.from_env()
         assert cfg.base_url is None
 
@@ -126,51 +142,74 @@ class TestProfileKeyIsolationWarning:
     inherit the default host's key (isolation by design), but the failure
     must be loud, not silent."""
 
-    def test_keyless_profile_block_warns_when_default_has_key(self, tmp_path, monkeypatch, caplog):
+    def test_keyless_profile_block_warns_when_default_has_key(
+        self, tmp_path, monkeypatch, caplog
+    ):
         import logging
-        monkeypatch.delenv('HONCHO_API_KEY', raising=False)
+
+        monkeypatch.delenv("HONCHO_API_KEY", raising=False)
         from hermes_constants import get_hermes_home
-        (get_hermes_home() / 'honcho.json').write_text(json.dumps({'hosts': {'hermes': {'apiKey': 'shared-key'}}}))
-        config_path = tmp_path / 'config.json'  # the named profile's own file
-        config_path.write_text(json.dumps({
-            'hosts': {'hermes_coder': {'baseUrl': 'http://192.168.1.50:8000'}},
-        }))
-        with caplog.at_level(logging.WARNING, logger='hermes_plugin_honcho.client'):
+
+        (get_hermes_home() / "honcho.json").write_text(
+            json.dumps({"hosts": {"hermes": {"apiKey": "shared-key"}}})
+        )
+        config_path = tmp_path / "config.json"  # the named profile's own file
+        config_path.write_text(
+            json.dumps(
+                {
+                    "hosts": {"hermes_coder": {"baseUrl": "http://192.168.1.50:8000"}},
+                }
+            )
+        )
+        with caplog.at_level(logging.WARNING, logger="hermes_plugin_honcho.client"):
             cfg = HonchoClientConfig.from_global_config(
-                host='hermes_coder', config_path=config_path,
+                host="hermes_coder",
+                config_path=config_path,
             )
         assert cfg.api_key is None  # isolation preserved — no silent inheritance
-        assert any('NOT inherited' in r.message for r in caplog.records)
+        assert any("NOT inherited" in r.message for r in caplog.records)
 
     def test_no_warning_when_profile_block_has_key(self, tmp_path, monkeypatch, caplog):
         import logging
-        monkeypatch.delenv('HONCHO_API_KEY', raising=False)
-        config_path = tmp_path / 'config.json'
-        config_path.write_text(json.dumps({
-            'hosts': {
-                'hermes': {'apiKey': 'shared-key'},
-                'hermes_coder': {'apiKey': 'coder-key'},
-            },
-        }))
-        with caplog.at_level(logging.WARNING, logger='hermes_plugin_honcho.client'):
-            cfg = HonchoClientConfig.from_global_config(
-                host='hermes_coder', config_path=config_path,
+
+        monkeypatch.delenv("HONCHO_API_KEY", raising=False)
+        config_path = tmp_path / "config.json"
+        config_path.write_text(
+            json.dumps(
+                {
+                    "hosts": {
+                        "hermes": {"apiKey": "shared-key"},
+                        "hermes_coder": {"apiKey": "coder-key"},
+                    },
+                }
             )
-        assert cfg.api_key == 'coder-key'
-        assert not any('NOT inherited' in r.message for r in caplog.records)
+        )
+        with caplog.at_level(logging.WARNING, logger="hermes_plugin_honcho.client"):
+            cfg = HonchoClientConfig.from_global_config(
+                host="hermes_coder",
+                config_path=config_path,
+            )
+        assert cfg.api_key == "coder-key"
+        assert not any("NOT inherited" in r.message for r in caplog.records)
 
     def test_no_warning_for_default_host(self, tmp_path, monkeypatch, caplog):
         import logging
-        monkeypatch.delenv('HONCHO_API_KEY', raising=False)
-        config_path = tmp_path / 'config.json'
-        config_path.write_text(json.dumps({
-            'hosts': {'hermes': {'baseUrl': 'http://localhost:8000'}},
-        }))
-        with caplog.at_level(logging.WARNING, logger='hermes_plugin_honcho.client'):
-            HonchoClientConfig.from_global_config(
-                host='hermes', config_path=config_path,
+
+        monkeypatch.delenv("HONCHO_API_KEY", raising=False)
+        config_path = tmp_path / "config.json"
+        config_path.write_text(
+            json.dumps(
+                {
+                    "hosts": {"hermes": {"baseUrl": "http://localhost:8000"}},
+                }
             )
-        assert not any('NOT inherited' in r.message for r in caplog.records)
+        )
+        with caplog.at_level(logging.WARNING, logger="hermes_plugin_honcho.client"):
+            HonchoClientConfig.from_global_config(
+                host="hermes",
+                config_path=config_path,
+            )
+        assert not any("NOT inherited" in r.message for r in caplog.records)
 
 
 def test_save_config_refuses_to_replace_a_file_that_does_not_parse(tmp_path):
@@ -187,17 +226,41 @@ def test_save_config_merges_into_a_parseable_file(tmp_path):
     config_path.write_text(json.dumps({"hosts": {"other": {"apiKey": "keep-me"}}}))
     HonchoMemoryProvider().save_config({"api_key": "hc-test-key"}, str(tmp_path))
     data = json.loads(config_path.read_text())
-    assert data["hosts"]["other"]["apiKey"] == "keep-me" and data["hosts"]["hermes"]["apiKey"] == "hc-test-key"
+    assert (
+        data["hosts"]["other"]["apiKey"] == "keep-me"
+        and data["hosts"]["hermes"]["apiKey"] == "hc-test-key"
+    )
     assert "api_key" not in data  # every setting is the profile's host block
 
 
-def test_save_config_holds_the_refresh_locks_so_a_rotation_survives(tmp_path, monkeypatch):
+def test_save_config_holds_the_refresh_locks_so_a_rotation_survives(
+    tmp_path, monkeypatch
+):
     """A refresh thread that wants the locks while save_config reads must land after its write, not under it."""
     import threading
+
     from hermes_plugin_honcho import oauth
+
     config_path = tmp_path / "honcho.json"
-    config_path.write_text(json.dumps({"hosts": {"hermes": {"apiKey": "hch-at-old", "oauth": {"refreshToken": "hch-rt-old"}}}}))
-    rotated = oauth.OAuthCredential("hch-at-new", "hch-rt-new", 10_000, "hermes-desktop", "http://localhost:8000/oauth/token")
+    config_path.write_text(
+        json.dumps(
+            {
+                "hosts": {
+                    "hermes": {
+                        "apiKey": "hch-at-old",
+                        "oauth": {"refreshToken": "hch-rt-old"},
+                    }
+                }
+            }
+        )
+    )
+    rotated = oauth.OAuthCredential(
+        "hch-at-new",
+        "hch-rt-new",
+        10_000,
+        "hermes-desktop",
+        "http://localhost:8000/oauth/token",
+    )
     save_read, rotation_done = threading.Event(), threading.Event()
     real_read = oauth._read_config_strict
 
@@ -205,7 +268,9 @@ def test_save_config_holds_the_refresh_locks_so_a_rotation_survives(tmp_path, mo
         raw = real_read(path)
         if not save_read.is_set():
             save_read.set()
-            rotation_done.wait(0.5)  # the refresh gets this window; only a held lock keeps it out
+            rotation_done.wait(
+                0.5
+            )  # the refresh gets this window; only a held lock keeps it out
         return raw
 
     def rotate():
@@ -221,4 +286,7 @@ def test_save_config_holds_the_refresh_locks_so_a_rotation_survives(tmp_path, mo
     thread.join(2)
     assert rotation_done.is_set()
     data = json.loads(config_path.read_text())
-    assert data["hosts"]["hermes"]["apiKey"] == "hch-at-new" and data["hosts"]["hermes"]["logging"] is True
+    assert (
+        data["hosts"]["hermes"]["apiKey"] == "hch-at-new"
+        and data["hosts"]["hermes"]["logging"] is True
+    )

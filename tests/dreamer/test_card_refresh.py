@@ -280,6 +280,22 @@ class TestCardRefreshSpecialist:
         assert "Rebuild the peer card" in user_prompt
         assert "CURRENT PEER CARD" not in user_prompt
 
+    def test_refresh_prompt_shows_an_empty_card(self):
+        """Refresh mode asks for a card to be built when there is none (DEV-3588)."""
+        user_prompt = CardRefreshSpecialist().build_user_prompt(
+            "alice", hints=None, peer_card=[], peer_card_enabled=True
+        )
+        assert "CURRENT PEER CARD (empty" in user_prompt
+        assert "no peer card yet" in user_prompt
+        assert "Otherwise leave it empty" in user_prompt
+
+    def test_rebuild_prompt_never_shows_an_empty_card(self):
+        """A rebuild withholds the card, so it says nothing about it, empty or not."""
+        user_prompt = CardRefreshSpecialist(rebuild=True).build_user_prompt(
+            "alice", hints=None, peer_card=None, peer_card_enabled=True
+        )
+        assert "CURRENT PEER CARD" not in user_prompt
+
     def test_refresh_prompt_stays_short(self):
         system_prompt = CardRefreshSpecialist().build_system_prompt("alice")
         assert "REBUILD MODE" not in system_prompt

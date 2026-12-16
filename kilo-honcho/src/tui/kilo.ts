@@ -1,10 +1,10 @@
-import type { TuiPlugin, TuiPluginApi } from "@kilocode/plugin/tui"
-import { DEFAULT_SETTINGS } from "../core.js"
-import { transcriptSourceFromClient } from "../import.js"
-import { COMMANDS, offerSetup, runGuarded, runRecall } from "./commands.js"
-import type { Dialogs, GlobalSettings, TuiSession } from "./dialogs.js"
-import { registerSidebar } from "./sidebar.js"
-import { showTextView } from "./text-view.js"
+import type { TuiPlugin, TuiPluginApi } from '@kilocode/plugin/tui'
+import { DEFAULT_SETTINGS } from '../core.js'
+import { transcriptSourceFromClient } from '../import.js'
+import { COMMANDS, offerSetup, runGuarded, runRecall } from './commands.js'
+import type { Dialogs, GlobalSettings, TuiSession } from './dialogs.js'
+import { registerSidebar } from './sidebar.js'
+import { showTextView } from './text-view.js'
 
 const settle = <T>(resolve: (value: T) => void) => {
   let done = false
@@ -31,7 +31,7 @@ export const dialogsFromApi = (api: TuiPluginApi): Dialogs => ({
               api.ui.dialog.clear()
             },
           }),
-        () => done(),
+        () => done()
       )
     }),
   confirm: ({ title, message, label }) =>
@@ -39,8 +39,8 @@ export const dialogsFromApi = (api: TuiPluginApi): Dialogs => ({
       const done = settle(resolve)
       const suffix =
         label?.confirm || label?.cancel
-          ? `\n\nConfirm = ${label.confirm ?? "OK"}. Cancel = ${label.cancel ?? "Cancel"}.`
-          : ""
+          ? `\n\nConfirm = ${label.confirm ?? 'OK'}. Cancel = ${label.cancel ?? 'Cancel'}.`
+          : ''
       api.ui.dialog.replace(
         () =>
           api.ui.DialogConfirm({
@@ -55,7 +55,7 @@ export const dialogsFromApi = (api: TuiPluginApi): Dialogs => ({
               api.ui.dialog.clear()
             },
           }),
-        () => done(undefined),
+        () => done(undefined)
       )
     }),
   select: ({ title, options, current }) =>
@@ -73,7 +73,7 @@ export const dialogsFromApi = (api: TuiPluginApi): Dialogs => ({
               api.ui.dialog.clear()
             },
           }),
-        () => done(undefined),
+        () => done(undefined)
       )
     }),
   prompt: ({ title, value, placeholder }) =>
@@ -94,7 +94,7 @@ export const dialogsFromApi = (api: TuiPluginApi): Dialogs => ({
               api.ui.dialog.clear()
             },
           }),
-        () => done(undefined),
+        () => done(undefined)
       )
     }),
   view: ({ title, body }) =>
@@ -103,9 +103,13 @@ export const dialogsFromApi = (api: TuiPluginApi): Dialogs => ({
     }),
 })
 
-export const deriveLiveStatus = (api: TuiPluginApi, settings: GlobalSettings) => {
+export const deriveLiveStatus = (
+  api: TuiPluginApi,
+  settings: GlobalSettings
+) => {
   const kiloSessionId =
-    api.route?.current?.name === "session" && typeof api.route.current.params?.sessionID === "string"
+    api.route?.current?.name === 'session' &&
+    typeof api.route.current.params?.sessionID === 'string'
       ? api.route.current.params.sessionID
       : undefined
   // Same precedence as the server: env, then hosts.kilo.workspace, then the "kilo" default.
@@ -113,7 +117,7 @@ export const deriveLiveStatus = (api: TuiPluginApi, settings: GlobalSettings) =>
   const liveWorkspace =
     process.env.HONCHO_WORKSPACE?.trim() ||
     process.env.HONCHO_WORKSPACE_ID?.trim() ||
-    (typeof configuredWorkspace === "string" && configuredWorkspace.trim()) ||
+    (typeof configuredWorkspace === 'string' && configuredWorkspace.trim()) ||
     DEFAULT_SETTINGS.workspace
   return {
     workspaceName: liveWorkspace,
@@ -132,7 +136,7 @@ export const buildCommands = (api: TuiPluginApi) =>
     title: command.title,
     value: command.id,
     description: command.description,
-    category: "Honcho",
+    category: 'Honcho',
     slash: { name: command.slash },
     onSelect: () => {
       void runGuarded(sessionFromApi(api), command)
@@ -145,5 +149,5 @@ export const tui: TuiPlugin = async (api, _options, meta) => {
     void runRecall(sessionFromApi(api)).catch(() => undefined)
   })
   // "same" means this exact plugin build loaded before, so the user has already seen the offer.
-  if (meta?.state !== "same") void offerSetup(sessionFromApi(api))
+  if (meta?.state !== 'same') void offerSetup(sessionFromApi(api))
 }

@@ -48,7 +48,9 @@ class TestLoad:
         assert CLIConfig.load().api_key == ""
 
     def test_reads_environment_url(self, cfg_path):
-        cfg_path.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"}))
+        cfg_path.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
         loaded = CLIConfig.load()
         assert loaded.base_url == "http://localhost:8000"
         assert loaded.api_key == "k"
@@ -72,17 +74,19 @@ class TestLoad:
 
     def test_garbage_access_expires_at_treated_as_expired(self, cfg_path):
         """Hand-edited/corrupt expiry degrades to the refresh path, not a crash."""
-        cfg_path.write_text(json.dumps(
-            {"oauth": {"accessToken": "x", "accessExpiresAt": "not-a-number"}}
-        ))
+        cfg_path.write_text(
+            json.dumps(
+                {"oauth": {"accessToken": "x", "accessExpiresAt": "not-a-number"}}
+            )
+        )
         loaded = CLIConfig.load()
         assert loaded.oauth is not None
         assert loaded.oauth.access_valid() is False
 
     def test_numeric_string_access_expires_at_parses(self, cfg_path):
-        cfg_path.write_text(json.dumps(
-            {"oauth": {"accessToken": "x", "accessExpiresAt": "12345"}}
-        ))
+        cfg_path.write_text(
+            json.dumps({"oauth": {"accessToken": "x", "accessExpiresAt": "12345"}})
+        )
         loaded = CLIConfig.load()
         assert loaded.oauth is not None
         assert loaded.oauth.access_expires_at == 12345.0
@@ -158,7 +162,9 @@ class TestOAuth:
         )
 
     def test_round_trips_oauth_block(self, cfg_path):
-        CLIConfig(base_url="http://localhost:8000", oauth=self._tokens(9999999999)).save()
+        CLIConfig(
+            base_url="http://localhost:8000", oauth=self._tokens(9999999999)
+        ).save()
         loaded = CLIConfig.load()
         assert loaded.oauth is not None
         assert loaded.oauth.access_token == "hch-at-x"
@@ -168,7 +174,14 @@ class TestOAuth:
     def test_oauth_persists_camelcase_keys(self, cfg_path):
         CLIConfig(base_url="http://localhost:8000", oauth=self._tokens(1234)).save()
         on_disk = json.loads(cfg_path.read_text())["oauth"]
-        assert set(on_disk) == {"accessToken", "refreshToken", "accessExpiresAt", "clientId", "scope", "host"}
+        assert set(on_disk) == {
+            "accessToken",
+            "refreshToken",
+            "accessExpiresAt",
+            "clientId",
+            "scope",
+            "host",
+        }
 
     def test_save_preserves_foreign_keys_with_oauth(self, cfg_path):
         cfg_path.write_text(json.dumps({"hosts": {"claude_code": {"peerName": "u"}}}))
@@ -185,7 +198,9 @@ class TestOAuth:
     def test_api_key_preserved_on_device_login(self, cfg_path):
         """apiKey is shared with sibling tools — device login must not delete it."""
         cfg_path.write_text(json.dumps({"apiKey": "shared-key"}))
-        CLIConfig(base_url="http://localhost:8000", oauth=self._tokens(9999999999)).save()
+        CLIConfig(
+            base_url="http://localhost:8000", oauth=self._tokens(9999999999)
+        ).save()
         on_disk = json.loads(cfg_path.read_text())
         assert on_disk["apiKey"] == "shared-key"
         assert on_disk["oauth"]["accessToken"] == "hch-at-x"
@@ -261,6 +276,7 @@ class TestOAuth:
 def test_save_sets_600_permissions(cfg_path):
     """Config with plaintext API key must be owner-readable only on POSIX."""
     import stat
+
     CLIConfig(base_url="http://localhost:8000", api_key="sekret").save()
     mode = stat.S_IMODE(os.stat(cfg_path).st_mode)
     # chmod(0o600) → rw- --- ---
@@ -272,4 +288,6 @@ def test_client_kwargs_identify_the_cli_as_the_host():
     harness traffic, not direct SDK use."""
     kwargs = get_client_kwargs(CLIConfig(workspace_id="ws"))
 
-    assert kwargs["default_headers"]["X-Honcho-Host"].startswith(f"honcho-cli/{__version__} (")
+    assert kwargs["default_headers"]["X-Honcho-Host"].startswith(
+        f"honcho-cli/{__version__} ("
+    )

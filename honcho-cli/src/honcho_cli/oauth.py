@@ -185,7 +185,9 @@ def _token_from_body(body: dict[str, Any]) -> TokenResponse:
             config=body.get("config") or {},
         )
     except (KeyError, TypeError, ValueError) as e:
-        raise OAuthFlowError("invalid_response", f"malformed token response: {e}") from e
+        raise OAuthFlowError(
+            "invalid_response", f"malformed token response: {e}"
+        ) from e
 
 
 def poll_for_token(
@@ -205,7 +207,9 @@ def poll_for_token(
     deadline = monotonic() + device.expires_in
     while True:
         if monotonic() >= deadline:
-            raise AuthorizationTimeout("expired_token", "Timed out waiting for approval")
+            raise AuthorizationTimeout(
+                "expired_token", "Timed out waiting for approval"
+            )
         sleep(interval)
         resp = _post(
             endpoints.token_url,
@@ -219,7 +223,9 @@ def poll_for_token(
             try:
                 body = resp.json()
             except ValueError as e:
-                raise OAuthFlowError("invalid_response", "non-JSON token response") from e
+                raise OAuthFlowError(
+                    "invalid_response", "non-JSON token response"
+                ) from e
             return _token_from_body(body)
 
         error, desc = _error_from_response(resp)

@@ -10,7 +10,7 @@ preflight check before a protected write.
 from dataclasses import dataclass, field
 from typing import Literal
 
-from sqlalchemy import ColumnElement, and_, exists, or_, select
+from sqlalchemy import ColumnElement, and_, exists, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import QueryableAttribute, aliased
 from sqlalchemy.orm.util import AliasedClass
@@ -251,6 +251,52 @@ def live_message_row(
         _workspace_live(message.tenant_id, message.workspace_name),
         _session_live(message.tenant_id, message.workspace_name, message.session_name),
         _peer_live(message.tenant_id, message.workspace_name, message.peer_name),
+    )
+
+
+def live_message_in_session(
+    workspace_name: str, session_name: str
+) -> ColumnElement[bool]:
+    """Messages of one session, filtered as `live_message_row` filters them.
+
+    For reads of a single session. `live_message_row` correlates every parent
+    check with the message row, which leaves Postgres free to plan the peer
+    check as a join driven by the peers. The planner underestimates the
+    messages per peer, so a page of a large session read the whole session
+    and probed the workspace and session once per row. Here the
+    workspace and session checks use the request's values and run once, and
+    OFFSET 0 keeps the peer check a per-row subplan, so the page reads the
+    ordered session index and stops at its LIMIT.
+    """
+    tenant_id = models.scoped_tenant_id()
+    workspace = aliased(models.Workspace)
+    session = aliased(models.Session)
+    peer = aliased(models.Peer)
+    return and_(
+        models.Message.tenant_id == tenant_id,
+        models.Message.workspace_name == workspace_name,
+        models.Message.session_name == session_name,
+        models.Message.deleted_at.is_(None),
+        exists().where(
+            workspace.tenant_id == tenant_id,
+            workspace.name == workspace_name,
+            workspace.deleted_at.is_(None),
+        ),
+        exists().where(
+            session.tenant_id == tenant_id,
+            session.workspace_name == workspace_name,
+            session.name == session_name,
+            session.deleted_at.is_(None),
+        ),
+        select(peer.id)
+        .where(
+            peer.tenant_id == tenant_id,
+            peer.workspace_name == workspace_name,
+            peer.name == models.Message.peer_name,
+            peer.deleted_at.is_(None),
+        )
+        .offset(literal_column("0"))
+        .exists(),
     )
 
 
