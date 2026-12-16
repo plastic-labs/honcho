@@ -880,7 +880,11 @@ async def get_active_peers(
     if session_names is not None:
         msg_filters.append(models.Message.session_name.in_(session_names))
 
-    # Subquery: aggregate messages per peer within the activity window
+    # Messages per peer within the activity window, computed once. MATERIALIZED
+    # keeps Postgres from running the aggregation again for every peer row: on a
+    # workspace the planner has no statistics for (a new tenant or workspace),
+    # it estimates one peer, puts the aggregation on the inner side of a nested
+    # loop, and reruns it once per peer, which is quadratic in the workspace.
     subq = (
         select(
             models.Message.peer_name,
@@ -889,7 +893,8 @@ async def get_active_peers(
         )
         .where(*msg_filters)
         .group_by(models.Message.peer_name)
-        .subquery()
+        .cte("peer_activity")
+        .prefix_with("MATERIALIZED")
     )
 
     columns = (
