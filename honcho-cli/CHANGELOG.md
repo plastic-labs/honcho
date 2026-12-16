@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The ingest commands list imported peers through `ingest_peers()` (`GET /ingest/peers`), so the CLI needs the honcho-ai release that renames `ingest_people()` and a server with `/ingest/peers`; raise its `honcho-ai` minimum with that release (#1759)
+
 ## [0.8.0] - 2026-12-14
 
 ### Added

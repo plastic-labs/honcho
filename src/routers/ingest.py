@@ -438,13 +438,6 @@ async def estimate(
 
 
 @router.get(
-    # Older SDKs call it `/people`; it stays served, unadvertised.
-    "/people",
-    response_model=Page[schemas.IngestPeer] | CursorPage[schemas.IngestPeer],
-    dependencies=[Depends(require_auth(workspace_name="workspace_id"))],
-    include_in_schema=False,
-)
-@router.get(
     "/peers",
     response_model=Page[schemas.IngestPeer] | CursorPage[schemas.IngestPeer],
     dependencies=[Depends(require_auth(workspace_name="workspace_id"))],

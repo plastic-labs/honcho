@@ -174,20 +174,6 @@ def test_a_people_window_that_ends_before_it_starts_is_refused(
     assert response.status_code == 422, response.text
 
 
-def test_the_old_people_path_still_lists_peers(client: TestClient) -> None:
-    """Older SDKs call `/ingest/people`; it serves the same list, unadvertised."""
-    workspace = _workspace(client)
-    _import(client, workspace)
-
-    old = client.get(f"/v3/workspaces/{workspace}/ingest/people")
-
-    assert old.status_code == 200, old.text
-    assert old.json() == _people(client, workspace)
-    paths = client.get("/openapi.json").json()["paths"]
-    assert "/v3/workspaces/{workspace_id}/ingest/peers" in paths
-    assert "/v3/workspaces/{workspace_id}/ingest/people" not in paths
-
-
 def test_people_page_in_both_pagination_modes(client: TestClient) -> None:
     workspace = _workspace(client)
     _import(client, workspace)
