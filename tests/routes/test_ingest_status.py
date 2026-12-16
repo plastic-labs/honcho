@@ -369,6 +369,28 @@ def test_records_with_explicit_targets_are_reviewed_too(client: TestClient) -> N
     )
 
 
+def test_a_person_without_accounts_stays_listed_outside_a_window(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client)
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={
+            "derive": "later",
+            "records": [
+                _record(1, JESS, "dev", peer_id="alice", session_id="planning"),
+                _record(5, MAYA, "dev"),
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    people = _people(client, workspace, since="2026-11-04T10:03:00Z")["items"]
+
+    assert {p["peer_id"]: p["messages"] for p in people}["alice"] == 0
+    assert len(people) == 2
+
+
 @pytest.mark.asyncio
 async def test_an_untrusted_binding_lends_no_accounts(
     client: TestClient, db_session: AsyncSession

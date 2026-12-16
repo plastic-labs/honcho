@@ -24,7 +24,7 @@ import datetime
 from collections.abc import Iterable
 from typing import Any
 
-from sqlalchemy import Select, case, func, literal, null, select
+from sqlalchemy import Select, and_, case, func, literal, null, select
 from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -170,8 +170,19 @@ def _people(
     )
     # Who wrote each ingested record is its message's author, which an
     # explicit `peer_id` sets without any binding.
+    # The window filters only the count: an author with no binding is listed
+    # through this subquery alone, so their row must stay when none of their
+    # records falls in the window.
+    in_window = [
+        *([message.created_at >= since] if since is not None else []),
+        *([message.created_at < until] if until is not None else []),
+    ]
+    count = func.count(record.id)
+    if in_window:
+        count = count.filter(and_(*in_window))
     written = (
-        select(message.peer_name, func.count(record.id).label("messages"))
+        select(message.peer_name, count.label("messages"))
+        .select_from(record)
         .join(
             message,
             (message.tenant_id == record.tenant_id)
@@ -182,8 +193,6 @@ def _people(
             record.tenant_id == tenant_id,
             record.workspace_name == workspace_name,
             _in_active_session(record),
-            *([message.created_at >= since] if since is not None else []),
-            *([message.created_at < until] if until is not None else []),
         )
         .group_by(message.peer_name)
         .subquery("written")
