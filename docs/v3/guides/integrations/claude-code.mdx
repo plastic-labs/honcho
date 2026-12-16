@@ -10,7 +10,7 @@ Give Claude Code long-term memory that survives context wipes, session restarts,
 Already using claude-mem? See [how claude-mem and Honcho compare](https://honcho.dev/vs/claude-mem).
 
 <Note>
-This page describes plugin v0.4.1. Version 0.4 removed many settings from earlier versions, including `saveMessages`, `enabled`, `redactPatterns`, `injection` and `sessionStrategy`. If your config still has them, see [Upgrading from earlier versions](#upgrading-from-earlier-versions).
+This page describes plugin v0.4.2. Version 0.4 removed many settings from earlier versions, including `redactPatterns` and `injection`, and `saveMessages` and `enabled` from the global config. Version 0.4.2 reads `sessionStrategy` again. If your config still has them, see [Upgrading from earlier versions](#upgrading-from-earlier-versions).
 </Note>
 
 <Tip>
@@ -75,15 +75,19 @@ Messages are uploaded as written. There is no redaction step, so don't paste sec
 
 The plugin does not upload tool calls or their output (file contents, command output, diffs), git events, or slash commands. Messages injected by the harness, such as system reminders and sub-agent hand-backs, are not saved as your words.
 
+Prompts that an agent wrote rather than you, such as the brief a coordinator hands a new session or a `claude -p` run started by another session's agent, are saved on your peer with message metadata that says so: `subagent: true`, `parent_session_id` when the parent session is known, and `handoff: true` for the brief that opened the session.
+
+A one-shot `claude -p` run also saves its last prompt and reply. Claude Code exits right after the reply and cancels the hooks that upload it, so the `SessionEnd` hook saves what they were cut off from. This is best effort: Claude Code gives `SessionEnd` hooks about 1.5 seconds in total, so on a slow connection to Honcho the last turn can still be lost.
+
 ### Turning It Off
 
-There is no setting to pause saving. To stop the plugin, disable it in Claude Code's `/plugin` menu, and enable it again when you're done. To remove it for good, uninstall it:
+There is no global setting to pause saving. A repository's `.honcho/config.json` can keep one project out with `saveMessages: false` or `enabled: false` (see [Per-project configuration](#per-project-configuration)). To stop the plugin everywhere, disable it in Claude Code's `/plugin` menu, and enable it again when you're done. To remove it for good, uninstall it:
 
 ```
 /plugin uninstall honcho@honcho
 ```
 
-The `saveMessages` and `enabled` settings and the `HONCHO_SAVE_MESSAGES` and `HONCHO_ENABLED` environment variables from earlier versions are no longer read.
+The `saveMessages` and `enabled` settings in `~/.honcho/config.json` and the `HONCHO_SAVE_MESSAGES` and `HONCHO_ENABLED` environment variables from earlier versions are no longer read.
 
 ## How It Works
 
@@ -94,7 +98,7 @@ The plugin hooks into Claude Code's lifecycle events:
 | `SessionStart` | Joins this chat's session to its repo and machine scopes, and injects the memory directives and your peer card |
 | `UserPromptSubmit` | Saves your prompt. Nothing is retrieved per turn |
 | `Stop` | Saves Claude's reply |
-| `SessionEnd` | Clears local per-chat state |
+| `SessionEnd` | Saves the last turn of a `claude -p` run if Claude Code cancelled its upload, then clears local per-chat state |
 
 ### Memory Injection
 
@@ -117,11 +121,19 @@ Each Claude Code chat maps to one Honcho session whose id is the Claude Code ses
 
 New sessions also join two Honcho scopes: one named after the git repository (worktrees share the main repo's name; outside git, the directory name) and one named after the machine's hostname. Use them to ask about memory from just one project or one machine.
 
-This mapping isn't configurable. If you want a different session layout, connect to Honcho through the [Honcho MCP server](https://mcp.honcho.dev) and manage sessions yourself.
+To have chats share a session instead, set `sessionStrategy` in the `claude_code` block. It applies in every project:
+
+| `sessionStrategy` | Session |
+| --- | --- |
+| `"per-repo"` | One per git repository, named after the repository's folder (lowercased), from any folder inside it. Outside a repository, the working directory's name |
+| `"per-directory"` | One per working directory, named after that folder |
+| unset | One per chat, as above |
+
+A repository's `.honcho/config.json` can set its own `sessionStrategy`, or pin one `sessionName`, for that project (see [Per-project configuration](#per-project-configuration)). For any other layout, connect to Honcho through the [Honcho MCP server](https://mcp.honcho.dev) and manage sessions yourself.
 
 ## Configuration
 
-All configuration lives in `~/.honcho/config.json`, which the plugin shares with other Honcho tools. You can edit it directly, use `/honcho set <field> <value>`, or use the `set_config` MCP tool. Environment variables override the file.
+Configuration lives in `~/.honcho/config.json`, which the plugin shares with other Honcho tools. A repository can override it for its own tree with `.honcho/config.json` (see [Per-project configuration](#per-project-configuration)). You can edit it directly, use `/honcho set <field> <value>`, or use the `set_config` MCP tool. Environment variables override the file.
 
 Each tool keeps its settings in its own block under `hosts`, and the plugin reads only `hosts.claude_code`. Nothing at the top level is read.
 
@@ -148,6 +160,38 @@ Each tool keeps its settings in its own block under `hosts`, and the plugin read
 - `apiKey`: "Use an API key", for a key from app.honcho.dev or a self-hosted Honcho. Browser sign-in is cloud-only.
 
 `HONCHO_API_KEY` overrides both.
+
+### Per-Project Configuration
+
+A repository can hold its own `.honcho/config.json` that overrides `~/.honcho/config.json` for everything under it, most often to keep a project's memory in its own workspace:
+
+```jsonc
+// <repo>/.honcho/config.json   (add .honcho/ to the repo's .gitignore)
+{
+  "hosts": {
+    "claude_code": {
+      "workspace": "my-project",
+      "sessionName": "my-project"   // optional: one session for every chat in this repo
+    }
+  }
+}
+```
+
+- Only the fields the file sets change; everything else, including your credential, comes from the global file. `HONCHO_*` environment variables still win.
+- The nearest file above the working directory wins. The search stops below your home directory.
+- The plugin never writes the file, and `/honcho set` refuses a field it sets. `/honcho status` shows when one is active.
+- Keep it out of git. Session start warns when the file is tracked.
+- A project can use its own server by setting `baseUrl` and `apiKey` together. Your global key or `HONCHO_API_KEY` is only ever sent to your global server.
+
+| Field | Effect |
+| --- | --- |
+| `workspace`, `peerName`, `aiPeer`, `baseUrl`, `apiKey` | Replace the global setting for this project. Set `apiKey` only for a different server |
+| `dashboardUrl` | The session link for the project's own server (see [Linking your own dashboard](#linking-your-own-dashboard)) |
+| `sessionName` | Every chat in the project writes to this one session |
+| `sessionStrategy` | `"per-repo"` or `"per-directory"`, as in [Sessions](#sessions), for this project |
+| `splitSubmodules` | `true`: a nested git repository gets its own repo scope |
+| `saveMessages` | `false`: the project's messages are not uploaded, live or by `/honcho import` |
+| `enabled` | `false`: the plugin's hooks do nothing in the project, and its memory tools answer that Honcho is off |
 
 ### Host-Aware Configuration
 
@@ -177,13 +221,33 @@ Environment variables override `hosts.claude_code` in `~/.honcho/config.json`.
 
 Via config file:
 ```json
-{ "hosts": { "claude_code": { "baseUrl": "http://localhost:8000" } } }
+{ "schemaVersion": 2, "hosts": { "claude_code": { "baseUrl": "http://localhost:8000" } } }
 ```
 
 Or via env var:
 ```bash
 export HONCHO_BASE_URL="http://localhost:8000"
 ```
+
+A `baseUrl` with a path, such as a server behind a reverse proxy at `https://example.com/honcho`, keeps its path. Don't add `/v3`; a trailing `/v3` is ignored.
+
+### Linking Your Own Dashboard
+
+On Honcho cloud, a session links to app.honcho.dev. A self-hosted server has no link until you set `dashboardUrl` in the `claude_code` block, with `{workspace}` and `{session}` where those names go:
+
+```json
+{
+  "hosts": {
+    "claude_code": {
+      "baseUrl": "http://localhost:8000",
+      "dashboardUrl": "http://localhost:3000/#/messages?ws={workspace}&session={session}",
+      "schemaVersion": 2
+    }
+  }
+}
+```
+
+The pane's "open in Honcho" button, `/honcho status` and `get_config` show the link.
 
 ## Building with Teammates
 
@@ -243,7 +307,7 @@ The plugin provides these tools via MCP:
 | `/honcho status` | Show connection state, workspace, and session info |
 | `/honcho config` | Show the current configuration |
 | `/honcho set <field> <value>` | Change a configuration field |
-| `/honcho import` | Backfill past Claude Code sessions (`--yes` to upload) |
+| `/honcho import` | Backfill past Claude Code sessions (`--yes` to upload). Reads `$CLAUDE_CONFIG_DIR/projects` when `CLAUDE_CONFIG_DIR` is set |
 | `/honcho:interview` | Interview to capture stable, cross-project user preferences |
 | `/honcho:insights` | Distill memory into CLAUDE.md edits, style rules, and skill ideas |
 
@@ -272,11 +336,11 @@ At session start, the plugin copies top-level settings and old key names (such a
 
 | Removed | What to do instead |
 | --- | --- |
-| `saveMessages`, `HONCHO_SAVE_MESSAGES`, `enabled`, `HONCHO_ENABLED` | Every message is saved. To stop, disable the plugin in `/plugin` or uninstall it |
+| `saveMessages`, `HONCHO_SAVE_MESSAGES`, `enabled`, `HONCHO_ENABLED` | Every message is saved. To stop, disable the plugin in `/plugin` or uninstall it. A project's `.honcho/config.json` can still set them for that project |
 | `saveToolUse`, `HONCHO_SAVE_TOOL_USE`, `redactPatterns` | Tool use is no longer captured, so there is nothing to redact |
 | `saveGitEvents`, `HONCHO_SAVE_GIT_EVENTS` | Git events are no longer captured |
 | `injection`, `contextRefresh`, `messageUpload` | Session start always injects the directives and your peer card; nothing is injected per prompt |
-| `sessionStrategy`, `sessionPeerPrefix` | Each chat is its own session (see [Sessions](#sessions)) |
+| `sessionPeerPrefix` | Each chat is its own session by default; `sessionStrategy` is read again from 0.4.2 (see [Sessions](#sessions)) |
 | `reasoningLevel` | `chat` defaults to `medium`; Claude can pass `reasoning_level` per call |
 | `rememberTool`, `honcho_remember` | Use `chat`; Claude can call it several times in parallel |
 | `observationMode` | Recall always reads your own view (what was `unified`) |
