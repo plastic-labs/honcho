@@ -647,3 +647,24 @@ def test_a_mention_of_claude_is_the_agent_without_its_commits(tmp_path: Path) ->
     by_id = {r["source_id"]: r for r in _read(out, "records.jsonl")}
     [claude] = by_id["PC_9"]["participants"]
     assert claude["name"] == "claude" and claude["bot"] is True
+
+
+def test_the_claude_app_keeps_its_bot_login(tmp_path: Path) -> None:
+    """The Claude GitHub App's login is also `claude`: it stays `claude[bot]`,
+    so `@claude[bot]` names the App, not the coding agent's account."""
+    fake = FakeGitHub()
+    app_bot = {"__typename": "Bot", "login": "claude", "databaseId": 555, "name": None}
+    fake.pulls[0]["comments"] = page(
+        [
+            item("PC_8", "2026-11-03T08:30:00Z", app_bot, "Review done."),
+            item("PC_9", "2026-11-03T09:00:00Z", ALEX, "@claude[bot] thanks"),
+        ]
+    )
+    out = tmp_path / "export"
+
+    export(_client(fake), ["acme/web"], [], lambda: JsonlSink(out))
+
+    by_id = {r["source_id"]: r for r in _read(out, "records.jsonl")}
+    [app] = by_id["PC_9"]["participants"]
+    assert (app["id"], app["bot"]) == ("555", True)
+    assert "claude" not in fake.looked_up

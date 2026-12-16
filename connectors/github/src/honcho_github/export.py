@@ -541,6 +541,9 @@ def records_for(
         key = found["id"] or f"login:{found['login']}"
         if (
             p is not None
+            # The Claude GitHub App is a Bot also named `claude`: it stays
+            # `claude[bot]`, so `@claude[bot]` names it.
+            and not p.get("bot")
             and instance == instance_for("github.com")
             and p["name"].casefold() in AGENT_LOGINS
         ):
