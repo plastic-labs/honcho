@@ -20,7 +20,11 @@ from src.exceptions import ResourceNotFoundException, ValidationException
 from src.models import Message
 from src.organizer.run import refresh_suggestions
 from src.reconciler.backfill import resolve_backfill, run_backfill_cycle
-from src.reconciler.queue_cleanup import cleanup_queue_items, cleanup_write_receipts
+from src.reconciler.queue_cleanup import (
+    cleanup_queue_items,
+    cleanup_write_receipts,
+    erase_orphaned_write_receipts,
+)
 from src.reconciler.sync_vectors import run_vector_reconciliation_cycle
 from src.reconciler.tenant_purge import run_tenant_purge_cycle
 from src.schemas import ReconcilerType, ResolvedConfiguration
@@ -417,7 +421,8 @@ async def process_reconciler(payload: ReconcilerPayload) -> None:
     Currently supports:
     - sync_vectors: Syncs pending documents/message embeddings to vector store
       and cleans up soft-deleted documents.
-    - cleanup_queue: Removes old processed queue items.
+    - cleanup_queue: Removes old processed queue items and expired write
+      receipts, and erases the receipts of deleted sessions.
     - prune_dream_history: Marks stale Representation History runs
       interrupted and, when a retention window is set, prunes runs past it.
     - enqueue_ingest: Queues ingest records left `pending`.
@@ -467,6 +472,7 @@ async def process_reconciler(payload: ReconcilerPayload) -> None:
         logger.debug("Processing cleanup_queue task")
         deleted_count = await cleanup_queue_items()
         await cleanup_write_receipts()
+        await erase_orphaned_write_receipts()
 
         duration_ms = (time.perf_counter() - start_time) * 1000
 

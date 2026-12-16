@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- The queue cleanup erases the write receipts of deleted sessions that the deletion's own erasure left. That erasure is best effort, and when it failed the entries stayed as written in storage, `pending` ones included, until retention deleted their receipt; reads already reported such a receipt as `erased`. The cleanup skips a receipt another transaction holds and takes it on a later run (#1740)
+
 ## [3.9.0] - 2026-12-14
 
 ### Added

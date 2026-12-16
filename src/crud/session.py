@@ -910,8 +910,8 @@ async def delete_session(
         raise e
 
     # After the commit, in transactions of their own (see the helper). Best
-    # effort: the session is gone either way, and a receipt left unerased is
-    # deleted by retention.
+    # effort: the session is gone either way, and the queue cleanup erases a
+    # receipt left unerased.
     try:
         await erase_deleted_session_receipts(
             db, workspace_name=workspace_name, session_ids=[session_id]
