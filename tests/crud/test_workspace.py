@@ -1,6 +1,8 @@
+from typing import Any
+
 import pytest
 from nanoid import generate as generate_nanoid
-from sqlalchemy import select
+from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models, schemas
@@ -975,3 +977,81 @@ class TestWorkspaceCreateRace:
         )
         assert result.created is False
         assert result.resource.auto_enabled_at is not None
+
+
+def _aggregate_loops(plan: dict[str, Any]) -> list[int]:
+    """Actual Loops of every Aggregate node in an EXPLAIN (FORMAT JSON) plan tree."""
+    loops: list[int] = []
+    if plan.get("Node Type") == "Aggregate":
+        loops.append(int(plan["Actual Loops"]))
+    children: list[dict[str, Any]] = plan.get("Plans", [])
+    for child in children:
+        loops.extend(_aggregate_loops(child))
+    return loops
+
+
+@pytest.mark.asyncio
+async def test_get_active_peers_aggregates_messages_once_under_a_nested_loop(
+    db_session: AsyncSession,
+):
+    """The per-peer message aggregation runs once, whatever join the planner picks.
+
+    A workspace the planner has no statistics for (a new tenant's) is estimated at
+    one peer, and the planner then puts the aggregation on the inner side of a
+    nested loop and reruns it for every peer. Turning off the other joins and
+    Materialize gives that plan here.
+    """
+
+    workspace = str(generate_nanoid())
+    peers = [f"peer-{i}" for i in range(6)]
+    db_session.add(models.Workspace(name=workspace))
+    await db_session.flush()
+    db_session.add_all([models.Peer(name=p, workspace_name=workspace) for p in peers])
+    db_session.add(models.Session(name="s", workspace_name=workspace))
+    await db_session.flush()
+    db_session.add_all(
+        [
+            models.Message(
+                workspace_name=workspace,
+                session_name="s",
+                peer_name=peer,
+                content="hello",
+                seq_in_session=i * 3 + n + 1,
+            )
+            for i, peer in enumerate(peers)
+            for n in range(3)
+        ]
+    )
+    await db_session.commit()
+
+    captured: list[tuple[str, Any]] = []
+
+    def capture(*args: Any) -> None:
+        # before_cursor_execute(conn, cursor, statement, params, context, executemany)
+        statement: str = args[2]
+        if "msg_count" in statement:
+            captured.append((statement, args[3]))
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        active = await crud.get_active_peers(db_session, workspace, limit=50)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert sorted(p.name for p in active) == peers
+    assert {p.message_count for p in active} == {3}
+
+    statement, params = captured[0]
+    for setting in ("enable_hashjoin", "enable_mergejoin", "enable_material"):
+        await db_session.execute(text(f"SET LOCAL {setting} = off"))
+    conn = await db_session.connection()
+    result = await conn.exec_driver_sql(
+        "EXPLAIN (ANALYZE, FORMAT JSON) " + statement, params
+    )
+    explained: list[dict[str, Any]] = result.scalar_one()
+    plan = explained[0]["Plan"]
+    await db_session.rollback()
+
+    loops = _aggregate_loops(plan)
+    assert loops, plan
+    assert all(n == 1 for n in loops), loops
