@@ -440,6 +440,25 @@ async def _observer_collections_merge(db: AsyncSession, _source_id: str) -> list
     ]
 
 
+async def _workspace_chat_overview(db: AsyncSession, _source_id: str) -> list[Any]:
+    # The workspace chat prefetch: stats, the most active peers, their cards.
+    stats = await crud.get_workspace_stats(db, "w")
+    peers = await crud.get_active_peers(db, "w", limit=5)
+    cards = [
+        await crud.get_peer_card(
+            db, workspace_name="w", observer=p.name, observed=p.name
+        )
+        for p in peers
+    ]
+    return [
+        stats.peer_count,
+        stats.session_count,
+        stats.message_count,
+        [p.name for p in peers],
+        cards,
+    ]
+
+
 _CASES: dict[str, _Case] = {
     "session messages read": _session_messages,
     "conclusions read with a source filter": _conclusions_by_source,
@@ -459,6 +478,7 @@ _CASES: dict[str, _Case] = {
     "session delete": _session_delete,
     "conclusion graph read": _graph_read,
     "conclusion graph overview": _graph_overview,
+    "workspace chat overview": _workspace_chat_overview,
 }
 
 
