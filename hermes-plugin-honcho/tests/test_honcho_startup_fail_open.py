@@ -126,34 +126,37 @@ def test_first_turn_prefetch_waits_for_init_within_a_bound():
             provider._prefetch_thread.join(timeout=10)
 
 
-def test_honcho_sync_turn_waits_for_full_background_startup(monkeypatch):
-    """Manager assignment alone is not readiness while background init continues."""
-    provider = HonchoMemoryProvider()
+def _start_blocked_init(monkeypatch, provider, release_card, written):
+    """initialize() with a session init that stops in its card fetch until ``release_card`` is set. Writes
+    land in ``written``."""
     cfg = _configured_config()
-    session_created = threading.Event()
     card_started = threading.Event()
-    release_card = threading.Event()
-    get_calls = []
 
     class StartupManager:
         def __init__(self, *args, **kwargs):
             pass
 
-        def get_or_create(self, session_key):
-            get_calls.append(session_key)
-            session_created.set()
-            return SimpleNamespace(messages=[])
+        def get_or_create(self, session_key, **kwargs):
+            return SimpleNamespace(
+                add_message=lambda role, content, **kw: written.append((role, content))
+            )
 
         def get_peer_card(self, session_key):
             card_started.set()
-            release_card.wait(timeout=5)
+            release_card.wait(timeout=10)
             return []
 
         def dialectic_query(self, *args, **kwargs):
             return ""
 
-        def _flush_session(self, session):
+        def resolve_author_peer_id(self, *args, **kwargs):
+            return None
+
+        def save(self, session):
             pass
+
+        def create_conclusion(self, session_key, content):
+            written.append(("conclusion", content))
 
     monkeypatch.setattr(
         "hermes_plugin_honcho.client.HonchoClientConfig.from_global_config",
@@ -165,27 +168,75 @@ def test_honcho_sync_turn_waits_for_full_background_startup(monkeypatch):
     monkeypatch.setattr(
         "hermes_plugin_honcho.session.HonchoSessionManager", StartupManager
     )
-
     provider.initialize("session-1", platform="cli")
+    assert card_started.wait(timeout=2)
+    assert provider._manager is not None
+    assert provider._session_initialized is False
+
+
+def _finish(provider, release_card):
+    release_card.set()
+    for thread in (
+        provider._init_thread,
+        provider._sync_thread,
+        provider._memwrite_thread,
+        provider._prefetch_thread,
+    ):
+        if thread is not None:
+            thread.join(timeout=5)
+
+
+def test_honcho_sync_turn_saves_a_turn_that_ends_during_session_init(monkeypatch):
+    """A turn that ends while session init runs waits for it on Hermes' memory worker, writes nothing
+    before init is done, and is saved once it is (#1729)."""
+    provider, release_card, written = HonchoMemoryProvider(), threading.Event(), []
+    _start_blocked_init(monkeypatch, provider, release_card, written)
     try:
-        assert session_created.wait(timeout=1)
-        assert card_started.wait(timeout=1)
-        assert provider._manager is not None
-        assert provider._session_initialized is False
+        worker = threading.Thread(target=provider.sync_turn, args=("hello", "world"))
+        worker.start()
+        worker.join(timeout=0.3)
+        assert worker.is_alive()
+        assert written == []
 
-        provider.sync_turn("hello", "world")
-
-        assert provider._sync_thread is None
-        assert get_calls == ["test-session"]
-    finally:
         release_card.set()
-        init_thread = getattr(provider, "_init_thread", None)
-        if init_thread:
-            init_thread.join(timeout=1)
-        if provider._prefetch_thread:
-            provider._prefetch_thread.join(timeout=1)
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        provider._sync_thread.join(timeout=5)
+        assert written == [("user", "hello"), ("assistant", "world")]
+    finally:
+        _finish(provider, release_card)
 
-    assert provider._session_initialized is True
+
+def test_honcho_sync_turn_gives_up_on_a_session_init_that_outlasts_the_wait(
+    monkeypatch, caplog
+):
+    """The wait is bounded below Hermes' 30 s stall limit; a turn it outlasts is dropped with a warning."""
+    monkeypatch.setattr("hermes_plugin_honcho._INIT_WRITE_WAIT_S", 0.2)
+    provider, release_card, written = HonchoMemoryProvider(), threading.Event(), []
+    _start_blocked_init(monkeypatch, provider, release_card, written)
+    try:
+        provider.sync_turn("hello", "world")
+        assert provider._sync_thread is None
+        assert "still running" in caplog.text
+    finally:
+        _finish(provider, release_card)
+    assert written == []
+
+
+def test_honcho_on_memory_write_during_session_init_is_mirrored_after_it(
+    monkeypatch,
+):
+    """The memory tool runs on the agent's thread, so the mirror waits for init in its own thread (#1729)."""
+    provider, release_card, written = HonchoMemoryProvider(), threading.Event(), []
+    _start_blocked_init(monkeypatch, provider, release_card, written)
+    try:
+        provider.on_memory_write("add", "user", "prefers short answers")
+        assert written == []
+        release_card.set()
+        provider._memwrite_thread.join(timeout=5)
+        assert written == [("conclusion", "prefers short answers")]
+    finally:
+        _finish(provider, release_card)
 
 
 def test_honcho_system_prompt_gives_the_directives_while_background_init_runs(
@@ -332,58 +383,16 @@ def test_honcho_unresolved_peer_tool_error_names_the_fix_for_the_platform(
 # ---------------------------------------------------------------------------
 
 
-def test_honcho_sync_turn_skips_anchored_gateway_notifications():
-    """Known bracketed gateway wrappers must not become durable messages."""
-    wrappers = (
-        "[ASYNC DELEGATION BATCH COMPLETE — deleg_1]\nworker results follow",
-        "[ASYNC DELEGATION COMPLETE — deleg_2]",
-        "[CONTEXT COMPACTION — REFERENCE ONLY]\nsummary follows",
-        "[CONTEXT COMPACTION - REFERENCE ONLY]",
-        "[CONTEXT COMPACTION]",
-        "[PRIOR CONTEXT — for reference only; not a new message]",
-        "[Your active task list was preserved across context compression]",
-        "[CONTEXT SUMMARY]: previous context",
-        '[IMPORTANT: Background process 12 matched watch pattern "foo"\nCommand: x',
-        "[Heartbeat — recurring instruction, fires every 30m]\nCheck the inbox",
-    )
-
-    for wrapper in wrappers:
-        provider = HonchoMemoryProvider()
-        manager_calls = []
-
-        class Manager:
-            def get_or_create(self, session_key):
-                manager_calls.append(session_key)
-                return SimpleNamespace()
-
-        provider._config = _configured_config()
-        provider._manager = Manager()
-        provider._session_key = "test-session"
-        provider._session_initialized = True
-
-        provider.sync_turn(wrapper, "assistant reply")
-
-        assert provider._sync_thread is None, (
-            f"wrapper not suppressed: {wrapper[:60]!r}"
-        )
-        assert manager_calls == [], f"wrapper not suppressed: {wrapper[:60]!r}"
-
-
-@pytest.mark.parametrize("job_name", ["daily-digest", 'say "hi" daily'])
-def test_honcho_sync_turn_skips_cron_output_delivered_to_bot_chat(job_name):
-    """Hermes admits a cron job's output into Bot Chat as an inbound turn with no author. It is the
-    job's output, not the user's words, so it must not land on the user peer (#1672). Built with
-    Hermes' own formatter so a wording change there fails here."""
-    from cron.scheduler_delivery import bot_chat_message
-
-    turn = bot_chat_message({"name": job_name}, "3 PRs merged overnight.")
+def _recording_provider():
+    """A ready provider whose manager records every written message as (role, content)."""
     provider = HonchoMemoryProvider()
-    manager_calls = []
+    messages = []
 
     class Manager:
         def get_or_create(self, session_key, **kwargs):
-            manager_calls.append(session_key)
-            return SimpleNamespace(add_message=lambda *a, **k: None)
+            return SimpleNamespace(
+                add_message=lambda role, content, **kw: messages.append((role, content))
+            )
 
         def resolve_author_peer_id(self, *args, **kwargs):
             return None
@@ -395,12 +404,148 @@ def test_honcho_sync_turn_skips_cron_output_delivered_to_bot_chat(job_name):
     provider._manager = Manager()
     provider._session_key = "test-session"
     provider._session_initialized = True
+    return provider, messages
 
-    provider.sync_turn(turn, "Summary: three PRs merged.")
+
+def _sync(provider, user_content, reply="assistant reply"):
+    provider.sync_turn(user_content, reply)
     if provider._sync_thread is not None:
         provider._sync_thread.join(timeout=5)
 
-    assert manager_calls == [], f"cron output was written: {turn[:80]!r}"
+
+def test_honcho_sync_turn_keeps_only_the_reply_of_anchored_gateway_notifications():
+    """Known bracketed gateway wrappers must not become user messages; the agent's reply is still saved."""
+    wrappers = (
+        "[ASYNC DELEGATION BATCH COMPLETE — deleg_1]\nworker results follow",
+        "[ASYNC DELEGATION COMPLETE — deleg_2]",
+        "[CONTEXT COMPACTION — REFERENCE ONLY]\nsummary follows",
+        "[CONTEXT COMPACTION - REFERENCE ONLY]",
+        "[CONTEXT COMPACTION]",
+        "[PRIOR CONTEXT — for reference only; not a new message]",
+        "[Your active task list was preserved across context compression]",
+        "[CONTEXT SUMMARY]: previous context",
+        '[IMPORTANT: Background process 12 matched watch pattern "foo"\nCommand: x',
+        "[Heartbeat — recurring instruction, fires every 30m]\nCheck the inbox",
+        "A background fan-out of 3 subagent(s) you dispatched earlier has finished.",
+        "A background subagent you dispatched earlier has finished. You may have moved on.",
+    )
+
+    for wrapper in wrappers:
+        provider, messages = _recording_provider()
+        _sync(provider, wrapper)
+        assert messages == [("assistant", "assistant reply")], wrapper[:60]
+
+
+def _hermes_notices() -> list[str]:
+    """What Hermes v1.0.5 itself puts in the user slot for background processes and async delegations."""
+    from agent.completion_notices.rendering import (
+        ProcessNotificationBatch,
+        format_process_notification,
+    )
+
+    proc = {"session_id": "proc_9a7d7da8014a", "command": "make test"}
+    process_events = [
+        {**proc, "type": "completion", "exit_code": 0, "output": "12 passed"},
+        {**proc, "type": "watch_match", "pattern": "ERROR", "output": "ERROR: x"},
+        {**proc, "type": "heartbeat", "seq": 2, "elapsed": 120, "interval": 60},
+        {
+            "type": "watch_disabled",
+            "message": "Watch patterns disabled for process proc_9a7d7da8014a — too many matches. ",
+        },
+        {
+            "type": "watch_overflow_released",
+            "message": "Watch-pattern notifications resumed. 3 match event(s) were suppressed.",
+        },
+    ]
+    delegations = [
+        {"delegation_id": "deleg_1", "goal": "audit", "summary": "done"},
+        {
+            "delegation_id": "deleg_2",
+            "task_failure_notice": True,
+            "goals": ["a", "b"],
+            "results": [{"task_index": 0, "error": "boom"}],
+        },
+    ]
+    notices = [format_process_notification(evt) for evt in process_events]
+    notices += [
+        format_process_notification({"type": "async_delegation", **evt})
+        for evt in delegations
+    ]
+    completions = tuple(
+        (evt, format_process_notification(evt))
+        for evt in (process_events[0], {**process_events[0], "session_id": "proc_b2"})
+    )
+    batch = ProcessNotificationBatch(completions).render(
+        SimpleNamespace(is_completion_consumed=lambda session_id: False)
+    )
+    return [*notices, batch]
+
+
+@pytest.mark.parametrize("sender", ["", "[alice] "], ids=["own", "shared-session"])
+def test_honcho_sync_turn_keeps_only_the_reply_of_hermes_process_notices(sender):
+    """Background-process and async-delegation notices are Hermes' words, not the user's, also behind the
+    "[sender] " label of a shared session (#1530). Built with Hermes' own formatters."""
+    for notice in _hermes_notices():
+        provider, messages = _recording_provider()
+        _sync(provider, sender + notice)
+        assert messages == [("assistant", "assistant reply")], notice[:80]
+
+
+def test_honcho_sync_turn_keeps_only_the_reply_when_hermes_started_the_turn(
+    monkeypatch,
+):
+    """On Hermes v1.0.5 and later, turn_origin() names the turns Hermes started, whatever their text."""
+    monkeypatch.setattr(
+        "hermes_cli.plugin_session.turn_origin", lambda: "process_notification"
+    )
+    provider, messages = _recording_provider()
+    _sync(provider, "build finished, 12 tests passed")
+    assert messages == [("assistant", "assistant reply")]
+
+
+def test_honcho_sync_turn_keeps_only_the_reply_in_a_kanban_worker(monkeypatch):
+    """A Kanban worker's prompt is the dispatcher's, not the user's (#1346)."""
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_1234abcd")
+    provider, messages = _recording_provider()
+    _sync(provider, "work kanban task t_1234abcd")
+    assert messages == [("assistant", "assistant reply")]
+
+
+def test_honcho_sync_turn_keeps_a_kanban_prompt_hermes_credits_to_its_dispatcher(
+    monkeypatch,
+):
+    """Hermes v1.0.5 names the dispatcher as a bot author, so its prompt goes to that bot's a2a session."""
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_1234abcd")
+    provider, messages = _recording_provider()
+    provider._manager.resolve_author_peer_id = lambda *a, **kw: "kanban-dispatcher"
+    provider._manager.assistant_peer_id = lambda: "hermes"
+    provider.sync_turn(
+        "work kanban task t_1234abcd",
+        "assistant reply",
+        turn_author={
+            "id": "kanban-dispatcher",
+            "name": "kanban-dispatcher",
+            "is_bot": True,
+        },
+    )
+    provider._sync_thread.join(timeout=5)
+    assert messages == [
+        ("user", "work kanban task t_1234abcd"),
+        ("assistant", "assistant reply"),
+    ]
+
+
+@pytest.mark.parametrize("job_name", ["daily-digest", 'say "hi" daily'])
+def test_honcho_sync_turn_keeps_only_the_reply_to_cron_output_in_bot_chat(job_name):
+    """Hermes admits a cron job's output into Bot Chat as an inbound turn with no author. It is the
+    job's output, not the user's words, so it must not land on the user peer (#1672). Built with
+    Hermes' own formatter so a wording change there fails here."""
+    from cron.scheduler_delivery import bot_chat_message
+
+    turn = bot_chat_message({"name": job_name}, "3 PRs merged overnight.")
+    provider, messages = _recording_provider()
+    _sync(provider, turn, "Summary: three PRs merged.")
+    assert messages == [("assistant", "Summary: three PRs merged.")], turn[:80]
 
 
 @pytest.mark.parametrize(
@@ -420,8 +565,9 @@ def test_honcho_sync_turn_skips_cron_output_delivered_to_bot_chat(job_name):
     ],
     ids=["group-chat", "discussion"],
 )
-def test_honcho_sync_turn_skips_room_harness(harness):
-    """Group-chat and hosted Discussion harnesses must not become user speech."""
+def test_honcho_sync_turn_keeps_only_the_reply_of_a_room_harness(harness):
+    """Group-chat and hosted Discussion harnesses must not become user speech; the agent's own message
+    in the room is still saved (#1566)."""
     marker = harness.split(":", 1)[0]
     wrappers = (
         harness,
@@ -431,86 +577,16 @@ def test_honcho_sync_turn_skips_room_harness(harness):
     )
 
     for wrapper in wrappers:
-        provider = HonchoMemoryProvider()
-        manager_calls = []
-        messages = []
-
-        class Manager:
-            def get_or_create(self, session_key):
-                manager_calls.append(session_key)
-                return SimpleNamespace(
-                    add_message=lambda role, content, **kwargs: messages.append(
-                        (role, content)
-                    ),
-                )
-
-            def resolve_author_peer_id(self, session_key, author_id, author_name=None):
-                return None
-
-            def save(self, session):
-                pass
-
-        provider._config = _configured_config()
-        provider._manager = Manager()
-        provider._session_key = "test-session"
-        provider._session_initialized = True
-
-        provider.sync_turn(wrapper, "assistant reply")
-        if provider._sync_thread is not None:
-            provider._sync_thread.join(timeout=5)
-
-        assert provider._sync_thread is None, (
-            f"harness not suppressed: {wrapper[:60]!r}"
-        )
-        assert manager_calls == [], f"harness not suppressed: {wrapper[:60]!r}"
-        assert messages == [], f"harness turn was written: {messages!r}"
+        provider, messages = _recording_provider()
+        _sync(provider, wrapper)
+        assert messages == [("assistant", "assistant reply")], wrapper[:60]
 
 
-@pytest.mark.parametrize("marker", ["Group chat", "Discussion"])
-def test_honcho_sync_turn_skips_room_harness_before_session_init(monkeypatch, marker):
-    """Dropping a room harness must not kick off lazy session initialization."""
-    provider = HonchoMemoryProvider()
-    provider._config = _configured_config()
-
-    def unexpected_init():
-        pytest.fail("room harness reached session initialization")
-
-    monkeypatch.setattr(provider, "_ready_or_kick_init", unexpected_init)
-
-    provider.sync_turn(f'[{marker}: "Skill Handoff"] You are @slina', "assistant reply")
-
-    assert provider._session_initialized is False
-    assert provider._init_thread is None
+def test_honcho_sync_turn_skips_a_hermes_written_turn_with_no_reply():
+    provider, messages = _recording_provider()
+    provider.sync_turn("[ASYNC DELEGATION COMPLETE — deleg_2]", "  ")
     assert provider._sync_thread is None
-
-
-def test_honcho_sync_turn_skips_prose_gateway_notifications():
-    """Prose-form gateway notifications must not become durable messages."""
-    prose_wrappers = (
-        "A background fan-out of 3 subagent(s) you dispatched earlier has finished.",
-        "A background subagent you dispatched earlier has finished. You may have moved on.",
-    )
-
-    for wrapper in prose_wrappers:
-        provider = HonchoMemoryProvider()
-        manager_calls = []
-
-        class Manager:
-            def get_or_create(self, session_key):
-                manager_calls.append(session_key)
-                return SimpleNamespace()
-
-        provider._config = _configured_config()
-        provider._manager = Manager()
-        provider._session_key = "test-session"
-        provider._session_initialized = True
-
-        provider.sync_turn(wrapper, "assistant reply")
-
-        assert provider._sync_thread is None, (
-            f"prose wrapper not suppressed: {wrapper[:60]!r}"
-        )
-        assert manager_calls == [], f"prose wrapper not suppressed: {wrapper[:60]!r}"
+    assert messages == []
 
 
 def test_honcho_sync_turn_does_not_suppress_genuine_user_messages():

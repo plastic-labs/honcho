@@ -18,6 +18,7 @@ from hermes_plugin_honcho.session import (
     HonchoSessionManager,
 )
 from hermes_plugin_honcho.session_auth import _is_auth_error
+from honcho.http.exceptions import AuthenticationError
 
 
 def _host_block(refresh="hch-rt-old", expires_at=100):
@@ -331,46 +332,45 @@ class TestForceRefreshToken:
 
 
 class TestAuthErrorDetection:
-    def test_matches_honcho_token_message(self):
-        assert _is_auth_error(Exception("Invalid or expired access token"))
+    """Only a 401 the transport reported counts: a refresh replays the call, which may be a write
+    Honcho already accepted (#1293)."""
 
-    def test_matches_status_code_attr(self):
+    def test_the_sdk_authentication_error_counts(self):
+        assert _is_auth_error(AuthenticationError("Invalid or expired access token"))
+
+    def test_a_status_code_401_counts(self):
         exc = Exception("boom")
         exc.status_code = 401
         assert _is_auth_error(exc)
 
-    def test_matches_401_text(self):
-        assert _is_auth_error(Exception("HTTP 401 Unauthorized"))
-
-    def test_ignores_other_errors(self):
-        assert not _is_auth_error(Exception("connection reset by peer"))
-        assert not _is_auth_error(Exception("HTTP 500 internal error"))
-
-    def test_bare_401_digits_are_not_auth_errors(self):
-        """A false positive spends a token rotation and can revoke the grant;
-        digits appearing in latency figures, request ids, or identifiers must
-        never classify as auth failures."""
+    def test_auth_looking_text_without_a_status_does_not_count(self):
         for msg in (
-            "Rate limited, retry after 4010 ms",
-            "500 Internal Server Error (request id req-4012ab)",
-            "connection timeout to workspace ws-401-prod",
-            "peer 401k-planning not found",
+            "Invalid or expired access token",
+            "HTTP 401 Unauthorized",
+            "response validation failed: unauthorized",
+            "authentication failed",
         ):
-            assert not _is_auth_error(Exception(msg)), msg
+            assert not _is_auth_error(ValueError(msg)), msg
 
-    def test_401_with_http_context_matches(self):
-        assert _is_auth_error(Exception("HTTP 401"))
-        assert _is_auth_error(Exception("status 401"))
-        assert _is_auth_error(Exception("status_code: 401"))
-        assert _is_auth_error(Exception("401 Unauthorized"))
-
-    def test_concrete_non_auth_status_wins_over_text(self):
+    def test_a_concrete_non_auth_status_does_not_count(self):
         exc = Exception("authentication failed")
         exc.status = 429
         assert not _is_auth_error(exc)
 
-    def test_bare_authentication_word_is_not_enough(self):
-        assert not _is_auth_error(Exception("authentication service unreachable"))
+    def test_a_write_is_not_replayed_on_auth_looking_text(self):
+        """The #1293 reproduction: the first call reached Honcho, then failed to parse its answer."""
+        mgr = _make_manager(peer=None)
+        calls = []
+
+        def write():
+            calls.append("submitted")
+            if len(calls) == 1:
+                raise ValueError("response validation failed: unauthorized")
+            return "ack"
+
+        with pytest.raises(ValueError):
+            mgr._authed_call("message sync", write)
+        assert calls == ["submitted"]
 
 
 # ---------------------------------------------------------------------------
@@ -389,7 +389,7 @@ class _FlakyPeer:
     def chat(self, query, **kw):
         self.calls += 1
         if self.calls <= self.failures:
-            raise Exception("Invalid or expired access token")
+            raise AuthenticationError("Invalid or expired access token")
         return self.result
 
 
@@ -517,7 +517,7 @@ class TestForceReauth:
         def operation():
             if http.api_key == "hch-at-old":
                 http.api_key = "hch-at-new1"
-                raise Exception("Invalid or expired access token")
+                raise AuthenticationError("Invalid or expired access token")
             return "ok"
 
         assert mgr._authed_call("test op", operation) == "ok"
@@ -539,7 +539,7 @@ class _FlakyHonchoSession:
     def add_messages(self, messages):
         self.calls += 1
         if self.calls <= self.failures:
-            raise Exception("Invalid or expired access token")
+            raise AuthenticationError("Invalid or expired access token")
 
 
 def _make_sync_manager(flaky_session, *, reauth_ok=True):
@@ -760,7 +760,7 @@ class _FlakyRepresentationPeer:
     def representation(self, **kw):
         self.calls += 1
         if self.calls <= self.failures:
-            raise Exception("Invalid or expired access token")
+            raise AuthenticationError("Invalid or expired access token")
         return self.text
 
     def get_card(self, **kw):
@@ -791,7 +791,7 @@ class TestRepresentationAuthRetry:
 
             def get_card(self, **kw):
                 type(self).calls += 1
-                raise Exception("Invalid or expired access token")
+                raise AuthenticationError("Invalid or expired access token")
 
         mgr = _make_manager(_FlakyCardPeer(), reauth_ok=False)
         with pytest.raises(HonchoAuthError):
@@ -901,7 +901,7 @@ def _wire_rebuild(tmp_path, monkeypatch, fresh_client):
 class TestClientRebuildRetry:
     def test_flush_retry_uses_rebuilt_session_not_stale(self, tmp_path, monkeypatch):
         stale_session = MagicMock()
-        stale_session.add_messages.side_effect = Exception(
+        stale_session.add_messages.side_effect = AuthenticationError(
             "Invalid or expired access token"
         )
         stale_peer = MagicMock()
@@ -938,7 +938,7 @@ class TestClientRebuildRetry:
         self, tmp_path, monkeypatch
     ):
         stale_peer = MagicMock()
-        stale_peer.representation.side_effect = Exception(
+        stale_peer.representation.side_effect = AuthenticationError(
             "Invalid or expired access token"
         )
 
@@ -1063,7 +1063,7 @@ def _initialized_provider():
 class TestInitAuthFailureNotice:
     def test_peer_setup_401_produces_notice(self, tmp_path, monkeypatch):
         client = MagicMock()
-        client.peer.side_effect = Exception("HTTP 401 Unauthorized")
+        client.peer.side_effect = AuthenticationError("Invalid or expired access token")
         _wire_init(tmp_path, monkeypatch, client)
         provider = _initialized_provider()
 
@@ -1074,7 +1074,7 @@ class TestInitAuthFailureNotice:
 
     def test_notice_repeats_while_init_keeps_failing(self, tmp_path, monkeypatch):
         client = MagicMock()
-        client.peer.side_effect = Exception("HTTP 401 Unauthorized")
+        client.peer.side_effect = AuthenticationError("Invalid or expired access token")
         _wire_init(tmp_path, monkeypatch, client)
         provider = _initialized_provider()
 
@@ -1094,7 +1094,7 @@ class TestInitAuthFailureNotice:
             block = json.loads(path.read_text())["hosts"]["hermes"]
             cred = oauth.OAuthCredential.from_host_block(block)
             oauth._mark_grant_dead((str(path), "hermes"), cred)
-            raise Exception("Invalid or expired access token")
+            raise AuthenticationError("Invalid or expired access token")
 
         client.session.side_effect = _session_dies
         env["path"] = _wire_init(tmp_path, monkeypatch, client, dead_refresh=False)
@@ -1109,7 +1109,7 @@ class TestInitAuthFailureNotice:
         self, tmp_path, monkeypatch
     ):
         client = MagicMock()
-        client.peer.side_effect = Exception("Invalid or expired access token")
+        client.peer.side_effect = AuthenticationError("Invalid or expired access token")
         _wire_init(tmp_path, monkeypatch, client)
         provider = _initialized_provider()
 
@@ -1119,7 +1119,7 @@ class TestInitAuthFailureNotice:
 
     def test_relogin_resumes_init_and_clears_failure(self, tmp_path, monkeypatch):
         client = _healthy_client()
-        client.peer.side_effect = Exception("HTTP 401 Unauthorized")
+        client.peer.side_effect = AuthenticationError("Invalid or expired access token")
         path = _wire_init(tmp_path, monkeypatch, client)
         provider = _initialized_provider()
         assert "hermes honcho setup" in provider.prefetch("first question")
@@ -1136,7 +1136,7 @@ class TestInitAuthFailureNotice:
 
     def test_tool_call_relogin_resumes_without_restart(self, tmp_path, monkeypatch):
         client = _healthy_client()
-        client.peer.side_effect = Exception("Invalid or expired access token")
+        client.peer.side_effect = AuthenticationError("Invalid or expired access token")
         path = _wire_init(tmp_path, monkeypatch, client)
         provider = _initialized_provider()
         assert "authentication failed" in provider.handle_tool_call(

@@ -56,15 +56,19 @@ logger = logging.getLogger(__name__)
 # user messages; they are execution metadata and must never become durable memory.
 # Deliberately anchored: a human discussing one of these strings mid-message is valid input.
 # Bot Mode and hosted rooms deliver whole-turn harnesses starting with "[Group chat:"
-# or "[Discussion:". Drop the turn; do not salvage user lines from the harness.
+# or "[Discussion:". The user side is dropped; the agent's reply is kept (#1566).
 _INTERNAL_GATEWAY_TURN_RE = re.compile(
-    r"^\s*(?:"
-    r"\[ASYNC (?:DELEGATION )?(?:BATCH )?COMPLETE[^\]]*\]|"
+    # A shared session prefixes every turn with "[sender] ", notices included.
+    r"^\s*(?:\[[^\[\]\n]{1,200}\]\s+)?(?:"
+    r"\[ASYNC (?:DELEGATION )?[A-Z ]*(?:COMPLETE|FAILED)[^\]]*\]|"
     r"\[CONTEXT COMPACTION[^\]]*\]|"
     r"\[CONTEXT SUMMARY\]:?|"
     r"\[PRIOR CONTEXT[^\]]*\]|"
     r"\[Your active task list was preserved across context compression\]|"
-    r"\[IMPORTANT: Background process \d+ matched watch pattern[^\n]*|"
+    r"\[IMPORTANT: Background process (?:proc_\w+|\d+) |"
+    r"\[IMPORTANT: \d+ background processes completed|"
+    r"\[IMPORTANT: Watch[- ]pattern|"
+    r"\[Background process (?:proc_\w+|\d+) heartbeat #|"
     r"\[(?:Group chat|Discussion):|"
     r"\[Heartbeat — recurring instruction|"
     # Cron output Hermes admits into Bot Chat as an inbound turn, with no author (#1672).
@@ -79,6 +83,28 @@ _INTERNAL_GATEWAY_TURN_RE = re.compile(
 def _is_internal_gateway_turn(text: str) -> bool:
     """Return True for machine-generated gateway notifications and harnesses."""
     return bool(_INTERNAL_GATEWAY_TURN_RE.match(text or ""))
+
+
+def _hermes_turn_origin() -> str | None:
+    """What in Hermes started this turn (a process notice, a delegation result, a Kanban wake), or None for a
+    person's turn. Hermes v1.0.5 and later; older Hermes answers None and the notice regex covers it."""
+    try:
+        from hermes_cli.plugin_session import turn_origin
+
+        return turn_origin()
+    except Exception:
+        return None
+
+
+def _machine_written(user_content: str, *, bot_author: bool = False) -> str | None:
+    """Why Hermes, not the user, wrote this turn's user side, or None when the user did."""
+    if origin := _hermes_turn_origin():
+        return origin
+    # Hermes' Kanban dispatcher sets this in every worker it starts (#1346). Hermes v1.0.5
+    # names the dispatcher as a bot author, and that turn goes to its a2a session.
+    if not bot_author and os.environ.get("HERMES_KANBAN_TASK"):
+        return "kanban worker"
+    return "notice" if _is_internal_gateway_turn(user_content) else None
 
 
 def _cfg_usable(cfg) -> bool:
@@ -174,6 +200,10 @@ def _as_flag(raw: Any, default: bool | None) -> bool | None:
     return default if raw is None else bool(raw)
 
 
+# How long a write waits for session setup. Hermes runs sync_turn on its own serial worker, so turns keep
+# their order, and counts a call over 30 s as stuck (#1729).
+_INIT_WRITE_WAIT_S = 20.0
+
 _PREWARM_QUERY = "Summarize what you know about this user. Focus on preferences, current projects, and working style."
 
 
@@ -235,6 +265,9 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         self._init_auth_failure: str | None = None
         # Set when init hit HTTP 402 (out of credits); the failed manager is discarded with its own record.
         self._init_credits_failure = False
+        # Set when init could not reach the server (connection refused, timeout): the error, for the notice.
+        self._init_unreachable: str | None = None
+        self._init_failed = False
         # Set when no user peer could be named (no runtime identity, no peerName). Init is not retried.
         self._init_peer_failure: str | None = None
         self._init_peer_platform: str = "cli"
@@ -254,6 +287,10 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         # shown there ("credits", "auth" or None), and whether the migration notices were printed.
         self._warning_callback: Callable[[str], None] | None = None
         self._status_callback: Callable[[str], None] | None = None
+        # Hermes' notice for every surface (v1.0.5+); the CLI keeps its own lines above.
+        self._notice_callback: Callable[[Any], None] | None = None
+        # Why is_available said no, for Hermes' "provider unavailable" warning.
+        self._unavailable_reason = ""
         self._cli_paused: str | None = None
         self._cli_migration_shown = False
 
@@ -266,9 +303,24 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         try:
             from .client import HonchoClientConfig
 
-            return _cfg_usable(HonchoClientConfig.from_global_config())
-        except Exception:
+            cfg = HonchoClientConfig.from_global_config()
+        except Exception as e:
+            # E.g. a named profile in a multiplexed gateway reading a key no scope is bound for (#1749).
+            self._unavailable_reason = f"Honcho config could not be read: {e}"
+            logger.warning("Honcho unavailable: %s", self._unavailable_reason)
             return False
+        if _cfg_usable(cfg):
+            self._unavailable_reason = ""
+            return True
+        self._unavailable_reason = (
+            f"Honcho is turned off for host '{cfg.host}'"
+            if not cfg.enabled
+            else f"no Honcho apiKey or baseUrl for host '{cfg.host}': run 'hermes honcho setup'"
+        )
+        return False
+
+    def unavailable_reason(self) -> str:
+        return self._unavailable_reason
 
     def save_config(self, values, hermes_home):
         """Merge ``values`` into this profile's host block in $HERMES_HOME/honcho.json (the only place they are
@@ -345,6 +397,11 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             if callable(kwargs.get("status_callback"))
             else None
         )
+        self._notice_callback = (
+            kwargs.get("notice_callback")
+            if callable(kwargs.get("notice_callback"))
+            else None
+        )
         try:
             agent_context, platform = (
                 kwargs.get("agent_context", ""),
@@ -405,7 +462,10 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         if not gateway_key or HonchoClientConfig.is_local_gateway_key(gateway_key):
             from agent.runtime_cwd import resolve_agent_cwd
 
-            cwd = kwargs.get("cwd") or str(resolve_agent_cwd())
+            try:
+                cwd = kwargs.get("cwd") or str(resolve_agent_cwd())
+            except OSError:  # the working directory was deleted (#1538)
+                cwd = None
         return session_scopes(cwd)
 
     def _can_start_init(self) -> bool:
@@ -477,11 +537,21 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
                     dict(init_kwargs).get("platform") or "cli"
                 )
                 self._lazy_init_kwargs = self._lazy_init_session_id = None
+            self._init_failed = True
+            # The SDK's ConnectionError and TimeoutError share the builtins' names (#1361). Cleared only
+            # by a setup that succeeds, so another failure never reads as resumed.
+            if any(
+                c.__name__ in ("ConnectionError", "TimeoutError")
+                for c in type(e).__mro__
+            ):
+                self._init_unreachable = str(e)
             logger.warning("Honcho %s session init failed: %s", label, detail)
             return False
         self._lazy_init_kwargs = self._lazy_init_session_id = None
         self._init_credits_failure = False
         self._init_auth_failure = None
+        self._init_unreachable = None
+        self._init_failed = False
         return True
 
     def _start_session_init_background(
@@ -630,6 +700,22 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             return True
         self._start_session_init_background()
         return False
+
+    def _init_running(self) -> bool:
+        return bool(self._init_thread and self._init_thread.is_alive())
+
+    def _wait_until_ready(self, timeout: float) -> bool:
+        """_ready_or_kick_init, then up to ``timeout`` for the session init in flight to finish (#1729). Once
+        a setup has failed, it doesn't wait: during an outage every turn would wait out a fresh retry."""
+        if self._ready_or_kick_init():
+            return True
+        if not self._init_failed and (thread := self._init_thread) is not None:
+            thread.join(timeout=timeout)
+        return self._session_ready()
+
+    def _waited_out_init(self) -> bool:
+        """True when a first session setup is still running after the wait."""
+        return self._init_running() and not self._init_failed
 
     # ----- Prompt / prefetch -----
 
@@ -1013,7 +1099,8 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         self._show_cli_status()
 
     def _paused_reason(self) -> str | None:
-        """Why memory is paused right now: "credits" (HTTP 402), "auth" (credential rejected), or None."""
+        """Why memory is paused right now: "credits" (HTTP 402), "auth" (credential rejected), "unreachable"
+        (session setup could not reach the server), or None."""
         manager = self._manager
         if self._init_credits_failure or isinstance(
             getattr(manager, "_credits_failure", None), str
@@ -1023,14 +1110,18 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             getattr(manager, "_auth_failure", None), str
         ):
             return "auth"
+        if self._init_unreachable is not None:
+            return "unreachable"
         return None
 
     def _show_cli_status(self) -> None:
-        """On the CLI, print a warning line when memory pauses (out of credits, or the credential was rejected) and
-        a status line when it resumes, at the start of a turn so it never lands inside a reply. Unlike the notice
-        the model relays, this is printed by Hermes itself, so it is never reworded or buried. Gateway and Desktop
-        sessions get no such line; the model's notice is their only signal. Never raises."""
-        if self._cron_skipped or not (self._warning_callback or self._status_callback):
+        """Tell the user when memory pauses (out of credits, credential rejected, server unreachable) and when it
+        resumes, at the start of a turn so it never lands inside a reply. Unlike the notice the model relays, Hermes
+        shows this itself, so it is never reworded or buried: on the CLI as a warning or status line, elsewhere as
+        a Hermes notice (v1.0.5 and later). Never raises."""
+        if self._cron_skipped or not (
+            self._warning_callback or self._status_callback or self._notice_callback
+        ):
             return
         try:
             if (
@@ -1046,17 +1137,47 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             reason = self._paused_reason()
             if reason == self._cli_paused:
                 return
-            if reason and self._warning_callback:
-                self._warning_callback(self._paused_text(reason))
-            elif reason is None and self._status_callback:
-                self._status_callback(
-                    "Honcho memory resumed: saving and recall are back on."
+            if reason:
+                self._tell_user(self._paused_text(reason), level="warn")
+            else:
+                self._tell_user(
+                    "Honcho memory resumed: saving and recall are back on.",
+                    level="success",
                 )
             self._cli_paused = reason
         except Exception:
             logger.debug("Honcho CLI status line failed", exc_info=True)
 
+    def _tell_user(self, text: str, *, level: str) -> None:
+        """The CLI's warning or status line, or on any other surface Hermes' notice, under one key so the
+        resumed notice replaces the paused one."""
+        if self._warning_callback or self._status_callback:
+            line = self._warning_callback if level == "warn" else self._status_callback
+            if line:
+                line(text)
+            return
+        if self._notice_callback:
+            from agent.credits_tracker import AgentNotice
+
+            sticky = level == "warn"
+            self._notice_callback(
+                AgentNotice(
+                    text=text,
+                    level=level,
+                    kind="sticky" if sticky else "ttl",
+                    ttl_ms=None if sticky else 10_000,
+                    key="honcho.memory",
+                    id="honcho.memory",
+                )
+            )
+
     def _paused_text(self, reason: str) -> str:
+        if reason == "unreachable":
+            url = getattr(self._config, "base_url", None) or "api.honcho.dev"
+            return (
+                f"Honcho memory paused: could not reach Honcho at {url} ({self._init_unreachable}). "
+                "Saving and recall resume once it answers; 'hermes honcho status' checks the connection."
+            )
         if reason == "auth":
             return (
                 "Honcho memory paused: Honcho rejected the credential. Saving and recall resume after "
@@ -1161,17 +1282,27 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         session_id: str = "",
         turn_author: dict[str, Any] | None = None,
     ) -> None:
-        """Record the conversation turn in Honcho (non-blocking), chunking messages that exceed the Honcho
-        API limit. Gateway notifications, harness turns and heartbeats are skipped: the user didn't write
-        them. ``turn_author`` names who wrote the user side. The ``on_turn_start`` stash is the fallback for
-        callers that never pass it. A bot author's turn is written into that bot's own a2a session, never
-        the human's."""
+        """Record the conversation turn in Honcho, chunking messages that exceed the Honcho
+        API limit. When Hermes wrote the user side (a notice, a harness turn, a heartbeat, a Kanban dispatch),
+        only the agent's reply is saved: the user didn't write it. ``turn_author`` names who wrote the user
+        side. The ``on_turn_start`` stash is the fallback for callers that never pass it. A bot author's turn
+        is written into that bot's own a2a session, never the human's."""
         if not self._writes_enabled():
             return
-        if _is_internal_gateway_turn(user_content):
-            logger.debug("Honcho sync skipped machine-generated gateway turn")
-            return
-        if not self._ready_or_kick_init():
+        author = turn_author if isinstance(turn_author, dict) else self._turn_author
+        if reason := _machine_written(
+            user_content, bot_author=bool(author.get("is_bot"))
+        ):
+            logger.debug(
+                "Honcho sync keeps only the reply of a turn Hermes wrote (%s)", reason
+            )
+            user_content = ""
+        if not self._wait_until_ready(_INIT_WRITE_WAIT_S):
+            if self._waited_out_init():
+                logger.warning(
+                    "Honcho session setup is still running after %.0fs, so this turn was not saved",
+                    _INIT_WRITE_WAIT_S,
+                )
             return
 
         msg_limit = self._MESSAGE_MAX_CHARS
@@ -1182,7 +1313,6 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         if not clean_user_content and not clean_assistant_content:
             return
 
-        author = turn_author if isinstance(turn_author, dict) else self._turn_author
         session_kwargs: dict[str, str] = {}
         if author.get("is_bot"):
             # A bot's turn never lands in the human's session: its own a2a session or nothing.
@@ -1293,12 +1423,25 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         if self._turn_author.get("is_bot"):
             logger.debug("Honcho memory mirror skipped during a bot-authored turn")
             return
-        if not self._writes_enabled() or not self._ready_or_kick_init():
+        if not self._writes_enabled() or not (
+            self._ready_or_kick_init() or self._init_running()
+        ):
             return
+        session_key = self._session_key
+
+        def _mirror():
+            # Off the agent's thread, so waiting for session setup never holds up the turn.
+            if not self._wait_until_ready(_INIT_WRITE_WAIT_S):
+                if self._waited_out_init():
+                    logger.warning(
+                        "Honcho session setup is still running after %.0fs, so a memory write was not mirrored",
+                        _INIT_WRITE_WAIT_S,
+                    )
+                return
+            self._manager.create_conclusion(session_key, content)
+
         self._memwrite_thread = self._spawn_write(
-            lambda: self._manager.create_conclusion(self._session_key, content),
-            "honcho-memwrite",
-            "Honcho memory mirror failed: %s",
+            _mirror, "honcho-memwrite", "Honcho memory mirror failed: %s"
         )
 
     def on_session_end(self, messages: list[dict[str, Any]]) -> None:

@@ -687,9 +687,20 @@ def _build_client(config: HonchoClientConfig) -> Honcho:
     try:
         from honcho import Honcho
     except ImportError as err:
+        found = getattr(err, "path", None) or getattr(
+            sys.modules.get("honcho"), "__file__", None
+        )
+        shadowed = bool(found) and os.path.dirname(
+            os.path.abspath(found)
+        ) == os.path.dirname(os.path.abspath(__file__))
         raise ImportError(
-            "honcho-ai is required for Honcho integration. Install it with: pip install honcho-ai  "
-            "(or run `hermes honcho setup` to configure)."
+            f"honcho-ai is required for Honcho integration ({err}). "
+            + (
+                "`import honcho` found this plugin's own directory instead of the SDK: something put "
+                "Hermes' plugins directory on sys.path."
+                if shadowed
+                else "Install it with: pip install honcho-ai  (or run `hermes honcho setup` to configure)."
+            )
         ) from err
 
     # config.yaml honcho.base_url / timeout fill whatever honcho.json left unset.
