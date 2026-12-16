@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import weakref
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
@@ -854,6 +854,40 @@ WORKSPACE_RECALL_TOOLS: frozenset[str] = frozenset(
         "search_messages_temporal",
     }
 )
+
+# Names the model calls for tools that only read. When every call in one model
+# response names one of these, a dialectic executor's calls run concurrently
+# (see ToolExecutor). A tool's advertised name can differ from its TOOLS key.
+READ_ONLY_TOOLS: frozenset[str] = frozenset(
+    TOOLS[key]["name"]
+    for key in (
+        "search_memory",
+        "search_memory_workspace",
+        "search_messages",
+        "grep_messages",
+        "get_observation_context",
+        "get_messages_by_date_range",
+        "search_messages_temporal",
+        "get_reasoning_chain",
+        "get_peer_card_by_name",
+    )
+)
+
+
+@dataclass(frozen=True)
+class ToolExecutor:
+    """An agent's tool executor.
+
+    The tool loop runs one response's calls concurrently when all of them are
+    in `read_only_tools`, and one after another otherwise.
+    """
+
+    execute: Callable[[str, dict[str, Any]], Awaitable[str]]
+    read_only_tools: frozenset[str] = frozenset()
+
+    async def __call__(self, tool_name: str, tool_input: dict[str, Any]) -> str:
+        return await self.execute(tool_name, tool_input)
+
 
 # Tools for the deduction specialist (dreamer phase 1)
 # Creates deductive observations from explicit observations, can delete duplicates
@@ -2740,7 +2774,7 @@ async def create_tool_executor(
     evidence: EvidenceAccumulator | None = None,
     history: DreamHistoryTarget | None = None,
     message_session_allowlist: list[str] | None = None,
-) -> Callable[[str, dict[str, Any]], Any]:
+) -> ToolExecutor:
     """
     Create a unified tool executor function for all agent operations.
 
@@ -2933,7 +2967,15 @@ async def create_tool_executor(
 
         return result_str
 
-    return execute_tool
+    # Dialectic tools only read, so a dialectic response's calls can overlap.
+    # The dreamer's executor records each call in its dream history, so its
+    # calls stay in order.
+    return ToolExecutor(
+        execute_tool,
+        read_only_tools=READ_ONLY_TOOLS
+        if parent_category == "dialectic"
+        else frozenset(),
+    )
 
 
 def _dispatch_captured_tool_call(
@@ -3279,7 +3321,7 @@ async def create_workspace_tool_executor(
     agent_type: str | None = None,
     parent_category: str | None = None,
     evidence: EvidenceAccumulator | None = None,
-) -> Callable[[str, dict[str, Any]], Any]:
+) -> ToolExecutor:
     """Tool executor for workspace-level operations (no bound peer pair).
 
     Reuses create_tool_executor's telemetry/error plumbing via the
