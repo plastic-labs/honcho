@@ -153,9 +153,7 @@ class TestSeenGatewayAccounts:
         ),
         (
             "basic:sghng",
-            dict(
-                pin=False, aliases={"basic-sghng": "samuel"}, prefix="tg_", peer_name=""
-            ),
+            dict(pin=False, aliases={"basic-sghng": "samuel"}, prefix="", peer_name=""),
             "samuel",
         ),
     ],

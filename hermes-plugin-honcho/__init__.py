@@ -267,6 +267,7 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         self._init_credits_failure = False
         # Set when init could not reach the server (connection refused, timeout): the error, for the notice.
         self._init_unreachable: str | None = None
+        self._init_failed = False
         # Set when no user peer could be named (no runtime identity, no peerName). Init is not retried.
         self._init_peer_failure: str | None = None
         self._init_peer_platform: str = "cli"
@@ -536,21 +537,21 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
                     dict(init_kwargs).get("platform") or "cli"
                 )
                 self._lazy_init_kwargs = self._lazy_init_session_id = None
-            # The SDK's ConnectionError and TimeoutError share the builtins' names (#1361).
-            self._init_unreachable = (
-                str(e)
-                if any(
-                    c.__name__ in ("ConnectionError", "TimeoutError")
-                    for c in type(e).__mro__
-                )
-                else None
-            )
+            self._init_failed = True
+            # The SDK's ConnectionError and TimeoutError share the builtins' names (#1361). Cleared only
+            # by a setup that succeeds, so another failure never reads as resumed.
+            if any(
+                c.__name__ in ("ConnectionError", "TimeoutError")
+                for c in type(e).__mro__
+            ):
+                self._init_unreachable = str(e)
             logger.warning("Honcho %s session init failed: %s", label, detail)
             return False
         self._lazy_init_kwargs = self._lazy_init_session_id = None
         self._init_credits_failure = False
         self._init_auth_failure = None
         self._init_unreachable = None
+        self._init_failed = False
         return True
 
     def _start_session_init_background(
@@ -704,12 +705,17 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         return bool(self._init_thread and self._init_thread.is_alive())
 
     def _wait_until_ready(self, timeout: float) -> bool:
-        """_ready_or_kick_init, then up to ``timeout`` for the session init in flight to finish (#1729)."""
+        """_ready_or_kick_init, then up to ``timeout`` for the session init in flight to finish (#1729). Once
+        a setup has failed, it doesn't wait: during an outage every turn would wait out a fresh retry."""
         if self._ready_or_kick_init():
             return True
-        if (thread := self._init_thread) is not None:
+        if not self._init_failed and (thread := self._init_thread) is not None:
             thread.join(timeout=timeout)
         return self._session_ready()
+
+    def _waited_out_init(self) -> bool:
+        """True when a first session setup is still running after the wait."""
+        return self._init_running() and not self._init_failed
 
     # ----- Prompt / prefetch -----
 
@@ -1276,7 +1282,7 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         session_id: str = "",
         turn_author: dict[str, Any] | None = None,
     ) -> None:
-        """Record the conversation turn in Honcho (non-blocking), chunking messages that exceed the Honcho
+        """Record the conversation turn in Honcho, chunking messages that exceed the Honcho
         API limit. When Hermes wrote the user side (a notice, a harness turn, a heartbeat, a Kanban dispatch),
         only the agent's reply is saved: the user didn't write it. ``turn_author`` names who wrote the user
         side. The ``on_turn_start`` stash is the fallback for callers that never pass it. A bot author's turn
@@ -1292,7 +1298,7 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             )
             user_content = ""
         if not self._wait_until_ready(_INIT_WRITE_WAIT_S):
-            if self._init_running():
+            if self._waited_out_init():
                 logger.warning(
                     "Honcho session setup is still running after %.0fs, so this turn was not saved",
                     _INIT_WRITE_WAIT_S,
@@ -1426,9 +1432,11 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         def _mirror():
             # Off the agent's thread, so waiting for session setup never holds up the turn.
             if not self._wait_until_ready(_INIT_WRITE_WAIT_S):
-                logger.warning(
-                    "Honcho session setup did not finish, so a memory write was not mirrored"
-                )
+                if self._waited_out_init():
+                    logger.warning(
+                        "Honcho session setup is still running after %.0fs, so a memory write was not mirrored",
+                        _INIT_WRITE_WAIT_S,
+                    )
                 return
             self._manager.create_conclusion(session_key, content)
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import threading
+import time
 import types
 from types import SimpleNamespace
 
@@ -31,6 +33,8 @@ def _provider_whose_init_fails(monkeypatch, **init_kwargs):
     outcome = {"error": HonchoConnectionError("Connection refused")}
 
     def session_init(self, cfg, session_id, **kwargs):
+        if outcome.get("hang") is not None:
+            outcome["hang"].wait(timeout=10)
         if outcome["error"] is not None:
             raise outcome["error"]
         self._manager = SimpleNamespace(honcho=None)
@@ -72,6 +76,40 @@ def test_cli_warns_once_when_the_server_cannot_be_reached_and_says_when_it_is_ba
     provider._init_thread.join(timeout=5)
     provider.on_turn_start(3, "hi")
     assert statuses == ["Honcho memory resumed: saving and recall are back on."]
+
+
+def test_a_retry_that_fails_another_way_is_not_reported_as_resumed(monkeypatch):
+    """The server comes back but answers setup with an error: memory is still off."""
+    warnings, statuses = [], []
+    provider, outcome = _provider_whose_init_fails(
+        monkeypatch,
+        platform="cli",
+        warning_callback=warnings.append,
+        status_callback=statuses.append,
+    )
+    provider.on_turn_start(1, "hi")
+    outcome["error"] = RuntimeError("HTTP 500")
+    provider._start_session_init_background()
+    provider._init_thread.join(timeout=5)
+    provider.on_turn_start(2, "hi")
+    assert len(warnings) == 1
+    assert statuses == []
+
+
+def test_a_turn_does_not_wait_on_a_retry_once_setup_has_failed(monkeypatch, caplog):
+    """During an outage where requests hang, each turn would otherwise spend the whole wait on a fresh retry."""
+    provider, outcome = _provider_whose_init_fails(monkeypatch, platform="cli")
+    outcome["hang"] = threading.Event()
+    try:
+        started = time.monotonic()
+        provider.sync_turn("hi", "there")
+        assert time.monotonic() - started < 2
+        assert provider._init_running()
+        assert provider._sync_thread is None
+        assert "still running" not in caplog.text
+    finally:
+        outcome["hang"].set()
+        provider._init_thread.join(timeout=5)
 
 
 def test_other_surfaces_get_a_hermes_notice(monkeypatch):

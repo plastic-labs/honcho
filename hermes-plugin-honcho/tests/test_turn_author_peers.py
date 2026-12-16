@@ -66,6 +66,17 @@ class TestResolveAuthorPeerId:
                 == "samuel"
             )
 
+    def test_alias_in_peer_id_spelling_never_merges_prefixed_runtime_ids(self):
+        """With a runtimePeerPrefix, IDs that sanitize alike get peers of their own; an alias can't merge them."""
+        cfg = _config(
+            user_peer_aliases={"alice-bob": "owner"}, runtime_peer_prefix="tg_"
+        )
+        assert (
+            _manager(cfg, runtime_id="alice-bob")._resolve_user_peer_id("k") == "owner"
+        )
+        peer = _manager(cfg, runtime_id="alice.bob")._resolve_user_peer_id("k")
+        assert peer.startswith("tg_alice-bob-")
+
     def test_other_participant_gets_its_own_peer(self):
         mgr = _manager(_config(), runtime_id="7654321")
         assert mgr.resolve_author_peer_id("telegram:group1", "111222") == "111222"

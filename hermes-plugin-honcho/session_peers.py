@@ -75,10 +75,17 @@ class SessionPeersMixin:
         return aliases if isinstance(aliases, dict) else {}
 
     def _alias_for(self, runtime_id: str) -> str | None:
-        """The userPeerAliases target for ``runtime_id``, keyed by its raw spelling or by the peer ID
-        Honcho shows for it (#1565)."""
+        """The userPeerAliases target for ``runtime_id``, keyed by its raw spelling or, where its peer is the
+        sanitized ID, by that peer ID as Honcho shows it (#1565). With a runtimePeerPrefix, or for a bot, IDs
+        that sanitize alike get peers of their own, so they must not share an alias."""
         aliases = self._peer_aliases()
-        for key in (runtime_id, self._sanitize_id(runtime_id)):
+        keys = [runtime_id]
+        prefix = self._cfg("runtime_peer_prefix", "")
+        if not (
+            isinstance(prefix, str) and prefix.strip()
+        ) and not runtime_id.startswith(BOT_AUTHOR_PREFIX):
+            keys.append(self._sanitize_id(runtime_id))
+        for key in keys:
             alias = aliases.get(key)
             if isinstance(alias, str) and alias.strip():
                 return alias.strip()
