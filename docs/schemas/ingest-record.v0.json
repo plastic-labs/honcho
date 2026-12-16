@@ -53,7 +53,7 @@
       "additionalProperties": false
     },
     "IngestParticipant": {
-      "description": "A person on a record. The `id` is what connects them across records.",
+      "description": "An account on a record. The `id` is what connects it across records.",
       "properties": {
         "id": {
           "anyOf": [
@@ -67,11 +67,11 @@
             }
           ],
           "default": null,
-          "description": "The person's ID in the source, if it has one",
+          "description": "The account's ID in the source, if it has one",
           "title": "Id"
         },
         "name": {
-          "description": "The person's display name",
+          "description": "The account's display name",
           "maxLength": 512,
           "minLength": 1,
           "title": "Name",
@@ -89,7 +89,7 @@
             }
           ],
           "default": null,
-          "description": "The account's username in the source, unique there: a GitHub login, a Discord username. Used only to suggest which accounts are one person.",
+          "description": "The account's username in the source, unique there: a GitHub login, a Discord username. Used only to suggest which accounts are one peer.",
           "title": "Handle"
         },
         "aliases": {
