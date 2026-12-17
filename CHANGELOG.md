@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Changed
 
+- The GitHub connector reads a commit from a coding agent's email (`noreply@anthropic.com`, which Claude Code commits with) as a bot's, and on github.com the `claude` account that email links to is a bot wherever it appears. Before, those commits and that account were imported as a person, and ingest modeled it as one. `@claude` in a pull request now names the agent, so under `--bots interacted` a person's mention keeps the agent's commits (#1760)
 - Scope peers are hidden from more of the API, as the peer list already hides them. `POST /workspaces/{workspace_id}/conclusions/list` leaves out conclusions whose observer is a scope peer, which covers the copies a scope keeps of its member sessions' conclusions and what dreams write under a scope, and `POST /workspaces/{workspace_id}/dreams/list` leaves out runs whose observer is a scope peer. Callers that list all conclusions or dream runs get fewer rows, and naming a scope as the observer (`filters.observer`, `observer_id`) returns nothing. There is no option to list them again. `GET /peers/{peer_id}/card` refuses a scope as the peer or the `target`, and `POST /peers/{peer_id}/sessions` refuses a scope as the peer, both with 422, as peer chat, representation and context already do; a scope's sessions are listed through `POST /scopes/{scope_id}/sessions/list`. `GET /conclusions/{conclusion_id}` is unchanged (#1747)
 
 ### Fixed
