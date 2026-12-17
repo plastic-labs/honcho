@@ -34,8 +34,10 @@ from honcho_discord.export import (
 from honcho_discord.options import (
     add_limit_option,
     add_read_options,
+    add_since_option,
     channel_ids,
     read_token,
+    since_after,
 )
 
 
@@ -81,6 +83,7 @@ def _export(args: argparse.Namespace) -> int:
             make_sink,
             channel_ids=selected,
             limit_per_container=args.limit_per_container,
+            after=since_after(args.since),
         )
     print(f"{stats.records} records from {stats.containers} channels and threads")
     if stats.skipped:
@@ -119,6 +122,7 @@ def main(argv: list[str] | None = None) -> int:
         "--api-key-env", help="Environment variable holding the Honcho API key"
     )
     add_limit_option(exporting)
+    add_since_option(exporting)
     exporting.add_argument(
         "--allow-git-dir", action="store_true", help="Allow --out inside a git checkout"
     )
