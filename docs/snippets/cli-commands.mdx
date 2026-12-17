@@ -214,11 +214,11 @@ as it was when decided.
 honcho ingest decisions
 ```
 
-<ParamField path="--person" type="string">
-  Only decisions about this person: number from `ingest status`, peer ID, or display name. Short alias: `-p`.
+<ParamField path="--peer" type="string">
+  Only decisions about this peer: number from `ingest status`, peer ID, or display name. Short alias: `-p`.
 </ParamField>
 <ParamField path="--record" type="string">
-  Only decisions about the account that wrote this record (its record_id from the import): why the record is on the person it is.
+  Only decisions about the account that wrote this record (its record_id from the import): why the record is on the peer it is.
 </ParamField>
 <ParamField path="--limit" type="number" default="20">
   Decisions to list, newest first.
@@ -251,7 +251,7 @@ honcho ingest derive
 </ParamField>
 </Accordion>
 <Accordion title="discard">
-Experimental: Discard people whose new accounts were held for review.
+Experimental: Discard peers whose new accounts were held for review.
 
 Their held records are dropped, and so is every later record from those
 accounts: nothing about them is written or derived.
@@ -323,7 +323,7 @@ author and participants the peers. Records already imported come back as
 duplicates, so running the same import again is safe.
 
 Bot records no person interacted with are held back by default: nothing is
-derived about a bot, but its text is read as context around the people, so
+derived about a bot, but its text is read as context around the peers, so
 unanswered bot posts cost tokens. The file is read whole first, since a
 reply can come after what it answers. `--bots all` imports them too.
 
@@ -348,8 +348,8 @@ honcho ingest import <file>
 <Accordion title="link">
 Experimental: Treat several imported accounts as one person.
 
-Every account of the other people maps to the first. During the dry run
-(before anything is derived) their stored records move to the first person
+Every account of the other peers maps to the first. During the dry run
+(before anything is derived) their stored records move to the first peer
 at once. After it, nothing already imported moves, so an import that holds
 their records is reset first: `honcho ingest link 1 24 --reset`, then
 `honcho ingest import` again.
@@ -360,21 +360,21 @@ honcho ingest link <refs>
 
 <ParamField path="refs" type="string" required />
 <ParamField path="--keep" type="string">
-  Keep this peer ID, taken literally (any peer, including one no import created); every person in REFS is linked into it.
+  Keep this peer ID, taken literally (any peer, including one no import created); every peer in REFS is linked into it.
 </ParamField>
 <ParamField path="--reset" type="boolean">
-  Reset the import first (deletes the imported sessions and waits); the people are found before the reset, so their numbers stay right.
+  Reset the import first (deletes the imported sessions and waits); the peers are found before the reset, so their numbers stay right.
 </ParamField>
 <ParamField path="--yes" type="boolean">
   Don't ask before --reset. Short alias: `-y`.
 </ParamField>
 </Accordion>
 <Accordion title="release">
-Experimental: Release people whose new accounts were held for review.
+Experimental: Release peers whose new accounts were held for review.
 
 After the dry run, records from an account the workspace hadn't seen wait,
 unwritten, until someone decides who it is (`honcho ingest status` counts
-them). Releasing writes them as that person's messages and derives them. To
+them). Releasing writes them as that peer's messages and derives them. To
 put a held account on someone already in the workspace, `honcho ingest
 link` them instead.
 
@@ -388,7 +388,7 @@ honcho ingest release <refs>
 Experimental: Delete the imported sessions, to import again after a link or a fix.
 
 Deletes every session holding imported records, with their messages.
-People, their exclusions and links stay; session exclusions go with the
+Peers, their exclusions and links stay; session exclusions go with the
 sessions. Use it before anything is derived: the import runs again for free.
 
 ```bash
@@ -403,9 +403,9 @@ honcho ingest reset
 </ParamField>
 </Accordion>
 <Accordion title="status">
-Experimental: What the workspace's imports became: records, people and sessions.
+Experimental: What the workspace's imports became: records, peers and sessions.
 
-People and sessions are numbered, most records first; `honcho peer exclude
+Peers and sessions are numbered, most records first; `honcho peer exclude
 N` and `honcho session exclude N` take those numbers.
 
 ```bash
@@ -413,7 +413,7 @@ honcho ingest status
 ```
 
 <ParamField path="--limit" type="number" default="50">
-  People and sessions to list, most records first.
+  Peers and sessions to list, most records first.
 </ParamField>
 </Accordion>
 <Accordion title="suggestions">
@@ -440,17 +440,17 @@ honcho ingest suggestions
 </ParamField>
 </Accordion>
 <Accordion title="unlink">
-Experimental: Take a linked account back out of a person.
+Experimental: Take a linked account back out of a peer.
 
 During the dry run its stored records go back at once. After it, as for a
 link, an import that holds its records is reset first:
 `honcho ingest unlink 1 alexdev --reset`, then import again.
 
 ```bash
-honcho ingest unlink <person> <account>
+honcho ingest unlink <peer> <account>
 ```
 
-<ParamField path="person" type="string" required />
+<ParamField path="peer" type="string" required />
 <ParamField path="account" type="string" required />
 <ParamField path="--reset" type="boolean">
   Reset the import first (deletes the imported sessions and waits).

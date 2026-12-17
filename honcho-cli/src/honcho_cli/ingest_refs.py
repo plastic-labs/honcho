@@ -1,8 +1,8 @@
 """Name an imported peer or session the way `honcho ingest status` shows it.
 
-`ingest status` numbers the people and sessions it lists and saves that
+`ingest status` numbers the peers and sessions it lists and saves that
 numbering per instance, credential and workspace, so `honcho peer exclude 3` means the third
-person in the last listing. A reference can also be the peer or session ID, or
+peer in the last listing. A reference can also be the peer or session ID, or
 a display name that matches exactly one of them (ignoring case).
 
 Only peers and sessions an import created resolve: a mistyped name is an error,
@@ -49,14 +49,14 @@ def save_listing(
     base_url: str,
     credential: str,
     workspace_id: str,
-    people: list[str],
+    peers: list[str],
     sessions: list[str],
 ) -> None:
     """Remember the numbering of the last `ingest status`. Best effort."""
     path = _listing_path(base_url, credential, workspace_id)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        data: dict[str, Any] = {"people": people, "sessions": sessions}
+        data: dict[str, Any] = {"peers": peers, "sessions": sessions}
         # Keep the last `ingest suggestions` numbering: it is listed separately.
         data["suggestions"] = _saved(base_url, credential, workspace_id, "suggestions")
         path.write_text(json.dumps(data))
@@ -69,7 +69,7 @@ def save_suggestions(
 ) -> None:
     """Remember the numbering of the last `ingest suggestions`. Best effort.
 
-    Kept beside the people and sessions of the last `ingest status`, which it
+    Kept beside the peers and sessions of the last `ingest status`, which it
     leaves as they are.
     """
     path = _listing_path(base_url, credential, workspace_id)
@@ -129,14 +129,14 @@ def resolve(
     workspace_id: str,
     candidates: Iterable[tuple[str, str | None]],
 ) -> str:
-    """The ID that `ref` names among an import's people or sessions.
+    """The ID that `ref` names among an import's peers or sessions.
 
     Args:
         ref: A number from the last `ingest status`, an ID, or a display name.
-        kind: ``"people"`` or ``"sessions"``.
+        kind: ``"peers"`` or ``"sessions"``.
         candidates: ``(id, display_name)`` for every imported peer or session.
     """
-    label = "person" if kind == "people" else "session"
+    label = "peer" if kind == "peers" else "session"
     listed = list(candidates)
     if ref.isdigit():
         numbered = _saved(base_url, credential, workspace_id, kind)

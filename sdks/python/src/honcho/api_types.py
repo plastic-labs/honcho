@@ -76,7 +76,7 @@ class OrganizerConfiguration(BaseModel):
     model_enabled: bool | None = None
     """Whether the organizer works out who is who past the identity rules: one
     model call reads the workspace's accounts and groups the ones that are one
-    person. ``False`` leaves it to the rules. Unset follows the server's
+    peer. ``False`` leaves it to the rules. Unset follows the server's
     setting, on by default."""
     apply: bool | None = None
     """Whether the organizer links the ``high`` same-person suggestions on its
@@ -88,7 +88,7 @@ class OrganizerConfiguration(BaseModel):
     right away. Unset follows the server's setting, on by default."""
     hold_minutes: int | None = Field(default=None, ge=0)
     """How long a held account that matches no one waits before the organizer
-    releases it as a new person. Unset follows the server's setting, 60 by
+    releases it as a new peer. Unset follows the server's setting, 60 by
     default."""
 
 
@@ -240,7 +240,7 @@ class PeerResponse(BaseModel):
     configuration: PeerConfig = Field(default_factory=PeerConfig)
     merged_into: str | None = None
     """In an auto workspace, the ID of the peer this peer was linked into as the
-    same person; ``None`` for every other peer and on servers that predate it."""
+    same peer; ``None`` for every other peer and on servers that predate it."""
 
 
 class PeerCreateParams(BaseModel):
@@ -724,14 +724,14 @@ def _email_or_none(value: Any) -> str | None:
 
 
 class IngestParticipant(BaseModel):
-    """A person on a source record. ``id`` is what connects them across records."""
+    """A peer on a source record. ``id`` is what connects them across records."""
 
     model_config = ConfigDict(extra="forbid")  # pyright: ignore[reportUnannotatedClassAttribute]
 
     id: _ExternalId | None = None
-    """The person's ID in the source, if it has one."""
+    """The account's ID in the source, if it has one."""
     name: _DisplayName
-    """The person's display name."""
+    """The account's display name."""
     handle: _DisplayName | None = None
     """The account's username in the source, unique there (a GitHub login, a
     Discord username). Used only to suggest which accounts are one person."""
@@ -884,7 +884,7 @@ class IngestRecordCounts(BaseModel):
     """Tombstones: records the source deleted, kept so they don't come back."""
     held: int = 0
     """From accounts first seen after the dry run, waiting for review: written
-    once the person is linked or released."""
+    once the peer is linked or released."""
     discarded: int = 0
     """From accounts a person discarded: never written."""
 
@@ -952,12 +952,12 @@ class IngestStatusResponse(BaseModel):
     """Tokens in the messages of deferred records."""
     held_tokens: int = 0
     """Tokens in the messages of held records."""
-    people: int
+    peers: int
     """Peers created for imported accounts."""
-    people_held: int = 0
-    """Of those, people with accounts held for review: ``ingest_link()``,
+    peers_held: int = 0
+    """Of those, peers with accounts held for review: ``ingest_link()``,
     ``ingest_release()`` or ``ingest_discard()`` them."""
-    people_not_modeled: int
+    peers_not_modeled: int
     """Of those, peers with ``observe_me`` off: nothing is derived about them."""
     sessions: int
     """Sessions created for imported containers."""
@@ -981,7 +981,7 @@ class IngestAccount(BaseModel):
     display_name: str | None = None
 
 
-class IngestPerson(BaseModel):
+class IngestPeer(BaseModel):
     """A peer created for imported accounts."""
 
     peer_id: str
@@ -1014,20 +1014,20 @@ class IngestHoldResult(BaseModel):
     """What ``ingest_release()`` or ``ingest_discard()`` did."""
 
     peers: list[str]
-    """The people it applied to."""
+    """The peers it applied to."""
     records: int
     """Held records written (a release) or dropped (a discard)."""
 
 
 class IngestLinkResponse(BaseModel):
-    """The kept person and every account that now maps to it."""
+    """The kept peer and every account that now maps to it."""
 
     peer_id: str
     merged: list[str]
-    """The people linked into it."""
+    """The peers linked into it."""
     accounts: list[IngestAccount]
     moved_records: int = 0
-    """Stored records that now have the kept person as author: during the dry
+    """Stored records that now have the kept peer as author: during the dry
     run, a link moves them instead of waiting for the next import."""
     sessions: list[str] = Field(default_factory=list)
     """Sessions whose members changed."""
@@ -1042,7 +1042,7 @@ class IngestSuggestionAccount(BaseModel):
     display_name: str | None = None
     handle: str | None = None
     peer_id: str | None = None
-    """The person it maps to now; None if it's gone."""
+    """The peer it maps to now; None if it's gone."""
     records: int
     """Records it had written when the suggestion was made."""
 
@@ -1090,14 +1090,14 @@ class IngestSuggestion(BaseModel):
     score: float
     status: Literal["open", "applied", "accepted", "dismissed"]
     """``open``: waiting. ``applied``: the organizer linked the accounts and no
-    person has confirmed it; accepting confirms it, undoing takes it back.
+    peer has confirmed it; accepting confirms it, undoing takes it back.
     ``accepted``: a person did. ``dismissed``: a person said no, and the
     organizer won't apply it."""
     linked: bool
     """For ``same_person``: the two accounts map to one person now, however it
     happened."""
     excluded: bool = False
-    """For ``bot``: the account's person isn't modeled now. For
+    """For ``bot``: the account's peer isn't modeled now. For
     ``noisy_session``: the session isn't reasoned about now."""
     keeps: str | None = None
     """For ``same_person``: the person accepting it keeps, whose name and
@@ -1154,13 +1154,13 @@ class IngestDecision(BaseModel):
     actor: Literal["organizer", "person"]
     """Who decided: the organizer, or a person through the API."""
     peer_id: str | None = None
-    """For a link, the person kept; for an unlink or an undo, the person kept
+    """For a link, the peer kept; for an unlink or an undo, the peer kept
     before."""
     merged: list[str] = Field(default_factory=list)
-    """For a link, the people merged into ``peer_id``; for an unlink or an
-    undo, the people given their accounts back."""
+    """For a link, the peers merged into ``peer_id``; for an unlink or an
+    undo, the peers given their accounts back."""
     accounts: list[IngestSuggestionAccount]
-    """The accounts it was about, each with the person it mapped to when
+    """The accounts it was about, each with the peer it mapped to when
     decided."""
     confidence: Literal["high", "low"] | None = None
     score: float | None = None
@@ -1172,12 +1172,12 @@ class IngestDecision(BaseModel):
 
 
 class IngestUnlinkResponse(BaseModel):
-    """The person a linked account maps to again."""
+    """The peer a linked account maps to again."""
 
     peer_id: str
     account: IngestAccount
     moved_records: int = 0
-    """Stored records that went back to the account's person during the dry
+    """Stored records that went back to the account's peer during the dry
     run."""
     sessions: list[str] = Field(default_factory=list)
     """Sessions whose members changed."""

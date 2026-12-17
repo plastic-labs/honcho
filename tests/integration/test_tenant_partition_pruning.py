@@ -361,9 +361,9 @@ async def _ingest_review(db: AsyncSession, _source_id: str) -> list[Any]:
     await ingest_crud.ingest_batch(db, "w", _ingest_batch(derive="later"))
     workspace = await ingest_status.require_auto_workspace(db, "w")
     status = await ingest_status.get_ingest_status(db, workspace)
-    people = (await db.execute(ingest_status.people_query("w"))).all()
+    people = (await db.execute(ingest_status.peers_query("w"))).all()
     sessions = (await db.execute(ingest_status.sessions_query("w"))).all()
-    return [status.records.deferred, status.people, len(people), len(sessions)]
+    return [status.records.deferred, status.peers, len(people), len(sessions)]
 
 
 async def _ingest_estimate(db: AsyncSession, _source_id: str) -> list[Any]:

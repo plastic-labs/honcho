@@ -22,7 +22,7 @@ from honcho.api_types import (
     IngestEstimateTotal,
     IngestEstimateTotalPace,
     IngestEstimateTotals,
-    IngestPerson,
+    IngestPeer,
     IngestRecordCounts,
     IngestRecordResult,
     IngestResponse,
@@ -257,10 +257,8 @@ def test_an_unknown_derive_mode_is_refused(cfg, runner, tmp_path):
 # --- status and exclusions ------------------------------------------------------
 
 
-def _person(
-    peer_id: str, name: str, messages: int, modeled: bool = True
-) -> IngestPerson:
-    return IngestPerson(
+def _person(peer_id: str, name: str, messages: int, modeled: bool = True) -> IngestPeer:
+    return IngestPeer(
         peer_id=peer_id,
         display_name=name,
         accounts=[
@@ -300,8 +298,8 @@ SESSIONS = [
 STATUS = IngestStatusResponse(
     records=IngestRecordCounts(deferred=58, pending=0, queued=0),
     deferred_tokens=1234,
-    people=4,
-    people_not_modeled=0,
+    peers=4,
+    peers_not_modeled=0,
     sessions=2,
     sessions_not_modeled=0,
 )
@@ -310,7 +308,7 @@ STATUS = IngestStatusResponse(
 def _review_client(**extra) -> MagicMock:
     methods = {
         "ingest_status": MagicMock(return_value=STATUS),
-        "ingest_people": MagicMock(return_value=iter(PEOPLE)),
+        "ingest_peers": MagicMock(return_value=iter(PEOPLE)),
         "ingest_sessions": MagicMock(return_value=iter(SESSIONS)),
         "ingest_estimate": MagicMock(return_value=ESTIMATE),
     }
@@ -330,7 +328,7 @@ def test_status_lists_people_and_sessions(cfg, runner):
     assert result.exit_code == 0, result.stderr
     out = json.loads(result.stdout)
     assert out["status"]["records"]["deferred"] == 58
-    assert [p["peer_id"] for p in out["people"]] == [
+    assert [p["peer_id"] for p in out["peers"]] == [
         "jess-1",
         "alex-1",
         "alex-2",
@@ -412,7 +410,7 @@ def test_an_unknown_person_is_never_created(cfg, runner):
     )
 
     assert result.exit_code == 1
-    assert json.loads(result.stderr)["error"]["code"] == "PERSON_NOT_FOUND"
+    assert json.loads(result.stderr)["error"]["code"] == "PEER_NOT_FOUND"
     peer_cls.assert_not_called()
 
 
@@ -500,9 +498,7 @@ def test_numbers_from_another_credential_are_not_used(cfg, runner):
 
 
 def test_exclusions_need_an_auto_workspace(cfg, runner):
-    client = _client(
-        ingest_people=MagicMock(side_effect=_api_error(ConflictError, 409))
-    )
+    client = _client(ingest_peers=MagicMock(side_effect=_api_error(ConflictError, 409)))
     result = _exclude(runner, ["peer", "exclude", "Jessica"], client)
 
     assert result.exit_code == 1
@@ -1197,7 +1193,7 @@ def test_unlink_finds_the_account_by_name_or_source_and_id(cfg, runner):
             )
         )
         client = _client(
-            ingest_people=MagicMock(return_value=iter([linked])), ingest_unlink=unlink
+            ingest_peers=MagicMock(return_value=iter([linked])), ingest_unlink=unlink
         )
         with patch(
             "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
@@ -1213,7 +1209,7 @@ def test_unlink_finds_the_account_by_name_or_source_and_id(cfg, runner):
 
 
 def test_unlink_of_an_unknown_account_lists_the_persons_accounts(cfg, runner):
-    client = _client(ingest_people=MagicMock(return_value=iter(PEOPLE)))
+    client = _client(ingest_peers=MagicMock(return_value=iter(PEOPLE)))
     with patch(
         "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
     ):
@@ -1257,7 +1253,7 @@ def test_unlink_reads_an_account_id_that_contains_a_colon(cfg, runner):
             return_value=IngestUnlinkResponse(peer_id="x-1", account=account)
         )
         client = _client(
-            ingest_people=MagicMock(return_value=iter([person])), ingest_unlink=unlink
+            ingest_peers=MagicMock(return_value=iter([person])), ingest_unlink=unlink
         )
         with patch(
             "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
@@ -2321,10 +2317,10 @@ def test_decisions_list_the_log_for_a_person(cfg, runner):
     assert decisions.call_args.kwargs["peer"] is None
 
     # A listed person resolves by display name.
-    assert run("--person", "Jessica", "--json").exit_code == 0
+    assert run("--peer", "Jessica", "--json").exit_code == 0
     assert decisions.call_args.kwargs["peer"] == "jess-1"
     # A person merged away is no longer listed; their ID is taken as it is.
-    assert run("--person", "alexdev-1", "--json").exit_code == 0
+    assert run("--peer", "alexdev-1", "--json").exit_code == 0
     assert decisions.call_args.kwargs["peer"] == "alexdev-1"
 
 

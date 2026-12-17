@@ -64,8 +64,8 @@ def workspace_ingest_status(workspace_id: str) -> str:
     return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/status"
 
 
-def workspace_ingest_people(workspace_id: str) -> str:
-    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/people"
+def workspace_ingest_peers(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/peers"
 
 
 def workspace_ingest_sessions(workspace_id: str) -> str:

@@ -4187,7 +4187,7 @@
           "ingest"
         ],
         "summary": "Status",
-        "description": "What the workspace's imports produced, for review before deriving.\n\nRecords by derivation state, the tokens still deferred, and how many people\nand sessions the records map to, with how many of each are not modeled.\nOnly workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "What the workspace's imports produced, for review before deriving.\n\nRecords by derivation state, the tokens still deferred, and how many peers\nand sessions the records map to, with how many of each are not modeled.\nOnly workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "status_v3_workspaces__workspace_id__ingest_status_get",
         "security": [
           {
@@ -4395,14 +4395,14 @@
         }
       }
     },
-    "/v3/workspaces/{workspace_id}/ingest/people": {
+    "/v3/workspaces/{workspace_id}/ingest/peers": {
       "get": {
         "tags": [
           "ingest"
         ],
-        "summary": "People",
-        "description": "The peers created for imported accounts, most records first.\n\nEach lists its accounts (source, ID and display name), how many records\nthey wrote, and whether the peer is modeled. Only workspace and admin keys\nmay call it.\nExperimental: ingest may change or stop working without notice.",
-        "operationId": "people_v3_workspaces__workspace_id__ingest_people_get",
+        "summary": "Peers",
+        "description": "The peers created for imported accounts, most records first.\n\nEach lists its accounts (source, ID and display name), how many records\nthey wrote, and whether the peer is modeled. With `since` or `until`,\n`messages` counts the records in that window and the list is ranked by it;\npeers with none there are listed with 0. Only workspace and admin keys may\ncall it.\nExperimental: ingest may change or stop working without notice.",
+        "operationId": "peers_v3_workspaces__workspace_id__ingest_peers_get",
         "security": [
           {
             "HTTPBearer": []
@@ -4419,6 +4419,44 @@
               "title": "Workspace Id"
             },
             "description": "ID of the workspace"
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Count only records whose message is from this time on, by the message's own time, and rank by that count",
+              "title": "Since"
+            },
+            "description": "Count only records whose message is from this time on, by the message's own time, and rank by that count"
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Count only records whose message is from before this time",
+              "title": "Until"
+            },
+            "description": "Count only records whose message is from before this time"
           },
           {
             "name": "page",
@@ -4475,13 +4513,13 @@
                 "schema": {
                   "anyOf": [
                     {
-                      "$ref": "#/components/schemas/Page_IngestPerson_"
+                      "$ref": "#/components/schemas/Page_IngestPeer_"
                     },
                     {
-                      "$ref": "#/components/schemas/CursorPage_IngestPerson_"
+                      "$ref": "#/components/schemas/CursorPage_IngestPeer_"
                     }
                   ],
-                  "title": "Response People V3 Workspaces  Workspace Id  Ingest People Get"
+                  "title": "Response Peers V3 Workspaces  Workspace Id  Ingest Peers Get"
                 }
               }
             }
@@ -4669,7 +4707,7 @@
           "ingest"
         ],
         "summary": "Link",
-        "description": "Link imported people into one.\n\nEvery account of the other people maps to the first from now on, so every\nlater import puts their records on one person. During the dry run, the\nrecords already stored move too: the kept person becomes their author and\ntakes the merged people's places in sessions (`moved_records`,\n`sessions`). Once the dry run has ended nothing already imported moves:\nthe people being merged must have no imported messages, so reset the\nimport (`POST /ingest/reset`), link, then import again. Either way,\nnothing may have been derived about them. Logged in\n`GET /ingest/decisions`. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Link imported peers into one.\n\nEvery account of the other peers maps to the first from now on, so every\nlater import puts their records on one person. During the dry run, the\nrecords already stored move too: the kept peer becomes their author and\ntakes the merged peers' places in sessions (`moved_records`,\n`sessions`). Once the dry run has ended nothing already imported moves:\nthe peers being merged must have no imported messages, so reset the\nimport (`POST /ingest/reset`), link, then import again. Either way,\nnothing may have been derived about them. Logged in\n`GET /ingest/decisions`. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "link_v3_workspaces__workspace_id__ingest_link_post",
         "security": [
           {
@@ -4731,7 +4769,7 @@
             }
           },
           "409": {
-            "description": "Not an auto workspace, or the people involved already have imported messages: reset the import first",
+            "description": "Not an auto workspace, or the peers involved already have imported messages: reset the import first",
             "content": {
               "application/json": {
                 "schema": {
@@ -4769,7 +4807,7 @@
           "ingest"
         ],
         "summary": "Unlink",
-        "description": "Take a linked account back out.\n\nThe account maps to the person it was linked from again. During the dry\nrun its stored records go back to that person, who rejoins their\nsessions; once the dry run has ended, its records must not be imported\nyet: reset the import first. Logged in `GET /ingest/decisions`. Only\nworkspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Take a linked account back out.\n\nThe account maps to the peer it was linked from again. During the dry\nrun its stored records go back to that peer, who rejoins their\nsessions; once the dry run has ended, its records must not be imported\nyet: reset the import first. Logged in `GET /ingest/decisions`. Only\nworkspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "unlink_v3_workspaces__workspace_id__ingest_unlink_post",
         "security": [
           {
@@ -4831,7 +4869,7 @@
             }
           },
           "409": {
-            "description": "Not an auto workspace, or the people involved already have imported messages: reset the import first",
+            "description": "Not an auto workspace, or the peers involved already have imported messages: reset the import first",
             "content": {
               "application/json": {
                 "schema": {
@@ -4869,7 +4907,7 @@
           "ingest"
         ],
         "summary": "Release",
-        "description": "Release people whose accounts were held for review.\n\nAfter the dry run, records from an account the workspace hadn't seen wait,\nunwritten, until someone decides who it is. Releasing writes them as\nmessages by the person, in their sessions, and queues their derivation;\nthe person joins the sessions of the records it took part in. To put a held\naccount on a person who already exists, link them instead\n(`POST /ingest/link`). Logged in `GET /ingest/decisions`. Only workspace\nand admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Release peers whose accounts were held for review.\n\nAfter the dry run, records from an account the workspace hadn't seen wait,\nunwritten, until someone decides who it is. Releasing writes them as\nmessages by the peer, in their sessions, and queues their derivation;\nthe peer joins the sessions of the records it took part in. To put a held\naccount on a peer who already exists, link them instead\n(`POST /ingest/link`). Logged in `GET /ingest/decisions`. Only workspace\nand admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "release_v3_workspaces__workspace_id__ingest_release_post",
         "security": [
           {
@@ -4894,7 +4932,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/IngestPeople"
+                "$ref": "#/components/schemas/IngestPeers"
               }
             }
           }
@@ -4931,7 +4969,7 @@
             }
           },
           "409": {
-            "description": "Not an auto workspace, or a person has nothing held",
+            "description": "Not an auto workspace, or a peer has nothing held",
             "content": {
               "application/json": {
                 "schema": {
@@ -4969,7 +5007,7 @@
           "ingest"
         ],
         "summary": "Discard",
-        "description": "Discard people whose accounts were held for review.\n\nTheir held records are dropped, with nothing kept, and every later record\nfrom those accounts is dropped as it arrives. Logged in\n`GET /ingest/decisions`. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Discard peers whose accounts were held for review.\n\nTheir held records are dropped, with nothing kept, and every later record\nfrom those accounts is dropped as it arrives. Logged in\n`GET /ingest/decisions`. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "discard_v3_workspaces__workspace_id__ingest_discard_post",
         "security": [
           {
@@ -4994,7 +5032,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/IngestPeople"
+                "$ref": "#/components/schemas/IngestPeers"
               }
             }
           }
@@ -5031,7 +5069,7 @@
             }
           },
           "409": {
-            "description": "Not an auto workspace, or a person has nothing held",
+            "description": "Not an auto workspace, or a peer has nothing held",
             "content": {
               "application/json": {
                 "schema": {
@@ -5069,7 +5107,7 @@
           "ingest"
         ],
         "summary": "Reset",
-        "description": "Delete every session holding imported records, to import again.\n\nEach session is marked inactive at once and deleted in the background, as\n`DELETE /sessions/{id}` does, with its messages, memberships and ingest\nrecords. People, their configuration and links stay; a session's own\nconfiguration goes with it. `GET /ingest/status` counts only active\nsessions, so it shows the reset straight away. Only workspace and admin\nkeys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Delete every session holding imported records, to import again.\n\nEach session is marked inactive at once and deleted in the background, as\n`DELETE /sessions/{id}` does, with its messages, memberships and ingest\nrecords. Peers, their configuration and links stay; a session's own\nconfiguration goes with it. `GET /ingest/status` counts only active\nsessions, so it shows the reset straight away. Only workspace and admin\nkeys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "reset_v3_workspaces__workspace_id__ingest_reset_post",
         "security": [
           {
@@ -5121,7 +5159,7 @@
             }
           },
           "409": {
-            "description": "Not an auto workspace, or the people involved already have imported messages: reset the import first",
+            "description": "Not an auto workspace, or the peers involved already have imported messages: reset the import first",
             "content": {
               "application/json": {
                 "schema": {
@@ -5647,7 +5685,7 @@
           "ingest"
         ],
         "summary": "List Suggestions",
-        "description": "What the organizer noticed about the imports, strongest first, with the evidence.\n\nA `same_person` suggestion names two accounts that look like one person,\nas they were when it was made, the person each maps to now (`linked` once\nthey're one), and the person accepting it would keep (`keeps`). A `bot`\none names an account that looks like a bot its source didn't flag, and a\n`noisy_session` one a session whose records come mostly from bots\n(`excluded` once they're no longer modeled). During the dry run the\norganizer applies a `high` `same_person` suggestion on its own (`applied`)\nunless the workspace's `organizer.apply` is false; nothing else changes\nuntil a suggestion is accepted. The evidence can reveal that two accounts\nare one person, so only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "What the organizer noticed about the imports, strongest first, with the evidence.\n\nA `same_person` suggestion names two accounts that look like one person,\nas they were when it was made, the peer each maps to now (`linked` once\nthey're one), and the person accepting it would keep (`keeps`). A `bot`\none names an account that looks like a bot its source didn't flag, and a\n`noisy_session` one a session whose records come mostly from bots\n(`excluded` once they're no longer modeled). During the dry run the\norganizer applies a `high` `same_person` suggestion on its own (`applied`)\nunless the workspace's `organizer.apply` is false; nothing else changes\nuntil a suggestion is accepted. The evidence can reveal that two accounts\nare one person, so only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "list_suggestions_v3_workspaces__workspace_id__ingest_suggestions_get",
         "security": [
           {
@@ -5851,7 +5889,7 @@
           "ingest"
         ],
         "summary": "Accept",
-        "description": "Accept a suggestion.\n\nA `same_person` suggestion is `POST /ingest/link` for its two people,\nkeeping the one in its `keeps` (or `keep`): during the dry run their\nstored records move, and after it the import must be reset first, as for\na link. Accepting a pair that is already one person just marks it\naccepted, which is how a person confirms a suggestion the organizer\napplied. A `bot` suggestion turns `observe_me` off\nfor the account's person, refused when that person holds other accounts\ntoo; a `noisy_session` one turns reasoning off for the session. Both apply\nto records derived from then on, as excluding them by hand does. Only\nworkspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Accept a suggestion.\n\nA `same_person` suggestion is `POST /ingest/link` for its two peers,\nkeeping the one in its `keeps` (or `keep`): during the dry run their\nstored records move, and after it the import must be reset first, as for\na link. Accepting a pair that is already one person just marks it\naccepted, which is how a person confirms a suggestion the organizer\napplied. A `bot` suggestion turns `observe_me` off\nfor the account's peer, refused when that peer holds other accounts\ntoo; a `noisy_session` one turns reasoning off for the session. Both apply\nto records derived from then on, as excluding them by hand does. Only\nworkspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "accept_v3_workspaces__workspace_id__ingest_suggestions__suggestion_id__accept_post",
         "security": [
           {
@@ -5923,7 +5961,7 @@
             }
           },
           "409": {
-            "description": "Not an auto workspace; the suggestion was already decided the other way; the people have imported messages (reset the import first); or a bot's person holds other accounts too",
+            "description": "Not an auto workspace; the suggestion was already decided the other way; the peers have imported messages (reset the import first); or a bot's peer holds other accounts too",
             "content": {
               "application/json": {
                 "schema": {
@@ -6024,7 +6062,7 @@
             }
           },
           "409": {
-            "description": "Not an auto workspace; the suggestion was already decided the other way; the people have imported messages (reset the import first); or a bot's person holds other accounts too",
+            "description": "Not an auto workspace; the suggestion was already decided the other way; the peers have imported messages (reset the import first); or a bot's peer holds other accounts too",
             "content": {
               "application/json": {
                 "schema": {
@@ -6062,7 +6100,7 @@
           "ingest"
         ],
         "summary": "Undo",
-        "description": "Take back the link an applied or accepted `same_person` suggestion made.\n\nOnly during the dry run. Every account the link moved goes back to the\nperson it was on before, with its stored records and its places in\nsessions; one unlinked by hand since stays where it is. The suggestion\nbecomes `dismissed`, so the organizer never applies it again.\nLogged in `GET /ingest/decisions`. Only workspace and admin keys may call\nit.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Take back the link an applied or accepted `same_person` suggestion made.\n\nOnly during the dry run. Every account the link moved goes back to the\npeer it was on before, with its stored records and its places in\nsessions; one unlinked by hand since stays where it is. The suggestion\nbecomes `dismissed`, so the organizer never applies it again.\nLogged in `GET /ingest/decisions`. Only workspace and admin keys may call\nit.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "undo_v3_workspaces__workspace_id__ingest_suggestions__suggestion_id__undo_post",
         "security": [
           {
@@ -6125,7 +6163,7 @@
             }
           },
           "409": {
-            "description": "Not an auto workspace; the suggestion was already decided the other way; the people have imported messages (reset the import first); or a bot's person holds other accounts too",
+            "description": "Not an auto workspace; the suggestion was already decided the other way; the peers have imported messages (reset the import first); or a bot's peer holds other accounts too",
             "content": {
               "application/json": {
                 "schema": {
@@ -6163,7 +6201,7 @@
           "ingest"
         ],
         "summary": "List Decisions",
-        "description": "Who decided who is who, and why: the workspace's decision log, newest first.\n\nEvery suggestion the organizer applied, and every one a person accepted,\ndismissed or undid, with the suggestion's evidence as it was then; every\nsuggestion a refresh promoted to `high` or dropped (to `low`, withdrawn, or\nan applied link taken back because its accounts talk to each other); and\nevery link and unlink a person made directly. Like the suggestions, it can\nreveal that two accounts are one person, so only workspace and admin keys\nmay call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Who decided who is who, and why: the workspace's decision log, newest first.\n\nEvery suggestion the organizer applied, and every one a person accepted,\ndismissed or undid, with the suggestion's evidence as it was then; every\nsuggestion a refresh promoted to `high` or dropped (to `low`, withdrawn, or\nan applied link taken back because its accounts talk to each other); and\nevery link and unlink a peer made directly. Like the suggestions, it can\nreveal that two accounts are one person, so only workspace and admin keys\nmay call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "list_decisions_v3_workspaces__workspace_id__ingest_decisions_get",
         "security": [
           {
@@ -6196,10 +6234,10 @@
                   "type": "null"
                 }
               ],
-              "description": "Only decisions about this person: kept, merged, or the person one of its accounts mapped to when decided",
+              "description": "Only decisions about this peer: kept, merged, or the peer one of its accounts mapped to when decided",
               "title": "Peer Id"
             },
-            "description": "Only decisions about this person: kept, merged, or the person one of its accounts mapped to when decided"
+            "description": "Only decisions about this peer: kept, merged, or the peer one of its accounts mapped to when decided"
           },
           {
             "name": "record_id",
@@ -6215,10 +6253,10 @@
                   "type": "null"
                 }
               ],
-              "description": "Only decisions about the account that wrote this record: why the record is on the person it is",
+              "description": "Only decisions about the account that wrote this record: why the record is on the peer it is",
               "title": "Record Id"
             },
-            "description": "Only decisions about the account that wrote this record: why the record is on the person it is"
+            "description": "Only decisions about the account that wrote this record: why the record is on the peer it is"
           },
           {
             "name": "page",
@@ -8186,11 +8224,11 @@
         ],
         "title": "CursorPage[IngestDecision]"
       },
-      "CursorPage_IngestPerson_": {
+      "CursorPage_IngestPeer_": {
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/IngestPerson"
+              "$ref": "#/components/schemas/IngestPeer"
             },
             "type": "array",
             "title": "Items"
@@ -8259,7 +8297,7 @@
         "required": [
           "items"
         ],
-        "title": "CursorPage[IngestPerson]"
+        "title": "CursorPage[IngestPeer]"
       },
       "CursorPage_IngestSessionSummary_": {
         "properties": {
@@ -9779,7 +9817,7 @@
               "discarded"
             ],
             "title": "Action",
-            "description": "What was decided. `promoted` and `dropped` are a refresh's: a suggestion that rose to `high`, or one that fell back to `low`, was withdrawn while `high`, or (an applied link) was taken back. `released` and `discarded` are about a person whose accounts were held for review: their records were written, or dropped"
+            "description": "What was decided. `promoted` and `dropped` are a refresh's: a suggestion that rose to `high`, or one that fell back to `low`, was withdrawn while `high`, or (an applied link) was taken back. `released` and `discarded` are about a peer whose accounts were held for review: their records were written, or dropped"
           },
           "actor": {
             "type": "string",
@@ -9800,7 +9838,7 @@
               }
             ],
             "title": "Peer Id",
-            "description": "For a link, the person kept; for an unlink or an undo, the person kept before"
+            "description": "For a link, the peer kept; for an unlink or an undo, the peer kept before"
           },
           "merged": {
             "items": {
@@ -9808,7 +9846,7 @@
             },
             "type": "array",
             "title": "Merged",
-            "description": "For a link, the people merged into `peer_id`; for an unlink or an undo, the people given their accounts back"
+            "description": "For a link, the peers merged into `peer_id`; for an unlink or an undo, the peers given their accounts back"
           },
           "accounts": {
             "items": {
@@ -10154,7 +10192,7 @@
             },
             "type": "array",
             "title": "Peers",
-            "description": "The people it applied to"
+            "description": "The peers it applied to"
           },
           "records": {
             "type": "integer",
@@ -10191,7 +10229,7 @@
           "peers"
         ],
         "title": "IngestLink",
-        "description": "People to link into one: the first is kept."
+        "description": "Peers to link into one: the first is kept."
       },
       "IngestLinkResult": {
         "properties": {
@@ -10205,7 +10243,7 @@
             },
             "type": "array",
             "title": "Merged",
-            "description": "The people linked into it"
+            "description": "The peers linked into it"
           },
           "accounts": {
             "items": {
@@ -10217,7 +10255,7 @@
           "moved_records": {
             "type": "integer",
             "title": "Moved Records",
-            "description": "Stored records that now have the kept person as author: during the dry run, a link moves the merged people's records instead of waiting for the next import",
+            "description": "Stored records that now have the kept peer as author: during the dry run, a link moves the merged peers' records instead of waiting for the next import",
             "default": 0
           },
           "sessions": {
@@ -10226,7 +10264,7 @@
             },
             "type": "array",
             "title": "Sessions",
-            "description": "Sessions whose members changed: the kept person took the merged people's places"
+            "description": "Sessions whose members changed: the kept peer took the merged peers' places"
           }
         },
         "type": "object",
@@ -10236,7 +10274,7 @@
           "accounts"
         ],
         "title": "IngestLinkResult",
-        "description": "The kept person and every account that now maps to it."
+        "description": "The kept peer and every account that now maps to it."
       },
       "IngestParticipant": {
         "properties": {
@@ -10252,14 +10290,14 @@
               }
             ],
             "title": "Id",
-            "description": "The person's ID in the source, if it has one"
+            "description": "The account's ID in the source, if it has one"
           },
           "name": {
             "type": "string",
             "maxLength": 512,
             "minLength": 1,
             "title": "Name",
-            "description": "The person's display name"
+            "description": "The account's display name"
           },
           "handle": {
             "anyOf": [
@@ -10273,7 +10311,7 @@
               }
             ],
             "title": "Handle",
-            "description": "The account's username in the source, unique there: a GitHub login, a Discord username. Used only to suggest which accounts are one person."
+            "description": "The account's username in the source, unique there: a GitHub login, a Discord username. Used only to suggest which accounts are one peer."
           },
           "aliases": {
             "items": {
@@ -10316,32 +10354,9 @@
           "name"
         ],
         "title": "IngestParticipant",
-        "description": "A person on a record. The `id` is what connects them across records."
+        "description": "An account on a record. The `id` is what connects it across records."
       },
-      "IngestPeople": {
-        "properties": {
-          "peers": {
-            "items": {
-              "type": "string",
-              "maxLength": 512,
-              "minLength": 1,
-              "pattern": "^[a-zA-Z0-9_-]+$"
-            },
-            "type": "array",
-            "maxItems": 100,
-            "minItems": 1,
-            "title": "Peers",
-            "description": "Peer IDs"
-          }
-        },
-        "type": "object",
-        "required": [
-          "peers"
-        ],
-        "title": "IngestPeople",
-        "description": "People whose held accounts to release or discard."
-      },
-      "IngestPerson": {
+      "IngestPeer": {
         "properties": {
           "peer_id": {
             "type": "string",
@@ -10390,8 +10405,31 @@
           "messages",
           "modeled"
         ],
-        "title": "IngestPerson",
+        "title": "IngestPeer",
         "description": "A peer created for imported accounts."
+      },
+      "IngestPeers": {
+        "properties": {
+          "peers": {
+            "items": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1,
+              "pattern": "^[a-zA-Z0-9_-]+$"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Peers",
+            "description": "Peer IDs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "peers"
+        ],
+        "title": "IngestPeers",
+        "description": "Peers whose held accounts to release or discard."
       },
       "IngestRecordCounts": {
         "properties": {
@@ -10431,7 +10469,7 @@
           "held": {
             "type": "integer",
             "title": "Held",
-            "description": "From accounts first seen after the dry run, waiting for review: written once the person is linked or released",
+            "description": "From accounts first seen after the dry run, waiting for review: written once the peer is linked or released",
             "default": 0
           },
           "discarded": {
@@ -10878,20 +10916,20 @@
             "description": "Tokens in the messages of held records",
             "default": 0
           },
-          "people": {
+          "peers": {
             "type": "integer",
-            "title": "People",
+            "title": "Peers",
             "description": "Peers created for imported accounts"
           },
-          "people_held": {
+          "peers_held": {
             "type": "integer",
-            "title": "People Held",
-            "description": "Of those, people with accounts held for review: link, release or discard them (POST /ingest/link, /ingest/release, /ingest/discard)",
+            "title": "Peers Held",
+            "description": "Of those, peers with accounts held for review: link, release or discard them (POST /ingest/link, /ingest/release, /ingest/discard)",
             "default": 0
           },
-          "people_not_modeled": {
+          "peers_not_modeled": {
             "type": "integer",
-            "title": "People Not Modeled",
+            "title": "Peers Not Modeled",
             "description": "Of those, peers with `observe_me` off: nothing is derived about them"
           },
           "sessions": {
@@ -10927,8 +10965,8 @@
         "required": [
           "records",
           "deferred_tokens",
-          "people",
-          "people_not_modeled",
+          "peers",
+          "peers_not_modeled",
           "sessions",
           "sessions_not_modeled"
         ],
@@ -10993,7 +11031,7 @@
           "excluded": {
             "type": "boolean",
             "title": "Excluded",
-            "description": "For `bot`: the account's person isn't modeled now. For `noisy_session`: the session isn't reasoned about now",
+            "description": "For `bot`: the account's peer isn't modeled now. For `noisy_session`: the session isn't reasoned about now",
             "default": false
           },
           "keeps": {
@@ -11156,7 +11194,7 @@
               }
             ],
             "title": "Peer Id",
-            "description": "The person it maps to now; null if it's gone"
+            "description": "The peer it maps to now; null if it's gone"
           },
           "records": {
             "type": "integer",
@@ -11539,7 +11577,7 @@
             "maxLength": 512,
             "minLength": 1,
             "title": "Peer",
-            "description": "The person it was linked into"
+            "description": "The peer it was linked into"
           },
           "account": {
             "$ref": "#/components/schemas/IngestAccountRef"
@@ -11551,7 +11589,7 @@
           "account"
         ],
         "title": "IngestUnlink",
-        "description": "An account to take back out of the person it was linked into."
+        "description": "An account to take back out of the peer it was linked into."
       },
       "IngestUnlinkResult": {
         "properties": {
@@ -11565,7 +11603,7 @@
           "moved_records": {
             "type": "integer",
             "title": "Moved Records",
-            "description": "Stored records that went back to the account's person: during the dry run, an unlink moves them instead of waiting for the next import",
+            "description": "Stored records that went back to the account's peer: during the dry run, an unlink moves them instead of waiting for the next import",
             "default": 0
           },
           "sessions": {
@@ -11583,7 +11621,7 @@
           "account"
         ],
         "title": "IngestUnlinkResult",
-        "description": "The person the account maps to again."
+        "description": "The peer the account maps to again."
       },
       "Message": {
         "properties": {
@@ -12058,11 +12096,11 @@
         ],
         "title": "Page[IngestDecision]"
       },
-      "Page_IngestPerson_": {
+      "Page_IngestPeer_": {
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/IngestPerson"
+              "$ref": "#/components/schemas/IngestPeer"
             },
             "type": "array",
             "title": "Items"
@@ -12121,7 +12159,7 @@
           "size",
           "pages"
         ],
-        "title": "Page[IngestPerson]"
+        "title": "Page[IngestPeer]"
       },
       "Page_IngestSessionSummary_": {
         "properties": {
@@ -12683,7 +12721,7 @@
               }
             ],
             "title": "Merged Into",
-            "description": "Experimental. In an auto workspace, the ID of the peer this peer was linked into as the same person: its imported records and session memberships moved there, and ingest refuses records sent to this peer's ID. Null for every other peer."
+            "description": "Experimental. In an auto workspace, the ID of the peer this peer was linked into as the same peer: its imported records and session memberships moved there, and ingest refuses records sent to this peer's ID. Null for every other peer."
           }
         },
         "type": "object",
