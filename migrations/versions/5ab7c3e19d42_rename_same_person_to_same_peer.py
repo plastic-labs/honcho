@@ -8,8 +8,12 @@ allows `same_peer` in place of `same_person`.
 Images released before this revision still write `same_person`. A trigger on
 each table rewrites it to `same_peer` on insert or update, so their writes land
 and the tables hold only the new value; drop it once no such image can be
-deployed. The checks are added `NOT VALID` and validated in a transaction of
-their own, so validating doesn't block writes.
+deployed.
+
+Each statement commits on its own. Dropping and adding a check locks its table
+exclusively, but only for that statement: the rows are rewritten with row locks
+alone, and the new checks are added `NOT VALID` and validated afterwards, which
+doesn't block reads or writes.
 
 Revision ID: 5ab7c3e19d42
 Revises: 10852279f897
@@ -17,6 +21,7 @@ Create Date: 2026-12-17
 """
 
 from collections.abc import Sequence
+from contextlib import AbstractContextManager, nullcontext
 
 import sqlalchemy as sa
 from alembic import op
@@ -50,37 +55,44 @@ def _trigger(table: str) -> str:
     return f"{table}_kind_same_peer"
 
 
-def _replace_checks(tables: Sequence[str], same: str) -> None:
-    """Swap each table's kind check for one allowing `same`, then validate."""
-    inspector = sa.inspect(op.get_bind())
-    for table in tables:
-        if constraint_exists(table, _check(table), "check", inspector):
-            op.execute(
-                f'ALTER TABLE "{schema}".{table} DROP CONSTRAINT {_check(table)}'
-            )
-        op.execute(
-            f'ALTER TABLE "{schema}".{table} ADD CONSTRAINT {_check(table)}'
-            + f" CHECK (kind IN ('{same}', 'bot', 'noisy_session')) NOT VALID"
-        )
-    validates = [
-        f'ALTER TABLE "{schema}".{table} VALIDATE CONSTRAINT {_check(table)}'
-        for table in tables
-    ]
-    if caller_owns_transaction():
-        # The caller's transaction can't be committed here: validate in it.
-        for validate in validates:
-            op.execute(validate)
-        return
-    # Validate in a transaction of its own: in the migration's, the locks that
-    # replacing the checks took would be held for the whole scan.
-    with op.get_context().autocommit_block():
-        for validate in validates:
-            op.execute(validate)
-
-
 def _present(tables: Sequence[str]) -> list[str]:
     inspector = sa.inspect(op.get_bind())
     return [table for table in tables if table_exists(table, inspector)]
+
+
+def _drop_check(table: str) -> None:
+    if constraint_exists(table, _check(table), "check", sa.inspect(op.get_bind())):
+        op.execute(f'ALTER TABLE "{schema}".{table} DROP CONSTRAINT {_check(table)}')
+
+
+def _rename(tables: Sequence[str], old: str, new: str) -> None:
+    """Drop each kind check, rewrite `old` rows to `new`, then check for `new`."""
+    for table in tables:
+        _drop_check(table)
+    for table in tables:
+        op.execute(
+            f"UPDATE \"{schema}\".{table} SET kind = '{new}' WHERE kind = '{old}'"
+        )
+    for table in tables:
+        op.execute(
+            f'ALTER TABLE "{schema}".{table} ADD CONSTRAINT {_check(table)}'
+            + f" CHECK (kind IN ('{new}', 'bot', 'noisy_session')) NOT VALID"
+        )
+    for table in tables:
+        op.execute(
+            f'ALTER TABLE "{schema}".{table} VALIDATE CONSTRAINT {_check(table)}'
+        )
+
+
+def _one_statement_at_a_time() -> AbstractContextManager[object]:
+    """Commit each statement on its own, unless the caller owns the transaction.
+
+    In one transaction, an exclusive lock a check change takes would be held
+    while every row is rewritten.
+    """
+    if caller_owns_transaction():
+        return nullcontext()
+    return op.get_context().autocommit_block()
 
 
 def upgrade() -> None:
@@ -88,42 +100,33 @@ def upgrade() -> None:
     tables = _present(TABLES)
     if not tables:
         return
-    op.execute(
-        f'CREATE OR REPLACE FUNCTION "{schema}".{FUNCTION}() RETURNS trigger AS $$'
-        + f" BEGIN IF NEW.kind = '{OLD}' THEN NEW.kind := '{NEW}'; END IF;"
-        + " RETURN NEW; END $$ LANGUAGE plpgsql"
-    )
-    for table in tables:
-        # First, so an older image's write during the migration is rewritten too.
-        op.execute(f'DROP TRIGGER IF EXISTS {_trigger(table)} ON "{schema}".{table}')
+    with _one_statement_at_a_time():
         op.execute(
-            f"CREATE TRIGGER {_trigger(table)} BEFORE INSERT OR UPDATE OF kind"
-            + f' ON "{schema}".{table} FOR EACH ROW'
-            + f' EXECUTE FUNCTION "{schema}".{FUNCTION}()'
+            f'CREATE OR REPLACE FUNCTION "{schema}".{FUNCTION}() RETURNS trigger AS $$'
+            + f" BEGIN IF NEW.kind = '{OLD}' THEN NEW.kind := '{NEW}'; END IF;"
+            + " RETURN NEW; END $$ LANGUAGE plpgsql"
         )
-        if constraint_exists(table, _check(table), "check", sa.inspect(op.get_bind())):
+        for table in tables:
+            # First, so an older image's write during the rewrite is rewritten too.
             op.execute(
-                f'ALTER TABLE "{schema}".{table} DROP CONSTRAINT {_check(table)}'
+                f'DROP TRIGGER IF EXISTS {_trigger(table)} ON "{schema}".{table}'
             )
-        op.execute(
-            f"UPDATE \"{schema}\".{table} SET kind = '{NEW}' WHERE kind = '{OLD}'"
-        )
-    _replace_checks(tables, NEW)
+            op.execute(
+                f"CREATE TRIGGER {_trigger(table)} BEFORE INSERT OR UPDATE OF kind"
+                + f' ON "{schema}".{table} FOR EACH ROW'
+                + f' EXECUTE FUNCTION "{schema}".{FUNCTION}()'
+            )
+        _rename(tables, OLD, NEW)
 
 
 def downgrade() -> None:
     """Store same_person again and drop the trigger."""
     tables = _present(TABLES)
-    for table in tables:
-        op.execute(f'DROP TRIGGER IF EXISTS {_trigger(table)} ON "{schema}".{table}')
-    op.execute(f'DROP FUNCTION IF EXISTS "{schema}".{FUNCTION}()')
-    for table in tables:
-        if constraint_exists(table, _check(table), "check", sa.inspect(op.get_bind())):
+    with _one_statement_at_a_time():
+        for table in tables:
             op.execute(
-                f'ALTER TABLE "{schema}".{table} DROP CONSTRAINT {_check(table)}'
+                f'DROP TRIGGER IF EXISTS {_trigger(table)} ON "{schema}".{table}'
             )
-        op.execute(
-            f"UPDATE \"{schema}\".{table} SET kind = '{OLD}' WHERE kind = '{NEW}'"
-        )
-    if tables:
-        _replace_checks(tables, OLD)
+        op.execute(f'DROP FUNCTION IF EXISTS "{schema}".{FUNCTION}()')
+        if tables:
+            _rename(tables, NEW, OLD)
