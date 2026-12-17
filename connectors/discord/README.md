@@ -53,6 +53,11 @@ and holds back bot records no person interacted with (`--bots`).
 channel's threads, active and archived, come with it. Private archived threads
 aren't read.
 
+`--since 2026-09-01` reads only the messages sent since that date (UTC), the
+way `--since` bounds the GitHub, Linear and Granola connectors; without it, a
+server's whole history is read. With `--follow` it bounds each channel's first
+read only: once a position is saved, the follower carries on from there.
+
 ## Following a server
 
 ```bash

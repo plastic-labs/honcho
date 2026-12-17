@@ -65,6 +65,15 @@ def test_export_walks_channels_then_threads_oldest_first(tmp_path: Path) -> None
     assert "test-token" not in (tmp_path / "records.jsonl").read_text()
 
 
+def test_export_reads_only_messages_after_a_starting_id(tmp_path: Path) -> None:
+    with _client(FakeDiscord(page=3)) as client:
+        export(client, GUILD, lambda: JsonlSink(tmp_path), after=20)
+
+    records = _read(tmp_path / "records.jsonl")
+    # Message IDs carry their time, so a starting ID is a starting time.
+    assert [r["source_id"] for r in records] == ["30", "40", "50"]
+
+
 def test_export_can_take_some_channels_only(tmp_path: Path) -> None:
     with _client(FakeDiscord()) as client:
         export(client, GUILD, lambda: JsonlSink(tmp_path), channel_ids={"210"})
@@ -628,6 +637,29 @@ def test_ingest_from_discord_hands_each_container_to_the_cli(
     assert containers and all(name.startswith("#") for name in containers)
     # Each container's records follow it: the first event names a container.
     assert sink.events[0][0] == "container"
+
+
+def test_ingest_from_discord_since_a_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from honcho_discord import source
+
+    token = tmp_path / "token"
+    token.write_text("test-token")
+
+    def fake_client(*_args: object, **_kwargs: object) -> DiscordClient:
+        return _client(FakeDiscord())
+
+    monkeypatch.setattr(source, "DiscordClient", fake_client)
+    sink = _CliSink()
+
+    # The fake's message IDs are all from Discord's first moments.
+    argv = ["--token-file", str(token), "--guild", GUILD, "--since", "2026-01-01"]
+    assert source.SOURCE.main(argv, sink) == 0
+    assert not [name for kind, name in sink.events if kind == "record"]
+
+    with pytest.raises(SystemExit, match="isn't a date"):
+        source.SOURCE.main([*argv[:-1], "last week"], _CliSink())
 
 
 def test_the_discord_source_is_registered() -> None:

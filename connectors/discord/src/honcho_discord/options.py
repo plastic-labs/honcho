@@ -1,7 +1,10 @@
 """Options shared by `honcho-discord` and `honcho ingest from discord`."""
 
 import argparse
+import datetime
 from pathlib import Path
+
+from honcho_discord.follow import snowflake_at
 
 
 def add_read_options(parser: argparse.ArgumentParser) -> None:
@@ -20,6 +23,28 @@ def add_limit_option(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--limit-per-container", type=int, help="At most this many records per channel"
     )
+
+
+def add_since_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--since",
+        help="Only messages sent since this date (YYYY-MM-DD, UTC). With --follow"
+        + " it bounds a channel's first read; after that the saved position is used",
+    )
+
+
+def since_after(value: str | None) -> int:
+    """`--since` as the message ID to read after: the first one made at it."""
+    if value is None:
+        return 0
+    try:
+        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise SystemExit(f"--since {value!r} isn't a date (YYYY-MM-DD)") from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.UTC)
+    # Read after the ID just before it, so a message made at that instant counts.
+    return max(0, snowflake_at(parsed) - 1)
 
 
 def read_token(path: str) -> str:
