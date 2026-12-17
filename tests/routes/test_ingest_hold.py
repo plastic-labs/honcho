@@ -485,7 +485,7 @@ async def _suggest(
     ]
     row = models.IngestSuggestion(
         workspace_name=workspace,
-        kind="same_person",
+        kind="same_peer",
         subject_key=subject_key([b.id for b in bindings]),
         accounts=accounts,
         confidence="high",

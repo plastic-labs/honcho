@@ -39,7 +39,7 @@ async def log_decision(
     *,
     action: Action,
     actor: Actor,
-    kind: str = "same_person",
+    kind: str = "same_peer",
     suggestion: models.IngestSuggestion | None = None,
     peer_name: str | None = None,
     merged: Sequence[str] = (),
@@ -163,7 +163,7 @@ def to_schema(row: models.IngestDecision) -> schemas.IngestDecision:
     return schemas.IngestDecision(
         id=row.id,
         suggestion_id=row.suggestion_id,
-        kind=schemas.ingest_kind_for_api(row.kind),  # pyright: ignore[reportArgumentType]
+        kind=row.kind,  # pyright: ignore[reportArgumentType]
         action=row.action,  # pyright: ignore[reportArgumentType]
         actor=row.actor,  # pyright: ignore[reportArgumentType]
         peer_id=row.peer_name,
