@@ -52,7 +52,7 @@ from dataclasses import dataclass
 import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
-from httpx import Response
+from httpx2 import Response
 from nanoid import generate as generate_nanoid
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
