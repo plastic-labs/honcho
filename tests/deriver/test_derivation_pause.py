@@ -75,12 +75,16 @@ def test_the_clause_is_never_built_flag_off() -> None:
     assert not_paused_clause(models.QueueItem.tenant_id, "summary") is None
 
 
-def test_a_known_exempt_task_type_needs_no_clause(
+def test_a_known_exempt_task_type_is_fenced_only_by_a_purge(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Exempt work ignores the pause but still stops for a purge (see
+    tests/deriver/test_purge_fence.py)."""
     monkeypatch.setattr(settings, "MULTI_TENANT", True)
-    assert not_paused_clause(models.QueueItem.tenant_id, "deletion") is None
-    assert not_paused_clause(models.QueueItem.tenant_id, "summary") is not None
+    exempt = str(not_paused_clause(models.QueueItem.tenant_id, "deletion"))
+    billable = str(not_paused_clause(models.QueueItem.tenant_id, "summary"))
+    assert "purge_requested_at" in exempt and "derivation_paused" not in exempt
+    assert "purge_requested_at" in billable and "derivation_paused" in billable
 
 
 @pytest.mark.asyncio

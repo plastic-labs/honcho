@@ -2,6 +2,7 @@
 
 import json
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -113,6 +114,32 @@ class TestCmdSetupLocalJwt:
         assert host_block.get("baseUrl") == "http://localhost:8000"
         assert host_block.get("apiKey") == "my-local-jwt-token"
 
+    def test_setup_says_ok_only_after_the_server_takes_the_key(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        """Building the client sends nothing, so setup makes one request before it says OK (#1312)."""
+        import hermes_plugin_honcho.cli as honcho_cli
+        from honcho.http.exceptions import AuthenticationError
+
+        client = MagicMock()
+        hcfg = SimpleNamespace(ai_peer="hermes", workspace_id="hermes", peer_name="eri")
+        monkeypatch.setattr(
+            honcho_cli, "_connect", lambda host, reset=False: (hcfg, client)
+        )
+        answers = ["local", "http://localhost:8000", "wrong-jwt"]
+
+        client.peer.side_effect = AuthenticationError("Invalid or expired access token")
+        self._run_setup(monkeypatch, tmp_path, {}, answers)
+        out = capsys.readouterr().out
+        assert "Testing connection... FAILED" in out
+        assert "Honcho is ready" not in out
+
+        client.peer.side_effect = None
+        self._run_setup(monkeypatch, tmp_path, {}, answers)
+        out = capsys.readouterr().out
+        assert "Testing connection... OK" in out and "Honcho is ready" in out
+        client.peer.assert_called_with("hermes")
+
 
 class TestCmdStatus:
     def test_reports_connection_failure_when_session_setup_fails(
@@ -164,11 +191,111 @@ class TestCmdStatus:
         monkeypatch.setattr(honcho_cli, "_show_peer_cards", _boom)
         monkeypatch.setitem(__import__("sys").modules, "honcho", SimpleNamespace())
 
-        honcho_cli.cmd_status(SimpleNamespace(all=False))
+        with pytest.raises(SystemExit) as exited:
+            honcho_cli.cmd_status(SimpleNamespace(all=False))
 
         out = capsys.readouterr().out
         assert "FAILED (Invalid API key)" in out
         assert "Connection... OK" not in out
+        assert exited.value.code == 1
+
+    def test_reports_failed_when_no_host_block_matches_and_names_the_ones_found(
+        self, capsys, monkeypatch
+    ):
+        """The reported setup (#1633): blocks only for other hosts, so the active host has no key and no
+        user peer, and the server rejects the placeholder. Status must say FAILED, exit non-zero, and point
+        at the block it did not find."""
+        import hermes_plugin_honcho.cli as honcho_cli
+        from hermes_constants import get_hermes_home
+
+        def _rejected(peer_id):
+            raise RuntimeError("Invalid JWT")
+
+        monkeypatch.setattr(
+            "hermes_plugin_honcho.client.get_honcho_client",
+            lambda cfg: SimpleNamespace(peer=_rejected),
+        )
+
+        (get_hermes_home() / "honcho.json").write_text(
+            json.dumps(
+                {
+                    "baseUrl": "http://127.0.0.1:8000",
+                    "hosts": {
+                        "hermes_demo": {
+                            "apiKey": "demo-key",
+                            "workspace": "demo-ws",
+                            "peerName": "alice",
+                            "aiPeer": "demo",
+                            "enabled": True,
+                        }
+                    },
+                }
+            )
+        )
+
+        with pytest.raises(SystemExit) as exited:
+            honcho_cli.cmd_status(SimpleNamespace(all=False))
+
+        out = capsys.readouterr().out
+        assert exited.value.code == 1
+        assert "Connection... FAILED (Invalid JWT)" in out
+        assert "\nOK" not in out
+        assert (
+            "No block for host 'hermes' in honcho.json; found: hermes_demo. "
+            "Set HERMES_HONCHO_HOST or defaultHost." in out
+        )
+
+    def test_reports_ok_without_a_user_peer_when_the_credential_works(
+        self, capsys, monkeypatch
+    ):
+        """A gateway-only profile has no peerName by design: the CLI has no user peer and no card to read,
+        but the credential is checked against the agent's peer, and status is OK."""
+        import hermes_plugin_honcho.cli as honcho_cli
+        from hermes_constants import get_hermes_home
+
+        (get_hermes_home() / "honcho.json").write_text(
+            json.dumps({"hosts": {"hermes": {"apiKey": "k", "aiPeer": "agent"}}})
+        )
+        checked = []
+        monkeypatch.setattr(
+            "hermes_plugin_honcho.client.get_honcho_client",
+            lambda cfg: SimpleNamespace(peer=checked.append),
+        )
+
+        honcho_cli.cmd_status(SimpleNamespace(all=False))
+
+        out = capsys.readouterr().out
+        assert checked == ["agent"]
+        assert "Connection... OK\n  No user peer for the CLI: set peerName" in out
+
+    def test_reports_failed_when_the_server_rejects_the_credential(
+        self, monkeypatch, capsys
+    ):
+        """A rejected credential surfaced while reading peer data is a failed connection, not OK."""
+        import hermes_plugin_honcho.cli as honcho_cli
+        from hermes_constants import get_hermes_home
+        from hermes_plugin_honcho.session import HonchoAuthError
+
+        (get_hermes_home() / "honcho.json").write_text(
+            json.dumps({"hosts": {"hermes": {"apiKey": "k", "peerName": "alice"}}})
+        )
+        monkeypatch.setattr(
+            "hermes_plugin_honcho.client.get_honcho_client", lambda cfg: object()
+        )
+
+        def _rejected(hcfg, client):
+            raise HonchoAuthError("Honcho rejected our credentials: Invalid JWT")
+
+        monkeypatch.setattr(honcho_cli, "_session_manager", _rejected)
+
+        with pytest.raises(SystemExit) as exited:
+            honcho_cli.cmd_status(SimpleNamespace(all=False))
+
+        out = capsys.readouterr().out
+        assert exited.value.code == 1
+        assert "Connection... FAILED (Honcho rejected our credentials" in out
+        assert "\nOK" not in out
+        assert "No block for host" not in out
 
     def test_auth_line_detects_oauth_grant(self, monkeypatch, capsys, tmp_path):
         import hermes_plugin_honcho.cli as honcho_cli

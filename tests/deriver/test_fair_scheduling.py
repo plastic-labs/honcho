@@ -685,15 +685,18 @@ class TestThePauseSeam:
         batch_gate_settings(
             target_tokens=512, max_age_seconds=AGE_FLUSH_SECONDS, workers=10
         )
+        # Registered: work for a tenant with no tenants row is excluded (live_tenant_clause).
+        live = await register_tenant(db_session, paused=False)
+        also_live = await register_tenant(db_session, paused=False)
         await seed_work_unit(
-            representation_key(LIVE_TENANT, "live"),
-            tenant_id=LIVE_TENANT,
+            representation_key(live, "live"),
+            tenant_id=live,
             token_counts=(1,),
             ages_seconds=(200,),
         )
         await seed_work_unit(
-            representation_key(WHALE_TENANT, "also-live"),
-            tenant_id=WHALE_TENANT,
+            representation_key(also_live, "also-live"),
+            tenant_id=also_live,
             token_counts=(1,),
             ages_seconds=(100,),
         )

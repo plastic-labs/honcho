@@ -1,5 +1,6 @@
 """The SDK's ingest surface: auto workspaces, batched ingest, and derive later."""
 
+import datetime
 import json
 from collections.abc import Iterator
 from typing import Any
@@ -15,9 +16,11 @@ from sdks.python.src.honcho.api_types import IngestRecord, PeerConfig
 from sdks.python.src.honcho.client import Honcho
 from sdks.python.src.honcho.http import AsyncHonchoHTTPClient
 from sdks.python.src.honcho.http.exceptions import ConflictError, NotFoundError
+from sdks.python.src.honcho.peer import Peer
 from src import crud
 from src.crud.ingest_dry_run import end_dry_run
 from src.organizer.run import refresh_suggestions
+from tests.sdk.transport import AppTransport
 
 
 def _name() -> str:
@@ -29,7 +32,7 @@ def _sdk(client: TestClient, workspace_id: str, *, auto: bool = False) -> Honcho
         workspace_id=workspace_id,
         base_url=str(client.base_url),
         http_client=httpx.Client(
-            transport=client._transport,  # pyright: ignore
+            transport=AppTransport(client),
             base_url=str(client.base_url),
             headers=client.headers,
         ),
@@ -224,29 +227,68 @@ async def test_async_ingest_and_derive(client: TestClient) -> None:
     assert (released.pending, released.remaining) == (150, 0)
 
 
+def test_an_account_that_is_unlinkable_goes_through_the_sdk(
+    client: TestClient,
+) -> None:
+    record = IngestRecord.model_validate(
+        {
+            "source": "granola",
+            "source_instance": "default",
+            "source_id": "turn-1",
+            "created_at": "2026-11-04T10:00:00Z",
+            "container": {"id": "series-1", "name": "Product Sync"},
+            "author": {
+                "id": "room:1",
+                "name": "Product Sync (room)",
+                "linkable": False,
+            },
+            "content": "We'll ship it Friday.",
+        }
+    )
+    assert record.author is not None and record.author.linkable is False
+
+    sdk = _sdk(client, _name(), auto=True)
+    sdk.ingest([record.model_dump(mode="json")], derive="later")
+    [room] = list(sdk.ingest_peers())
+    assert room.display_name == "Product Sync (room)"
+    assert room.modeled
+
+
 def test_review_an_import_before_deriving_it(client: TestClient) -> None:
     sdk = _sdk(client, _name(), auto=True)
     sdk.ingest(_records(12), derive="later")
 
     status = sdk.ingest_status()
-    people = list(sdk.ingest_people(size=2))
+    peers = list(sdk.ingest_peers(size=2))
     sessions = list(sdk.ingest_sessions())
 
-    assert (status.records.deferred, status.people, status.sessions) == (12, 4, 3)
+    assert (status.records.deferred, status.peers, status.sessions) == (12, 4, 3)
     assert status.deferred_tokens > 0
-    assert [p.messages for p in people] == [3, 3, 3, 3]
-    assert {p.display_name for p in people} == {f"Person {n}" for n in range(4)}
-    assert people[0].accounts[0].source == "discord"
+    assert [p.messages for p in peers] == [3, 3, 3, 3]
+    assert {p.display_name for p in peers} == {f"Person {n}" for n in range(4)}
+    assert peers[0].accounts[0].source == "discord"
     assert {s.display_name for s in sessions} == {f"channel {n}" for n in range(3)}
-    assert all(p.modeled for p in people) and all(s.modeled for s in sessions)
+    assert all(p.modeled for p in peers) and all(s.modeled for s in sessions)
 
-    excluded = people[0]
+    excluded = peers[0]
     sdk.peer(excluded.peer_id).set_configuration(PeerConfig(observe_me=False))
 
-    assert sdk.ingest_status().people_not_modeled == 1
-    assert {p.peer_id for p in sdk.ingest_people() if not p.modeled} == {
+    assert sdk.ingest_status().peers_not_modeled == 1
+    assert {p.peer_id for p in sdk.ingest_peers() if not p.modeled} == {
         excluded.peer_id
     }
+
+
+def test_people_in_a_window(client: TestClient) -> None:
+    sdk = _sdk(client, _name(), auto=True)
+    sdk.ingest(_records(12), derive="later")
+
+    # Records 0-4 are from before 10:05: Person 0 wrote 0 and 4.
+    until = datetime.datetime(2026, 11, 4, 10, 5, tzinfo=datetime.UTC)
+    peers = list(sdk.ingest_peers(until=until, size=2))
+
+    assert (peers[0].display_name, peers[0].messages) == ("Person 0", 2)
+    assert sorted(p.messages for p in peers) == [1, 1, 1, 2]
 
 
 @pytest.mark.asyncio
@@ -263,12 +305,24 @@ async def test_async_review(client: TestClient) -> None:
     )
     try:
         status = await sdk.aio.ingest_status()
-        people = (await sdk.aio.ingest_people()).items
+        peers = (await sdk.aio.ingest_peers()).items
         sessions = (await sdk.aio.ingest_sessions()).items
+        # Records 4 and 5 are from 10:04 on: Persons 0 and 1.
+        recent = (
+            await sdk.aio.ingest_peers(
+                since=datetime.datetime(2026, 11, 4, 10, 4, tzinfo=datetime.UTC)
+            )
+        ).items
     finally:
         await async_client.aclose()
 
-    assert (status.records.deferred, len(people), len(sessions)) == (6, 4, 3)
+    assert (status.records.deferred, len(peers), len(sessions)) == (6, 4, 3)
+    assert {p.display_name: p.messages for p in recent} == {
+        "Person 0": 1,
+        "Person 1": 1,
+        "Person 2": 0,
+        "Person 3": 0,
+    }
 
 
 def _two_accounts() -> list[dict[str, Any]]:
@@ -297,26 +351,26 @@ def test_link_and_unlink_move_stored_records_in_the_dry_run(
 ) -> None:
     sdk = _sdk(client, _name(), auto=True)
     stored = sdk.ingest(_two_accounts(), derive="later")
-    people = {p.display_name: p.peer_id for p in sdk.ingest_people()}
+    peers = {p.display_name: p.peer_id for p in sdk.ingest_peers()}
 
-    linked = sdk.ingest_link([people["Alex"], people["alexdev"]])
+    linked = sdk.ingest_link([peers["Alex"], peers["alexdev"]])
 
-    assert linked.merged == [people["alexdev"]]
+    assert linked.merged == [peers["alexdev"]]
     assert linked.moved_records == 1
     assert len(linked.sessions) == 1
-    assert {p.display_name for p in sdk.ingest_people()} == {"Alex"}
+    assert {p.display_name for p in sdk.ingest_peers()} == {"Alex"}
 
     unlinked = sdk.ingest_unlink(
-        people["Alex"], source="github", source_instance="acme", account_id="g1"
+        peers["Alex"], source="github", source_instance="acme", account_id="g1"
     )
 
-    assert unlinked.peer_id == people["alexdev"]
+    assert unlinked.peer_id == peers["alexdev"]
     assert unlinked.moved_records == 1
     assert [(d.action, d.actor) for d in sdk.ingest_decisions()] == [
         ("unlinked", "person"),
         ("linked", "person"),
     ]
-    assert len(list(sdk.ingest_decisions(peer=people["alexdev"]))) == 2
+    assert len(list(sdk.ingest_decisions(peer=peers["alexdev"]))) == 2
     # Why the GitHub record is where it is: the link, then the unlink.
     github = stored.records[1].record_id
     assert github is not None
@@ -326,28 +380,85 @@ def test_link_and_unlink_move_stored_records_in_the_dry_run(
     ]
 
 
+def test_a_linked_away_peer_shows_merged_into_and_can_be_left_out(
+    client: TestClient,
+) -> None:
+    sdk = _sdk(client, _name(), auto=True)
+    sdk.ingest(_two_accounts(), derive="later")
+    peers = {p.display_name: p.peer_id for p in sdk.ingest_peers()}
+    alex, alexdev = peers["Alex"], peers["alexdev"]
+    sdk.ingest_link([alex, alexdev])
+
+    listed = {p.id: p.merged_into for p in sdk.peers()}
+    assert listed[alexdev] == alex
+    assert listed[alex] is None
+    assert alexdev not in {p.id for p in sdk.peers(exclude_merged=True)}
+    # Every page of the list keeps the option.
+    assert alexdev not in {p.id for p in sdk.peers(size=1, exclude_merged=True)}
+    assert sdk.peer(alexdev).merged_into == alex
+    peer = Peer(alexdev, sdk)
+    assert peer.merged_into is None  # not fetched yet
+    peer.refresh()
+    assert peer.merged_into == alex
+
+    sdk.ingest_unlink(alex, source="github", source_instance="acme", account_id="g1")
+
+    peer.refresh()
+    assert peer.merged_into is None
+    assert alexdev in {p.id for p in sdk.peers(exclude_merged=True)}
+
+
+@pytest.mark.asyncio
+async def test_async_merged_into_and_exclude_merged(client: TestClient) -> None:
+    sdk = _sdk(client, _name(), auto=True)
+    sdk.ingest(_two_accounts(), derive="later")
+    peers = {p.display_name: p.peer_id for p in sdk.ingest_peers()}
+    alex, alexdev = peers["Alex"], peers["alexdev"]
+    sdk.ingest_link([alex, alexdev])
+    async_client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=client.app),
+        base_url=str(client.base_url),
+        headers=client.headers,
+    )
+    sdk._async_http = AsyncHonchoHTTPClient(  # pyright: ignore[reportPrivateUsage]
+        base_url=str(client.base_url), api_key=None, http_client=async_client
+    )
+    try:
+        listed = {p.id: p.merged_into for p in (await sdk.aio.peers()).items}
+        unmerged = {p.id for p in (await sdk.aio.peers(exclude_merged=True)).items}
+        peer = await sdk.aio.peer(alexdev)
+    finally:
+        await async_client.aclose()
+
+    assert listed[alexdev] == alex
+    assert listed[alex] is None
+    assert alexdev not in unmerged
+    assert alex in unmerged
+    assert peer.merged_into == alex
+
+
 @pytest.mark.asyncio
 async def test_link_after_the_dry_run_waits_for_a_reset(
     client: TestClient, db_session: AsyncSession
 ) -> None:
     sdk = _sdk(client, _name(), auto=True)
     sdk.ingest(_two_accounts(), derive="later")
-    people = {p.display_name: p.peer_id for p in sdk.ingest_people()}
+    peers = {p.display_name: p.peer_id for p in sdk.ingest_peers()}
     await end_dry_run(db_session, sdk.workspace_id)
 
     with pytest.raises(ConflictError):
-        sdk.ingest_link([people["Alex"], people["alexdev"]])
+        sdk.ingest_link([peers["Alex"], peers["alexdev"]])
 
     reset = sdk.ingest_reset()
     for name in reset.sessions:
         await crud.delete_session(db_session, sdk.workspace_id, name)
     await db_session.commit()
-    linked = sdk.ingest_link([people["Alex"], people["alexdev"]])
+    linked = sdk.ingest_link([peers["Alex"], peers["alexdev"]])
     again = sdk.ingest(_two_accounts(), derive="later")
 
-    assert linked.merged == [people["alexdev"]]
+    assert linked.merged == [peers["alexdev"]]
     assert linked.moved_records == 0
-    assert {r.peer_id for r in again.records} == {people["Alex"]}
+    assert {r.peer_id for r in again.records} == {peers["Alex"]}
 
 
 @pytest.mark.asyncio
@@ -379,7 +490,7 @@ async def test_async_undo_of_a_suggestion_the_organizer_applied(
 
     assert undone.suggestion.status == "dismissed"
     assert [u.moved_records for u in undone.unlinked] == [1]
-    assert {p.display_name for p in sdk.ingest_people()} == {"Alex", "alexdev"}
+    assert {p.display_name for p in sdk.ingest_peers()} == {"Alex", "alexdev"}
     assert [(d.action, d.actor) for d in decisions] == [
         ("undone", "person"),
         ("applied", "organizer"),
@@ -425,7 +536,7 @@ async def test_bot_and_noisy_session_suggestions(client: TestClient) -> None:
 
     accepted = sdk.ingest_accept_suggestion(bot.id)
     assert accepted.link is None and accepted.suggestion.excluded
-    assert not any(p.modeled for p in sdk.ingest_people())
+    assert not any(p.modeled for p in sdk.ingest_peers())
 
 
 def test_the_organizer_can_be_told_to_only_suggest_and_skip_the_model(
@@ -447,3 +558,165 @@ def test_the_organizer_can_be_told_to_only_suggest_and_skip_the_model(
     organizer = sdk.get_configuration().organizer
     assert organizer is not None
     assert (organizer.apply, organizer.model_enabled) == (False, False)
+
+
+def test_ingest_estimate_returns_sources_and_total(client: TestClient) -> None:
+    sdk = _sdk(client, _name(), auto=True)
+    sdk.ingest(_records(12), derive="later")
+
+    estimate = sdk.ingest_estimate(days=[7])
+
+    (source,) = estimate.sources
+    assert (source.source, source.source_instance) == ("discord", "guild1")
+    assert source.first_import.records == 12
+    assert estimate.total.first_import.tokens == source.first_import.tokens > 0
+    assert [p.days for p in source.pace] == [7]
+    assert estimate.total.pace[0].tokens_per_month == source.pace[0].tokens_per_month
+    assert estimate.dry_run is True
+
+
+def test_ingest_derive_passes_filters_on_every_call() -> None:
+    bodies: list[Any] = []
+    steps = iter([(1000, 200), (200, 0)])
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content) if request.content else None)
+        pending, remaining = next(steps)
+        return httpx.Response(
+            200, content=json.dumps({"pending": pending, "remaining": remaining})
+        )
+
+    sdk = Honcho(
+        workspace_id="w",
+        base_url="http://honcho.test",
+        http_client=httpx.Client(
+            transport=httpx.MockTransport(handle), base_url="http://honcho.test"
+        ),
+    )
+
+    released = sdk.ingest_derive(
+        source="github",
+        source_instance="org1",
+        created_before=datetime.datetime(2026, 12, 1, tzinfo=datetime.UTC),
+    )
+
+    assert (released.pending, released.remaining) == (1200, 0)
+    expected = {
+        "source": "github",
+        "source_instance": "org1",
+        "created_before": "2026-12-01T00:00:00+00:00",
+    }
+    assert bodies == [expected, expected]
+
+
+def test_ingest_derive_sends_no_body_without_filters() -> None:
+    bodies: list[bytes] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        bodies.append(request.content)
+        return httpx.Response(200, content=json.dumps({"pending": 0, "remaining": 0}))
+
+    sdk = Honcho(
+        workspace_id="w",
+        base_url="http://honcho.test",
+        http_client=httpx.Client(
+            transport=httpx.MockTransport(handle), base_url="http://honcho.test"
+        ),
+    )
+
+    sdk.ingest_derive()
+
+    assert bodies == [b""]
+
+
+@pytest.mark.asyncio
+async def test_async_ingest_estimate_and_derive_one_source(client: TestClient) -> None:
+    sdk = _sdk(client, _name(), auto=True)
+    async_client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=client.app),
+        base_url=str(client.base_url),
+        headers=client.headers,
+    )
+    sdk._async_http = AsyncHonchoHTTPClient(  # pyright: ignore[reportPrivateUsage]
+        base_url=str(client.base_url), api_key=None, http_client=async_client
+    )
+    try:
+        await sdk.aio.ingest(_records(5), derive="later")
+        estimate = await sdk.aio.ingest_estimate(source="discord")
+        released = await sdk.aio.ingest_derive(
+            source="discord", created_before=estimate.as_of
+        )
+    finally:
+        await async_client.aclose()
+
+    assert estimate.total.first_import.records == 5
+    assert (released.pending, released.remaining) == (5, 0)
+
+
+def _after_the_dry_run(sdk: Honcho) -> None:
+    """Derive Alex's first record, which ends the dry run."""
+    first, _ = _two_accounts()
+    sdk.ingest([first], derive="now")
+
+
+def test_release_and_discard_held_people(client: TestClient) -> None:
+    sdk = _sdk(client, _name(), auto=True)
+    _after_the_dry_run(sdk)
+    _, github = _two_accounts()
+    spam = {**github, "source_id": "github-9", "author": {"id": "g9", "name": "Spam"}}
+    held = sdk.ingest([github, spam], derive="auto").records
+    assert [r.derivation for r in held] == ["held", "held"]
+
+    released = sdk.ingest_release([held[0].peer_id or ""])
+    discarded = sdk.ingest_discard([held[1].peer_id or ""])
+
+    assert (released.peers, released.records) == ([held[0].peer_id], 1)
+    assert (discarded.peers, discarded.records) == ([held[1].peer_id], 1)
+    status = sdk.ingest_status()
+    assert (status.records.held, status.records.discarded) == (0, 1)
+    with pytest.raises(ConflictError):
+        sdk.ingest_release([held[0].peer_id or ""])
+
+
+@pytest.mark.asyncio
+async def test_async_release(client: TestClient) -> None:
+    sdk = _sdk(client, _name(), auto=True)
+    _after_the_dry_run(sdk)
+    _, github = _two_accounts()
+    [held] = sdk.ingest([github], derive="auto").records
+    async_client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=client.app),
+        base_url=str(client.base_url),
+        headers=client.headers,
+    )
+    sdk._async_http = AsyncHonchoHTTPClient(  # pyright: ignore[reportPrivateUsage]
+        base_url=str(client.base_url), api_key=None, http_client=async_client
+    )
+
+    try:
+        released = await sdk.aio.ingest_release([held.peer_id or ""])
+        status = await sdk.aio.ingest_status()
+    finally:
+        await async_client.aclose()
+
+    assert released.records == 1
+    assert status.peers_held == 0
+
+
+def test_the_hold_settings_round_trip_through_the_sdk(client: TestClient) -> None:
+    from sdks.python.src.honcho.api_types import (
+        OrganizerConfiguration,
+        WorkspaceConfiguration,
+    )
+
+    sdk = _sdk(client, _name(), auto=True)
+    sdk.ingest(_two_accounts(), derive="later")
+    sdk.set_configuration(
+        WorkspaceConfiguration(
+            organizer=OrganizerConfiguration(hold_new_accounts=False, hold_minutes=15)
+        )
+    )
+
+    organizer = sdk.get_configuration().organizer
+    assert organizer is not None
+    assert (organizer.hold_new_accounts, organizer.hold_minutes) == (False, 15)

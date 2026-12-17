@@ -62,11 +62,19 @@ def _tenant_api_secret(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings.TENANT_API, "SECRET", _STRAY_SECRET)
 
 
+def _tenant_purge(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The purge fence and reconciler read these only under MULTI_TENANT.
+    monkeypatch.setattr(settings.TENANT_API, "PURGE_FENCE_TTL_SECONDS", 1)
+    monkeypatch.setattr(settings.TENANT_API, "PURGE_SETTLE_SECONDS", 1)
+    monkeypatch.setattr(settings.TENANT_API, "PURGE_BATCH_SIZE", 1)
+
+
 # Every setting the flag-on path consults. Extend this when a new one is added.
 _SUBORDINATES: tuple[Subordinate, ...] = (
     _service_connection_uri,
     _transaction_pooler,
     _tenant_api_secret,
+    _tenant_purge,
 )
 
 

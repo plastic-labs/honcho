@@ -15,6 +15,11 @@ The object provides two things:
   ``sink.record(record)`` for each one, a mapping in the ingest record format.
   Return the exit code, non-zero when the read was incomplete.
 
+It may also set ``bots``: the ``--bots`` default for this source, for one
+whose bot records are its content rather than noise nobody answered (a meeting
+notetaker's summaries, which no person replies to). Without it the default is
+``interacted``; ``--bots`` given on the command line always wins.
+
 The CLI does the rest: the workspace and credentials from its own
 configuration, validation, holding back bot records no person interacted with
 (per container), batching, sending with derive later, and the summary. A

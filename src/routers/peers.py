@@ -101,7 +101,8 @@ async def get_peers(
     """Get all Peers for a Workspace, paginated with optional filters.
 
     Scope peers are excluded by default; set `kind` to "scope" for scope peers
-    only, or "all" for everything.
+    only, or "all" for everything. Set `exclude_merged` to leave out peers
+    linked into another peer.
     """
     filter_param = None
     if options and hasattr(options, "filters"):
@@ -116,6 +117,7 @@ async def get_peers(
             filters=filter_param,
             reverse=reverse,
             kind=options.kind if options else None,
+            exclude_merged=options.exclude_merged if options else False,
         ),
         params,
     )
@@ -221,7 +223,23 @@ async def get_sessions_for_peer(
     params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
 ):
-    """Get all Sessions for a Peer, paginated with optional filters."""
+    """Get all Sessions for a Peer, paginated with optional filters.
+
+    Returns 422 if the peer is a scope; list a scope's sessions with
+    `POST /workspaces/{workspace_id}/scopes/{scope_id}/sessions/list` instead.
+    """
+    # Scope peers are hidden wherever peers are listed, so their name is refused
+    # here too and the scopes facade is the way in. Flag-based: a reserved name
+    # that does not exist lists no sessions, as any absent peer does, and a
+    # legacy peer merely occupying the namespace keeps its sessions.
+    if is_scope_peer_name(peer_id):
+        await crud.reject_scope_peers(
+            db,
+            workspace_id,
+            [peer_id],
+            action="List a scope's sessions through the scopes routes instead.",
+        )
+
     filter_param = None
 
     if options and hasattr(options, "filters"):
@@ -399,6 +417,7 @@ async def chat(
                     session_allowlist=session_allowlist,
                     response_model=response_model,
                     evidence=evidence,
+                    as_of=options.as_of,
                 ),
                 evidence,
             ),
@@ -418,6 +437,7 @@ async def chat(
         session_allowlist=session_allowlist,
         response_model=response_model,
         evidence=evidence,
+        as_of=options.as_of,
     )
 
     # Prometheus metrics
@@ -609,7 +629,28 @@ async def get_peer_card(
 
     Returns the peer card that the observer peer has for the target peer if it exists.
     If no target is specified, returns the observer's own peer card.
+
+    Returns 422 if the observer or the target is a scope; read a peer's card
+    from a scope's perspective with the `scope` option on session context.
     """
+    # Same guard as peer context, which returns this card alongside the
+    # representation: scope peers are hidden wherever peers are named, and the
+    # `scope` option is the way to read from a scope's perspective. Strict
+    # variant, so a reserved name that does not exist yet is refused too.
+    scope_candidates = [
+        n for n in (peer_id, target) if n is not None and is_scope_peer_name(n)
+    ]
+    if scope_candidates:
+        await crud.reject_scope_observed(
+            db,
+            workspace_id,
+            scope_candidates,
+            action=(
+                "Read a scoped peer card with the `scope` option on session "
+                "context instead."
+            ),
+        )
+
     # If no target specified, get the observer's own card
     observed = target if target is not None else peer_id
 

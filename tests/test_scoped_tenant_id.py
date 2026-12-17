@@ -1,7 +1,5 @@
 """models.scoped_tenant_id and the reads that filter on it explicitly."""
 
-from typing import Any
-
 import pytest
 from sqlalchemy.dialects import postgresql
 
@@ -9,15 +7,6 @@ from src import models
 from src.config import settings
 from src.crud.document import get_documents_with_filters
 from src.db import tenant_context
-
-
-def _sql(stmt: Any) -> str:
-    return str(
-        stmt.compile(
-            dialect=postgresql.dialect(),
-            compile_kwargs={"literal_binds": True},
-        )
-    )
 
 
 @pytest.mark.parametrize(
@@ -56,9 +45,20 @@ def test_conclusions_list_filters_on_the_tenant(
     monkeypatch: pytest.MonkeyPatch, tenant_id: str | None, expected: str
 ) -> None:
     """The (tenant_id, ...) indexes give order only with tenant_id bound in the
-    query, so flag-off reads filter on the instance tenant too. The token window
-    reads are checked in tests/crud/test_message_token_window.py."""
+    query, so flag-off reads filter on the instance tenant too, both on documents
+    and in the subquery on peers that leaves out scope observers. The token window
+    reads are checked in tests/crud/test_message_token_window.py.
+
+    Compiled without literal_binds, which can't render the scope flag's JSONB
+    value, so the tenant is read from the bound parameters."""
     monkeypatch.setattr(settings, "MULTI_TENANT", False)
     monkeypatch.setattr(settings, "TENANT_ID", tenant_id)
-    page = _sql(get_documents_with_filters("ws"))
-    assert f"documents.tenant_id = '{expected}'" in page
+    compiled = get_documents_with_filters("ws").compile(dialect=postgresql.dialect())
+    sql = str(compiled)
+    assert "documents.tenant_id = %(" in sql
+    assert "peers.tenant_id = %(" in sql
+    tenant_params = [
+        value for key, value in compiled.params.items() if key.startswith("tenant_id")
+    ]
+    assert len(tenant_params) >= 2
+    assert set(tenant_params) == {expected}

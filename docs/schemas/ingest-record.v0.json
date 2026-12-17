@@ -53,7 +53,7 @@
       "additionalProperties": false
     },
     "IngestParticipant": {
-      "description": "A person on a record. The `id` is what connects them across records.",
+      "description": "An account on a record. The `id` is what connects it across records.",
       "properties": {
         "id": {
           "anyOf": [
@@ -67,11 +67,11 @@
             }
           ],
           "default": null,
-          "description": "The person's ID in the source, if it has one",
+          "description": "The account's ID in the source, if it has one",
           "title": "Id"
         },
         "name": {
-          "description": "The person's display name",
+          "description": "The account's display name",
           "maxLength": 512,
           "minLength": 1,
           "title": "Name",
@@ -89,7 +89,7 @@
             }
           ],
           "default": null,
-          "description": "The account's username in the source, unique there: a GitHub login, a Discord username. Used only to suggest which accounts are one person.",
+          "description": "The account's username in the source, unique there: a GitHub login, a Discord username. Used only to suggest which accounts are one peer.",
           "title": "Handle"
         },
         "aliases": {
@@ -120,6 +120,12 @@
           "default": false,
           "description": "The source marks this account as a bot or an integration. Ingest creates its peer with `observe_me` off, so nothing is derived about it; its messages are still stored and read as context.",
           "title": "Bot",
+          "type": "boolean"
+        },
+        "linkable": {
+          "default": true,
+          "description": "False for an account that must never be linked with another one, such as a meeting room's voices or a notes service. Unlike a bot it is still modeled, so memory builds up on it; the organizer never links it, never suggests a link for it, and never suggests it as a bot.",
+          "title": "Linkable",
           "type": "boolean"
         }
       },

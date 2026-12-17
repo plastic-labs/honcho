@@ -41,6 +41,9 @@ async def list_dreams(
     representation. `filters` takes the shared filter object, e.g.
     `{"started_at": {"gte": "2026-01-01"}}` for the runs that started in a date
     range. Runs are not pruned unless the server sets a retention window.
+
+    Runs whose observer is a scope are left out, as scope peers are from the
+    peer list, including when `observer_id` names a scope.
     """
     stmt = crud.list_runs_stmt(
         workspace_id,

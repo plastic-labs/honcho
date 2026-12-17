@@ -20,8 +20,13 @@ from src.exceptions import ResourceNotFoundException, ValidationException
 from src.models import Message
 from src.organizer.run import refresh_suggestions
 from src.reconciler.backfill import resolve_backfill, run_backfill_cycle
-from src.reconciler.queue_cleanup import cleanup_queue_items, cleanup_write_receipts
+from src.reconciler.queue_cleanup import (
+    cleanup_queue_items,
+    cleanup_write_receipts,
+    erase_orphaned_write_receipts,
+)
 from src.reconciler.sync_vectors import run_vector_reconciliation_cycle
+from src.reconciler.tenant_purge import run_tenant_purge_cycle
 from src.schemas import ReconcilerType, ResolvedConfiguration
 from src.telemetry.events import (
     BackfillCompletedEvent,
@@ -416,10 +421,12 @@ async def process_reconciler(payload: ReconcilerPayload) -> None:
     Currently supports:
     - sync_vectors: Syncs pending documents/message embeddings to vector store
       and cleans up soft-deleted documents.
-    - cleanup_queue: Removes old processed queue items.
+    - cleanup_queue: Removes old processed queue items and expired write
+      receipts, and erases the receipts of deleted sessions.
     - prune_dream_history: Marks stale Representation History runs
       interrupted and, when a retention window is set, prunes runs past it.
     - enqueue_ingest: Queues ingest records left `pending`.
+    - tenant_purge: Advances every unfinished tenant purge.
     - backfill (and legacy per-backfill types): Runs one cycle of a
       registered backfill.
 
@@ -465,6 +472,7 @@ async def process_reconciler(payload: ReconcilerPayload) -> None:
         logger.debug("Processing cleanup_queue task")
         deleted_count = await cleanup_queue_items()
         await cleanup_write_receipts()
+        await erase_orphaned_write_receipts()
 
         duration_ms = (time.perf_counter() - start_time) * 1000
 
@@ -500,6 +508,24 @@ async def process_reconciler(payload: ReconcilerPayload) -> None:
                 due.workspaces,
                 due.queued,
                 due.failed,
+            )
+    elif reconciler_type == ReconcilerType.TENANT_PURGE:
+        purged = await run_tenant_purge_cycle()
+        if (
+            purged.rows_deleted
+            or purged.namespaces_deleted
+            or purged.tenants_completed
+            or purged.tenants_failed
+        ):
+            logger.info(
+                "Tenant purge: %d tenants processed; %d rows and %d namespaces "
+                + "deleted; %d tenants completed, %d failed%s",
+                purged.tenants_processed,
+                purged.rows_deleted,
+                purged.namespaces_deleted,
+                purged.tenants_completed,
+                purged.tenants_failed,
+                " (time budget reached)" if purged.timed_out else "",
             )
     elif (
         backfill := resolve_backfill(reconciler_type, payload.backfill_name)

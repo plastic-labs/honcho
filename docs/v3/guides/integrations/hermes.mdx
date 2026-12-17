@@ -34,12 +34,12 @@ Setup then tests the connection. Check it any time with `hermes honcho status`.
 
 - **Sessions:** each Hermes chat is one Honcho session. `/new`, `/resume` and `/branch` start a new one; compression continues the current one. This holds on Telegram, Discord and other gateways too.
 - **Scopes:** a new session joins two scopes: its git repository (every worktree of a repo shares one) and this machine. The agent can then ask about one project or one machine. Messaging chats join the machine scope only.
-- **Saving:** every user and assistant message, in the background. Long messages are split, never truncated. Cron runs, heartbeats and the gateway's own notifications are skipped.
+- **Saving:** every user and assistant message, in the background. Long messages are split, never truncated. Cron runs are skipped. When Hermes wrote the user side itself (cron output delivered to Bot Chat, heartbeats, background-process and delegation notices, hosted-room rounds), only the agent's reply is saved.
 - **At session start:** the system prompt gets short memory directives and the user's profile card.
 - **Each turn:** Honcho's answer about the user is added to the turn, at `dialecticReasoningLevel` every `dialecticCadence` turns. Set `autoRecall` to `false` to leave Honcho to its tools.
 - **Memory files:** the first time Honcho runs in a profile, Hermes' `MEMORY.md`, `USER.md` and `SOUL.md` are uploaded once, for the profile's owner.
-- **Perspective:** the user and the agent are both peers, and each observes only itself. Reads use the user's own view of themselves.
-- **When memory is paused:** if the Honcho account is out of credits or the credential is rejected, saving and recall pause. The agent is reminded each turn until it has told the user, Honcho tools return an error that names the cause, and the classic CLI prints a line when memory pauses and when it resumes.
+- **Perspective:** the user and the agent are both peers, and each observes only itself. Reads use the user's own view of themselves. Set `observeAi` to `false` and Honcho stops modelling the agent: only the user's messages are reasoned about.
+- **When memory is paused:** if the Honcho account is out of credits, the credential is rejected or Honcho can't be reached, saving and recall pause. For credits or a rejected credential, the agent is reminded each turn until it has told the user, and Honcho tools return an error that names the cause. In every case the classic CLI prints a line when memory pauses and when it resumes, and other surfaces show a Hermes notice (Hermes v1.0.5 and later).
 
 ## Tools
 
@@ -58,7 +58,7 @@ Each Hermes profile keeps its settings in its own file, `$HERMES_HOME/honcho.jso
 
 | Setting | Default | Description |
 |---|---|---|
-| `apiKey` | — | API key, or the OAuth access token when signed in. Falls back to `HONCHO_API_KEY`. |
+| `apiKey` | — | API key, or the OAuth access token when signed in. Falls back to `HONCHO_API_KEY`; in a gateway serving several profiles, only from the profile's own `.env`. |
 | `baseUrl` | Honcho cloud | Self-hosted server URL. |
 | `workspace` | host name (`hermes`) | Honcho workspace. |
 | `peerName` | — | Your name in Honcho. |
@@ -68,6 +68,7 @@ Each Hermes profile keeps its settings in its own file, `$HERMES_HOME/honcho.jso
 | `userPeerAliases` | `{}` | Map gateway user IDs to Honcho peers. |
 | `runtimePeerPrefix` | `""` | Prefix for gateway user IDs with no alias, e.g. `telegram_`. |
 | `a2aSessions` | `true` | Save DMs from other bots in their own session per bot. |
+| `observeAi` | `true` | Let Honcho model the agent's own peer from its messages. `false` models only the user. |
 | `autoRecall` | `true` | Add Honcho's answer about the user to each turn. |
 | `dialecticReasoningLevel` | `medium` | Reasoning level of that per-turn answer: `minimal`, `low`, `medium`, `high` or `max`. Tool calls pick their own. |
 | `dialecticCadence` | `2` | Run the per-turn answer every N turns. |
@@ -94,7 +95,7 @@ The Desktop settings panel shows all of these except `enabled`, `dialecticReason
 On Telegram, Discord, Slack and other gateways, each person arrives with a platform user ID. These settings decide which Honcho peer each one becomes, so memory about one person never lands on another. The first that applies wins:
 
 1. **`pinUserPeer: true`**: every gateway user becomes `peerName`. Use it when you are the only person talking to the agent, across all your platforms.
-2. **`userPeerAliases`**: a listed ID becomes its peer (`{"7654321": "alice"}`). Map all of your own IDs to one name to keep one memory across platforms.
+2. **`userPeerAliases`**: a listed ID becomes its peer (`{"7654321": "alice"}`). Without a `runtimePeerPrefix`, a key can also be the peer ID Honcho shows for that user. Map all of your own IDs to one name to keep one memory across platforms.
 3. **This machine's own account**: Desktop, the TUI and other signed-in surfaces run as the machine's account, which becomes `peerName`.
 4. **`runtimePeerPrefix`**: any other ID becomes `<prefix><id>`, keeping platforms with similar IDs apart.
 5. **Otherwise** the ID itself is the peer. With no user ID and no `peerName`, memory stays off for that chat and the agent says why.
@@ -102,6 +103,8 @@ On Telegram, Discord, Slack and other gateways, each person arrives with a platf
 When a gateway is connected, `hermes honcho setup` asks who talks to it (just you, you and others, or only others) and sets these keys. `hermes honcho peers map` shows every gateway account and the peer it resolves to, and lets you assign aliases from the workspace's existing peers.
 
 Turning `pinUserPeer` off later doesn't move memory: what was learned while pinned stays on `peerName`. To keep your own history, alias your IDs back to `peerName`.
+
+**API server.** Hermes opens every API-server session (`/v1/runs`, `/v1/chat/completions`) as user `api`. The first turn's author decides instead: a run that names a human `author` gets a peer of its own, `api:<author id>` (sanitized). The id is the caller's word, so it never matches an alias or the owner; to put an API caller on a known peer, alias its `api:<id>` in `userPeerAliases`. With no author, the session keeps the `api` peer, so callers who name no author share one memory.
 
 **Bot DMs.** When another bot or Hermes profile DMs the agent, the turn never reaches the human's session. With `a2aSessions` on, it is saved in a session of its own per sending bot; off, bot turns aren't saved. During a bot's turn, `honcho_conclude` and `honcho_profile` refuse writes, since conclusions and profiles describe the human.
 
@@ -121,7 +124,7 @@ Follow the [Self-Hosting Guide](/v3/contributing/self-hosting) to run Honcho, th
 hermes memory setup honcho  # choose local, enter http://localhost:8000
 ```
 
-A local server without auth needs no API key.
+A local server without auth needs no API key. With auth on, set its key as `apiKey` (setup asks for it) or `HONCHO_API_KEY`.
 
 ## Verifying the integration
 
@@ -131,7 +134,7 @@ A local server without auth needs no API key.
 hermes honcho status
 ```
 
-It shows the profile's host, workspace, peers, scopes and automatic recall, then `Connection... OK`.
+It shows the profile's host, workspace, peers, scopes and automatic recall, then `Connection... OK`. When the check fails it prints `FAILED` with the reason and exits with status 1, and if `honcho.json` has no block for the active host it names the blocks it found.
 
 ### 2. Store a fact and recall it in a new session
 

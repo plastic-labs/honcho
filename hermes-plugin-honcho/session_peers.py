@@ -23,12 +23,13 @@ def sanitize_peer_id(id_str: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_-]", "-", id_str)
 
 
-def observe_self() -> Any:
+def observe_self(observe_me: bool = True) -> Any:
     """How every peer joins a session: it observes itself and nobody else, so each peer's memory is its own
-    view. Reads therefore go to the peer itself, never to another peer's view of it."""
+    view. Reads therefore go to the peer itself, never to another peer's view of it. ``observe_me=False`` (the
+    agent's peer under ``observeAi: false``) leaves the peer unmodelled: nobody reasons about its messages."""
     from honcho.session import SessionPeerConfig
 
-    return SessionPeerConfig(observe_me=True, observe_others=False)
+    return SessionPeerConfig(observe_me=observe_me, observe_others=False)
 
 
 def assistant_peer_id_for(config: Any) -> str:
@@ -72,6 +73,23 @@ class SessionPeersMixin:
     def _peer_aliases(self) -> dict:
         aliases = self._cfg("user_peer_aliases", {})
         return aliases if isinstance(aliases, dict) else {}
+
+    def _alias_for(self, runtime_id: str) -> str | None:
+        """The userPeerAliases target for ``runtime_id``, keyed by its raw spelling or, where its peer is the
+        sanitized ID, by that peer ID as Honcho shows it (#1565). With a runtimePeerPrefix, or for a bot, IDs
+        that sanitize alike get peers of their own, so they must not share an alias."""
+        aliases = self._peer_aliases()
+        keys = [runtime_id]
+        prefix = self._cfg("runtime_peer_prefix", "")
+        if not (
+            isinstance(prefix, str) and prefix.strip()
+        ) and not runtime_id.startswith(BOT_AUTHOR_PREFIX):
+            keys.append(self._sanitize_id(runtime_id))
+        for key in keys:
+            alias = aliases.get(key)
+            if isinstance(alias, str) and alias.strip():
+                return alias.strip()
+        return None
 
     def _explicit_user_peer_ids(self) -> set[str]:
         """Return sanitized user peer IDs that came from explicit config."""
@@ -118,11 +136,9 @@ class SessionPeersMixin:
 
         runtime_ids = self._runtime_user_ids()
         if runtime_ids:
-            aliases = self._peer_aliases()
             for runtime_id in runtime_ids:
-                alias = aliases.get(runtime_id)
-                if isinstance(alias, str) and alias.strip():
-                    return self._sanitize_id(alias.strip())
+                if alias := self._alias_for(runtime_id):
+                    return self._sanitize_id(alias)
             if peer_name and machine_owner_id() in runtime_ids:
                 return self._sanitize_id(peer_name)
             prefix = self._cfg("runtime_peer_prefix", "")
@@ -166,9 +182,8 @@ class SessionPeersMixin:
         without an alias, its peer is derived from everything after ``bot:`` with the same digest suffix
         rule as prefixed runtime users, so it never lands on ``peerName``, an alias target, or the peer
         the session's human writes under."""
-        alias = self._peer_aliases().get(runtime_id)
-        if isinstance(alias, str) and alias.strip():
-            return self._sanitize_id(alias.strip())
+        if alias := self._alias_for(runtime_id):
+            return self._sanitize_id(alias)
         if runtime_id.startswith(BOT_AUTHOR_PREFIX):
             ident = runtime_id[len(BOT_AUTHOR_PREFIX) :].strip()
             return self._generated_runtime_peer_id(

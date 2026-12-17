@@ -674,6 +674,7 @@ describe('Session', () => {
 
       expect(typeof status.totalWorkUnits).toBe('number')
       expect(typeof status.completedWorkUnits).toBe('number')
+      expect(typeof status.failedWorkUnits).toBe('number')
       expect(typeof status.pendingWorkUnits).toBe('number')
     })
 

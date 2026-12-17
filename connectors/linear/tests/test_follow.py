@@ -52,6 +52,8 @@ class FakeSink:
         self.sent: list[dict[str, Any]] = []
         self.saved: list[tuple[dict[str, Any], str | None]] = []
         self.failing: int = 0
+        # Records the bot filter holds (a bot record no person answered yet).
+        self.held: set[str] = set()
 
     def container(self, name: str) -> None:
         self.containers.append(name)
@@ -64,9 +66,13 @@ class FakeSink:
         if self.failing:
             self.failing -= 1
             return Flushed(error="ServerError: 503")
-        ready, self.pending = self.pending, []
+        ready = [r for r in self.pending if r["source_id"] not in self.held]
+        self.pending = [r for r in self.pending if r["source_id"] in self.held]
         self.sent.extend(ready)
-        return Flushed(settled={r["source_id"] for r in ready})
+        return Flushed(
+            settled={r["source_id"] for r in ready},
+            held={r["source_id"] for r in self.pending},
+        )
 
     def position(self, instance: str) -> dict[str, Any] | None:
         assert instance == ORG["id"]
@@ -121,10 +127,10 @@ def test_the_first_poll_reads_everything_and_saves_a_watermark() -> None:
     assert any(i.startswith("p-1:") for i in ids)
     assert len(ids) == len(set(ids))
     mark = {"updated_since": "2026-11-20T11:59:00.000Z"}
-    assert sink.state == {
-        "teams": {"t-eng": mark, "t-ops": mark},
-        "project_since": mark["updated_since"],
-    }
+    stamp = "2026-11-20T11:59:00.000Z"
+    mark = {"updated_since": stamp, "projects_since": stamp}
+    # Every project settled: the teams' watermarks cover them.
+    assert sink.state == {"teams": {"t-eng": mark, "t-ops": mark}}
     # The project both teams have is sent once, with the first.
     assert sink.containers.count("Launch") == 1
 
@@ -155,8 +161,8 @@ def test_a_later_poll_sends_only_what_changed() -> None:
 def test_a_restart_carries_on_from_the_saved_watermark() -> None:
     fake = FakeLinear()
     sink = FakeSink()
-    mark = {"updated_since": "2026-11-15T00:00:00.000Z"}
-    sink.state = {"teams": {"t-eng": mark}, "project_since": mark["updated_since"]}
+    stamp = "2026-11-15T00:00:00.000Z"
+    sink.state = {"teams": {"t-eng": {"updated_since": stamp, "projects_since": stamp}}}
 
     follow(fake, sink, keys=["ENG"], times=[T0])
 
@@ -221,58 +227,75 @@ def test_mentions_resolve_while_following() -> None:
     assert [p["id"] for p in by_id["i-1"]["participants"]] == ["u-new", SAM["id"]]
 
 
-def test_a_project_keeps_its_own_watermark_whichever_team_reads_it() -> None:
+def test_a_project_whose_team_wasnt_read_doesnt_skip_ahead() -> None:
+    # ENG's own project, Old, has an update between the saved time and the
+    # restart's poll. ENG can't be read on that poll; OPS can. When ENG is read
+    # again, Old's update must still come.
+    fake = FakeLinear()
+    fake.updates.append(
+        {
+            **fake.updates[0],
+            "id": "u-2",
+            "body": "Old news.",
+            "createdAt": "2026-11-20T12:30:00.000Z",
+            "updatedAt": "2026-11-20T12:30:00.000Z",
+            "project": {"id": "p-2"},
+            "comments": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+        }
+    )
+    fake.forbidden = {"t-eng"}
+
+    def recover() -> None:
+        fake.forbidden = set()
+
+    saved = "2026-11-20T11:59:00.000Z"
+    sink = FakeSink([recover])
+    mark = {"updated_since": saved, "projects_since": saved}
+    sink.state = {"teams": {"t-eng": mark, "t-ops": mark}}
+    follow(
+        fake,
+        sink,
+        times=[T0 + datetime.timedelta(hours=1), T0 + datetime.timedelta(hours=2)],
+    )
+
+    assert "u-2" in sink.ids()
+
+
+def test_a_project_waiting_on_records_keeps_its_time_for_another_team() -> None:
+    # Launch's update is held (a bot record nobody answered yet) when the
+    # follower stops: ENG read it, and ENG's watermark doesn't move past it.
     sink = FakeSink()
+    sink.held = {"u-1"}
     follow(FakeLinear(), sink, times=[T0])
     assert sink.state is not None
-    # Projects settled to the same time share one entry, so the position
-    # doesn't grow with the number of projects.
-    assert "projects" not in sink.state
-    assert sink.state["project_since"] == "2026-11-20T11:59:00.000Z"
+    assert sink.state["projects"] == {"p-1": {"updated_since": None}}
+    assert "t-eng" not in sink.state["teams"]  # its read isn't settled
+    stamp = "2026-11-20T11:59:00.000Z"
+    assert sink.state["teams"]["t-ops"] == {
+        "updated_since": stamp,
+        "projects_since": stamp,
+    }
 
-    # A restart that follows only OPS reads the shared project from its own
-    # watermark, not from scratch.
-    fake = FakeLinear()
+    # A restart that follows only OPS reads Launch from its own time, not
+    # from OPS's watermark, so the held update comes again.
     restarted = FakeSink()
-    restarted.state = {
-        "teams": {"t-ops": {"updated_since": "2026-11-20T11:59:00.000Z"}},
-        "project_since": "2026-11-20T11:59:00.000Z",
-    }
-    follow(fake, restarted, keys=["OPS"], times=[T0 + datetime.timedelta(hours=1)])
-
-    assert not any(
-        i.startswith(("p-1:", "d-1:")) or i == "u-1" for i in restarted.ids()
+    restarted.state = sink.state
+    follow(
+        FakeLinear(), restarted, keys=["OPS"], times=[T0 + datetime.timedelta(hours=1)]
     )
-    update_filters = [v["filter"] for q, v in fake.queries if "projectUpdates(" in q]
-    assert update_filters[0]["or"][0] == {
-        "updatedAt": {"gte": "2026-11-20T11:59:00.000Z"}
-    }
+    assert "u-1" in restarted.ids()
+    # Settled now: the project's entry goes.
+    assert restarted.state is not None
+    assert "projects" not in restarted.state
 
 
-def test_a_project_without_a_watermark_is_read_from_the_start() -> None:
-    # The team's issues are settled past the project's records; the project
-    # never saved a watermark (its records were held when the follower stopped).
-    fake = FakeLinear()
-    sink = FakeSink()
-    sink.state = {"teams": {"t-eng": {"updated_since": "2026-11-30T00:00:00.000Z"}}}
-
-    follow(fake, sink, keys=["ENG"], times=[T0])
-
-    ids = sink.ids()
-    assert "u-1" in ids and "dc-1" in ids
-    assert any(i.startswith("p-1:") for i in ids)
-
-
-def test_a_project_behind_the_shared_time_keeps_its_own_entry_until_it_catches_up() -> (
-    None
-):
-    older = "2026-11-10T00:00:00.000Z"
+def test_a_saved_project_entry_is_read_from_then_dropped() -> None:
+    older = "2026-11-05T00:00:00.000Z"
     newer = "2026-11-20T11:59:00.000Z"
     fake = FakeLinear()
     sink = FakeSink()
     sink.state = {
-        "teams": {"t-eng": {"updated_since": newer}},
-        "project_since": newer,
+        "teams": {"t-eng": {"updated_since": newer, "projects_since": newer}},
         "projects": {"p-1": {"updated_since": older}},
     }
 
@@ -280,21 +303,117 @@ def test_a_project_behind_the_shared_time_keeps_its_own_entry_until_it_catches_u
 
     update_filters = [v["filter"] for q, v in fake.queries if "projectUpdates(" in q]
     assert {"updatedAt": {"gte": older}} in [f["or"][0] for f in update_filters]
-    # Once it has caught up, it joins the shared time.
+    assert "u-1" in sink.ids()  # updated after the project's own time
     assert sink.state is not None
     assert "projects" not in sink.state
-    assert sink.state["project_since"] == "2026-11-20T11:59:00.000Z"
 
 
-def test_a_project_of_a_team_new_to_the_follower_is_read_from_the_start() -> None:
-    fake = FakeLinear()
+def test_a_team_new_to_the_follower_reads_its_projects_from_the_start() -> None:
     sink = FakeSink()
-    sink.state = {
-        "teams": {"t-eng": {"updated_since": "2026-11-30T00:00:00.000Z"}},
-        "project_since": "2026-11-30T00:00:00.000Z",
-    }
+    sink.state = {"teams": {"t-eng": {"updated_since": "2026-11-30T00:00:00.000Z"}}}
 
-    follow(fake, sink, keys=["OPS"], times=[T0])
+    follow(FakeLinear(), sink, keys=["OPS"], times=[T0])
 
     ids = sink.ids()
     assert "u-1" in ids and any(i.startswith("p-1:") for i in ids)
+
+
+def test_the_position_doesnt_grow_with_the_number_of_projects() -> None:
+    fake = FakeLinear()
+    for n in range(500):
+        project = dict(fake.projects["p-2"], id=f"p-x{n}", name=f"X{n}")
+        fake.projects[project["id"]] = project
+    sink = FakeSink()
+
+    follow(fake, sink, keys=["ENG"], times=[T0])
+
+    assert sink.state is not None
+    assert "projects" not in sink.state
+    assert sink.containers.count("X499") == 1
+
+
+def test_an_issues_only_run_doesnt_move_the_projects_time() -> None:
+    sink = FakeSink()
+    with client_for(FakeLinear()) as client:
+        clock = iter([T0, *(T0 + datetime.timedelta(hours=h) for h in range(1, 9))])
+        LinearFollower(
+            client, ["ENG"], False, sink, projects=False, now=lambda: next(clock)
+        ).run()
+    assert sink.state is not None
+    assert sink.state["teams"]["t-eng"] == {"updated_since": "2026-11-20T11:59:00.000Z"}
+
+    # Following projects again reads them from the start, not from the issues'
+    # time.
+    restarted = FakeSink()
+    restarted.state = sink.state
+    follow(
+        FakeLinear(), restarted, keys=["ENG"], times=[T0 + datetime.timedelta(hours=1)]
+    )
+    assert "u-1" in restarted.ids()
+
+
+def test_a_team_saved_without_a_projects_time_reads_its_projects_from_the_start() -> (
+    None
+):
+    sink = FakeSink()
+    sink.state = {"teams": {"t-eng": {"updated_since": "2026-11-30T00:00:00.000Z"}}}
+
+    follow(FakeLinear(), sink, keys=["ENG"], times=[T0])
+
+    assert "u-1" in sink.ids()
+
+
+def test_a_waiting_project_saves_the_time_its_projects_were_read_from() -> None:
+    # The team's issues are followed but its projects never were: they're read
+    # from the start, and a held record keeps the project at the start too.
+    sink = FakeSink()
+    sink.held = {"u-1"}
+    sink.state = {"teams": {"t-eng": {"updated_since": "2026-11-30T00:00:00.000Z"}}}
+
+    follow(FakeLinear(), sink, keys=["ENG"], times=[T0])
+
+    assert sink.state is not None
+    assert sink.state["projects"] == {"p-1": {"updated_since": None}}
+
+
+def test_a_position_saved_with_one_shared_projects_time_reads_from_it() -> None:
+    # Saved before each team kept a projects time: the shared time bounds what
+    # a restart without --since reads, instead of the whole history.
+    shared = "2026-11-05T00:00:00.000Z"
+    newer = "2026-11-20T11:59:00.000Z"
+    fake = FakeLinear()
+    sink = FakeSink()
+    sink.state = {"teams": {"t-eng": {"updated_since": newer}}, "project_since": shared}
+
+    follow(fake, sink, keys=["ENG"], times=[T0])
+
+    update_filters = [v["filter"] for q, v in fake.queries if "projectUpdates(" in q]
+    assert update_filters
+    assert {"updatedAt": {"gte": shared}} in [f["or"][0] for f in update_filters]
+    assert sink.state is not None
+    assert sink.state["teams"]["t-eng"]["projects_since"] == newer
+    assert "project_since" not in sink.state
+
+
+def test_the_shared_projects_time_is_kept_for_a_team_that_was_not_followed() -> None:
+    # The shared time is saved with each team on load, so a team left out of the
+    # first run on the new code still has its bound at the next restart.
+    shared = "2026-11-05T00:00:00.000Z"
+    newer = "2026-11-20T11:59:00.000Z"
+    sink = FakeSink()
+    sink.state = {
+        "teams": {"t-eng": {"updated_since": newer}, "t-ops": {"updated_since": newer}},
+        "project_since": shared,
+    }
+    follow(FakeLinear(), sink, keys=["ENG"], times=[T0])
+    assert sink.state is not None
+    assert sink.state["teams"]["t-ops"]["projects_since"] == shared
+
+    fake = FakeLinear()
+    restarted = FakeSink()
+    restarted.state = sink.state
+    follow(fake, restarted, keys=["OPS"], times=[T0])
+
+    update_filters = [v["filter"] for q, v in fake.queries if "projectUpdates(" in q]
+    assert update_filters
+    assert {"updatedAt": {"gte": shared}} in [f["or"][0] for f in update_filters]

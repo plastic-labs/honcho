@@ -5,7 +5,8 @@ injects one fault, drains the queue the way the polling loop does, then checks:
 
 - nothing vanishes: every message has a representation queue item
 - nothing gets stuck: no item is left unprocessed and no work unit stays claimed
-- errors stay visible: queue status doesn't count an errored item as completed
+- errors stay visible: queue status counts an errored item as failed, not
+  completed
 - receipts end: every entry of the write's receipt has an outcome, ``failed``
   when its work errored
 
@@ -48,9 +49,6 @@ class Scenario:
 
 
 _OUTAGE = httpx.ConnectError("upstream unreachable")
-_STATUS_HIDES_ERRORS = pytest.mark.xfail(
-    strict=True, reason="queue status counts errored items as completed (issue 1236)"
-)
 
 SCENARIOS = [
     pytest.param(Scenario(), id="healthy"),
@@ -61,7 +59,6 @@ SCENARIOS = [
     pytest.param(
         Scenario(deriver_error_forever=_OUTAGE, receipt_outcome="failed"),
         id="provider-outage-outlasts-retries",
-        marks=_STATUS_HIDES_ERRORS,
     ),
     pytest.param(
         Scenario(
@@ -69,7 +66,6 @@ SCENARIOS = [
             receipt_outcome="failed",
         ),
         id="deriver-fails-terminally",
-        marks=_STATUS_HIDES_ERRORS,
     ),
     pytest.param(
         Scenario(enqueue_insert_fails=True, receipt_outcome=None),
@@ -230,16 +226,25 @@ async def test_queue_invariants_hold_after_drain(
         assert [status for _, status in outcomes] == [scenario.receipt_outcome]
 
     # Errors stay visible
+    tracked = (
+        select(func.count())
+        .select_from(models.QueueItem)
+        .where(models.QueueItem.workspace_name == workspace)
+        .where(models.QueueItem.task_type.in_(("representation", "summary", "dream")))
+        .where(models.QueueItem.processed)
+    )
     cleanly_processed = (
-        await db_session.execute(
-            select(func.count())
-            .select_from(models.QueueItem)
-            .where(models.QueueItem.workspace_name == workspace)
-            .where(models.QueueItem.processed)
-            .where(models.QueueItem.error.is_(None))
-        )
+        await db_session.execute(tracked.where(models.QueueItem.error.is_(None)))
+    ).scalar_one()
+    errored = (
+        await db_session.execute(tracked.where(models.QueueItem.error.isnot(None)))
     ).scalar_one()
     status = client.get(f"/v3/workspaces/{workspace}/queue/status").json()
-    assert status["completed_work_units"] <= cleanly_processed, (
+    assert status["completed_work_units"] == cleanly_processed, (
         "queue status reports errored items as completed"
+    )
+    assert status["failed_work_units"] == errored
+    assert status["total_work_units"] == sum(
+        status[f"{state}_work_units"]
+        for state in ("completed", "failed", "in_progress", "pending")
     )

@@ -85,6 +85,13 @@ class CreateScopeAction(TestStep):
 
 
 class WaitAction(TestStep):
+    """Wait for ``duration``, then for background work.
+
+    Message writes made since the last wait are waited on through their write
+    receipts; work that has no receipt (a dream, a scope backfill) by the queue
+    draining.
+    """
+
     step_type: Literal["wait"] = "wait"
     duration: float | None = Field(
         None, description="Wait for a specific duration in seconds"

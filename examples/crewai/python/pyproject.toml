@@ -46,6 +46,11 @@ Repository = "https://github.com/plastic-labs/honcho"
 "Bug Tracker" = "https://github.com/plastic-labs/honcho/issues"
 Changelog = "https://github.com/plastic-labs/honcho/blob/main/CHANGELOG.md"
 
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+]
+
 [build-system]
 requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"

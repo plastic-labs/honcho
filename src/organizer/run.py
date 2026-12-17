@@ -13,8 +13,11 @@ writes the suggestions in one short transaction (`crud.ingest_suggestions`).
 Last, during the dry run, it takes back each link it applied whose two
 accounts now talk to each other (`drop_contradicted`), then applies every open
 `high` `same_person` suggestion, each in a transaction of its own, unless the
-workspace sets `organizer.apply` to false (`apply_confident`). A workspace that
-is gone or isn't an auto workspace has nothing to organize. Experimental.
+workspace sets `organizer.apply` to false (`apply_confident`); after the dry
+run, only the ones linking people held for review into someone. Then, after the
+dry run, it releases each held person no suggestion names once its hold window
+has passed, and records when the next window ends (`settle_held`). A workspace
+that is gone or isn't an auto workspace has nothing to organize. Experimental.
 """
 
 import asyncio
@@ -24,12 +27,20 @@ import time
 from dataclasses import dataclass
 from typing import Any, cast
 
-from sqlalchemy import select
+from sqlalchemy import DateTime, func, select
 from sqlalchemy.exc import DBAPIError
 
 from src import models
 from src.cache.client import safe_cache_delete
 from src.config import ConfiguredModelSettings, resolve_model_config, settings
+from src.crud.ingest_hold import (
+    HoldOutcome,
+    after_release,
+    held_accounts,
+    hold_window,
+    release_people,
+)
+from src.crud.ingest_refresh import set_hold_due
 from src.crud.ingest_status import session_summaries, sessions_query
 from src.crud.ingest_suggestions import (
     accept_suggestion,
@@ -43,8 +54,10 @@ from src.crud.ingest_suggestions import (
     load_inputs,
     open_high_pairs,
     open_model_pairs,
+    open_pairs,
     sample_posts,
     save_suggestions,
+    unlinkable_held,
 )
 from src.crud.peer import peer_cache_key
 from src.crud.session import session_cache_key
@@ -98,8 +111,9 @@ async def apply_confident(workspace_name: str) -> int:
 
     Strongest first, each in a transaction of its own, so one the link refuses
     (or that an earlier one made moot) stays open for a person and the rest
-    still apply. Does nothing outside the dry run: `accept_suggestion` refuses
-    the organizer there.
+    still apply. After the dry run `accept_suggestion` lets the organizer link
+    only people held for review into someone, which releases their records;
+    it refuses the rest.
     """
     table = models.IngestSuggestion
     async with tracked_db("organize_apply_read", read_only=True) as db:
@@ -118,12 +132,19 @@ async def apply_confident(workspace_name: str) -> int:
         )
     applied = 0
     for suggestion_id in ids:
+        released: list[HoldOutcome] = []
         try:
             async with tracked_db("organize_apply") as db:
                 _, result = await accept_suggestion(
-                    db, workspace_name, suggestion_id, None, actor="organizer"
+                    db,
+                    workspace_name,
+                    suggestion_id,
+                    None,
+                    actor="organizer",
+                    released=released,
                 )
                 await db.commit()
+                await after_release(db, workspace_name, released)
         except (HonchoException, DBAPIError) as e:
             logger.info(
                 "Left suggestion %s of %s for a person: %s",
@@ -139,6 +160,114 @@ async def apply_confident(workspace_name: str) -> int:
             for name in result.sessions:
                 await safe_cache_delete(session_cache_key(workspace_name, name))
     return applied
+
+
+async def settle_held(
+    workspace_name: str,
+    configuration: dict[str, Any] | None,
+    *,
+    assessed: bool,
+    accounts: set[str],
+) -> int:
+    """Release the held people no suggestion names, once their window has passed.
+
+    A person held for review whose accounts no open `same_person` suggestion
+    names (one nobody can apply to it names no one), and who has waited the
+    workspace's hold window, matches no one: it's released as a new person, each
+    in a transaction of its own,
+    and logged as the organizer's. Only when this refresh's `assessed` the
+    workspace in full (the model is off or unreachable, or its call ran): after
+    a failed call nobody is released, and a refresh is due again after the
+    quiet period. Only accounts in `accounts` (the ones this refresh read) can
+    be released: one held since was never assessed, and waits for the next
+    refresh. Records when the next window ends, so a refresh comes due then.
+    Returns how many people were released.
+    """
+    window = hold_window(configuration)
+    suggestion = models.IngestSuggestion
+    async with tracked_db("organize_held_read", read_only=True) as db:
+        # The database's clock wrote every `held_at`, so it judges the windows,
+        # in UTC as `hold_ends` keeps them.
+        now = (
+            (
+                await db.execute(
+                    select(func.statement_timestamp(type_=DateTime(timezone=True)))
+                )
+            )
+            .scalar_one()
+            .astimezone(datetime.UTC)
+        )
+        held = await held_accounts(db, workspace_name)
+        # An applied suggestion names nobody: its link released what it could,
+        # and two people it left held (both new) still wait out their window.
+        # Neither does an open one no one can apply to a held person.
+        open_rows = (
+            await db.scalars(
+                select(suggestion).where(
+                    suggestion.tenant_id == models.scoped_tenant_id(),
+                    suggestion.workspace_name == workspace_name,
+                    suggestion.kind == "same_person",
+                    suggestion.status == "open",
+                )
+            )
+        ).all()
+        stuck = await unlinkable_held(db, workspace_name, open_rows)
+        named = {
+            str(account.get("subject"))
+            for row in open_rows
+            if row.id not in stuck
+            for account in row.accounts
+        }
+    people: dict[str, list[tuple[bool, datetime.datetime]]] = {}
+    unread: set[str] = set()
+    for binding_id, peer_name, held_at in held:
+        people.setdefault(peer_name, []).append(
+            (binding_id in named, hold_ends(held_at, window))
+        )
+        if binding_id not in accounts:
+            unread.add(peer_name)
+    waiting = {
+        name: max(due for _, due in entries)
+        for name, entries in people.items()
+        if not any(is_named for is_named, _ in entries)
+    }
+    released = 0
+    for name in sorted(
+        n for n, due in waiting.items() if due <= now and assessed and n not in unread
+    ):
+        try:
+            async with tracked_db("organize_release") as db:
+                outcome = await release_people(
+                    db, workspace_name, [name], actor="organizer"
+                )
+                await db.commit()
+                await after_release(db, workspace_name, [outcome])
+        except (HonchoException, DBAPIError) as e:
+            logger.info("Left held person %s of %s: %s", name, workspace_name, e)
+            continue
+        released += 1
+        del waiting[name]
+    later = [due for due in waiting.values() if due > now]
+    if any(due <= now for due in waiting.values()):
+        # Past its window, but this refresh couldn't tell: try again soon.
+        later.append(
+            now + datetime.timedelta(seconds=settings.ORGANIZER.REFRESH_QUIET_SECONDS)
+        )
+    async with tracked_db("organize_hold_due") as db:
+        await set_hold_due(db, workspace_name, min(later) if later else None)
+        await db.commit()
+    return released
+
+
+def hold_ends(
+    held_at: datetime.datetime, window: datetime.timedelta
+) -> datetime.datetime:
+    """When a hold that began at `held_at` ends, in UTC.
+
+    The database hands back times in its own zone, which may change its clocks;
+    two times in one zone compare by wall clock, so deadlines are kept in UTC.
+    """
+    return held_at.astimezone(datetime.UTC) + window
 
 
 TALK = "the two accounts talk to each other"
@@ -271,6 +400,7 @@ async def refresh_suggestions(workspace_name: str) -> None:
         # Taken back only in the dry run; after it they wait for steering.
         applied = await applied_pairs(db, workspace_name) if derived_at is None else {}
         made_by_model = await open_model_pairs(db, workspace_name)
+        open_now = await open_pairs(db, workspace_name)
         dismissed = await dismissed_pairs(db, workspace_name)
         excluded = await excluded_peers(db, workspace_name)
         accepted, not_bots = await decided_bots(db, workspace_name)
@@ -288,6 +418,7 @@ async def refresh_suggestions(workspace_name: str) -> None:
                 a.key
                 for a in inputs.accounts
                 if not a.bot
+                and a.linkable
                 and a.kind in ("external", "provisional")
                 and a.key in written_by
             },
@@ -315,6 +446,12 @@ async def refresh_suggestions(workspace_name: str) -> None:
             if all(k in present for k in pair) and ran.reconsidered(pair)
         }
         retained = [pair for pair in retained if pair not in stale]
+    # An account marked unlinkable is never linked: an open suggestion made
+    # before a record said so is withdrawn, so no one can accept or apply it.
+    unlinkable = {a.key for a in inputs.accounts if not a.linkable}
+    if unlinkable:
+        stale |= {pair for pair in open_now if unlinkable.intersection(pair)}
+        retained = [pair for pair in retained if not unlinkable.intersection(pair)]
     # Checked with the `high` suggestions still open from earlier refreshes:
     # accepting them all must not join two people either.
     found, demoted = suggest_from(comparison, retained, judgments)
@@ -371,9 +508,20 @@ async def refresh_suggestions(workspace_name: str) -> None:
     applied_now = (
         await apply_confident(workspace_name) if organizer_applies(configuration) else 0
     )
+    released_new = 0
+    if derived_at is not None:
+        released_new = await settle_held(
+            workspace_name,
+            configuration,
+            assessed=not enabled
+            or not model_reachable(settings.ORGANIZER.MODEL_CONFIG)
+            or ran is not None,
+            accounts={a.key for a in inputs.accounts},
+        )
     logger.info(
         "Organized %s: %d accounts, %d records, %d suggestions (%d written,"
-        + " %d applied, %d dropped), %d bots, %d noisy sessions,"
+        + " %d applied, %d dropped), %d held people released, %d bots,"
+        + " %d noisy sessions,"
         + " %d grouped by the model (%s) for %d tokens, in %.1fs",
         workspace_name,
         len(inputs.accounts),
@@ -382,6 +530,7 @@ async def refresh_suggestions(workspace_name: str) -> None:
         written,
         applied_now,
         dropped,
+        released_new,
         len(found_bots),
         len(noisy),
         len(judgments),

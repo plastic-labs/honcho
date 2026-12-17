@@ -83,7 +83,9 @@ Each result's `outcome` is `created`, `duplicate` (already stored) or `rejected`
 
 Mark accounts the source flags as bots or integrations with `bot: true` on the author or participant. Their messages are stored and read as context, but nothing is derived about them.
 
-Bots also post a lot that nobody answers, and that text still costs tokens as context. The Python SDK's `filter_bot_records(records)` keeps a bot's record only when a person interacted with it: a reply chain with a person in it (`metadata.reply_to` names the `source_id` replied to), or a person @-mentioning the bot in the same conversation (the bot is in their `participants` and their text names it, `@name` or Discord's `<@id>`), which keeps the bot's post before the mention and its answer after. A conversation is the session the record goes to (its `session_id`, else its container, else the record on its own), narrowed by `metadata.thread` when it has one. It returns the records to send and how many it held back; `keep="all"` or `keep="none"` keep every bot record or none. `honcho ingest import` applies it by default (`--bots interacted`).
+Mark an account that must never be linked with another one with `linkable: false`: the voices in a meeting room that nobody can be named for, or a notes service that writes summaries. Unlike a bot, it is still modeled, so memory about what it wrote builds up on it. But no identity rule, model call or suggestion links it with another account, even when its text says "I'm alexdev on GitHub", and it is never suggested as a bot.
+
+Bots also post a lot that nobody answers, and that text still costs tokens as context. The Python SDK's `filter_bot_records(records)` keeps a bot's record only when a person interacted with it: a reply chain with a peer in it (`metadata.reply_to` names the `source_id` replied to), or a peer @-mentioning the bot in the same conversation (the bot is in their `participants` and their text names it, `@name` or Discord's `<@id>`), which keeps the bot's post before the mention and its answer after. A conversation is the session the record goes to (its `session_id`, else its container, else the record on its own), narrowed by `metadata.thread` when it has one. It returns the records to send and how many it held back; `keep="all"` or `keep="none"` keep every bot record or none. `honcho ingest import` applies it by default (`--bots interacted`).
 
 ## Load first, derive later
 
@@ -109,7 +111,7 @@ console.log(released.pending, released.remaining);
 ```
 </CodeGroup>
 
-`ingest_derive()` releases deferred records in batches until none remain, then returns how many it released. Track reasoning progress with [queue status](/v3/documentation/features/advanced/queue-status).
+`ingest_derive()` releases deferred records in batches until none remain, then returns how many it released. `ingest_status().records` then follows them: `queued` while their derivation runs, `derived` once it finished, `failed` when some of it failed (failed work isn't retried, and other work for the same records may still be running). Each record takes its write receipt's outcome, so records whose receipt expired count as derived. [Queue status](/v3/documentation/features/advanced/queue-status) shows the workspace's whole queue; `honcho ingest derive --watch` shows the records, and waits for the queue to empty before it says derivation finished.
 
 ### The dry run: edits and deletes
 
@@ -148,23 +150,23 @@ await honcho.ingestSaveSyncState(
 ```
 </CodeGroup>
 
-The Discord, GitHub and Linear connectors do this from the CLI. `honcho ingest from discord --follow` catches up from the saved position, then takes new messages, edits and deletes from Discord's live connection until stopped; `honcho ingest from github --follow` polls the repositories every five minutes for issues, pull requests and commits that changed; `honcho ingest from linear --follow` polls the teams every five minutes for issues, project updates and documents that changed. All three send with `derive="auto"` unless `--derive` says otherwise, and hold a bot's record for up to `--bot-window` minutes (60 by default) for a person to answer it.
+The Discord, Slack, GitHub, Linear and Granola connectors do this from the CLI. `honcho ingest from discord --follow` catches up from the saved position, then takes new messages, edits and deletes from Discord's live connection until stopped; `honcho ingest from slack --follow` does the same over Slack's Socket Mode, with an app-level token (`--app-token-file`); `honcho ingest from github --follow` polls the repositories every five minutes for issues, pull requests and commits that changed; `honcho ingest from linear --follow` polls the teams every five minutes for issues, project updates and documents that changed; `honcho ingest from granola --follow` polls every five minutes for meeting notes that were added, edited or deleted. All five send with `derive="auto"` unless `--derive` says otherwise, and hold a bot's record for up to `--bot-window` minutes (60 by default) for a peer to answer it.
 
 The position is the connector's own cursor; Honcho stores it as sent. A save that names the revision it read is refused if another runner saved since, so two runners on one source notice each other. `ingest_status()` lists each synced source with its last sync, its newest record and its last error. A reset forgets every sync state, so connectors read their sources again from the start.
 
 ## Review an import before deriving it
 
-Between loading and deriving, check what the records became: how many are waiting, which people and sessions they map to, and which of those are modeled. People and sessions are listed most records first.
+Between loading and deriving, check what the records became: how many are waiting, which peers and sessions they map to, and which of those are modeled. Peers and sessions are listed most records first.
 
 <CodeGroup>
 ```python Python
 from honcho.api_types import PeerConfig
 
 status = honcho.ingest_status()
-print(status.records.deferred, status.deferred_tokens, status.people, status.sessions)
+print(status.records.deferred, status.deferred_tokens, status.peers, status.sessions)
 
-for person in honcho.ingest_people():
-    print(person.display_name, person.peer_id, person.messages, person.modeled)
+for peer in honcho.ingest_peers():
+    print(peer.display_name, peer.peer_id, peer.messages, peer.modeled)
 
 # A bot the source didn't flag: derive nothing about it.
 honcho.peer("usage-stats-9a1b2c3d4e").set_configuration(PeerConfig(observe_me=False))
@@ -172,10 +174,10 @@ honcho.peer("usage-stats-9a1b2c3d4e").set_configuration(PeerConfig(observe_me=Fa
 
 ```typescript TypeScript
 const status = await honcho.ingestStatus();
-console.log(status.records.deferred, status.deferredTokens, status.people, status.sessions);
+console.log(status.records.deferred, status.deferredTokens, status.peers, status.sessions);
 
-for await (const person of await honcho.ingestPeople()) {
-  console.log(person.displayName, person.peerId, person.messages, person.modeled);
+for await (const peer of await honcho.ingestPeers()) {
+  console.log(peer.displayName, peer.peerId, peer.messages, peer.modeled);
 }
 
 // A bot the source didn't flag: derive nothing about it.
@@ -183,11 +185,45 @@ await (await honcho.peer('usage-stats-9a1b2c3d4e')).setConfiguration({ observeMe
 ```
 </CodeGroup>
 
-Excluding a person (`observe_me` off) or a session (reasoning off) before `ingest_derive()` keeps it out of what is derived: configuration is read when records are released. After release, an exclusion only affects records released later; conclusions already derived stay.
+`ingest_peers(since=..., until=...)` (`ingestPeers({ since, until })`) counts each peer's records in a window instead, by the messages' own times, and ranks by that count: who was most active last month, for instance. Peers with nothing in the window are listed with 0.
+
+Excluding a peer (`observe_me` off) or a session (reasoning off) before `ingest_derive()` keeps it out of what is derived: configuration is read when records are released. After release, an exclusion only affects records released later; conclusions already derived stay.
+
+### What it will cost
+
+`ingest_estimate()` counts the tokens deriving will use, per source instance (one Discord server, one GitHub org). Only what the deriver will model is counted: a record whose sender is modeled (`observe_me`), in a session whose reasoning is on, or with its own configuration turning reasoning on. These are the tokens hosted Honcho bills for ingestion: the messages' own tokens, once each, whoever observes them.
+
+- `first_import`: the deferred records that will be derived, and their tokens.
+- `pace`: tokens per month at the pace of the last 7 and 30 days (`days` changes the windows), so you can see what keeping each source current costs as its traffic changes. A window is measured by the messages' own times and ends at the source's newest message, so a backfill imported today isn't mistaken for a month's traffic, and a source that stopped syncing still shows its pace. When a source's history is shorter than the window, `partial` is true and the pace divides by the days it covers (`covered_days`).
+
+<CodeGroup>
+```python Python
+estimate = honcho.ingest_estimate()
+for source in estimate.sources:
+    print(source.source, source.source_instance, source.first_import.tokens,
+          [(p.days, p.tokens_per_month) for p in source.pace])
+
+# Derive only what the estimate counted.
+honcho.ingest_derive(created_before=estimate.as_of)
+```
+
+```typescript TypeScript
+const estimate = await honcho.ingestEstimate();
+for (const source of estimate.sources) {
+  console.log(source.source, source.sourceInstance, source.firstImport.tokens,
+    source.pace.map((p) => [p.days, p.tokensPerMonth]));
+}
+
+// Derive only what the estimate counted.
+await honcho.ingestDerive({ createdBefore: estimate.asOf });
+```
+</CodeGroup>
+
+`ingest_derive(source="linear")` releases one source: the waiting records of every session holding a record of it, whole. Any derive ends the dry run for the whole workspace, not only for that source: followers using `derive: "auto"` start deriving every source's new records as they arrive, and records still waiting can no longer be edited or deleted (`estimate.dry_run` says whether it is still on). So review every source first, derive one to check its cost against the estimate, then derive the rest.
 
 ## One person, several accounts
 
-The same person can show up as two accounts: Alex on Discord and alexdev on GitHub. Linking them makes every account of the other people map to the first. During the dry run, before anything is derived, a link also moves the records already stored for review to the first person, with their sessions; the result says how many (`moved_records`). `ingest_unlink()` takes one account back out the same way, with its records.
+The same peer can show up as two accounts: Alex on Discord and alexdev on GitHub. Linking them makes every account of the other peers map to the first. During the dry run, before anything is derived, a link also moves the records already stored for review to the first peer, with their sessions; the result says how many (`moved_records`). `ingest_unlink()` takes one account back out the same way, with its records.
 
 <CodeGroup>
 ```python Python
@@ -201,7 +237,48 @@ console.log(linked.movedRecords);
 ```
 </CodeGroup>
 
-After the dry run a link never moves what was already imported: it is refused while the people being merged have imported messages, so you reset, link, and import again, and it is refused once anything has been derived about them. A link in the dry run is refused too when a person being merged has messages that aren't stored records, such as ones written through the messages API. A reset deletes the imported sessions in the background, with their messages; people, their exclusions and links stay, and a session's own settings go with it.
+After the dry run a link never moves what was already imported: it is refused while the peers being merged have imported messages, so you reset, link, and import again, and it is refused once anything has been derived about them. A peer held for review (below) has nothing imported yet: linked into someone, their held records are written onto that peer. A link in the dry run is refused too when a peer being merged has messages that aren't stored records, such as ones written through the messages API. A reset deletes the imported sessions in the background, with their messages; peers, their exclusions and links stay, and a session's own settings go with it.
+
+### New accounts after the dry run
+
+Once the dry run has ended, a live source keeps bringing in accounts the workspace hasn't seen: a new teammate, or someone already known with a new GitHub account. An account first seen after the dry run is **held**: its records wait for review (`derivation: "held"`), written nowhere, so nothing reads or derives them and the account isn't added to any session, as an author or a participant. Its later records wait too. Explicit `peer_id` authors and accounts the source marks as bots are never held, nor are the accounts of the batch that ends the dry run.
+
+At each refresh the organizer reads held records like stored ones. It links a held account it is confident is someone already in the workspace (a `high` same-person suggestion), keeping that person and writing the held records onto them, unless the workspace sets `organizer.apply` to false. A held account no suggestion names is released as a new person once it has waited the workspace's hold window, one hour by default. A held account an uncertain suggestion names waits for a person, who can link it, release it, or discard it:
+
+<CodeGroup>
+```python Python
+honcho.ingest_link(["dana-0962ac0ab2", "dana-lee-444b9c3d80"])  # it's Dana: written as Dana's
+honcho.ingest_release(["sam-56b462a65b"])    # someone new: written as Sam's
+honcho.ingest_discard(["spam-4ae065949f"])   # never written, now or later
+```
+
+```typescript TypeScript
+await honcho.ingestLink(['dana-0962ac0ab2', 'dana-lee-444b9c3d80']);
+await honcho.ingestRelease(['sam-56b462a65b']);
+await honcho.ingestDiscard(['spam-4ae065949f']);
+```
+</CodeGroup>
+
+A release writes the records as messages by the peer, at the end of their sessions with their source timestamps, adds the peer to the sessions of the records it wrote or took part in, and queues their derivation. A held record takes edits and deletes at any time before then. `ingest_status()` counts held records, their tokens and the peers they belong to, and `ingest_peers()` gives each peer's `held` records. Both decisions are logged as `released` and `discarded`. A workspace turns holding off with `{"organizer": {"hold_new_accounts": false}}` and sets its window with `{"organizer": {"hold_minutes": 15}}`; see [Configuration](/v3/contributing/configuration) for the server's defaults.
+
+A peer merged away by a link stays as a peer, emptied, so the link can be undone; ingest refuses records sent to its ID with a 409. Peer responses carry `merged_into`: the ID of the peer it was linked into, or null for every other peer, and null again once an unlink or undo takes it back. The peer list includes merged peers unless you pass `exclude_merged`. `honcho peer list` adds a `merged_into` column when any peer was merged away, and `honcho peer inspect` shows it.
+
+<CodeGroup>
+```python Python
+for peer in honcho.peers():
+    print(peer.id, peer.merged_into)  # alexdev-41c0b2d7e1 alex-018a0fc9e0
+peers = honcho.peers(exclude_merged=True)  # leaves alexdev out
+```
+
+```typescript TypeScript
+for (const peer of await (await honcho.peers()).toArray()) {
+  console.log(peer.id, peer.mergedInto);
+}
+const peers = await honcho.peers({ excludeMerged: true });
+```
+</CodeGroup>
+
+Over HTTP, `merged_into` is a field of every peer response, and `POST /v3/workspaces/{workspace_id}/peers/list` takes `{"exclude_merged": true}` in its body, alongside `filters` and `kind`.
 
 ### Suggested links
 
@@ -237,7 +314,7 @@ for (const s of low.items) await honcho.ingestAcceptSuggestion(s.id);
 
 ### The decision log
 
-Every decision about who is who is logged: each link the organizer applied, each suggestion a person accepted, dismissed or undid, and each direct link and unlink. A refresh logs what it changes about a same-person suggestion too: `promoted` when one goes from `low` to `high`, `dropped` when one goes from `high` to `low`, is withdrawn, or is a link the organizer takes back. A decision keeps the accounts it was about, the person each mapped to then, the evidence and confidence as they were, who decided (`organizer` or `person`), and how many records moved. `ingest_decisions()` lists them newest first. `peer` narrows them to the decisions about one person, including people merged away since; `record_id`, the ID an ingest result gives each stored record, narrows them to the decisions about the account that wrote it, which answers why that record is on its person.
+Every decision about who is who is logged: each link the organizer applied, each suggestion a person accepted, dismissed or undid, and each direct link and unlink. A refresh logs what it changes about a same-person suggestion too: `promoted` when one goes from `low` to `high`, `dropped` when one goes from `high` to `low`, is withdrawn while `high`, or is a link the organizer takes back. A `low` suggestion that is withdrawn isn't logged, as a new one isn't. A decision keeps the accounts it was about, the person each mapped to then, the evidence and confidence as they were, who decided (`organizer` or `person`), and how many records moved. `ingest_decisions()` lists them newest first. `peer` narrows them to the decisions about one peer, including peers merged away since; `record_id`, the ID an ingest result gives each stored record, narrows them to the decisions about the account that wrote it, which answers why that record is on its person.
 
 <CodeGroup>
 ```python Python
@@ -266,9 +343,9 @@ An account gets a `bot` suggestion from these signals:
 - **A schedule:** its latest messages come at a fixed interval.
 - **Never replying:** others address it and it addresses no one. This counts only with another signal, because someone who files an issue looks the same.
 
-The behavior signals need 5 or more messages. Two signals make a suggestion `rules:high`, and one makes it `rules:low`. A session gets a `noisy_session` suggestion when at least 80% of its records, and 10 or more, come from bots: accounts the source flags, people already excluded, and accounts suggested as bots at `rules:high`. At 95% and 20 records it is `rules:high`.
+The behavior signals need 5 or more messages. Two signals make a suggestion `rules:high`, and one makes it `rules:low`. A session gets a `noisy_session` suggestion when at least 80% of its records, and 10 or more, come from bots: accounts the source flags, peers already excluded, and accounts suggested as bots at `rules:high`. At 95% and 20 records it is `rules:high`.
 
-Every bot and noisy-session suggestion waits for a person: calling a person a bot costs more than missing a bot. Accepting a `bot` suggestion turns `observe_me` off for the account's person, as excluding it by hand does; it is refused when that person holds other accounts too. Accepting a `noisy_session` suggestion turns reasoning off for the session; its summaries go on. Neither needs a reset. `excluded` says whether the account's person or the session is already out of what is modeled.
+Every bot and noisy-session suggestion waits for a person: calling a person a bot costs more than missing a bot. Accepting a `bot` suggestion turns `observe_me` off for the account's peer, as excluding it by hand does; it is refused when that peer holds other accounts too. Accepting a `noisy_session` suggestion turns reasoning off for the session; its summaries go on. Neither needs a reset. `excluded` says whether the account's peer or the session is already out of what is modeled.
 
 <CodeGroup>
 ```python Python
@@ -277,7 +354,7 @@ for s in bots:
     print(s.confidence, s.accounts[0].display_name, [e.detail for e in s.evidence])
 for s in honcho.ingest_suggestions(kind="noisy_session"):
     print(s.confidence, s.session.display_name, s.session.records)
-honcho.ingest_accept_suggestion(bots[0].id)  # observe_me off for its person
+honcho.ingest_accept_suggestion(bots[0].id)  # observe_me off for its peer
 ```
 
 ```typescript TypeScript
@@ -306,9 +383,11 @@ honcho ingest suggestions accept 1 -w acme       # links them: their records mov
 honcho ingest suggestions accept rules:low -w acme   # every rules:low link
 honcho ingest suggestions --kind bot -w acme     # only the bots
 honcho ingest suggestions accept 3 -w acme       # a bot: stops modeling it
-honcho ingest link 1 2 -w acme                  # or link two people yourself
+honcho ingest link 1 2 -w acme                  # or link two peers yourself
+honcho ingest release 7 -w acme                  # after the dry run: a held peer is someone new
+honcho ingest discard 8 -w acme                  # or never write them
 honcho ingest decisions -w acme                  # who decided who is who, and why
-honcho ingest decisions --record RECORD_ID -w acme   # why one record is on its person
+honcho ingest decisions --record RECORD_ID -w acme   # why one record is on its peer
 honcho ingest status -w acme                     # numbers change after a link
 honcho peer exclude "Usage Stats" -w acme
 honcho session exclude 12 -w acme                # after the last reset: a reset deletes sessions

@@ -162,6 +162,18 @@ export const OrganizerConfigSchema = z
      * `false` leaves every suggestion for a person.
      */
     apply: z.boolean().nullable().optional(),
+    /**
+     * Whether records from an account first seen after the dry run wait for
+     * review until it's linked, released or discarded. `false` writes them
+     * right away. Unset follows the server's setting, on by default.
+     */
+    holdNewAccounts: z.boolean().nullable().optional(),
+    /**
+     * How long, in minutes, a held account that matches no one waits before
+     * the organizer releases it as a new person. Unset follows the server's
+     * setting, 60 by default.
+     */
+    holdMinutes: z.number().int().min(0).nullable().optional(),
   })
   .strict()
 
@@ -421,6 +433,9 @@ export const IngestParticipantSchema = z
     // The server ignores a value that isn't an address.
     email: z.string().nullish(),
     bot: z.boolean().nullish(),
+    // False for an account that must never be linked with another one (a
+    // meeting room's voices): the server still models it.
+    linkable: z.boolean().nullish(),
   })
   .strict()
 
@@ -506,6 +521,7 @@ export function ingestRecordToApi(
     aliases: p.aliases ?? undefined,
     email: p.email ?? undefined,
     bot: p.bot ?? undefined,
+    linkable: p.linkable ?? undefined,
   })
   return {
     source: r.source,
@@ -663,6 +679,14 @@ function scopeExclusivityIssues(
 }
 
 /**
+ * Schema for a chat request's `asOf`: a Date, sent as its ISO 8601 string, or
+ * a string, sent as given.
+ */
+export const AsOfSchema = z
+  .union([z.date(), z.string()])
+  .transform((val) => (typeof val === 'string' ? val : val.toISOString()))
+
+/**
  * Schema for chat query parameters.
  */
 export const ChatQuerySchema = z
@@ -691,6 +715,7 @@ export const ChatQuerySchema = z
       .union([z.instanceof(z.ZodType), z.record(z.string(), z.unknown())])
       .optional(),
     includeEvidence: z.boolean().optional(),
+    asOf: AsOfSchema.optional(),
   })
   .strict()
   .superRefine(scopeExclusivityIssues)
@@ -995,6 +1020,8 @@ export type DialecticConfigApi = {
 export type OrganizerConfigApi = {
   model_enabled?: boolean | null
   apply?: boolean | null
+  hold_new_accounts?: boolean | null
+  hold_minutes?: number | null
 }
 
 /**
@@ -1186,7 +1213,12 @@ function organizerConfigToApi(
 ): OrganizerConfigApi | null | undefined {
   if (config === null) return null
   if (config === undefined) return undefined
-  return { model_enabled: config.modelEnabled, apply: config.apply }
+  return {
+    model_enabled: config.modelEnabled,
+    apply: config.apply,
+    hold_new_accounts: config.holdNewAccounts,
+    hold_minutes: config.holdMinutes,
+  }
 }
 
 /**
@@ -1197,7 +1229,12 @@ function organizerConfigFromApi(
 ): OrganizerConfig | null | undefined {
   if (config === null) return null
   if (config === undefined) return undefined
-  return { modelEnabled: config.model_enabled, apply: config.apply }
+  return {
+    modelEnabled: config.model_enabled,
+    apply: config.apply,
+    holdNewAccounts: config.hold_new_accounts,
+    holdMinutes: config.hold_minutes,
+  }
 }
 
 /**

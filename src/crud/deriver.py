@@ -23,6 +23,7 @@ from sqlalchemy.orm.util import AliasedClass
 
 from src import models, schemas
 from src.config import settings
+from src.crud.tenant import live_tenant_clause
 from src.db import tenant_context
 
 logger = getLogger(__name__)
@@ -77,7 +78,8 @@ def not_paused_clause(
     tenant_id: SQLColumnExpression[str | None],
     task_type: SQLColumnExpression[str] | str,
 ) -> ColumnElement[bool] | None:
-    """Rows whose work may run despite tenant pauses, or None when nothing is excluded."""
+    """Rows whose work may run: the tenant is live, and not paused unless the
+    task type is exempt. None flag-off, where nothing is excluded."""
     # region ai
     # The pause seam, applied in SQL wherever the deriver takes work: the claim
     # (before ranking, so a paused whale contributes nothing to any round), the
@@ -104,9 +106,18 @@ def not_paused_clause(
         )
         .exists()
     )
+    # region ai
+    # A tenant being deleted, or already gone, gets no work at all, exempt
+    # types included: deletion, webhook and scope tasks write rows and vectors
+    # the purge is deleting (see live_tenant_clause). The purge itself runs in
+    # the tenant-less lane, which that clause always admits.
+    # endregion
+    live = live_tenant_clause(tenant_id)
     if isinstance(task_type, str):
-        return None if task_type in PAUSE_EXEMPT_TASK_TYPES else ~paused_tenant
-    return or_(task_type.in_(PAUSE_EXEMPT_TASK_TYPES), ~paused_tenant)
+        if task_type in PAUSE_EXEMPT_TASK_TYPES:
+            return live
+        return and_(live, ~paused_tenant)
+    return and_(live, or_(task_type.in_(PAUSE_EXEMPT_TASK_TYPES), ~paused_tenant))
 
 
 def unclaimed_work_unit_clause(
@@ -646,7 +657,8 @@ async def get_queue_status(
     Internal infrastructure tasks (reconciler, webhook, deletion) are excluded.
 
     Note: completed_work_units reflects items since the last periodic queue
-    cleanup, not lifetime totals.
+    cleanup, and failed_work_units items within the error retention window
+    (DERIVER_QUEUE_ERROR_RETENTION_SECONDS), not lifetime totals.
 
     Args:
         db: Database session
@@ -710,7 +722,10 @@ def _build_queue_status_query(
     observer_name_expr = models.QueueItem.payload["observer"].astext
     observed_name_expr = models.QueueItem.payload["observed"].astext
 
-    is_completed = models.QueueItem.processed
+    # Marking an item errored also marks it processed, so the error column is
+    # what tells a failed item from a completed one.
+    is_completed = models.QueueItem.processed & models.QueueItem.error.is_(None)
+    is_failed = models.QueueItem.processed & models.QueueItem.error.isnot(None)
     is_in_progress = (~models.QueueItem.processed) & (
         models.ActiveQueueSession.id.isnot(None)
     )
@@ -725,6 +740,7 @@ def _build_queue_status_query(
             models.QueueItem.session_id,
             func.count().label("total"),
             func.count(case((is_completed, 1))).label("completed"),
+            func.count(case((is_failed, 1))).label("failed"),
             func.count(case((is_in_progress, 1))).label("in_progress"),
             func.count(case((is_pending, 1))).label("pending"),
         )
@@ -769,6 +785,7 @@ def _process_queue_rows(rows: Sequence[Row[Any]]) -> schemas.QueueCounts:
     sessions: dict[str, schemas.SessionCounts] = {
         row.session_id: schemas.SessionCounts(
             completed=row.completed,
+            failed=row.failed,
             in_progress=row.in_progress,
             pending=row.pending,
         )
@@ -778,6 +795,7 @@ def _process_queue_rows(rows: Sequence[Row[Any]]) -> schemas.QueueCounts:
     return schemas.QueueCounts(
         total=sum(row.total for row in rows),
         completed=sum(row.completed for row in rows),
+        failed=sum(row.failed for row in rows),
         in_progress=sum(row.in_progress for row in rows),
         pending=sum(row.pending for row in rows),
         sessions=sessions,
@@ -794,17 +812,19 @@ def _build_status_response(
         return schemas.QueueStatus(
             total_work_units=counts.total,
             completed_work_units=counts.completed,
+            failed_work_units=counts.failed,
             in_progress_work_units=counts.in_progress,
             pending_work_units=counts.pending,
         )
 
     sessions: dict[str, schemas.SessionQueueStatus] = {}
     for session_id, data in counts.sessions.items():
-        total = data.completed + data.in_progress + data.pending
+        total = data.completed + data.failed + data.in_progress + data.pending
         sessions[session_id] = schemas.SessionQueueStatus(
             session_id=session_id,
             total_work_units=total,
             completed_work_units=data.completed,
+            failed_work_units=data.failed,
             in_progress_work_units=data.in_progress,
             pending_work_units=data.pending,
         )
@@ -813,6 +833,7 @@ def _build_status_response(
         sessions=sessions if sessions else None,
         total_work_units=counts.total,
         completed_work_units=counts.completed,
+        failed_work_units=counts.failed,
         in_progress_work_units=counts.in_progress,
         pending_work_units=counts.pending,
     )

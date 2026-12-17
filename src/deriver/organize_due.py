@@ -10,7 +10,7 @@ failing workspace is logged and doesn't stop the others.
 import logging
 from dataclasses import dataclass
 
-from sqlalchemy import exists, select, tuple_
+from sqlalchemy import exists, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models
@@ -50,7 +50,9 @@ async def queue_due_refreshes() -> DueRefreshes:
         select(workspace.tenant_id, workspace.name)
         .where(refresh_due_clause())
         .order_by(
-            workspace.organize_pending_since,
+            func.coalesce(
+                workspace.organize_pending_since, workspace.organize_hold_due_at
+            ),
             tuple_(workspace.tenant_id, workspace.name),
         )
         .limit(_BATCH)

@@ -42,6 +42,7 @@ from honcho import (
     filter_bot_records,
 )
 from honcho.api_types import (
+    IngestEstimateResponse,
     IngestRecord,
     IngestRecordDelete,
     IngestStatusResponse,
@@ -388,7 +389,7 @@ def import_records(
     duplicates, so running the same import again is safe.
 
     Bot records no person interacted with are held back by default: nothing is
-    derived about a bot, but its text is read as context around the people, so
+    derived about a bot, but its text is read as context around the peers, so
     unanswered bot posts cost tokens. The file is read whole first, since a
     reply can come after what it answers. `--bots all` imports them too.
 
@@ -456,6 +457,12 @@ class _SourceRecordError(Exception):
         self.container = container
 
 
+def _source_bots(loaded: ingest_sources.IngestSource) -> str:
+    """The `--bots` default for a source: its own `bots`, else interacted."""
+    value = getattr(loaded, "bots", None)
+    return value if isinstance(value, str) else "interacted"
+
+
 def _list_sources(*, as_text: bool = False) -> None:
     rows: list[dict[str, str]] = []
     for name, point in ingest_sources.installed().items():
@@ -499,7 +506,11 @@ def import_from(
     derive: str | None = typer.Option(
         None, "--derive", help=_DERIVE_HELP + " (default: later; auto with --follow)"
     ),
-    bots: str = typer.Option("interacted", "--bots", help=_BOTS_HELP),
+    bots: str | None = typer.Option(
+        None,
+        "--bots",
+        help=_BOTS_HELP + " (a source whose bot records are its content sets its own)",
+    ),
     follow: bool = typer.Option(
         False,
         "--follow",
@@ -557,8 +568,9 @@ def import_from(
         )
         raise typer.Exit(1)
     derive = derive or ("auto" if follow else "later")
-    _check_choices(derive, bots)
     loaded = _load_source(source)
+    bots = bots or _source_bots(loaded)
+    _check_choices(derive, bots)
     if follow:
         if not getattr(loaded, "follows", False):
             print_error(
@@ -778,15 +790,40 @@ def _open_suggestions(st: IngestStatusResponse) -> str:
 
 
 def _print_status(
-    st: IngestStatusResponse, people: list[Any], sessions: list[Any]
+    st: IngestStatusResponse,
+    peers: list[Any],
+    sessions: list[Any],
+    first_import_tokens: int | None = None,
 ) -> None:
     r = st.records
+    outcomes = ""
+    if _reports_outcomes(r):
+        outcomes = f" · {r.derived:,} derived" + (
+            f" · {r.failed:,} failed" if r.failed else ""
+        )
     stdout_console.print(
         f"Records: {r.deferred:,} deferred · {r.pending:,} pending · {r.queued:,} queued"
+        + outcomes
         + (f" · {r.deleted:,} deleted" if r.deleted else "")
     )
     if r.deferred:
-        stdout_console.print(f"{st.deferred_tokens:,} tokens waiting to be derived")
+        if first_import_tokens is None:
+            # A server without the estimate: every deferred token, modeled or not.
+            stdout_console.print(f"{st.deferred_tokens:,} tokens waiting to be derived")
+        else:
+            stdout_console.print(
+                f"First import: {first_import_tokens:,} tokens to derive. Run"
+                + " `honcho ingest estimate` for the breakdown"
+            )
+    if r.held:
+        who = "1 new peer" if st.peers_held == 1 else f"{st.peers_held:,} new peers"
+        stdout_console.print(
+            f"{_n_records(r.held)} from {who} held for review"
+            + f" ({st.held_tokens:,} tokens): `honcho ingest link`, `release` or"
+            + " `discard` them"
+        )
+    if r.discarded:
+        stdout_console.print(f"{_n_records(r.discarded)} discarded")
     if st.sessions_being_deleted:
         stdout_console.print(
             f"{st.sessions_being_deleted:,} sessions still being deleted by a reset"
@@ -798,7 +835,7 @@ def _print_status(
         )
 
     people_table = Table(
-        title=f"People ({st.people:,}, {st.people_not_modeled:,} not modeled)",
+        title=f"Peers ({st.peers:,}, {st.peers_not_modeled:,} not modeled)",
         show_header=True,
         header_style="bold",
     )
@@ -807,8 +844,9 @@ def _print_status(
     people_table.add_column("peer", no_wrap=True)
     people_table.add_column("accounts", style="dim", overflow="fold")
     people_table.add_column("messages", justify="right")
+    people_table.add_column("held", justify="right")
     people_table.add_column("modeled")
-    for number, p in enumerate(people, start=1):
+    for number, p in enumerate(peers, start=1):
         accounts = ", ".join(dict.fromkeys(a.source for a in p.accounts)) + (
             f" ({len(p.accounts)})" if len(p.accounts) > 1 else ""
         )
@@ -818,11 +856,12 @@ def _print_status(
             p.peer_id,
             accounts,
             f"{p.messages:,}",
+            f"{p.held:,}" if p.held else "",
             _modeled(p.modeled),
         )
     stdout_console.print(people_table)
-    if len(people) < st.people:
-        status(f"showing {len(people)} of {st.people:,} people; --limit for more")
+    if len(peers) < st.peers:
+        status(f"showing {len(peers)} of {st.peers:,} peers; --limit for more")
 
     sessions_table = Table(
         title=f"Sessions ({st.sessions:,}, {st.sessions_not_modeled:,} not modeled)",
@@ -876,16 +915,16 @@ def _print_status(
 @experimental
 def ingest_status(
     limit: int = typer.Option(
-        50, "--limit", help="People and sessions to list, most records first"
+        50, "--limit", help="Peers and sessions to list, most records first"
     ),
     workspace: str | None = typer.Option(
         None, "--workspace", "-w", help="Override workspace ID"
     ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
-    """What the workspace's imports became: records, people and sessions.
+    """What the workspace's imports became: records, peers and sessions.
 
-    People and sessions are numbered, most records first; `honcho peer exclude
+    Peers and sessions are numbered, most records first; `honcho peer exclude
     N` and `honcho session exclude N` take those numbers.
     """
     handle_cmd_flags(json_output=json_output, workspace=workspace)
@@ -897,7 +936,7 @@ def ingest_status(
     size = min(limit, 100)
     try:
         st = client.ingest_status()
-        people = _first(client.ingest_people(size=size), limit)
+        peers = _first(client.ingest_peers(size=size), limit)
         sessions = _first(client.ingest_sessions(size=size), limit)
     except Exception as e:
         _ingest_error(e, wid)
@@ -905,23 +944,121 @@ def ingest_status(
         str(client.base_url),
         _credential(client),
         wid,
-        [p.peer_id for p in people],
+        [p.peer_id for p in peers],
         [s.session_id for s in sessions],
     )
     if use_json():
         print_json(
             {
                 "status": st.model_dump(mode="json"),
-                "people": [p.model_dump(mode="json") for p in people],
+                "peers": [p.model_dump(mode="json") for p in peers],
                 "sessions": [s.model_dump(mode="json") for s in sessions],
             }
         )
         return
-    _print_status(st, people, sessions)
+    first_import_tokens: int | None = None
+    if st.records.deferred:
+        try:
+            first_import_tokens = client.ingest_estimate(
+                days=[7]
+            ).total.first_import.tokens
+        except Exception:
+            first_import_tokens = None
+    _print_status(st, peers, sessions, first_import_tokens)
 
 
 # How long `derive --watch` waits without progress before explaining why.
 STALL_SECONDS = 90
+
+
+DRY_RUN_WARNING = (
+    "This ends the dry run for the whole workspace. Followers set to --derive"
+    + " auto will start deriving new records from every source, and waiting"
+    + " records can no longer be edited."
+)
+
+
+def _print_estimate(estimate: IngestEstimateResponse) -> None:
+    """The estimate as a table: a row per source instance, then the total."""
+    windows = [p.days for p in estimate.total.pace]
+    table = Table(show_edge=False, pad_edge=False)
+    table.add_column("Source")
+    table.add_column("Records", justify="right")
+    table.add_column("Tokens", justify="right")
+    for days in windows:
+        table.add_column(f"Per month ({days}d)", justify="right")
+    partial = False
+    for source in estimate.sources:
+        paces: list[str] = []
+        for pace in source.pace:
+            partial = partial or pace.partial
+            paces.append(f"{pace.tokens_per_month:,}" + ("*" if pace.partial else ""))
+        table.add_row(
+            f"{source.source} · {source.source_instance}",
+            f"{source.first_import.records:,}",
+            f"{source.first_import.tokens:,}",
+            *paces,
+        )
+    total = estimate.total
+    table.add_row(
+        Text("Total", style="bold"),
+        f"{total.first_import.records:,}",
+        f"{total.first_import.tokens:,}",
+        *(f"{p.tokens_per_month:,}" for p in total.pace),
+    )
+    stdout_console.print(table)
+    stdout_console.print(
+        "Records and tokens: the first import, waiting to be derived. Only what"
+        + " will be modeled is counted."
+    )
+    stdout_console.print(
+        "Per month (Nd): tokens a month at the pace of the source's last N days"
+        + " of messages."
+    )
+    if partial:
+        stdout_console.print(
+            "* Less history than the window: the pace is over the days it covers."
+        )
+
+
+@app.command("estimate")
+@experimental
+def estimate_cost(
+    days: list[int] | None = typer.Option(
+        None, "--days", help="A pace window in days (repeatable; default 7 and 30)"
+    ),
+    source: str | None = typer.Option(None, "--source", help="Only this source"),
+    source_instance: str | None = typer.Option(
+        None, "--source-instance", help="With --source: only this instance of it"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
+) -> None:
+    """The tokens deriving will use, per source.
+
+    The first import: records waiting to be derived and their tokens. Going
+    forward: tokens per month at the pace of the last 7 and 30 days, by the
+    messages' own times, so you can see what keeping each source current costs
+    as its traffic changes. Only what will be modeled is counted.
+    """
+    handle_cmd_flags(json_output=json_output, workspace=workspace)
+    if source_instance is not None and source is None:
+        print_error("INVALID_ARGUMENT", "--source-instance needs --source")
+        raise typer.Exit(1)
+    client, config = get_client()
+    wid = config.workspace_id
+    try:
+        estimate = client.ingest_estimate(
+            days=days or None, source=source, source_instance=source_instance
+        )
+    except Exception as e:
+        _ingest_error(e, wid)
+    if use_json():
+        print_json(estimate.model_dump(mode="json"))
+        return
+    _print_estimate(estimate)
 
 
 @app.command("derive")
@@ -930,6 +1067,15 @@ def derive_records(
     watch: bool = typer.Option(
         False, "--watch", help="Follow the queue until derivation finishes"
     ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask for confirmation"),
+    source: str | None = typer.Option(
+        None,
+        "--source",
+        help="Derive only the sessions holding this source's records, whole",
+    ),
+    source_instance: str | None = typer.Option(
+        None, "--source-instance", help="With --source: only this instance of it"
+    ),
     workspace: str | None = typer.Option(
         None, "--workspace", "-w", help="Override workspace ID"
     ),
@@ -937,14 +1083,77 @@ def derive_records(
 ) -> None:
     """Derive the records imported with `--derive later`.
 
-    Releases every deferred record for derivation. Exclusions made before this
-    apply; changes made after it only affect records released later.
+    Shows the estimate and asks before releasing anything; `--yes` skips the
+    question, and is needed without a terminal. Releases only what the estimate
+    counted: records arriving while you read it wait for the next derive. Any
+    derive ends the workspace's dry run, for every source. Exclusions made before
+    this apply; changes made after it only affect records released later.
     """
     handle_cmd_flags(json_output=json_output, workspace=workspace)
+    if source_instance is not None and source is None:
+        print_error("INVALID_ARGUMENT", "--source-instance needs --source")
+        raise typer.Exit(1)
+    if not yes and use_json():
+        print_error("CONFIRMATION_REQUIRED", "Pass --yes to derive without a prompt.")
+        raise typer.Exit(1)
     client, config = get_client()
     wid = config.workspace_id
+    estimate = None
+    deferred = 0
     try:
-        released = client.ingest_derive()
+        try:
+            estimate = client.ingest_estimate(
+                source=source, source_instance=source_instance
+            )
+        except NotFoundError:
+            # A missing workspace, or a server older than the estimate. Status
+            # tells them apart: it raises for the workspace, answers for the server.
+            deferred = client.ingest_status().records.deferred
+            if source is not None:
+                print_error(
+                    "ESTIMATE_UNSUPPORTED",
+                    "--source needs a server that has `ingest estimate`; derive"
+                    + " everything without it, or upgrade the server.",
+                )
+                raise typer.Exit(1) from None
+        if estimate is not None:
+            first = estimate.total.first_import
+            # Nothing will be modeled, but unmodeled records may still wait. With
+            # --source, the estimate is the whole scope: the status count covers
+            # every source, and a derive would end the dry run for all of them.
+            nothing = first.records == 0 and (
+                source is not None or client.ingest_status().records.deferred == 0
+            )
+        else:
+            nothing = deferred == 0
+    except Exception as e:
+        if isinstance(e, typer.Exit):
+            raise
+        _ingest_error(e, wid)
+    if nothing:
+        if watch:
+            _watch(client, 0)
+        elif use_json():
+            print_json({"pending": 0, "remaining": 0})
+        else:
+            stdout_console.print("Nothing to derive.")
+        return
+    if not yes:
+        if estimate is not None:
+            _print_estimate(estimate)
+            if estimate.dry_run:
+                stdout_console.print(DRY_RUN_WARNING)
+            total = estimate.total.first_import
+            question = f"Derive {total.records:,} records ({total.tokens:,} tokens)?"
+        else:
+            question = f"Derive {deferred:,} deferred records?"
+        typer.confirm(question, abort=True)
+    try:
+        released = client.ingest_derive(
+            source=source,
+            source_instance=source_instance,
+            created_before=estimate.as_of if estimate is not None else None,
+        )
     except Exception as e:
         _ingest_error(e, wid)
     if not watch:
@@ -963,9 +1172,93 @@ def derive_records(
     _watch(client, released.pending)
 
 
+def _reports_outcomes(records: Any) -> bool:
+    """Whether the server told derived and failed records from queued ones.
+
+    An older server counts both as `queued`, and an older SDK has no such fields.
+    """
+    return "derived" in getattr(records, "model_fields_set", set())
+
+
 def _watch(client: Honcho, released: int) -> None:
     if not use_json():
         stdout_console.print(f"Released {released:,} records for derivation.")
+    first = client.ingest_status().records
+    if _reports_outcomes(first):
+        _watch_records(client, released, first)
+    else:
+        _watch_queue(client, released, first.pending)
+
+
+def _watch_records(client: Honcho, released: int, first: Any) -> None:
+    """Follow this workspace's released records until none is in flight."""
+    r = first
+    last_left: int | None = None
+    last_change = time.monotonic()
+    explained = False
+    try:
+        while True:
+            left = r.pending + r.queued
+            settled = left == 0
+            if settled:
+                # A receipt can settle while some of its queue rows still run (a
+                # failure is recorded on the first errored row), so finish only
+                # once the queue is empty too.
+                queue = client.queue_status()
+                left = queue.pending_work_units + queue.in_progress_work_units
+                if left == 0:
+                    break
+            if left != last_left:
+                last_left, last_change = left, time.monotonic()
+                if not use_json():
+                    failed = f" · {r.failed:,} failed" if r.failed else ""
+                    if settled:
+                        # `left` counts queue work units here, not records.
+                        status(
+                            f"{r.derived:,} derived{failed} · all records settled,"
+                            f" waiting on {left:,} queue work units"
+                        )
+                    else:
+                        status(f"{r.derived:,} derived{failed} · {left:,} to go")
+            elif not explained and time.monotonic() - last_change > STALL_SECONDS:
+                explained = True
+                queue = client.queue_status()
+                if queue.in_progress_work_units:
+                    status(
+                        "The rest is still running; a unit that fails is retried,"
+                        + " which can take a while."
+                    )
+                else:
+                    status(
+                        "The rest may be waiting to batch: the server derives a small"
+                        + " group of messages once it has waited a while (30 minutes"
+                        + " by default)."
+                    )
+            time.sleep(2)
+            r = client.ingest_status().records
+    except KeyboardInterrupt:
+        status("Stopped watching; derivation continues on the server.")
+        raise typer.Exit(130) from None
+    if use_json():
+        print_json(
+            {
+                "released": released,
+                "finished": True,
+                "derived": r.derived,
+                "failed": r.failed,
+            }
+        )
+    else:
+        failed = f", {r.failed:,} failed" if r.failed else ""
+        stdout_console.print(
+            f"Derivation finished: {r.derived:,} records derived{failed}."
+        )
+
+
+def _watch_queue(client: Honcho, released: int, first_pending: int) -> None:
+    """Follow the workspace's queue: for a server that doesn't report derived
+    records."""
+    pending: int | None = first_pending
     last_left: int | None = None
     last_change = time.monotonic()
     explained = False
@@ -975,7 +1268,8 @@ def _watch(client: Honcho, released: int) -> None:
             # when their session was busy; until then they aren't in the queue.
             # Read them first: a sweep between the two reads then shows up in
             # the queue rather than being missed.
-            pending = client.ingest_status().records.pending
+            if pending is None:
+                pending = client.ingest_status().records.pending
             queue = client.queue_status()
             left = queue.pending_work_units + queue.in_progress_work_units
             if left == 0 and pending == 0:
@@ -983,7 +1277,12 @@ def _watch(client: Honcho, released: int) -> None:
             if left != last_left:
                 last_left, last_change = left, time.monotonic()
                 if not use_json():
-                    status(f"{queue.completed_work_units:,} done · {left:,} to go")
+                    # honcho-ai before failed_work_units has no such field.
+                    failed_units: int = getattr(queue, "failed_work_units", 0)
+                    failed = f" · {failed_units:,} failed" if failed_units else ""
+                    status(
+                        f"{queue.completed_work_units:,} done{failed} · {left:,} to go"
+                    )
             elif not explained and time.monotonic() - last_change > STALL_SECONDS:
                 explained = True
                 status(
@@ -992,6 +1291,7 @@ def _watch(client: Honcho, released: int) -> None:
                     + " default)."
                 )
             time.sleep(2)
+            pending = None
     except KeyboardInterrupt:
         status("Stopped watching; derivation continues on the server.")
         raise typer.Exit(130) from None
@@ -1010,10 +1310,11 @@ def _watch(client: Honcho, released: int) -> None:
 def _note_derived(client: Honcho) -> None:
     """Say that an exclusion doesn't undo what was already derived."""
     try:
-        queued = client.ingest_status().records.queued
+        r = client.ingest_status().records
+        released = r.queued + getattr(r, "derived", 0) + getattr(r, "failed", 0)
     except Exception:
         return
-    if queued:
+    if released:
         status(
             "Applies to records not yet released; conclusions already derived"
             + " stay as they are."
@@ -1021,20 +1322,20 @@ def _note_derived(client: Honcho) -> None:
 
 
 def set_peer_modeled(ref: str, modeled: bool) -> None:
-    """Turn derivation about an imported person off or on (`observe_me`)."""
+    """Turn derivation about an imported peer off or on (`observe_me`)."""
     client, config = get_client()
     wid = config.workspace_id
     try:
-        people = [(p.peer_id, p.display_name) for p in client.ingest_people(size=100)]
+        peers = [(p.peer_id, p.display_name) for p in client.ingest_peers(size=100)]
     except Exception as e:
         _ingest_error(e, wid)
     peer_id = resolve(
         ref,
-        kind="people",
+        kind="peers",
         base_url=str(client.base_url),
         credential=_credential(client),
         workspace_id=wid,
-        candidates=people,
+        candidates=peers,
     )
     try:
         # `observe_me` is a peer's only configuration, so nothing else to keep.
@@ -1043,7 +1344,7 @@ def set_peer_modeled(ref: str, modeled: bool) -> None:
             Peer(peer_id, client).set_configuration(PeerConfig(observe_me=modeled))
     except Exception as e:
         _handle_error(e, "peer", peer_id)
-    name = dict(people).get(peer_id)
+    name = dict(peers).get(peer_id)
     if use_json():
         print_json({"peer_id": peer_id, "display_name": name, "modeled": modeled})
         return
@@ -1163,8 +1464,8 @@ def _reset(client: Honcho, wid: str, *, yes: bool, wait: bool = True) -> Any:
     return reset
 
 
-def _people(client: Honcho) -> list[Any]:
-    return list(client.ingest_people(size=100))
+def _peers(client: Honcho) -> list[Any]:
+    return list(client.ingest_peers(size=100))
 
 
 @app.command("reset")
@@ -1182,7 +1483,7 @@ def reset_import(
     """Delete the imported sessions, to import again after a link or a fix.
 
     Deletes every session holding imported records, with their messages.
-    People, their exclusions and links stay; session exclusions go with the
+    Peers, their exclusions and links stay; session exclusions go with the
     sessions. Use it before anything is derived: the import runs again for free.
     """
     handle_cmd_flags(json_output=json_output, workspace=workspace)
@@ -1196,24 +1497,111 @@ def reset_import(
     status("Link or fix what you need, then run `honcho ingest import` again.")
 
 
+def _n_records(count: int, kind: str = "") -> str:
+    """``1 held record`` / ``2 held records``."""
+    noun = f"{kind} record" if kind else "record"
+    return f"{count:,} {noun}" + ("" if count == 1 else "s")
+
+
+def _settle_held(refs: list[str], *, discard: bool) -> None:
+    """Release or discard the held accounts of the peers REFS name."""
+    client, config = get_client()
+    wid = config.workspace_id
+    try:
+        peers = _peers(client)
+    except Exception as e:
+        _ingest_error(e, wid)
+    candidates = [(p.peer_id, p.display_name) for p in peers]
+    peer_ids = [
+        resolve(
+            ref, kind="peers", base_url=str(client.base_url),
+            credential=_credential(client), workspace_id=wid, candidates=candidates,
+        )
+        for ref in refs
+    ]  # fmt: skip
+    try:
+        settled = (
+            client.ingest_discard(peer_ids)
+            if discard
+            else client.ingest_release(peer_ids)
+        )
+    except ConflictError as e:
+        _refused(e, "DISCARD_REFUSED" if discard else "RELEASE_REFUSED", hint=None)
+    except Exception as e:
+        _ingest_error(e, wid)
+    if use_json():
+        print_json(settled.model_dump(mode="json"))
+        return
+    names = dict(candidates)
+    who = ", ".join(names.get(p) or p for p in settled.peers)
+    held = _n_records(settled.records, "held")
+    if discard:
+        stdout_console.print(f"Discarded {who}: {held} dropped")
+    else:
+        stdout_console.print(f"Released {who}: {held} written and queued")
+
+
+@app.command("release")
+@experimental
+def release_people(
+    refs: list[str] = typer.Argument(
+        help="Peers: number from `ingest status`, peer ID, or display name"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
+) -> None:
+    """Release peers whose new accounts were held for review.
+
+    After the dry run, records from an account the workspace hadn't seen wait,
+    unwritten, until someone decides who it is (`honcho ingest status` counts
+    them). Releasing writes them as that peer's messages and derives them. To
+    put a held account on someone already in the workspace, `honcho ingest
+    link` them instead.
+    """
+    handle_cmd_flags(json_output=json_output, workspace=workspace)
+    _settle_held(refs, discard=False)
+
+
+@app.command("discard")
+@experimental
+def discard_people(
+    refs: list[str] = typer.Argument(
+        help="Peers: number from `ingest status`, peer ID, or display name"
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
+) -> None:
+    """Discard peers whose new accounts were held for review.
+
+    Their held records are dropped, and so is every later record from those
+    accounts: nothing about them is written or derived.
+    """
+    handle_cmd_flags(json_output=json_output, workspace=workspace)
+    _settle_held(refs, discard=True)
+
+
 @app.command("link")
 @experimental
 def link_people(
     refs: list[str] = typer.Argument(
-        help="People: number from `ingest status`, peer ID, or display name. Without"
+        help="Peers: number from `ingest status`, peer ID, or display name. Without"
         + " --keep, the first is kept"
     ),
     keep: str | None = typer.Option(
         None,
         "--keep",
         help="Keep this peer ID, taken literally (any peer, including one no import"
-        + " created); every person in REFS is linked into it",
+        + " created); every peer in REFS is linked into it",
     ),
     reset: bool = typer.Option(
         False,
         "--reset",
         help="Reset the import first (deletes the imported sessions and waits); the"
-        + " people are found before the reset, so their numbers stay right",
+        + " peers are found before the reset, so their numbers stay right",
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before --reset"),
     workspace: str | None = typer.Option(
@@ -1223,8 +1611,8 @@ def link_people(
 ) -> None:
     """Treat several imported accounts as one person.
 
-    Every account of the other people maps to the first. During the dry run
-    (before anything is derived) their stored records move to the first person
+    Every account of the other peers maps to the first. During the dry run
+    (before anything is derived) their stored records move to the first peer
     at once. After it, nothing already imported moves, so an import that holds
     their records is reset first: `honcho ingest link 1 24 --reset`, then
     `honcho ingest import` again.
@@ -1233,41 +1621,41 @@ def link_people(
     if len(refs) + (1 if keep else 0) < 2:
         print_error(
             "INVALID_ARGUMENT",
-            "Name at least two people (the first is kept), or --keep and one more.",
+            "Name at least two peers (the first is kept), or --keep and one more.",
         )
         raise typer.Exit(1)
     client, config = get_client()
     wid = config.workspace_id
     try:
-        people = _people(client)
+        peers = _peers(client)
     except Exception as e:
         _ingest_error(e, wid)
-    candidates = [(p.peer_id, p.display_name) for p in people]
+    candidates = [(p.peer_id, p.display_name) for p in peers]
 
-    def person(ref: str) -> str:
+    def peer(ref: str) -> str:
         return resolve(
             ref,
-            kind="people",
+            kind="peers",
             base_url=str(client.base_url),
             credential=_credential(client),
             workspace_id=wid,
             candidates=candidates,
         )
 
-    # The kept person can be any peer, including one made by hand that no
+    # The kept peer can be any peer, including one made by hand that no
     # import created; the server checks that it exists. --keep takes the ID
     # literally, for an ID that reads like a list number or a display name.
     if keep:
-        peer_ids = [keep, *(person(ref) for ref in refs)]
+        peer_ids = [keep, *(peer(ref) for ref in refs)]
     else:
         first = refs[0]
         listed = {i for i, _ in candidates} | {n.casefold() for _, n in candidates if n}
         kept = (
-            person(first)
+            peer(first)
             if first.isdigit() or first in listed or first.casefold() in listed
             else first
         )
-        peer_ids = [kept, *(person(ref) for ref in refs[1:])]
+        peer_ids = [kept, *(peer(ref) for ref in refs[1:])]
     if reset:
         _reset(client, wid, yes=yes)
     try:
@@ -1293,7 +1681,7 @@ def link_people(
 @app.command("unlink")
 @experimental
 def unlink_account(
-    person: str = typer.Argument(help="The person the account was linked into"),
+    peer: str = typer.Argument(help="The peer the account was linked into"),
     account: str = typer.Argument(
         help="The account: its ID or display name in the source, or SOURCE:ID"
     ),
@@ -1308,7 +1696,7 @@ def unlink_account(
     ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
-    """Take a linked account back out of a person.
+    """Take a linked account back out of a peer.
 
     During the dry run its stored records go back at once. After it, as for a
     link, an import that holds its records is reset first:
@@ -1318,18 +1706,18 @@ def unlink_account(
     client, config = get_client()
     wid = config.workspace_id
     try:
-        people = _people(client)
+        peers = _peers(client)
     except Exception as e:
         _ingest_error(e, wid)
     peer_id = resolve(
-        person,
-        kind="people",
+        peer,
+        kind="peers",
         base_url=str(client.base_url),
         credential=_credential(client),
         workspace_id=wid,
-        candidates=[(p.peer_id, p.display_name) for p in people],
+        candidates=[(p.peer_id, p.display_name) for p in peers],
     )
-    accounts = next(p.accounts for p in people if p.peer_id == peer_id)
+    accounts = next(p.accounts for p in peers if p.peer_id == peer_id)
 
     def named(a: Any, text: str) -> bool:
         return a.id == text or (a.display_name or "").casefold() == text.casefold()
@@ -1346,7 +1734,7 @@ def unlink_account(
     if len(matches) != 1:
         print_error(
             "ACCOUNT_NOT_FOUND" if not matches else "AMBIGUOUS",
-            f"{'No' if not matches else 'More than one'} account of this person"
+            f"{'No' if not matches else 'More than one'} account of this peer"
             + f" matches '{account}'.",
             {"accounts": [f"{a.source}:{a.id} ({a.display_name})" for a in accounts]},
         )
@@ -1518,7 +1906,7 @@ def _print_suggestions(
     if any(s.kind == "same_person" and s.status == "open" for s in found):
         status(
             "Accept links with `honcho ingest suggestions accept N` (or a label,"
-            + " such as `accept rules:high`; it keeps the person under `keeps`, or"
+            + " such as `accept rules:high`; it keeps the peer under `keeps`, or"
             + " pass `--keep`). Before anything is derived the records move at"
             + " once; after, add `--reset` and run `honcho ingest import` again."
         )
@@ -1667,7 +2055,7 @@ def accept_suggestions(
         False,
         "--reset",
         help="Reset the import first (deletes the imported sessions and waits):"
-        + " once something is derived, accepting a link needs the people without"
+        + " once something is derived, accepting a link needs the peers without"
         + " imported records",
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before --reset"),
@@ -1680,12 +2068,12 @@ def accept_suggestions(
 
     Name them by number, by ID, or by label: `rules:high` accepts every open
     same-person suggestion with that label (`--kind bot` for bots). Accepting a
-    same-person suggestion is `honcho ingest link` for its two people: before
+    same-person suggestion is `honcho ingest link` for its two peers: before
     anything is derived their stored records move at once; after, reset first
     (`--reset`), accept, then run `honcho ingest import` again. The suggestions
     are found before the reset, so their numbers stay right. Accepting one the
     organizer `applied` confirms it. Accepting a bot stops modeling the account's
-    person, as `honcho peer exclude` does; accepting a noisy session stops
+    peer, as `honcho peer exclude` does; accepting a noisy session stops
     reasoning about it, as `honcho session exclude` does.
     """
     handle_cmd_flags(json_output=json_output, workspace=workspace)
@@ -1831,7 +2219,7 @@ def undo_suggestions(
     """Take back links that applied or accepted suggestions made.
 
     Only before anything is derived. Every account the link moved goes back to
-    the person it was on, with its stored records, and the suggestion is
+    the peer it was on, with its stored records, and the suggestion is
     dismissed, so the organizer never links that pair again.
     """
     handle_cmd_flags(json_output=json_output, workspace=workspace)
@@ -1864,18 +2252,18 @@ def undo_suggestions(
 @app.command("decisions")
 @experimental
 def list_decisions(
-    person: str | None = typer.Option(
+    peer: str | None = typer.Option(
         None,
-        "--person",
+        "--peer",
         "-p",
-        help="Only decisions about this person: number from `ingest status`, peer"
+        help="Only decisions about this peer: number from `ingest status`, peer"
         + " ID, or display name",
     ),
     record: str | None = typer.Option(
         None,
         "--record",
         help="Only decisions about the account that wrote this record (its"
-        + " record_id from the import): why the record is on the person it is",
+        + " record_id from the import): why the record is on the peer it is",
     ),
     limit: int = typer.Option(20, "--limit", help="Decisions to list, newest first"),
     workspace: str | None = typer.Option(
@@ -1895,28 +2283,28 @@ def list_decisions(
     client, config = get_client()
     wid = config.workspace_id
     peer_id = None
-    if person is not None:
+    if peer is not None:
         try:
-            people = _people(client)
+            peers = _peers(client)
         except Exception as e:
             _ingest_error(e, wid)
-        candidates = [(p.peer_id, p.display_name) for p in people]
+        candidates = [(p.peer_id, p.display_name) for p in peers]
         known = {i for i, _ in candidates} | {
             (name or "").casefold() for _, name in candidates
         }
-        # A person merged away is no longer listed, but decisions still name
+        # A peer merged away is no longer listed, but decisions still name
         # them: an ID that isn't listed is taken as it is.
         peer_id = (
             resolve(
-                person,
-                kind="people",
+                peer,
+                kind="peers",
                 base_url=str(client.base_url),
                 credential=_credential(client),
                 workspace_id=wid,
                 candidates=candidates,
             )
-            if person.isdigit() or person in known or person.casefold() in known
-            else person
+            if peer.isdigit() or peer in known or peer.casefold() in known
+            else peer
         )
     try:
         page = client.ingest_decisions(
