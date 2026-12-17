@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `since` and `until` on `honcho.ingestPeers()`, each a `Date` or an ISO 8601 string: each peer's `messages` counts only the records whose message is from that window, and the peers are ranked by that count. Needs a server with the window on `GET /ingest/peers` (#1759)
+- `derived` and `failed` in `(await honcho.ingestStatus()).records`: released records whose derivation finished, and those some of whose work failed; `queued` counts only those still in flight on a server that reports them. 0 from an older server (#1762)
+
 ### Changed
 
+- `ingestPeople()` is `ingestPeers()`, and `IngestPerson` / `IngestPersonResponse` are `IngestPeer` / `IngestPeerResponse`, calling `GET /ingest/peers`. `IngestStatus.people`, `peopleHeld` and `peopleNotModeled` are `peers`, `peersHeld` and `peersNotModeled`. Rename the calls when upgrading; ingest is experimental (#1759)
 - The ingest suggestion and decision kind `same_person` is `same_peer` (`IngestSuggestion.kind`, `IngestDecision.kind`, and the `kind` options that take it). Needs a server with migration `5ab7c3e19d42` (#1765)
 
 ## [2.12.0] - 2026-12-14

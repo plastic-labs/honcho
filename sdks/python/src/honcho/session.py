@@ -17,11 +17,11 @@ from .api_types import (
     MessageResponse,
     PeerResponse,
     QueueStatusResponse,
-    WriteReceipt,
     RepresentationResponse,
     SessionConfiguration,
     SessionPeerConfig,
     SessionResponse,
+    WriteReceipt,
 )
 from .base import PeerBase, ScopeBase, SessionBase
 from .http import routes

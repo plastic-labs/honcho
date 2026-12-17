@@ -562,7 +562,7 @@
                   "v3/api-reference/endpoint/ingest/ingest-records",
                   "v3/api-reference/endpoint/ingest/derive",
                   "v3/api-reference/endpoint/ingest/status",
-                  "v3/api-reference/endpoint/ingest/people",
+                  "v3/api-reference/endpoint/ingest/peers",
                   "v3/api-reference/endpoint/ingest/sessions",
                   "v3/api-reference/endpoint/ingest/link",
                   "v3/api-reference/endpoint/ingest/unlink",

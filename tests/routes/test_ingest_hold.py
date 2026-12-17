@@ -831,10 +831,10 @@ async def test_status_counts_held_records_and_people(client: TestClient) -> None
     body = status.json()
     assert (body["records"]["held"], body["records"]["discarded"]) == (1, 0)
     assert body["held_tokens"] > 0
-    assert body["people_held"] == 1
-    people = client.get(f"/v3/workspaces/{workspace}/ingest/people")
-    assert people.status_code == 200, people.text
-    held_by = {p["peer_id"]: p["held"] for p in people.json()["items"]}
+    assert body["peers_held"] == 1
+    peers = client.get(f"/v3/workspaces/{workspace}/ingest/peers")
+    assert peers.status_code == 200, peers.text
+    held_by = {p["peer_id"]: p["held"] for p in peers.json()["items"]}
     assert held_by[held["peer_id"]] == 1
     assert sum(held_by.values()) == 1
 

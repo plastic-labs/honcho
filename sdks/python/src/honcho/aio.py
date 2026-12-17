@@ -42,10 +42,7 @@ from .api_types import (
     IngestEstimateResponse,
     IngestHoldResult,
     IngestLinkResponse,
-    IngestSuggestion,
-    IngestSuggestionAccepted,
-    IngestSuggestionUndone,
-    IngestPerson,
+    IngestPeer,
     IngestRecord,
     IngestRecordDelete,
     IngestRecordResult,
@@ -53,6 +50,9 @@ from .api_types import (
     IngestResponse,
     IngestSession,
     IngestStatusResponse,
+    IngestSuggestion,
+    IngestSuggestionAccepted,
+    IngestSuggestionUndone,
     IngestSyncSource,
     IngestSyncState,
     IngestUnlinkResponse,
@@ -63,7 +63,6 @@ from .api_types import (
     PeerContextResponse,
     PeerResponse,
     QueueStatusResponse,
-    WriteReceipt,
     RepresentationResponse,
     ScopeBackfillJob,
     ScopeResponse,
@@ -73,6 +72,7 @@ from .api_types import (
     SessionResponse,
     WorkspaceConfiguration,
     WorkspaceResponse,
+    WriteReceipt,
 )
 from .base import PeerBase, ScopeBase, SessionBase
 from .conclusions import (
@@ -871,7 +871,7 @@ class HonchoAio(AsyncMetadataConfigMixin):
                 return IngestDeriveResponse(pending=released, remaining=step.remaining)
 
     async def ingest_link(self, peers: Sequence[str | PeerBase]) -> IngestLinkResponse:
-        """Link imported people into one, asynchronously. See `Honcho.ingest_link`.
+        """Link imported peers into one, asynchronously. See `Honcho.ingest_link`.
 
         Experimental: ingest may change or stop working without notice.
         """
@@ -883,7 +883,7 @@ class HonchoAio(AsyncMetadataConfigMixin):
         )
 
     async def ingest_release(self, peers: Sequence[str | PeerBase]) -> IngestHoldResult:
-        """Release people whose accounts were held for review, asynchronously.
+        """Release peers whose accounts were held for review, asynchronously.
         See `Honcho.ingest_release`.
 
         Experimental: ingest may change or stop working without notice.
@@ -896,7 +896,7 @@ class HonchoAio(AsyncMetadataConfigMixin):
         )
 
     async def ingest_discard(self, peers: Sequence[str | PeerBase]) -> IngestHoldResult:
-        """Discard people whose accounts were held for review, asynchronously.
+        """Discard peers whose accounts were held for review, asynchronously.
         See `Honcho.ingest_discard`.
 
         Experimental: ingest may change or stop working without notice.
@@ -1055,36 +1055,45 @@ class HonchoAio(AsyncMetadataConfigMixin):
         )
         return bool(data.get("forgotten"))
 
-    async def ingest_people(
-        self, *, page: int = 1, size: int = 50
-    ) -> AsyncPage[IngestPerson, IngestPerson]:
+    async def ingest_peers(
+        self,
+        *,
+        page: int = 1,
+        size: int = 50,
+        since: datetime | None = None,
+        until: datetime | None = None,
+    ) -> AsyncPage[IngestPeer, IngestPeer]:
         """The peers created for imported accounts, asynchronously.
 
         Experimental: ingest may change or stop working without notice.
 
-        See `Honcho.ingest_people`.
+        See `Honcho.ingest_peers`.
         """
+
+        window = {
+            key: value.isoformat()
+            for key, value in (("since", since), ("until", until))
+            if value is not None
+        }
 
         async def fetch(next_page: int) -> dict[str, Any]:
             return await self._honcho._async_http_client.get(
-                routes.workspace_ingest_people(self._honcho.workspace_id),
-                query={"page": next_page, "size": size},
+                routes.workspace_ingest_peers(self._honcho.workspace_id),
+                query={"page": next_page, "size": size, **window},
             )
 
         async def fetch_cursor(cursor: str) -> dict[str, Any]:
             return await self._honcho._async_http_client.get(
-                routes.workspace_ingest_people(self._honcho.workspace_id),
-                query={"cursor": cursor, "size": size},
+                routes.workspace_ingest_peers(self._honcho.workspace_id),
+                query={"cursor": cursor, "size": size, **window},
             )
 
-        async def fetch_next(next_page: int) -> AsyncPage[IngestPerson, IngestPerson]:
+        async def fetch_next(next_page: int) -> AsyncPage[IngestPeer, IngestPeer]:
             return AsyncPage(
-                await fetch(next_page), IngestPerson, None, fetch_next, fetch_cursor
+                await fetch(next_page), IngestPeer, None, fetch_next, fetch_cursor
             )
 
-        return AsyncPage(
-            await fetch(page), IngestPerson, None, fetch_next, fetch_cursor
-        )
+        return AsyncPage(await fetch(page), IngestPeer, None, fetch_next, fetch_cursor)
 
     async def ingest_refresh_suggestions(self) -> bool:
         """Queue a refresh of the suggested links, asynchronously.

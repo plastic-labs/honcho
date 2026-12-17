@@ -135,7 +135,7 @@ async def test_an_accepted_suggestion_links_the_accounts(
     assert body["link"]["merged"] == sorted(peers - {kept})
     assert body["link"]["moved_records"] == 1
 
-    people = client.get(f"/v3/workspaces/{workspace}/ingest/people").json()["items"]
+    people = client.get(f"/v3/workspaces/{workspace}/ingest/peers").json()["items"]
     alex = next(p for p in people if p["peer_id"] == kept)
     assert {a["source"] for a in alex["accounts"]} == {"discord", "github"}
 
@@ -245,7 +245,7 @@ async def test_an_account_linked_into_a_full_name_counts_as_that_name(
         assert response.status_code == 200, response.text
 
     send()
-    people = client.get(f"/v3/workspaces/{workspace}/ingest/people").json()["items"]
+    people = client.get(f"/v3/workspaces/{workspace}/ingest/peers").json()["items"]
     by_source = {p["accounts"][0]["source"]: p["peer_id"] for p in people}
     await _reset(client, db_session, workspace)
     # GitHub's alexdev is linked into Alex Kim by hand.
@@ -479,7 +479,7 @@ async def test_accept_keeps_a_peer_link_cant_merge_away(
     send()
     discord_peer = next(
         p["peer_id"]
-        for p in client.get(f"/v3/workspaces/{workspace}/ingest/people").json()["items"]
+        for p in client.get(f"/v3/workspaces/{workspace}/ingest/peers").json()["items"]
         if any(a["source"] == "discord" for a in p["accounts"])
     )
     await _reset(client, db_session, workspace)
@@ -528,7 +528,7 @@ async def test_accept_keeps_a_peer_holding_an_account_without_an_id(
         assert response.status_code == 200, response.text
 
     send()
-    people = client.get(f"/v3/workspaces/{workspace}/ingest/people").json()["items"]
+    people = client.get(f"/v3/workspaces/{workspace}/ingest/peers").json()["items"]
     by_name = {p["display_name"]: p["peer_id"] for p in people}
     await _reset(client, db_session, workspace)
     linked = client.post(
@@ -576,7 +576,7 @@ async def test_an_account_that_is_unlinkable_is_modeled_and_never_linked(
     await _refresh(client, workspace)
 
     assert _suggestions(client, workspace, status="all") == []
-    people = client.get(f"/v3/workspaces/{workspace}/ingest/people").json()["items"]
+    people = client.get(f"/v3/workspaces/{workspace}/ingest/peers").json()["items"]
     [person] = [p for p in people if p["display_name"] == room["name"]]
     assert person["modeled"] is True
 
@@ -960,7 +960,7 @@ async def test_an_unflagged_bot_and_its_channel_are_suggested_and_excluded(
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["link"] is None
     assert accepted.json()["suggestion"]["excluded"] is True
-    people = client.get(f"/v3/workspaces/{workspace}/ingest/people").json()["items"]
+    people = client.get(f"/v3/workspaces/{workspace}/ingest/peers").json()["items"]
     [person] = [p for p in people if p["peer_id"] == bot["accounts"][0]["peer_id"]]
     assert person["modeled"] is False
 
@@ -990,7 +990,7 @@ async def test_a_dismissed_bot_suggestion_stays_dismissed(client: TestClient) ->
     assert _suggestions(client, workspace, kind="bot") == []
     [dismissed] = _suggestions(client, workspace, kind="bot", status="dismissed")
     assert dismissed["id"] == bot["id"]
-    people = client.get(f"/v3/workspaces/{workspace}/ingest/people").json()["items"]
+    people = client.get(f"/v3/workspaces/{workspace}/ingest/peers").json()["items"]
     assert all(p["modeled"] for p in people)
 
 
@@ -1258,7 +1258,7 @@ async def test_a_participant_only_pair_a_later_pass_drops_is_withdrawn(
 
 
 def _people(client: TestClient, workspace: str) -> dict[str, dict[str, Any]]:
-    response = client.get(f"/v3/workspaces/{workspace}/ingest/people")
+    response = client.get(f"/v3/workspaces/{workspace}/ingest/peers")
     assert response.status_code == 200, response.text
     return {p["display_name"]: p for p in response.json()["items"]}
 

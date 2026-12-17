@@ -53,8 +53,8 @@ def _import(client: TestClient, workspace: str) -> dict[int, dict[str, Any]]:
     return {r["index"]: r for r in response.json()["records"]}
 
 
-def _people(client: TestClient, workspace: str) -> dict[str, dict[str, Any]]:
-    response = client.get(f"/v3/workspaces/{workspace}/ingest/people")
+def _imported(client: TestClient, workspace: str) -> dict[str, dict[str, Any]]:
+    response = client.get(f"/v3/workspaces/{workspace}/ingest/peers")
     assert response.status_code == 200, response.text
     return {p["display_name"]: p for p in response.json()["items"]}
 
@@ -91,9 +91,9 @@ def _decisions(client: TestClient, workspace: str, **params: str) -> list[Any]:
 def test_a_link_in_the_dry_run_moves_the_stored_records(client: TestClient) -> None:
     workspace = _workspace(client)
     first = _import(client, workspace)
-    people = _people(client, workspace)
-    alex, alexdev = people["Alex"]["peer_id"], people["alexdev"]["peer_id"]
-    sam = people["Sam"]["peer_id"]
+    peers = _imported(client, workspace)
+    alex, alexdev = peers["Alex"]["peer_id"], peers["alexdev"]["peer_id"]
+    sam = peers["Sam"]["peer_id"]
     github = first[3]["session_id"]
     assert _members(client, workspace, github) == {alexdev}
 
@@ -108,11 +108,11 @@ def test_a_link_in_the_dry_run_moves_the_stored_records(client: TestClient) -> N
         ("discord", "u1"),
         ("github", "g1"),
     ]
-    people = _people(client, workspace)
-    assert "alexdev" not in people
-    assert people["Alex"]["messages"] == 4
-    assert len(people["Alex"]["accounts"]) == 2
-    assert people["Sam"]["peer_id"] == sam  # Sam is untouched
+    peers = _imported(client, workspace)
+    assert "alexdev" not in peers
+    assert peers["Alex"]["messages"] == 4
+    assert len(peers["Alex"]["accounts"]) == 2
+    assert peers["Sam"]["peer_id"] == sam  # Sam is untouched
     assert _members(client, workspace, github) == {alex}
     messages = client.post(
         f"/v3/workspaces/{workspace}/sessions/{github}/messages/list", json={}
@@ -131,8 +131,8 @@ def test_a_link_in_the_dry_run_moves_the_stored_records(client: TestClient) -> N
 def test_an_unlink_in_the_dry_run_moves_the_records_back(client: TestClient) -> None:
     workspace = _workspace(client)
     first = _import(client, workspace)
-    people = _people(client, workspace)
-    alex, alexdev = people["Alex"]["peer_id"], people["alexdev"]["peer_id"]
+    peers = _imported(client, workspace)
+    alex, alexdev = peers["Alex"]["peer_id"], peers["alexdev"]["peer_id"]
     discord, github = first[0]["session_id"], first[3]["session_id"]
     assert _link(client, workspace, alex, alexdev).status_code == 200
 
@@ -148,9 +148,9 @@ def test_an_unlink_in_the_dry_run_moves_the_records_back(client: TestClient) -> 
     assert unlinked.json()["peer_id"] == alexdev
     assert unlinked.json()["moved_records"] == 2
     assert unlinked.json()["sessions"] == [github]
-    people = _people(client, workspace)
-    assert people["Alex"]["messages"] == 2
-    assert people["alexdev"]["messages"] == 2
+    peers = _imported(client, workspace)
+    assert peers["Alex"]["messages"] == 2
+    assert peers["alexdev"]["messages"] == 2
     # Alex has nothing left in the GitHub session, so leaves it.
     assert _members(client, workspace, github) == {alexdev}
     assert alex in _members(client, workspace, discord)
@@ -182,8 +182,8 @@ def test_an_unlink_keeps_the_person_where_it_still_takes_part(
     )
     assert response.status_code == 200, response.text
     github = response.json()["records"][3]["session_id"]
-    people = _people(client, workspace)
-    alex, alexdev = people["Alex"]["peer_id"], people["alexdev"]["peer_id"]
+    peers = _imported(client, workspace)
+    alex, alexdev = peers["Alex"]["peer_id"], peers["alexdev"]["peer_id"]
     assert _link(client, workspace, alex, alexdev).status_code == 200
 
     unlinked = client.post(
@@ -204,8 +204,8 @@ async def test_after_the_dry_run_reset_link_and_import_put_both_accounts_on_one_
 ) -> None:
     workspace = _workspace(client)
     first = _import(client, workspace)
-    people = _people(client, workspace)
-    alex, alexdev = people["Alex"]["peer_id"], people["alexdev"]["peer_id"]
+    peers = _imported(client, workspace)
+    alex, alexdev = peers["Alex"]["peer_id"], peers["alexdev"]["peer_id"]
     await end_dry_run(db_session, workspace)
 
     # Already imported, and the dry run is over: nothing moves, so it's
@@ -227,9 +227,9 @@ async def test_after_the_dry_run_reset_link_and_import_put_both_accounts_on_one_
 
     assert {again[i]["peer_id"] for i in (0, 2, 3, 4)} == {alex}
     assert again[1]["peer_id"] == first[1]["peer_id"]  # Sam is untouched
-    people = _people(client, workspace)
-    assert "alexdev" not in people
-    assert people["Alex"]["messages"] == 4
+    peers = _imported(client, workspace)
+    assert "alexdev" not in peers
+    assert peers["Alex"]["messages"] == 4
 
 
 @pytest.mark.asyncio
@@ -238,8 +238,8 @@ async def test_after_the_dry_run_unlink_waits_for_a_reset(
 ) -> None:
     workspace = _workspace(client)
     _import(client, workspace)
-    people = _people(client, workspace)
-    alex, alexdev = people["Alex"]["peer_id"], people["alexdev"]["peer_id"]
+    peers = _imported(client, workspace)
+    alex, alexdev = peers["Alex"]["peer_id"], peers["alexdev"]["peer_id"]
     assert _link(client, workspace, alex, alexdev).status_code == 200
     await end_dry_run(db_session, workspace)
     account = {"source": "github", "source_instance": "acme", "id": "g1"}
@@ -269,8 +269,8 @@ def test_a_link_in_the_dry_run_refuses_a_person_with_other_messages(
 ) -> None:
     workspace = _workspace(client)
     _import(client, workspace)
-    people = _people(client, workspace)
-    alex, alexdev = people["Alex"]["peer_id"], people["alexdev"]["peer_id"]
+    peers = _imported(client, workspace)
+    alex, alexdev = peers["Alex"]["peer_id"], peers["alexdev"]["peer_id"]
     # A record naming alexdev as its explicit author: none of alexdev's own
     # accounts wrote it, so linking can't say whose it is.
     response = client.post(
@@ -287,13 +287,13 @@ def test_a_link_in_the_dry_run_refuses_a_person_with_other_messages(
 
     assert refused.status_code == 409, refused.text
     assert "aren't records stored for review" in refused.json()["detail"]
-    assert _people(client, workspace)["alexdev"]["messages"] == 3
+    assert _imported(client, workspace)["alexdev"]["messages"] == 3
 
 
 def test_an_own_account_cant_be_unlinked(client: TestClient) -> None:
     workspace = _workspace(client)
     _import(client, workspace)
-    alex = _people(client, workspace)["Alex"]["peer_id"]
+    alex = _imported(client, workspace)["Alex"]["peer_id"]
 
     response = client.post(
         f"/v3/workspaces/{workspace}/ingest/unlink",
@@ -312,7 +312,7 @@ async def test_only_imported_people_can_be_merged(
 ) -> None:
     workspace = _workspace(client)
     _import(client, workspace)
-    alex = _people(client, workspace)["Alex"]["peer_id"]
+    alex = _imported(client, workspace)["Alex"]["peer_id"]
     await _reset(client, db_session, workspace)
     assert client.post(
         f"/v3/workspaces/{workspace}/peers", json={"id": "hand-made"}
@@ -326,7 +326,7 @@ async def test_only_imported_people_can_be_merged(
     assert same.status_code in (409, 422), same.text
     assert missing.status_code == 404, missing.text
     # An explicit peer can be the one kept.
-    alexdev = _people(client, workspace)["alexdev"]["peer_id"]
+    alexdev = _imported(client, workspace)["alexdev"]["peer_id"]
     assert _link(client, workspace, "hand-made", alexdev).status_code == 200
 
 
@@ -336,8 +336,8 @@ async def test_a_merged_person_cant_be_linked_into(
 ) -> None:
     workspace = _workspace(client)
     _import(client, workspace)
-    people = _people(client, workspace)
-    alex, alexdev, sam = (people[n]["peer_id"] for n in ("Alex", "alexdev", "Sam"))
+    peers = _imported(client, workspace)
+    alex, alexdev, sam = (peers[n]["peer_id"] for n in ("Alex", "alexdev", "Sam"))
     await _reset(client, db_session, workspace)
     assert _link(client, workspace, alex, alexdev).status_code == 200
 
@@ -352,8 +352,8 @@ async def test_derived_state_blocks_a_link(
 ) -> None:
     workspace = _workspace(client)
     _import(client, workspace)
-    people = _people(client, workspace)
-    alex, alexdev = people["Alex"]["peer_id"], people["alexdev"]["peer_id"]
+    peers = _imported(client, workspace)
+    alex, alexdev = peers["Alex"]["peer_id"], peers["alexdev"]["peer_id"]
     await _reset(client, db_session, workspace)
     db_session.add(
         models.Collection(workspace_name=workspace, observer=alex, observed=alexdev)
@@ -382,6 +382,8 @@ async def test_status_drops_a_reset_import_at_once(
         "deferred": 0,
         "pending": 0,
         "queued": 0,
+        "derived": 0,
+        "failed": 0,
         "deleted": 0,
         "held": 0,
         "discarded": 0,
@@ -408,8 +410,8 @@ async def test_records_cant_be_sent_to_a_merged_person(
 ) -> None:
     workspace = _workspace(client)
     _import(client, workspace)
-    people = _people(client, workspace)
-    alex, alexdev = people["Alex"]["peer_id"], people["alexdev"]["peer_id"]
+    peers = _imported(client, workspace)
+    alex, alexdev = peers["Alex"]["peer_id"], peers["alexdev"]["peer_id"]
     await _reset(client, db_session, workspace)
     assert _link(client, workspace, alex, alexdev).status_code == 200
 
@@ -427,8 +429,8 @@ async def test_a_chained_link_unlinks_back_to_where_the_account_came_from(
 ) -> None:
     workspace = _workspace(client)
     _import(client, workspace)
-    people = _people(client, workspace)
-    alex, alexdev, sam = (people[n]["peer_id"] for n in ("Alex", "alexdev", "Sam"))
+    peers = _imported(client, workspace)
+    alex, alexdev, sam = (peers[n]["peer_id"] for n in ("Alex", "alexdev", "Sam"))
     await _reset(client, db_session, workspace)
     assert _link(client, workspace, alex, alexdev).status_code == 200
     assert _link(client, workspace, sam, alex).status_code == 200
@@ -458,11 +460,11 @@ async def test_an_account_without_an_id_cant_be_linked(
         },
     )
     assert response.status_code == 200, response.text
-    people = _people(client, workspace)
+    peers = _imported(client, workspace)
     await _reset(client, db_session, workspace)
 
     linked = _link(
-        client, workspace, people["Alex"]["peer_id"], people["Anonymous"]["peer_id"]
+        client, workspace, peers["Alex"]["peer_id"], peers["Anonymous"]["peer_id"]
     )
 
     assert linked.status_code == 409, linked.text
@@ -475,8 +477,8 @@ async def test_a_tombstone_doesnt_stop_an_unlink_after_a_reset(
 ) -> None:
     workspace = _workspace(client)
     _import(client, workspace)
-    people = _people(client, workspace)
-    alex, alexdev = people["Alex"]["peer_id"], people["alexdev"]["peer_id"]
+    peers = _imported(client, workspace)
+    alex, alexdev = peers["Alex"]["peer_id"], peers["alexdev"]["peer_id"]
     await _reset(client, db_session, workspace)
     assert _link(client, workspace, alex, alexdev).status_code == 200
     _import(client, workspace)
@@ -513,8 +515,8 @@ def test_a_link_brings_back_a_kept_person_who_had_left_the_session(
 ) -> None:
     workspace = _workspace(client)
     first = _import(client, workspace)
-    people = _people(client, workspace)
-    alex, alexdev = people["Alex"]["peer_id"], people["alexdev"]["peer_id"]
+    peers = _imported(client, workspace)
+    alex, alexdev = peers["Alex"]["peer_id"], peers["alexdev"]["peer_id"]
     github = first[3]["session_id"]
     url = f"/v3/workspaces/{workspace}/sessions/{github}/peers"
     assert client.post(url, json={alex: {}}).status_code == 200
@@ -544,8 +546,8 @@ async def test_an_unlink_that_would_pass_the_observer_limit_is_refused(
     )
     assert response.status_code == 200, response.text
     session = response.json()["records"][0]["session_id"]
-    people = _people(client, workspace)
-    alex, alex_k = people["Alex"]["peer_id"], people["Alex K"]["peer_id"]
+    peers = _imported(client, workspace)
+    alex, alex_k = peers["Alex"]["peer_id"], peers["Alex K"]["peer_id"]
     members = f"/v3/workspaces/{workspace}/sessions/{session}/peers"
     for peer in (alex, alex_k):
         observing = client.put(
@@ -573,7 +575,7 @@ async def test_an_unlink_that_would_pass_the_observer_limit_is_refused(
     await db_session.rollback()
     assert _members(client, workspace, session) == {
         alex,
-        people["Sam"]["peer_id"],
+        peers["Sam"]["peer_id"],
         "carol",
     }
 
@@ -585,8 +587,8 @@ def test_an_unlink_that_swaps_one_observer_for_another_is_allowed(
 
     workspace = _workspace(client)
     first = _import(client, workspace)
-    people = _people(client, workspace)
-    alex, alexdev = people["Alex"]["peer_id"], people["alexdev"]["peer_id"]
+    peers = _imported(client, workspace)
+    alex, alexdev = peers["Alex"]["peer_id"], peers["alexdev"]["peer_id"]
     github = first[3]["session_id"]
     observing = client.put(
         f"/v3/workspaces/{workspace}/sessions/{github}/peers/{alexdev}/config",
@@ -623,9 +625,9 @@ def test_a_linked_away_peer_names_the_peer_it_was_merged_into(
 ) -> None:
     workspace = _workspace(client)
     _import(client, workspace)
-    people = _people(client, workspace)
-    alex, alexdev = people["Alex"]["peer_id"], people["alexdev"]["peer_id"]
-    sam = people["Sam"]["peer_id"]
+    peers = _imported(client, workspace)
+    alex, alexdev = peers["Alex"]["peer_id"], peers["alexdev"]["peer_id"]
+    sam = peers["Sam"]["peer_id"]
     assert {p["merged_into"] for p in _peers(client, workspace).values()} == {None}
 
     assert _link(client, workspace, alex, alexdev).status_code == 200
@@ -646,9 +648,9 @@ def test_a_linked_away_peer_names_the_peer_it_was_merged_into(
 def test_the_peer_list_can_leave_out_merged_peers(client: TestClient) -> None:
     workspace = _workspace(client)
     _import(client, workspace)
-    people = _people(client, workspace)
-    alex, alexdev = people["Alex"]["peer_id"], people["alexdev"]["peer_id"]
-    sam = people["Sam"]["peer_id"]
+    peers = _imported(client, workspace)
+    alex, alexdev = peers["Alex"]["peer_id"], peers["alexdev"]["peer_id"]
+    sam = peers["Sam"]["peer_id"]
     assert _link(client, workspace, alex, alexdev).status_code == 200
 
     # The default listing keeps every peer, merged ones included.
@@ -670,8 +672,8 @@ def test_the_peer_list_can_leave_out_merged_peers(client: TestClient) -> None:
 def test_an_unlink_clears_merged_into(client: TestClient) -> None:
     workspace = _workspace(client)
     _import(client, workspace)
-    people = _people(client, workspace)
-    alex, alexdev = people["Alex"]["peer_id"], people["alexdev"]["peer_id"]
+    peers = _imported(client, workspace)
+    alex, alexdev = peers["Alex"]["peer_id"], peers["alexdev"]["peer_id"]
     assert _link(client, workspace, alex, alexdev).status_code == 200
     assert _peers(client, workspace)[alexdev]["merged_into"] == alex
 

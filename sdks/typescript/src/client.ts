@@ -28,8 +28,8 @@ import type {
   IngestHoldResult,
   IngestLinkResponse,
   IngestLinkResult,
-  IngestPerson,
-  IngestPersonResponse,
+  IngestPeer,
+  IngestPeerResponse,
   IngestRecordResult,
   IngestResponse,
   IngestResult,
@@ -1675,12 +1675,12 @@ export class Honcho {
   }
 
   /**
-   * Link imported people into one, from the next import on.
+   * Link imported peers into one, from the next import on.
    *
    * Every account of `peers.slice(1)` maps to `peers[0]` from now on, so every
    * later import puts their records on one person. During the dry run the
    * records already stored move too (`movedRecords`). Once the dry run has
-   * ended nothing already imported moves: the people being merged must have no
+   * ended nothing already imported moves: the peers being merged must have no
    * imported messages, so call `ingestReset()`, link, then import again
    * (`ConflictError` otherwise).
    *
@@ -1695,13 +1695,13 @@ export class Honcho {
   }
 
   /**
-   * Release people whose accounts were held for review.
+   * Release peers whose accounts were held for review.
    *
    * After the dry run, records from an account the workspace hadn't seen wait,
    * unwritten (`derivation` `'held'`), until someone decides who it is.
-   * Releasing writes them as messages by the person and queues their
-   * derivation. To put a held account on a person who already exists,
-   * `ingestLink()` them instead. `ConflictError` if a person has nothing held.
+   * Releasing writes them as messages by the peer and queues their
+   * derivation. To put a held account on a peer who already exists,
+   * `ingestLink()` them instead. `ConflictError` if a peer has nothing held.
    *
    * @experimental Ingest may change or stop working without notice.
    */
@@ -1713,9 +1713,9 @@ export class Honcho {
   }
 
   /**
-   * Discard people whose accounts were held for review: their held records
+   * Discard peers whose accounts were held for review: their held records
    * are dropped, and so is every later record from those accounts.
-   * `ConflictError` if a person has nothing held.
+   * `ConflictError` if a peer has nothing held.
    *
    * @experimental Ingest may change or stop working without notice.
    */
@@ -1729,7 +1729,7 @@ export class Honcho {
   /**
    * Take a linked account back out of `peer`.
    *
-   * The account maps to the person it was linked from again. During the dry
+   * The account maps to the peer it was linked from again. During the dry
    * run its stored records go back too; once the dry run has ended, its
    * records must not be imported yet: call `ingestReset()` first.
    *
@@ -1759,7 +1759,7 @@ export class Honcho {
    * Delete every session holding imported records, to import again.
    *
    * The sessions are deleted in the background; `ingestStatus()` shows them
-   * gone at once. People, their configuration and links stay.
+   * gone at once. Peers, their configuration and links stay.
    *
    * @returns The sessions whose deletion was started
    *
@@ -1834,7 +1834,7 @@ export class Honcho {
    * What this workspace's imports produced, for review before deriving.
    *
    * Records by derivation state, the tokens still deferred, and how many
-   * people and sessions the records map to, with how many of each are not
+   * peers and sessions the records map to, with how many of each are not
    * modeled.
    *
    * @experimental Ingest may change or stop working without notice.
@@ -1846,15 +1846,17 @@ export class Honcho {
     return {
       records: {
         ...s.records,
+        derived: s.records.derived ?? 0,
+        failed: s.records.failed ?? 0,
         deleted: s.records.deleted ?? 0,
         held: s.records.held ?? 0,
         discarded: s.records.discarded ?? 0,
       },
       deferredTokens: s.deferred_tokens,
       heldTokens: s.held_tokens ?? 0,
-      people: s.people,
-      peopleNotModeled: s.people_not_modeled,
-      peopleHeld: s.people_held ?? 0,
+      peers: s.peers,
+      peersNotModeled: s.peers_not_modeled,
+      peersHeld: s.peers_held ?? 0,
       sessions: s.sessions,
       sessionsNotModeled: s.sessions_not_modeled,
       sessionsBeingDeleted: s.sessions_being_deleted ?? 0,
@@ -2031,11 +2033,11 @@ export class Honcho {
   /**
    * Accept a suggestion.
    *
-   * For `same_peer` it is `ingestLink` for the suggestion's two people,
+   * For `same_peer` it is `ingestLink` for the suggestion's two peers,
    * keeping the one in its `keeps` (or `keep`): during the dry run their stored
    * records move, and after it it is refused as a link is. Accepting an
    * `applied` suggestion confirms it. For `bot` it
-   * turns `observeMe` off for the account's person (refused when that person
+   * turns `observeMe` off for the account's peer (refused when that peer
    * holds other accounts too); for `noisy_session` it turns reasoning off for
    * the session. `keep` applies to `same_peer` only.
    *
@@ -2080,7 +2082,7 @@ export class Honcho {
    * Take back the link an applied or accepted `same_peer` suggestion made.
    *
    * Only during the dry run (`ConflictError` after it). Every account the link
-   * moved goes back to the person it was on before, with its stored records,
+   * moved goes back to the peer it was on before, with its stored records,
    * and the suggestion becomes `dismissed`, so the organizer never applies it
    * again.
    *
@@ -2107,9 +2109,9 @@ export class Honcho {
    * Every suggestion the organizer applied, and every one a person accepted,
    * dismissed or undid, with its evidence as it was then; every suggestion a
    * refresh promoted or dropped; and every direct link and unlink. `peer`
-   * keeps only decisions about that person; `recordId` (an ingested record's
+   * keeps only decisions about that peer; `recordId` (an ingested record's
    * `recordId`) only those about the account that wrote it, which say why the
-   * record is on the person it is.
+   * record is on the peer it is.
    *
    * @experimental Ingest may change or stop working without notice.
    */
@@ -2150,27 +2152,40 @@ export class Honcho {
    * the peer is modeled. Exclude one with
    * `peer.setConfiguration({ observeMe: false })` before `ingestDerive()`.
    *
+   * @param options.since - Count only records whose message is from this time
+   *   on (inclusive), by the message's own time, and rank by that count
+   * @param options.until - Count only records whose message is from before
+   *   this time. Peers with no records in the window are listed with 0
+   *
    * @experimental Ingest may change or stop working without notice.
    */
-  async ingestPeople(options?: {
+  async ingestPeers(options?: {
     page?: number
     size?: number
-  }): Promise<Page<IngestPerson, IngestPersonResponse>> {
+    since?: Date | string
+    until?: Date | string
+  }): Promise<Page<IngestPeer, IngestPeerResponse>> {
+    const iso = (value: Date | string): string =>
+      value instanceof Date ? value.toISOString() : value
+    const window = {
+      ...(options?.since !== undefined ? { since: iso(options.since) } : {}),
+      ...(options?.until !== undefined ? { until: iso(options.until) } : {}),
+    }
     const fetchPage = (
       page?: number,
       size?: number
-    ): Promise<PageResponse<IngestPersonResponse>> =>
-      this._http.get<PageResponse<IngestPersonResponse>>(
-        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/people`,
-        { query: { page, size } }
+    ): Promise<PageResponse<IngestPeerResponse>> =>
+      this._http.get<PageResponse<IngestPeerResponse>>(
+        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/peers`,
+        { query: { page, size, ...window } }
       )
     const fetchByCursor = (
       cursor: string,
       size: number
-    ): Promise<CursorPageResponse<IngestPersonResponse>> =>
-      this._http.get<CursorPageResponse<IngestPersonResponse>>(
-        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/people`,
-        { query: { cursor, size } }
+    ): Promise<CursorPageResponse<IngestPeerResponse>> =>
+      this._http.get<CursorPageResponse<IngestPeerResponse>>(
+        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/peers`,
+        { query: { cursor, size, ...window } }
       )
     return new Page(
       await fetchPage(options?.page, options?.size),

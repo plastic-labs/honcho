@@ -33,7 +33,7 @@ This page walks through Discord and GitHub. Any two sources work the same way.
    honcho ingest status -w acme-team
    ```
 
-   Each account is its own person for now: the people list shows Alex once per source.
+   Each account is its own peer for now: the peers list shows Alex once per source.
 
 3. **Review the suggested links.** Honcho reads the import and suggests which accounts are one person, with the evidence. The organizer links the `high` ones on its own: their records move to one person at once, and the suggestions are marked `applied`. The rest wait for you.
 
@@ -53,7 +53,7 @@ This page walks through Discord and GitHub. Any two sources work the same way.
    honcho ingest suggestions accept 1 -w acme-team      # or: dismiss 1
    ```
 
-4. **Check what the organizer linked.** Undo any link it got wrong: every account it moved goes back to the person it was on, with its records, and that pair is never linked again.
+4. **Check what the organizer linked.** Undo any link it got wrong: every account it moved goes back to the peer it was on, with its records, and that pair is never linked again.
 
    ```bash
    honcho ingest suggestions --no-refresh --status applied -w acme-team
@@ -95,10 +95,10 @@ Each suggestion pairs two accounts and lists its evidence:
 
 Some evidence keeps two people apart. A handle alone is never enough, since a username is unique only on its own platform. Two accounts in one source are suggested only on an email or a self-reference. Someone who posts a colleague's pull requests links to work that isn't theirs, so shared work alone is never enough either. And accepting every `rules:high` suggestion never joins two accounts of one source without direct evidence between them.
 
-During the dry run the organizer links the `high` suggestions on its own, and you can undo each one; everything else waits for you to accept. The rules are cheap and explainable; what they can't settle stays `rules:low` for a person to judge.
+During the dry run the organizer links the `high` suggestions on its own, and you can undo each one; everything else waits for you to accept. The rules are cheap and explainable; what they can't settle stays `rules:low` for a peer to judge.
 
 ## Not yet
 
 - **Linking after deriving.** After the dry run a link applies to records imported after it, and undo no longer works. Once a workspace is derived, changing who is who needs the rebuild engine that is still to come.
-- **People who appear later.** During live sync, a new account becomes its own person as soon as it posts.
-- **A model to judge the unclear cases.** The `rules:low` suggestions are left to a person for now.
+- **People who appear later.** During live sync, a new account becomes its own peer as soon as it posts.
+- **A model to judge the unclear cases.** The `rules:low` suggestions are left to a peer for now.

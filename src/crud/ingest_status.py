@@ -1,16 +1,16 @@
-"""What an import produced: its records, the people and sessions they map to.
+"""What an import produced: its records, the peers and sessions they map to.
 
-Read by `GET /v3/workspaces/{workspace_id}/ingest/status`, `/ingest/people` and
+Read by `GET /v3/workspaces/{workspace_id}/ingest/status`, `/ingest/peers` and
 `/ingest/sessions`, so a user can review an import before deriving it.
 
-People and sessions come from the records themselves: a person is the author of
+Peers and sessions come from the records themselves: a peer is the author of
 an ingested record or an account an ingest binding maps to them, and a session
 holds ingested records. Bindings add the source accounts and names, and only
 bindings ingest trusts count (it created the target for that binding, or a
-person confirmed it), the same rule ingest follows when it reuses one.
+peer confirmed it), the same rule ingest follows when it reuses one.
 
 "Modeled" mirrors what the deriver does with the settings it reads when records
-are released: a person's `observe_me`, and a session's reasoning setting as
+are released: a peer's `observe_me`, and a session's reasoning setting as
 `utils.config_helpers.get_configuration` resolves it (the session's, else the
 workspace's, else the server default). A session-level `observe_me` for one
 member, or a record's own configuration, still overrides them for that member
@@ -20,10 +20,11 @@ Every statement filters each table on `tenant_id` itself: several tables are
 named only in joins and aggregates, where the ORM tenant hook doesn't reach.
 """
 
+import datetime
 from collections.abc import Iterable
 from typing import Any
 
-from sqlalchemy import Select, case, func, literal, null, select
+from sqlalchemy import Select, and_, case, func, literal, null, select, true
 from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -109,7 +110,12 @@ def _first(source: Any, instance: Any, name: Any, *order: Any) -> Any:
     ).op("->")(0)
 
 
-def _people(workspace_name: str) -> Any:
+def _peers(
+    workspace_name: str,
+    *,
+    since: datetime.datetime | None = None,
+    until: datetime.datetime | None = None,
+) -> Any:
     tenant_id = models.scoped_tenant_id()
     binding = models.IngestPeerBinding
     record = models.IngestRecord
@@ -133,8 +139,8 @@ def _people(workspace_name: str) -> Any:
                         "display_name",
                         binding.display_name,
                     ),
-                    # The account the import created the person for first: it
-                    # names the person, and linked accounts follow.
+                    # The account the import created the peer for first: it
+                    # names the peer, and linked accounts follow.
                     case(
                         (
                             peer.internal_metadata["ingest"]["binding_id"].astext
@@ -164,8 +170,19 @@ def _people(workspace_name: str) -> Any:
     )
     # Who wrote each ingested record is its message's author, which an
     # explicit `peer_id` sets without any binding.
+    # The window filters only the count: an author with no binding is listed
+    # through this subquery alone, so their row must stay when none of their
+    # records falls in the window.
+    in_window = [
+        *([message.created_at >= since] if since is not None else []),
+        *([message.created_at < until] if until is not None else []),
+    ]
+    count = func.count(record.id)
+    if in_window:
+        count = count.filter(and_(*in_window))
     written = (
-        select(message.peer_name, func.count(record.id).label("messages"))
+        select(message.peer_name, count.label("messages"))
+        .select_from(record)
         .join(
             message,
             (message.tenant_id == record.tenant_id)
@@ -224,7 +241,7 @@ def _people(workspace_name: str) -> Any:
             & (peer.workspace_name == workspace_name)
             & (peer.name == peer_name),
         )
-        .subquery("people")
+        .subquery("peers")
     )
 
 
@@ -301,10 +318,21 @@ def _sessions(workspace_name: str) -> Any:
     )
 
 
-def people_query(workspace_name: str) -> Select[Any]:
-    """The workspace's imported people, most records first."""
-    people = _people(workspace_name)
-    return select(people).order_by(people.c.messages.desc(), people.c.peer_id)
+def peers_query(
+    workspace_name: str,
+    *,
+    since: datetime.datetime | None = None,
+    until: datetime.datetime | None = None,
+) -> Select[Any]:
+    """The workspace's imported peers, most records first.
+
+    With `since` (inclusive) or `until` (exclusive), each peer's `messages`
+    counts only the records whose message is from that window, by the
+    message's own time, so the order is by activity in the window. Peers with
+    none there stay listed, with 0.
+    """
+    peers = _peers(workspace_name, since=since, until=until)
+    return select(peers).order_by(peers.c.messages.desc(), peers.c.peer_id)
 
 
 def sessions_query(workspace_name: str) -> Select[Any]:
@@ -342,7 +370,7 @@ def session_summaries(
 async def get_ingest_status(
     db: AsyncSession, workspace: models.Workspace
 ) -> schemas.IngestStatus:
-    """Counts for the workspace's import: records, tokens, people and sessions."""
+    """Counts for the workspace's import: records, tokens, peers and sessions."""
     tenant_id = models.scoped_tenant_id()
     workspace_name = workspace.name
     record = models.IngestRecord
@@ -383,14 +411,14 @@ async def get_ingest_status(
             _in_active_session(record),
         )
     )
-    people = _people(workspace_name)
-    people_total, people_off, people_held = (
+    peers = _peers(workspace_name)
+    people_total, people_off, peers_held = (
         await db.execute(
             select(
                 func.count(),
-                func.count().filter(people.c.modeled.is_(False)),
-                func.count().filter(people.c.held > 0),
-            ).select_from(people)
+                func.count().filter(peers.c.modeled.is_(False)),
+                func.count().filter(peers.c.held > 0),
+            ).select_from(peers)
         )
     ).one()
     sessions = session_summaries(
@@ -407,7 +435,7 @@ async def get_ingest_status(
         records=schemas.IngestRecordCounts(
             deferred=by_state.get("deferred", 0),
             pending=by_state.get("pending", 0),
-            queued=by_state.get("queued", 0),
+            **await _queued_by_outcome(db, workspace_name),
             held=by_state.get("held", 0),
             discarded=by_state.get("discarded", 0),
             # Every tombstone, with or without a session: a reset keeps them.
@@ -424,9 +452,9 @@ async def get_ingest_status(
         ),
         deferred_tokens=int(deferred_tokens or 0),
         held_tokens=int(held_tokens or 0),
-        people=people_total,
-        people_held=people_held,
-        people_not_modeled=people_off,
+        peers=people_total,
+        peers_held=peers_held,
+        peers_not_modeled=people_off,
         sessions=len(sessions),
         sessions_not_modeled=sum(1 for s in sessions if not s.modeled),
         sessions_being_deleted=int(being_deleted or 0),
@@ -442,6 +470,61 @@ async def get_ingest_status(
             for state in await list_sync_states(db, workspace_name)
         ],
     )
+
+
+async def _queued_by_outcome(db: AsyncSession, workspace_name: str) -> dict[str, int]:
+    """Queued records by how their derivation went: `queued` while in flight,
+    `derived` or `failed` once it ended.
+
+    A record's outcome is its write receipt's (crud.write_receipt
+    `receipt_status`): in flight while any entry is pending, failed if any
+    failed or was cancelled, else derived. A receipt with no entries queued
+    nothing to wait for, and one retention deleted ended long ago: both count
+    as derived, as does a record queued without a receipt.
+    """
+    tenant_id = models.scoped_tenant_id()
+    record = models.IngestRecord
+    entry = models.WriteReceiptEntry
+    by_receipt = (
+        select(record.receipt_id, func.count().label("records"))
+        .where(
+            record.tenant_id == tenant_id,
+            record.workspace_name == workspace_name,
+            record.derivation == "queued",
+            _in_active_session(record),
+        )
+        .group_by(record.receipt_id)
+        .subquery("by_receipt")
+    )
+    # Over no entries every bool_or is null, so the outcome is `derived`.
+    outcome = (
+        select(
+            case(
+                (
+                    func.bool_or(
+                        (entry.status == "pending") & entry.erased_at.is_(None)
+                    ),
+                    "queued",
+                ),
+                (func.bool_or(entry.status.in_(("failed", "cancelled"))), "failed"),
+                else_="derived",
+            ).label("outcome")
+        )
+        .where(
+            entry.tenant_id == tenant_id,
+            entry.receipt_id == by_receipt.c.receipt_id,
+        )
+        .lateral("outcome")
+    )
+    rows = await db.execute(
+        select(outcome.c.outcome, func.sum(by_receipt.c.records))
+        .select_from(by_receipt)
+        .join(outcome, true())
+        .group_by(outcome.c.outcome)
+    )
+    counts = {"queued": 0, "derived": 0, "failed": 0}
+    counts.update({state: int(n) for state, n in rows.tuples()})
+    return counts
 
 
 async def _suggestions(
@@ -469,7 +552,7 @@ async def _suggestions(
 
 __all__ = [
     "get_ingest_status",
-    "people_query",
+    "peers_query",
     "require_auto_workspace",
     "require_auto_workspaces_enabled",
     "session_summaries",
