@@ -138,48 +138,98 @@ describe('ingest', () => {
     expect(sessions.total).toBe(0)
   })
 
+  test('peers in a window', async () => {
+    const client = sdk(generateWorkspaceId('ingest-window'), true)
+    await client.ingest(records(12), { derive: 'later' })
+
+    // Records 0-4 are from before 10:00:05: Person 0 wrote 0 and 4.
+    const until = new Date(Date.UTC(2026, 10, 4, 10, 0, 5))
+    const peers = await (await client.ingestPeers({ until, size: 2 })).toArray()
+    expect([peers[0].displayName, peers[0].messages]).toEqual(['Person 0', 2])
+    expect(peers.map((p) => p.messages).sort()).toEqual([1, 1, 1, 2])
+
+    const recent = await (
+      await client.ingestPeers({ since: '2026-11-04T10:00:10Z' })
+    ).toArray()
+    expect(
+      Object.fromEntries(recent.map((p) => [p.displayName, p.messages]))
+    ).toEqual({ 'Person 0': 0, 'Person 1': 0, 'Person 2': 1, 'Person 3': 1 })
+  })
+
   test('review an import before deriving it', async () => {
     const client = sdk(generateWorkspaceId('ingest-review'), true)
     await client.ingest(records(12), { derive: 'later' })
 
     const status = await client.ingestStatus()
     expect(status.records.deferred).toBe(12)
-    expect([status.people, status.sessions]).toEqual([4, 3])
+    expect([status.peers, status.sessions]).toEqual([4, 3])
     expect(status.deferredTokens).toBeGreaterThan(0)
 
-    const people = await (await client.ingestPeople({ size: 2 })).toArray()
-    expect(people.map((p) => p.messages)).toEqual([3, 3, 3, 3])
-    expect(new Set(people.map((p) => p.displayName))).toEqual(
+    const peers = await (await client.ingestPeers({ size: 2 })).toArray()
+    expect(peers.map((p) => p.messages)).toEqual([3, 3, 3, 3])
+    expect(new Set(peers.map((p) => p.displayName))).toEqual(
       new Set(['Person 0', 'Person 1', 'Person 2', 'Person 3'])
     )
-    expect(people[0].accounts[0].sourceInstance).toBe('guild1')
+    expect(peers[0].accounts[0].sourceInstance).toBe('guild1')
 
     const sessions = await (await client.ingestSessions()).toArray()
     expect(new Set(sessions.map((s) => s.displayName))).toEqual(
       new Set(['channel 0', 'channel 1', 'channel 2'])
     )
 
-    const excluded = people[0].peerId
+    const excluded = peers[0].peerId
     await (await client.peer(excluded)).setConfiguration({ observeMe: false })
-    expect((await client.ingestStatus()).peopleNotModeled).toBe(1)
-    const after = await (await client.ingestPeople()).toArray()
+    expect((await client.ingestStatus()).peersNotModeled).toBe(1)
+    const after = await (await client.ingestPeers()).toArray()
     expect(after.filter((p) => !p.modeled).map((p) => p.peerId)).toEqual([
       excluded,
     ])
   })
 
+  test('after the dry run, a new account is held until it is released or discarded', async () => {
+    const client = sdk(generateWorkspaceId('ingest-hold'), true)
+    const [first, ...rest] = records(3)
+    await client.ingest([first], { derive: 'now' })
+    const held = await client.ingest(rest, { derive: 'auto' })
+    expect(held.records.map((r) => r.derivation)).toEqual(['held', 'held'])
+
+    const status = await client.ingestStatus()
+    expect(status.records.held).toBe(2)
+    expect(status.peersHeld).toBe(2)
+    const [keep, drop] = held.records.map((r) => r.peerId ?? '')
+
+    const released = await client.ingestRelease([keep])
+    const discarded = await client.ingestDiscard([drop])
+    expect(released).toEqual({ peers: [keep], records: 1 })
+    expect(discarded).toEqual({ peers: [drop], records: 1 })
+    const after = await client.ingestStatus()
+    expect([after.records.held, after.records.discarded]).toEqual([0, 1])
+  })
+
+  test('the hold settings round-trip through the workspace configuration', async () => {
+    const client = sdk(generateWorkspaceId('ingest-hold-config'), true)
+    await client.ingest(records(1), { derive: 'later' })
+    await client.setConfiguration({
+      organizer: { holdNewAccounts: false, holdMinutes: 15 },
+    })
+
+    const organizer = (await client.getConfiguration()).organizer
+    expect(organizer?.holdNewAccounts).toBe(false)
+    expect(organizer?.holdMinutes).toBe(15)
+  })
+
   test('in the dry run, link and unlink move stored records and are logged', async () => {
     const client = sdk(generateWorkspaceId('ingest-link'), true)
     const stored = await client.ingest(records(8), { derive: 'later' })
-    const people = await (await client.ingestPeople()).toArray()
-    const [keep, merge] = people.map((p) => p.peerId)
-    const account = people[1].accounts[0]
+    const peers = await (await client.ingestPeers()).toArray()
+    const [keep, merge] = peers.map((p) => p.peerId)
+    const account = peers[1].accounts[0]
 
     const linked = await client.ingestLink([keep, merge])
     expect(linked.merged).toEqual([merge])
     expect(linked.movedRecords).toBe(2)
     expect(linked.sessions.length).toBeGreaterThan(0)
-    expect((await (await client.ingestPeople()).toArray()).length).toBe(3)
+    expect((await (await client.ingestPeers()).toArray()).length).toBe(3)
 
     const unlinked = await client.ingestUnlink({
       peer: keep,
@@ -214,6 +264,45 @@ describe('ingest', () => {
     )
   })
 
+  test('a linked-away peer shows mergedInto and can be left out of the list', async () => {
+    const client = sdk(generateWorkspaceId('ingest-merged'), true)
+    await client.ingest(records(8), { derive: 'later' })
+    const peers = await (await client.ingestPeers()).toArray()
+    const [keep, merge] = peers.map((p) => p.peerId)
+    const account = peers[1].accounts[0]
+    const mergedInto = async (options?: { excludeMerged?: boolean }) =>
+      new Map(
+        (await (await client.peers({ size: 1, ...options })).toArray()).map(
+          (p) => [p.id, p.mergedInto]
+        )
+      )
+    expect([...(await mergedInto()).values()]).not.toContain(keep)
+
+    await client.ingestLink([keep, merge])
+
+    const listed = await mergedInto()
+    expect(listed.get(merge)).toBe(keep)
+    expect(listed.get(keep)).toBeUndefined()
+    // Every page of the list keeps the option.
+    const unmerged = await mergedInto({ excludeMerged: true })
+    expect(unmerged.has(merge)).toBe(false)
+    expect(unmerged.has(keep)).toBe(true)
+    const peer = await client.peer(merge)
+    expect(peer.mergedInto).toBe(keep)
+
+    await client.ingestUnlink({
+      peer: keep,
+      account: {
+        source: account.source,
+        sourceInstance: account.sourceInstance,
+        id: account.id ?? '',
+      },
+    })
+    await peer.refresh()
+    expect(peer.mergedInto).toBeUndefined()
+    expect((await mergedInto({ excludeMerged: true })).has(merge)).toBe(true)
+  })
+
   test('reset shows in status at once', async () => {
     const client = sdk(generateWorkspaceId('ingest-reset'), true)
     await client.ingest(records(8), { derive: 'later' })
@@ -225,7 +314,11 @@ describe('ingest', () => {
       deferred: 0,
       pending: 0,
       queued: 0,
+      derived: 0,
+      failed: 0,
       deleted: 0,
+      held: 0,
+      discarded: 0,
     })
     expect(status.sessions).toBe(0)
   })
@@ -320,5 +413,54 @@ describe('ingest', () => {
     const config = await client.getConfiguration()
     expect(config.organizer?.apply).toBe(false)
     expect(config.organizer?.modelEnabled).toBe(false)
+  })
+})
+
+describe('ingest estimate', () => {
+  beforeAll(async () => {
+    await requireServer()
+  })
+
+  test('ingestEstimate returns sources and total', async () => {
+    const client = sdk(generateWorkspaceId('ingest-estimate'), true)
+    await client.ingest(records(12), { derive: 'later' })
+
+    const estimate = await client.ingestEstimate({ days: [7] })
+
+    expect(estimate.sources).toHaveLength(1)
+    const [source] = estimate.sources
+    expect([source.source, source.sourceInstance]).toEqual([
+      'discord',
+      'guild1',
+    ])
+    expect(source.firstImport.records).toBe(12)
+    expect(source.firstImport.tokens).toBeGreaterThan(0)
+    expect(estimate.total.firstImport.tokens).toBe(source.firstImport.tokens)
+    expect(source.pace.map((p) => p.days)).toEqual([7])
+    expect(source.pace[0].windowEnd).toBeInstanceOf(Date)
+    expect(estimate.total.pace[0].tokensPerMonth).toBe(
+      source.pace[0].tokensPerMonth
+    )
+    expect(estimate.asOf).toBeInstanceOf(Date)
+    expect(estimate.dryRun).toBe(true)
+  })
+
+  test('ingestDerive passes filters', async () => {
+    const client = sdk(generateWorkspaceId('ingest-estimate'), true)
+    await client.ingest(records(5), { derive: 'later' })
+    const estimate = await client.ingestEstimate({ source: 'discord' })
+
+    const released = await client.ingestDerive({
+      source: 'discord',
+      sourceInstance: 'guild1',
+      createdBefore: estimate.asOf,
+    })
+
+    expect(released).toEqual({ pending: 5, remaining: 0 })
+    expect(await client.ingestDerive({ source: 'github' })).toEqual({
+      pending: 0,
+      remaining: 0,
+    })
+    expect((await client.ingestEstimate()).dryRun).toBe(false)
   })
 })

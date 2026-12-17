@@ -481,7 +481,7 @@ def doctor(
                 _add(
                     "Queue health",
                     True,
-                    f"{q.completed_work_units}/{q.total_work_units} completed, {q.pending_work_units} pending",
+                    f"{q.completed_work_units}/{q.total_work_units} completed, {getattr(q, 'failed_work_units', 0)} failed, {q.pending_work_units} pending",
                 )
             except Exception:
                 _add("Queue health", True, "endpoint not available (non-critical)")

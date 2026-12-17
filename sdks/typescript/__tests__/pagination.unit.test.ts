@@ -213,7 +213,7 @@ describe('list methods read on in cursor mode', () => {
 })
 
 describe('ingest lists read on in cursor mode', () => {
-  test('ingestPeople repeats its GET with the cursor', async () => {
+  test('ingestPeers repeats its GET with the cursor', async () => {
     const person = (peerId: string) => ({
       peer_id: peerId,
       accounts: [],
@@ -226,7 +226,7 @@ describe('ingest lists read on in cursor mode', () => {
         path: string,
         options?: { query?: Record<string, unknown> }
       ) => {
-        expect(path.endsWith('/ingest/people')).toBe(true)
+        expect(path.endsWith('/ingest/peers')).toBe(true)
         queries.push(options?.query ?? {})
         if (queries.length === 1) {
           return {
@@ -245,7 +245,7 @@ describe('ingest lists read on in cursor mode', () => {
     const client = new Honcho({ workspaceId: 'workspace-1', apiKey: 'test' })
     ;(client as unknown as { _http: HonchoHTTPClient })._http = http
 
-    const page = await client.ingestPeople({ size: 2 })
+    const page = await client.ingestPeers({ size: 2 })
     const ids = (await collect(page)).map((p) => p.peerId)
 
     expect(ids).toEqual(['a', 'b', 'c'])

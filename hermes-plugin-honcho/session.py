@@ -99,9 +99,11 @@ class HonchoSessionManager(
         self._joined_author_peers: dict[str, set[str]] = {}
         self._sessions_cache: dict[str, Any] = {}
         self._last_idle_sweep_ts: float = 0.0
-        # Bumped (under _cache_lock) whenever _force_reauth rebuilds the client, so an
+        # Bumped (under _cache_lock) whenever the client changes (see _drop_sdk_objects_locked), so an
         # in-flight resolver never stores an object bound to the discarded client.
         self._client_generation = 0
+        # The client the cached peers/sessions were built from: the last one ``honcho`` returned.
+        self._cache_client: Honcho | None = None
 
         # Set when a call still fails auth after a forced token refresh; cleared on the next success.
         self._auth_failure: str | None = None
@@ -126,12 +128,26 @@ class HonchoSessionManager(
         1h access token, and daemon threads can't see the ambient ContextVar profile, so a bare
         ``get_honcho_client()`` would migrate them onto the first-built profile.
 
+        A different client than last time (its slot was evicted, reset or rebuilt) drops the cached peers
+        and sessions: each keeps the client it was built from, and with it a bearer no later refresh reaches.
+
         See #69123, #74065.
         """
-        self._honcho = get_honcho_client(self._config)
-        return self._honcho
+        client = get_honcho_client(self._config)
+        with self._cache_lock:
+            if self._cache_client is not None and client is not self._cache_client:
+                self._drop_sdk_objects_locked()
+            self._honcho = self._cache_client = client
+        return client
 
     # ----- SDK object caches (generation-guarded against client rebuilds) -----
+
+    def _drop_sdk_objects_locked(self) -> None:
+        """Forget the SDK objects bound to a replaced client; resolvers in flight won't store theirs.
+        Caller holds _cache_lock."""
+        self._client_generation += 1
+        self._peers_cache.clear()
+        self._sessions_cache.clear()
 
     def _cached_sdk_object(self, cache: dict[str, Any], key: str, fetch: Any) -> Any:
         """Get-or-fetch from ``cache``; a fetch that straddles a client rebuild is not cached."""
@@ -185,25 +201,29 @@ class HonchoSessionManager(
         self, session_id: str, user_peer: Any, assistant_peer: Any, *, existing: bool
     ) -> bool:
         """Join both peers to the session observing only themselves: each peer's memory is its own view, and
-        nobody observes the other. A session that already had messages may hold older flags (the AI peer used
-        to observe the user), and joining keeps stored flags, so those are set explicitly. False when auth died
-        mid-way (already recorded by _authed_call)."""
+        nobody observes the other. With ``observeAi: false`` the agent's peer is not observed at all (#1707): a
+        session-level flag overrides the peer's own on the server, so this is the only place it can be turned
+        off. A session that already had messages may hold older flags (the AI peer used to observe the user),
+        and joining keeps stored flags, so those are set explicitly. False when auth died mid-way (already
+        recorded by _authed_call)."""
         try:
-            peers = (user_peer, assistant_peer)
+            observe_ai = getattr(self._config, "observe_ai", True) is not False
+            joins = (
+                (user_peer, observe_self()),
+                (assistant_peer, observe_self(observe_me=observe_ai)),
+            )
             self._authed_call(
                 "session peer setup",
-                lambda: self._sdk_session(session_id).add_peers(
-                    [(peer, observe_self()) for peer in peers]
-                ),
+                lambda: self._sdk_session(session_id).add_peers(list(joins)),
             )
             if existing:
                 self._authed_call(
                     "session peer configuration",
                     lambda: [
                         self._sdk_session(session_id).set_peer_configuration(
-                            peer, observe_self()
+                            peer, config
                         )
-                        for peer in peers
+                        for peer, config in joins
                     ],
                 )
         except HonchoAuthError:
@@ -243,11 +263,15 @@ class HonchoSessionManager(
         existing = self._session_has_messages(session_id)
         if self._scopes and not existing:
             scopes = list(self._scopes)
+            with self._cache_lock:
+                generation = self._client_generation
             created = self._authed_call(
                 "session scopes", lambda: self.honcho.session(session_id, scopes=scopes)
             )
             with self._cache_lock:
-                self._sessions_cache[session_id] = created
+                # Not across a client change: the object would keep the discarded client's bearer.
+                if self._client_generation == generation:
+                    self._sessions_cache[session_id] = created
         if self._configure_session_peers(
             session_id, user_peer, assistant_peer, existing=existing
         ):
@@ -480,10 +504,12 @@ class HonchoSessionManager(
         return False
 
     def _async_writer_loop(self) -> None:
-        """Background daemon thread: drains the async write queue, retrying each batch once."""
+        """Background daemon thread: drains the async write queue, retrying each batch once. Idle, it blocks until
+        a batch or the shutdown sentinel arrives, with no periodic wake-up: a gateway keeps one writer per cached
+        agent, and each wake-up takes the GIL from its event loop (#1585)."""
         while True:
             try:
-                item = self._async_queue.get(timeout=5)
+                item = self._async_queue.get()
                 if item is _ASYNC_SHUTDOWN:
                     break
                 if not self._try_flush(
@@ -501,8 +527,6 @@ class HonchoSessionManager(
                         logging.ERROR,
                         "Honcho async write retry failed, dropping batch",
                     )
-            except queue.Empty:
-                continue
             except Exception as e:
                 logger.error("Honcho async writer error: %s", e)
 
@@ -589,15 +613,20 @@ class HonchoSessionManager(
     def _drain_async_queue(self, deadline: float | None = None) -> list[HonchoSession]:
         """Flush every queued session inline. Returns the sessions ``deadline`` left unflushed."""
         skipped: list[HonchoSession] = []
+        took_shutdown = False
         while not self._async_queue.empty():
             try:
                 item = self._async_queue.get_nowait()
             except queue.Empty:
                 break
-            if item is not _ASYNC_SHUTDOWN and not self._flush_session_before(
-                item, deadline
-            ):
+            if item is _ASYNC_SHUTDOWN:
+                took_shutdown = True
+            elif not self._flush_session_before(item, deadline):
                 skipped.append(item)
+        if took_shutdown:
+            # The writer may still be inside an upload the shutdown join gave up on. It blocks on the queue, so it
+            # needs the sentinel back to stop once that upload returns.
+            self._async_queue.put(_ASYNC_SHUTDOWN)
         return skipped
 
     def _ensure_async_writer_locked(self) -> None:

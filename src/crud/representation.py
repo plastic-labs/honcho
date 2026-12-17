@@ -89,6 +89,8 @@ class RepresentationManager:
         session_name: str,
         message_created_at: datetime.datetime,
         message_level_configuration: ResolvedConfiguration,
+        *,
+        run_id: str | None = None,
     ) -> crud.CreateDocumentsResult:
         """
         Save Representation objects to the collection as a set of documents.
@@ -98,6 +100,9 @@ class RepresentationManager:
             message_ids: Message ID range to link with observations
             session_name: Session name to link with existing summary context
             message_created_at: Timestamp when the message was created
+            run_id: Id of the run the save belongs to (the deriver batch's),
+                carried by the embedding call's telemetry events. None for a
+                save outside a run.
 
         Returns:
             The result of document creation, including saved documents and
@@ -132,6 +137,7 @@ class RepresentationManager:
             with embedding_call_purpose(
                 EmbeddingCallPurpose.CREATE_OBSERVATIONS.value,
                 workspace_name=self.workspace_name,
+                run_id=run_id,
                 parent_category="representation",
             ):
                 embeddings = await embedding_client.simple_batch_embed(

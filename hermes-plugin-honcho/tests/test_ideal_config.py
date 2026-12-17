@@ -216,7 +216,7 @@ def test_auto_recall_off_leaves_honcho_to_its_tools():
     )
 
 
-def test_running_out_of_credits_is_told_while_it_lasts_and_tools_say_why():
+def test_running_out_of_credits_is_told_while_it_lasts_and_tools_say_why(monkeypatch):
     """Honcho answers 402 when the account is out of credits. Recall and saves fail silently otherwise, so every
     turn tells the model (to tell the user, once) and a tool call names the cause instead of an empty answer."""
     from honcho.http.exceptions import APIError
@@ -227,9 +227,12 @@ def test_running_out_of_credits_is_told_while_it_lasts_and_tools_say_why():
     cfg = HonchoClientConfig(
         api_key="k", enabled=True, peer_name="user", ai_peer="hermes"
     )
-    with patch("hermes_plugin_honcho.session.get_honcho_client", return_value=client):
-        manager = HonchoSessionManager(config=cfg)
-        manager.get_or_create("chat-1")
+    # For the whole test: the manager drops the peers it cached on a client it no longer gets back.
+    monkeypatch.setattr(
+        "hermes_plugin_honcho.session.get_honcho_client", lambda *a, **k: client
+    )
+    manager = HonchoSessionManager(config=cfg)
+    manager.get_or_create("chat-1")
     provider = HonchoMemoryProvider()
     provider._config, provider._manager, provider._session_key = cfg, manager, "chat-1"
     provider._session_initialized = True

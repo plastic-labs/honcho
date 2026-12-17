@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
+import httpx2
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
@@ -56,8 +57,8 @@ def sampled_store(
 
 
 def _wrapped_probe_outage() -> APIConnectionError:
-    error = APIConnectionError(request=httpx.Request("GET", "https://vector.test"))
-    error.__cause__ = httpx.ConnectError("offline")
+    error = APIConnectionError(request=httpx2.Request("GET", "https://vector.test"))
+    error.__cause__ = httpx2.ConnectError("offline")
     return error
 
 

@@ -12,7 +12,7 @@ from src.config import settings
 from src.db import tenant_context
 from src.utils.formatting import utc_now_iso
 
-from .exceptions import AuthenticationException
+from .exceptions import AuthenticationException, ResourceNotFoundException
 
 logger = logging.getLogger(__name__)
 
@@ -266,6 +266,22 @@ def require_auth(
             scope_name=request.path_params.get(scope_name) if scope_name else None,
             authorize_body=authorize_body,
         )
+        # region ai
+        # The tenant fence: JWTs are stateless and cannot be revoked, so a token
+        # must stop working once its tenant is being deleted, and a token whose
+        # tenant is not registered (one already deleted, say) must not run its
+        # request. Both are answered as if the tenant does not exist.
+        # Imported here: the fence imports crud, and crud imports utils.scopes,
+        # which imports this module.
+        # endregion
+        from src.utils.tenant_fence import is_tenant_refused
+
+        if (
+            settings.MULTI_TENANT
+            and jwt_params.tn
+            and await is_tenant_refused(jwt_params.tn)
+        ):
+            raise ResourceNotFoundException("Tenant not found")
         # region ai
         # Bind the resolved tenant for the whole request. This is a
         # yield-dependency, so FastAPI runs the teardown AFTER the response — meaning

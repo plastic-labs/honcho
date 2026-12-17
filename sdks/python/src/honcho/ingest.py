@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+import datetime
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 from .api_types import (
@@ -44,3 +45,32 @@ def offset_results(data: Any, offset: int) -> list[IngestRecordResult]:
         result.model_copy(update={"index": result.index + offset})
         for result in IngestResponse.model_validate(data).records
     ]
+
+
+def derive_body(
+    source: str | None,
+    source_instance: str | None,
+    created_before: datetime.datetime | None,
+) -> dict[str, Any] | None:
+    """The derive call's body; none without filters, so it releases everything."""
+    body = {
+        "source": source,
+        "source_instance": source_instance,
+        "created_before": created_before.isoformat() if created_before else None,
+    }
+    body = {key: value for key, value in body.items() if value is not None}
+    return body or None
+
+
+def estimate_query(
+    days: Sequence[int] | None, source: str | None, source_instance: str | None
+) -> dict[str, Any]:
+    """The estimate call's query; the server's defaults for what is left out."""
+    query: dict[str, Any] = {}
+    if days is not None:
+        query["days"] = list(days)
+    if source is not None:
+        query["source"] = source
+    if source_instance is not None:
+        query["source_instance"] = source_instance
+    return query

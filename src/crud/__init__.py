@@ -4,6 +4,7 @@ from .collection import (
     get_or_create_collection,
     invalidate_collection_cache,
     merge_collection_internal_metadata_value,
+    merge_observer_collections_internal_metadata_value,
     record_explicit_documents,
     update_collection_internal_metadata,
 )
@@ -26,11 +27,13 @@ from .document import (
     get_child_observations,
     get_documents_by_ids,
     get_documents_with_filters,
+    get_explicit_sessions,
     query_documents,
     query_documents_most_derived,
     query_documents_recent,
     query_explicit_documents_after,
     query_external_vector_document_ids,
+    soft_delete_session_explicit_documents,
     summarize_documents_by_level,
 )
 from .dream_history import (
@@ -120,6 +123,7 @@ from .workspace import (
     get_workspace_uncached,
     update_workspace,
 )
+from .write_receipt import get_receipt
 
 __all__ = [
     "get_workspace_stats",
@@ -141,6 +145,8 @@ __all__ = [
     "get_collection_internal_metadata_value",
     "invalidate_collection_cache",
     "merge_collection_internal_metadata_value",
+    "merge_observer_collections_internal_metadata_value",
+    "soft_delete_session_explicit_documents",
     # Deriver
     "cleanup_stale_work_units",
     "get_deriver_metrics",
@@ -155,6 +161,7 @@ __all__ = [
     "get_child_observations",
     "get_documents_by_ids",
     "get_documents_with_filters",
+    "get_explicit_sessions",
     "query_documents",
     "query_documents_most_derived",
     "query_documents_recent",
@@ -213,6 +220,7 @@ __all__ = [
     "SessionDeletionResult",
     "get_sessions",
     "get_or_create_session",
+    "get_receipt",
     "get_session",
     "update_session",
     "delete_session",

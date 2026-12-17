@@ -10,6 +10,7 @@ the new records' derivation (src/deriver/ingest_enqueue.py).
 `derive: "later"` and queues them the same way.
 """
 
+import datetime
 import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
@@ -26,6 +27,7 @@ from fastapi import (
     Query,
 )
 from fastapi_pagination.bases import AbstractParams
+from sqlalchemy import func, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,16 +38,25 @@ from src.crud.ingest import (
     IngestRaced,
     after_commit,
     count_deferred,
+    in_dry_run_now,
     ingest_batch,
     release_deferred,
 )
 from src.crud.ingest_decisions import decisions_query, record_account
 from src.crud.ingest_decisions import to_schema as decision_schema
+from src.crud.ingest_estimate import first_import, pace
+from src.crud.ingest_hold import (
+    HoldOutcome,
+    after_release,
+    announce_messages,
+    discard_people,
+    release_people,
+)
 from src.crud.ingest_link import link_directly, reset_import, unlink_account
 from src.crud.ingest_refresh import queue_refresh
 from src.crud.ingest_status import (
     get_ingest_status,
-    people_query,
+    peers_query,
     require_auto_workspace,
     require_auto_workspaces_enabled,
     session_summaries,
@@ -72,11 +83,10 @@ from src.crud.session import session_cache_key
 from src.dependencies import db, read_db
 from src.deriver.ingest_enqueue import enqueue_session
 from src.dreamer.dream_scheduler import get_dream_scheduler
-from src.exceptions import ResourceNotFoundException
+from src.exceptions import ResourceNotFoundException, ValidationException
 from src.reconciler.embed_now import embed_task_gate
 from src.security import require_auth
 from src.telemetry import prometheus_metrics
-from src.telemetry.events import MessageCreatedEvent, emit
 from src.utils.pagination import (
     CursorPage,
     Page,
@@ -227,8 +237,15 @@ async def ingest(
     Experimental: ingest may change or stop working without notice.
     """
     require_auto_workspaces_enabled()
+    # Read once, so a retry after the first attempt ended the dry run still
+    # treats this batch's accounts as the initial import.
+    began_in_dry_run = await in_dry_run_now(db, workspace_id)
     outcome = await _with_retries(
-        db, workspace_id, lambda: ingest_batch(db, workspace_id, batch)
+        db,
+        workspace_id,
+        lambda: ingest_batch(
+            db, workspace_id, batch, began_in_dry_run=began_in_dry_run
+        ),
     )
 
     await after_commit(workspace_id, outcome)
@@ -247,21 +264,10 @@ async def ingest(
     if settings.METRICS.ENABLED:
         _record_outcomes(results)
 
-    for session_name, message_ids in outcome.created_messages.items():
-        if settings.METRICS.ENABLED:
-            prometheus_metrics.record_messages_created(
-                count=len(message_ids), workspace_name=workspace_id
-            )
-        emit(
-            MessageCreatedEvent(
-                workspace_name=workspace_id,
-                session_name=session_name,
-                message_count=len(message_ids),
-                total_tokens=outcome.created_token_counts[session_name],
-                source="ingest",
-                last_message_id=message_ids[-1],
-            )
-        )
+    announce_messages(
+        workspace_id, outcome.created_messages, outcome.created_token_counts
+    )
+    for message_ids in outcome.created_messages.values():
         # Embed immediately so ingested messages are searchable within seconds;
         # the reconciler is the fallback, as on the message route. Deferred
         # messages have no embedding rows until they're released.
@@ -286,23 +292,27 @@ async def ingest(
 )
 async def derive(
     workspace_id: str = Path(..., description="ID of the workspace"),
+    body: schemas.IngestDeriveRequest | None = Body(default=None),
     db: AsyncSession = db,
 ) -> schemas.IngestDeriveResponse:
     """Derive records that were ingested with `derive: "later"`.
 
     Each call releases up to 1,000 deferred records, a session at a time, and
-    queues their derivation. Call again until `remaining` is 0. Configuration
-    and observers are resolved when a record is queued, not when it was
-    ingested. Only workspace and admin keys may call it.
+    queues their derivation. Call again until `remaining` is 0. The body, when
+    given, narrows what is released and counted: one source's sessions, whole,
+    and records stored before a time. Any derive ends the workspace's dry run,
+    for every source. Configuration and observers are resolved when a record is
+    queued, not when it was ingested. Only workspace and admin keys may call it.
 
     Experimental: ingest may change or stop working without notice.
     """
     require_auto_workspaces_enabled()
+    filters = (body or schemas.IngestDeriveRequest()).model_dump()
     released = await _with_retries(
-        db, workspace_id, lambda: release_deferred(db, workspace_id)
+        db, workspace_id, lambda: release_deferred(db, workspace_id, **filters)
     )
     await _enqueue(db, workspace_id, released.sessions)
-    remaining = await count_deferred(db, workspace_id)
+    remaining = await count_deferred(db, workspace_id, **filters)
     await db.commit()
     return schemas.IngestDeriveResponse(pending=released.pending, remaining=remaining)
 
@@ -322,7 +332,7 @@ async def status(
 ) -> schemas.IngestStatus:
     """What the workspace's imports produced, for review before deriving.
 
-    Records by derivation state, the tokens still deferred, and how many people
+    Records by derivation state, the tokens still deferred, and how many peers
     and sessions the records map to, with how many of each are not modeled.
     Only workspace and admin keys may call it.
 
@@ -333,32 +343,146 @@ async def status(
 
 
 @router.get(
-    "/people",
-    response_model=Page[schemas.IngestPerson] | CursorPage[schemas.IngestPerson],
+    "/estimate",
+    response_model=schemas.IngestEstimate,
     dependencies=[Depends(require_auth(workspace_name="workspace_id"))],
     responses={
         404: {"model": schemas.ErrorResponse, "description": "Workspace not found"},
         409: {"model": schemas.ErrorResponse, "description": "Not an auto workspace"},
     },
 )
-async def people(
+async def estimate(
     workspace_id: str = Path(..., description="ID of the workspace"),
+    days: list[int] = Query(
+        default=[7, 30],
+        description="Pace windows in days, 1 to 365, at most 4",
+    ),
+    source: str | None = Query(
+        default=None,
+        description="Only this source: its pace, and the first import of the"
+        + " sessions deriving it would release",
+    ),
+    source_instance: str | None = Query(
+        default=None, description="With `source`: only this instance of it"
+    ),
+    db: AsyncSession = read_db,
+) -> schemas.IngestEstimate:
+    """The tokens the workspace's imports will derive, per source instance.
+
+    `first_import`: the deferred records that will be derived. `pace`: tokens
+    per month at the pace of each window, by the messages' own times; a window
+    ends at the source's newest message. Only what the deriver will model is
+    counted, and these are the tokens hosted Honcho bills for ingestion. Only
+    workspace and admin keys may call it.
+
+    Experimental: ingest may change or stop working without notice.
+    """
+    windows = sorted(set(days))
+    if not windows or len(windows) > 4 or not all(1 <= d <= 365 for d in windows):
+        raise ValidationException("days takes 1 to 4 windows, each 1 to 365")
+    if source_instance is not None and source is None:
+        raise ValidationException("source_instance needs source")
+    workspace = await require_auto_workspace(db, workspace_id)
+    as_of = await db.scalar(select(func.statement_timestamp()))
+    assert as_of is not None
+    first = await first_import(
+        db, workspace, as_of=as_of, source=source, source_instance=source_instance
+    )
+    paced = await pace(
+        db, workspace, days=windows, source=source, source_instance=source_instance
+    )
+    sources: list[schemas.IngestEstimateSource] = []
+    for key in sorted({*first, *paced}, key=lambda k: (k.source, k.source_instance)):
+        totals = first.get(key)
+        sources.append(
+            schemas.IngestEstimateSource(
+                source=key.source,
+                source_instance=key.source_instance,
+                first_import=schemas.IngestEstimateTotals(
+                    records=totals.records if totals else 0,
+                    tokens=totals.tokens if totals else 0,
+                ),
+                pace=[schemas.IngestEstimatePace(**vars(p)) for p in paced.get(key, [])]
+                or [
+                    schemas.IngestEstimatePace(
+                        days=d,
+                        window_end=None,
+                        covered_days=0.0,
+                        partial=True,
+                        records=0,
+                        tokens=0,
+                        tokens_per_month=0,
+                    )
+                    for d in windows
+                ],
+            )
+        )
+    return schemas.IngestEstimate(
+        sources=sources,
+        total=schemas.IngestEstimateTotal(
+            first_import=schemas.IngestEstimateTotals(
+                records=sum(s.first_import.records for s in sources),
+                tokens=sum(s.first_import.tokens for s in sources),
+            ),
+            pace=[
+                schemas.IngestEstimateTotalPace(
+                    days=d,
+                    tokens_per_month=sum(s.pace[i].tokens_per_month for s in sources),
+                )
+                for i, d in enumerate(windows)
+            ],
+        ),
+        as_of=as_of,
+        dry_run=workspace.ingest_derived_at is None,
+    )
+
+
+@router.get(
+    "/peers",
+    response_model=Page[schemas.IngestPeer] | CursorPage[schemas.IngestPeer],
+    dependencies=[Depends(require_auth(workspace_name="workspace_id"))],
+    responses={
+        404: {"model": schemas.ErrorResponse, "description": "Workspace not found"},
+        409: {"model": schemas.ErrorResponse, "description": "Not an auto workspace"},
+    },
+)
+async def peers(
+    workspace_id: str = Path(..., description="ID of the workspace"),
+    since: datetime.datetime | None = Query(
+        None,
+        description="Count only records whose message is from this time on, by the"
+        + " message's own time, and rank by that count",
+    ),
+    until: datetime.datetime | None = Query(
+        None,
+        description="Count only records whose message is from before this time",
+    ),
     params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
 ):
     """The peers created for imported accounts, most records first.
 
     Each lists its accounts (source, ID and display name), how many records
-    they wrote, and whether the peer is modeled. Only workspace and admin keys
-    may call it.
+    they wrote, and whether the peer is modeled. With `since` or `until`,
+    `messages` counts the records in that window and the list is ranked by it;
+    peers with none there are listed with 0. Only workspace and admin keys may
+    call it.
     Experimental: ingest may change or stop working without notice.
 
     """
+    # A time without an offset is UTC.
+    since = since.replace(tzinfo=datetime.UTC) if since and not since.tzinfo else since
+    until = until.replace(tzinfo=datetime.UTC) if until and not until.tzinfo else until
+    if since is not None and until is not None and since >= until:
+        raise ValidationException("since must be before until")
     await require_auto_workspace(db, workspace_id)
     # Rows, not entities: there is nothing to deduplicate, and the accounts
     # column holds JSON, which can't be hashed.
     return await paginate_offset_or_cursor(
-        db, people_query(workspace_id), params, unique=False
+        db,
+        peers_query(workspace_id, since=since, until=until),
+        params,
+        unique=False,
     )
 
 
@@ -402,7 +526,7 @@ _LINK_RESPONSES: dict[int | str, dict[str, Any]] = {
     404: {"model": schemas.ErrorResponse, "description": "Workspace or peer not found"},
     409: {
         "model": schemas.ErrorResponse,
-        "description": "Not an auto workspace, or the people involved already have"
+        "description": "Not an auto workspace, or the peers involved already have"
         + " imported messages: reset the import first",
     },
     503: {
@@ -424,14 +548,14 @@ async def link(
     body: schemas.IngestLink = Body(...),
     db: AsyncSession = db,
 ) -> schemas.IngestLinkResult:
-    """Link imported people into one.
+    """Link imported peers into one.
 
-    Every account of the other people maps to the first from now on, so every
+    Every account of the other peers maps to the first from now on, so every
     later import puts their records on one person. During the dry run, the
-    records already stored move too: the kept person becomes their author and
-    takes the merged people's places in sessions (`moved_records`,
+    records already stored move too: the kept peer becomes their author and
+    takes the merged peers' places in sessions (`moved_records`,
     `sessions`). Once the dry run has ended nothing already imported moves:
-    the people being merged must have no imported messages, so reset the
+    the peers being merged must have no imported messages, so reset the
     import (`POST /ingest/reset`), link, then import again. Either way,
     nothing may have been derived about them. Logged in
     `GET /ingest/decisions`. Only workspace and admin keys may call it.
@@ -439,14 +563,19 @@ async def link(
     Experimental: ingest may change or stop working without notice.
     """
     await require_auto_workspace(db, workspace_id)
-    result = await _with_retries(
-        db, workspace_id, lambda: link_directly(db, workspace_id, body.peers)
-    )
+    released: list[HoldOutcome] = []
+
+    async def attempt() -> schemas.IngestLinkResult:
+        released.clear()
+        return await link_directly(db, workspace_id, body.peers, released=released)
+
+    result = await _with_retries(db, workspace_id, attempt)
     await db.commit()
     for name in body.peers:
         await safe_cache_delete(peer_cache_key(workspace_id, name))
     for name in result.sessions:
         await safe_cache_delete(session_cache_key(workspace_id, name))
+    await after_release(db, workspace_id, released)
     return result
 
 
@@ -463,8 +592,8 @@ async def unlink(
 ) -> schemas.IngestUnlinkResult:
     """Take a linked account back out.
 
-    The account maps to the person it was linked from again. During the dry
-    run its stored records go back to that person, who rejoins their
+    The account maps to the peer it was linked from again. During the dry
+    run its stored records go back to that peer, who rejoins their
     sessions; once the dry run has ended, its records must not be imported
     yet: reset the import first. Logged in `GET /ingest/decisions`. Only
     workspace and admin keys may call it.
@@ -485,6 +614,81 @@ async def unlink(
     return result
 
 
+_HOLD_RESPONSES: dict[int | str, dict[str, Any]] = {
+    404: {"model": schemas.ErrorResponse, "description": "Workspace not found"},
+    409: {
+        "model": schemas.ErrorResponse,
+        "description": "Not an auto workspace, or a peer has nothing held",
+    },
+    503: {
+        "model": schemas.ErrorResponse,
+        "description": "Contention outlasted the retries; nothing changed. Calling"
+        + " again is safe.",
+    },
+}
+
+
+@router.post(
+    "/release",
+    response_model=schemas.IngestHoldResult,
+    dependencies=[Depends(require_auth(workspace_name="workspace_id"))],
+    responses=_HOLD_RESPONSES,
+)
+async def release(
+    workspace_id: str = Path(..., description="ID of the workspace"),
+    body: schemas.IngestPeers = Body(...),
+    db: AsyncSession = db,
+) -> schemas.IngestHoldResult:
+    """Release peers whose accounts were held for review.
+
+    After the dry run, records from an account the workspace hadn't seen wait,
+    unwritten, until someone decides who it is. Releasing writes them as
+    messages by the peer, in their sessions, and queues their derivation;
+    the peer joins the sessions of the records it took part in. To put a held
+    account on a peer who already exists, link them instead
+    (`POST /ingest/link`). Logged in `GET /ingest/decisions`. Only workspace
+    and admin keys may call it.
+
+    Experimental: ingest may change or stop working without notice.
+    """
+    await require_auto_workspace(db, workspace_id)
+    outcome = await _with_retries(
+        db, workspace_id, lambda: release_people(db, workspace_id, body.peers)
+    )
+    await db.commit()
+    await after_release(db, workspace_id, [outcome])
+    return schemas.IngestHoldResult(peers=outcome.peers, records=outcome.records)
+
+
+@router.post(
+    "/discard",
+    response_model=schemas.IngestHoldResult,
+    dependencies=[Depends(require_auth(workspace_name="workspace_id"))],
+    responses=_HOLD_RESPONSES,
+)
+async def discard(
+    workspace_id: str = Path(..., description="ID of the workspace"),
+    body: schemas.IngestPeers = Body(...),
+    db: AsyncSession = db,
+) -> schemas.IngestHoldResult:
+    """Discard peers whose accounts were held for review.
+
+    Their held records are dropped, with nothing kept, and every later record
+    from those accounts is dropped as it arrives. Logged in
+    `GET /ingest/decisions`. Only workspace and admin keys may call it.
+
+    Experimental: ingest may change or stop working without notice.
+    """
+    await require_auto_workspace(db, workspace_id)
+    outcome = await _with_retries(
+        db, workspace_id, lambda: discard_people(db, workspace_id, body.peers)
+    )
+    await db.commit()
+    for name in outcome.peers:
+        await safe_cache_delete(peer_cache_key(workspace_id, name))
+    return schemas.IngestHoldResult(peers=outcome.peers, records=outcome.records)
+
+
 @router.post(
     "/reset",
     response_model=schemas.IngestResetResponse,
@@ -500,7 +704,7 @@ async def reset(
 
     Each session is marked inactive at once and deleted in the background, as
     `DELETE /sessions/{id}` does, with its messages, memberships and ingest
-    records. People, their configuration and links stay; a session's own
+    records. Peers, their configuration and links stay; a session's own
     configuration goes with it. `GET /ingest/status` counts only active
     sessions, so it shows the reset straight away. Only workspace and admin
     keys may call it.
@@ -688,8 +892,8 @@ _SUGGESTION_RESPONSES: dict[int | str, dict[str, Any]] = {
     409: {
         "model": schemas.ErrorResponse,
         "description": "Not an auto workspace; the suggestion was already decided the"
-        + " other way; the people have imported messages (reset the import first);"
-        + " or a bot's person holds other accounts too",
+        + " other way; the peers have imported messages (reset the import first);"
+        + " or a bot's peer holds other accounts too",
     },
     422: {
         "model": schemas.ErrorResponse,
@@ -767,7 +971,7 @@ async def list_suggestions(
     """What the organizer noticed about the imports, strongest first, with the evidence.
 
     A `same_person` suggestion names two accounts that look like one person,
-    as they were when it was made, the person each maps to now (`linked` once
+    as they were when it was made, the peer each maps to now (`linked` once
     they're one), and the person accepting it would keep (`keeps`). A `bot`
     one names an account that looks like a bot its source didn't flag, and a
     `noisy_session` one a session whose records come mostly from bots
@@ -820,13 +1024,13 @@ async def accept(
 ) -> schemas.IngestSuggestionAccepted:
     """Accept a suggestion.
 
-    A `same_person` suggestion is `POST /ingest/link` for its two people,
+    A `same_person` suggestion is `POST /ingest/link` for its two peers,
     keeping the one in its `keeps` (or `keep`): during the dry run their
     stored records move, and after it the import must be reset first, as for
     a link. Accepting a pair that is already one person just marks it
     accepted, which is how a person confirms a suggestion the organizer
     applied. A `bot` suggestion turns `observe_me` off
-    for the account's person, refused when that person holds other accounts
+    for the account's peer, refused when that peer holds other accounts
     too; a `noisy_session` one turns reasoning off for the session. Both apply
     to records derived from then on, as excluding them by hand does. Only
     workspace and admin keys may call it.
@@ -834,11 +1038,17 @@ async def accept(
     Experimental: ingest may change or stop working without notice.
     """
     await require_auto_workspace(db, workspace_id)
-    row, link_result = await _with_retries(
-        db,
-        workspace_id,
-        lambda: accept_suggestion(db, workspace_id, suggestion_id, body.keep),
-    )
+    released: list[HoldOutcome] = []
+
+    async def attempt() -> tuple[
+        models.IngestSuggestion, schemas.IngestLinkResult | None
+    ]:
+        released.clear()
+        return await accept_suggestion(
+            db, workspace_id, suggestion_id, body.keep, released=released
+        )
+
+    row, link_result = await _with_retries(db, workspace_id, attempt)
     # Read again: a retry's rollback expired what was read before it.
     workspace = await require_auto_workspace(db, workspace_id)
     peers = await current_peers(db, workspace_id, [a["subject"] for a in row.accounts])
@@ -856,6 +1066,7 @@ async def accept(
                 await safe_cache_delete(session_cache_key(workspace_id, name))
         for name in touched:
             await safe_cache_delete(peer_cache_key(workspace_id, name))
+    await after_release(db, workspace_id, released)
     return schemas.IngestSuggestionAccepted(suggestion=accepted, link=link_result)
 
 
@@ -904,7 +1115,7 @@ async def undo(
     """Take back the link an applied or accepted `same_person` suggestion made.
 
     Only during the dry run. Every account the link moved goes back to the
-    person it was on before, with its stored records and its places in
+    peer it was on before, with its stored records and its places in
     sessions; one unlinked by hand since stays where it is. The suggestion
     becomes `dismissed`, so the organizer never applies it again.
     Logged in `GET /ingest/decisions`. Only workspace and admin keys may call
@@ -945,14 +1156,14 @@ async def list_decisions(
     peer_id: str | None = Query(
         None,
         max_length=512,
-        description="Only decisions about this person: kept, merged, or the"
-        + " person one of its accounts mapped to when decided",
+        description="Only decisions about this peer: kept, merged, or the"
+        + " peer one of its accounts mapped to when decided",
     ),
     record_id: str | None = Query(
         None,
         max_length=64,
         description="Only decisions about the account that wrote this record:"
-        + " why the record is on the person it is",
+        + " why the record is on the peer it is",
     ),
     params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
@@ -963,7 +1174,7 @@ async def list_decisions(
     dismissed or undid, with the suggestion's evidence as it was then; every
     suggestion a refresh promoted to `high` or dropped (to `low`, withdrawn, or
     an applied link taken back because its accounts talk to each other); and
-    every link and unlink a person made directly. Like the suggestions, it can
+    every link and unlink a peer made directly. Like the suggestions, it can
     reveal that two accounts are one person, so only workspace and admin keys
     may call it.
 

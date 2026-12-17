@@ -6,3 +6,7 @@ openapi: get /v3/workspaces/{workspace_id}/graph/overview
 <Warning>
 The conclusion graph is experimental: this endpoint may change or stop working without notice. Only admin and workspace keys can call it.
 </Warning>
+
+Perspectives whose observer is a scope are left out, as scope peers are from the peer list. Pass `include_scopes=true` to list them too.
+
+`conclusions` is what a graph request that names no observer returns and what `GRAPH_MAX_CONCLUSIONS` is compared with: every live conclusion outside the perspectives whose observer is a scope, even when `include_scopes=true` lists those. A scope perspective's own `conclusions` counts its copies, since a request for that perspective returns them.

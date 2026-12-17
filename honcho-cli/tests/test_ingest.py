@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,13 @@ from honcho import ConflictError, NotFoundError
 from honcho.api_types import (
     IngestAccount,
     IngestDeriveResponse,
-    IngestPerson,
+    IngestEstimatePace,
+    IngestEstimateResponse,
+    IngestEstimateSource,
+    IngestEstimateTotal,
+    IngestEstimateTotalPace,
+    IngestEstimateTotals,
+    IngestPeer,
     IngestRecordCounts,
     IngestRecordResult,
     IngestResponse,
@@ -250,10 +257,8 @@ def test_an_unknown_derive_mode_is_refused(cfg, runner, tmp_path):
 # --- status and exclusions ------------------------------------------------------
 
 
-def _person(
-    peer_id: str, name: str, messages: int, modeled: bool = True
-) -> IngestPerson:
-    return IngestPerson(
+def _person(peer_id: str, name: str, messages: int, modeled: bool = True) -> IngestPeer:
+    return IngestPeer(
         peer_id=peer_id,
         display_name=name,
         accounts=[
@@ -293,20 +298,21 @@ SESSIONS = [
 STATUS = IngestStatusResponse(
     records=IngestRecordCounts(deferred=58, pending=0, queued=0),
     deferred_tokens=1234,
-    people=4,
-    people_not_modeled=0,
+    peers=4,
+    peers_not_modeled=0,
     sessions=2,
     sessions_not_modeled=0,
 )
 
 
 def _review_client(**extra) -> MagicMock:
-    return _client(
-        ingest_status=MagicMock(return_value=STATUS),
-        ingest_people=MagicMock(return_value=iter(PEOPLE)),
-        ingest_sessions=MagicMock(return_value=iter(SESSIONS)),
-        **extra,
-    )
+    methods = {
+        "ingest_status": MagicMock(return_value=STATUS),
+        "ingest_peers": MagicMock(return_value=iter(PEOPLE)),
+        "ingest_sessions": MagicMock(return_value=iter(SESSIONS)),
+        "ingest_estimate": MagicMock(return_value=ESTIMATE),
+    }
+    return _client(**{**methods, **extra})
 
 
 def _status(runner: CliRunner, client: MagicMock) -> Result:
@@ -322,7 +328,7 @@ def test_status_lists_people_and_sessions(cfg, runner):
     assert result.exit_code == 0, result.stderr
     out = json.loads(result.stdout)
     assert out["status"]["records"]["deferred"] == 58
-    assert [p["peer_id"] for p in out["people"]] == [
+    assert [p["peer_id"] for p in out["peers"]] == [
         "jess-1",
         "alex-1",
         "alex-2",
@@ -404,7 +410,7 @@ def test_an_unknown_person_is_never_created(cfg, runner):
     )
 
     assert result.exit_code == 1
-    assert json.loads(result.stderr)["error"]["code"] == "PERSON_NOT_FOUND"
+    assert json.loads(result.stderr)["error"]["code"] == "PEER_NOT_FOUND"
     peer_cls.assert_not_called()
 
 
@@ -492,9 +498,7 @@ def test_numbers_from_another_credential_are_not_used(cfg, runner):
 
 
 def test_exclusions_need_an_auto_workspace(cfg, runner):
-    client = _client(
-        ingest_people=MagicMock(side_effect=_api_error(ConflictError, 409))
-    )
+    client = _client(ingest_peers=MagicMock(side_effect=_api_error(ConflictError, 409)))
     result = _exclude(runner, ["peer", "exclude", "Jessica"], client)
 
     assert result.exit_code == 1
@@ -506,11 +510,13 @@ def test_exclusions_need_an_auto_workspace(cfg, runner):
 
 def test_derive_releases_everything(cfg, runner):
     derive = MagicMock(return_value=IngestDeriveResponse(pending=58, remaining=0))
+    client = _client(
+        ingest_derive=derive, ingest_estimate=MagicMock(return_value=ESTIMATE)
+    )
     with patch(
-        "honcho_cli.commands.ingest.get_client",
-        return_value=(_client(ingest_derive=derive), _config()),
+        "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
     ):
-        result = runner.invoke(app, ["ingest", "derive", "-w", "ws1"])
+        result = runner.invoke(app, ["ingest", "derive", "-w", "ws1", "--yes"])
 
     assert result.exit_code == 0, result.stderr
     assert json.loads(result.stdout) == {"pending": 58, "remaining": 0}
@@ -535,6 +541,7 @@ def test_derive_watch_follows_the_queue_until_it_is_empty(cfg, runner):
         ingest_derive=MagicMock(
             return_value=IngestDeriveResponse(pending=58, remaining=0)
         ),
+        ingest_estimate=MagicMock(return_value=ESTIMATE),
         # An empty queue with records still pending isn't finished.
         queue_status=MagicMock(
             side_effect=[queue(6, 2), queue(0, 0), queue(1, 1), queue(0, 0)]
@@ -547,11 +554,507 @@ def test_derive_watch_follows_the_queue_until_it_is_empty(cfg, runner):
         ),
         patch("honcho_cli.commands.ingest.time.sleep"),
     ):
-        result = runner.invoke(app, ["ingest", "derive", "--watch", "-w", "ws1"])
+        result = runner.invoke(
+            app, ["ingest", "derive", "--watch", "-w", "ws1", "--yes"]
+        )
 
     assert result.exit_code == 0, result.stderr
     assert json.loads(result.stdout) == {"released": 58, "finished": True}
     assert client.queue_status.call_count == 4
+
+
+def _queue_left(n: int) -> QueueStatusResponse:
+    return QueueStatusResponse(
+        total_work_units=10,
+        completed_work_units=10 - n,
+        in_progress_work_units=n,
+        pending_work_units=0,
+    )
+
+
+def _records(**counts: int) -> IngestRecordCounts:
+    """Record counts as a server that reports derived and failed sends them."""
+    return IngestRecordCounts.model_validate(
+        {"deferred": 0, "pending": 0, "queued": 0, "derived": 0, "failed": 0, **counts}
+    )
+
+
+def test_derive_watch_follows_the_records_until_derived(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    steps = [
+        _records(pending=5, queued=53),
+        _records(queued=10, derived=48),
+        _records(derived=56, failed=2),
+        _records(derived=56, failed=2),
+    ]
+    client = _client(
+        ingest_derive=MagicMock(
+            return_value=IngestDeriveResponse(pending=58, remaining=0)
+        ),
+        ingest_estimate=MagicMock(return_value=ESTIMATE),
+        ingest_status=MagicMock(
+            side_effect=[STATUS.model_copy(update={"records": r}) for r in steps]
+        ),
+        # The receipts settled with one queue item still running: not done yet.
+        queue_status=MagicMock(side_effect=[_queue_left(1), _queue_left(0)]),
+    )
+    with (
+        patch(
+            "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+        ),
+        patch("honcho_cli.commands.ingest.time.sleep"),
+    ):
+        result = runner.invoke(
+            app, ["ingest", "derive", "--watch", "-w", "ws1", "--yes"]
+        )
+
+    assert result.exit_code == 0, result.stderr
+    # Progress is this import's own records; the queue only confirms the end.
+    assert client.queue_status.call_count == 2
+    assert "48 derived · 10 to go" in result.stderr
+    out = " ".join(result.stdout.split())
+    assert "Derivation finished: 56 records derived, 2 failed." in out
+
+
+def _stalled_watch(runner, queue: QueueStatusResponse):
+    """Watch a workspace whose records stay queued, then let the queue empty."""
+    stuck = STATUS.model_copy(update={"records": _records(queued=3, derived=2)})
+    done = STATUS.model_copy(update={"records": _records(derived=5)})
+    client = _client(
+        ingest_derive=MagicMock(
+            return_value=IngestDeriveResponse(pending=5, remaining=0)
+        ),
+        ingest_estimate=MagicMock(return_value=ESTIMATE),
+        ingest_status=MagicMock(side_effect=[stuck, stuck, done]),
+        queue_status=MagicMock(side_effect=[queue, _queue_left(0)]),
+    )
+    clock = iter(range(0, 1000, 100))
+    with (
+        patch(
+            "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+        ),
+        patch("honcho_cli.commands.ingest.time.sleep"),
+        patch("honcho_cli.commands.ingest.time.monotonic", lambda: next(clock)),
+    ):
+        return runner.invoke(app, ["ingest", "derive", "--watch", "-w", "ws1", "--yes"])
+
+
+def test_derive_watch_says_still_running_when_units_are_in_progress(
+    cfg, runner, monkeypatch
+):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+
+    result = _stalled_watch(runner, _queue_left(2))
+
+    assert result.exit_code == 0, result.stderr
+    err = " ".join(result.stderr.split())
+    assert "still running" in err
+    assert "waiting to batch" not in err
+
+
+def test_derive_watch_says_waiting_to_batch_when_nothing_is_running(
+    cfg, runner, monkeypatch
+):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    idle = QueueStatusResponse(
+        total_work_units=10,
+        completed_work_units=9,
+        in_progress_work_units=0,
+        pending_work_units=1,
+    )
+
+    result = _stalled_watch(runner, idle)
+
+    assert result.exit_code == 0, result.stderr
+    err = " ".join(result.stderr.split())
+    assert "waiting to batch" in err
+    assert "still running" not in err
+
+
+def test_derive_watch_separates_queue_wait_from_record_counts(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    steps = [_records(derived=48), _records(derived=48), _records(derived=48)]
+    client = _client(
+        ingest_derive=MagicMock(
+            return_value=IngestDeriveResponse(pending=48, remaining=0)
+        ),
+        ingest_estimate=MagicMock(return_value=ESTIMATE),
+        ingest_status=MagicMock(
+            side_effect=[STATUS.model_copy(update={"records": r}) for r in steps]
+        ),
+        queue_status=MagicMock(side_effect=[_queue_left(7), _queue_left(0)]),
+    )
+    with (
+        patch(
+            "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+        ),
+        patch("honcho_cli.commands.ingest.time.sleep"),
+    ):
+        result = runner.invoke(
+            app, ["ingest", "derive", "--watch", "-w", "ws1", "--yes"]
+        )
+
+    assert result.exit_code == 0, result.stderr
+    err = " ".join(result.stderr.split())
+    assert "48 derived · all records settled, waiting on 7 queue work units" in err
+    assert "7 to go" not in err
+
+
+def test_status_shows_derived_and_failed_records(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    client = _review_client(
+        ingest_status=MagicMock(
+            return_value=STATUS.model_copy(
+                update={"records": _records(queued=3, derived=50, failed=5)}
+            )
+        )
+    )
+
+    result = _status(runner, client)
+
+    assert result.exit_code == 0, result.stderr
+    line = " ".join(result.stdout.split())
+    assert "3 queued · 50 derived · 5 failed" in line
+
+
+AS_OF = datetime.datetime(2026, 12, 9, 12, tzinfo=datetime.UTC)
+
+
+def _pace(days: int, tokens_per_month: int, *, partial: bool = False):
+    return IngestEstimatePace(
+        days=days,
+        window_end=AS_OF,
+        covered_days=float(days if not partial else 3),
+        partial=partial,
+        records=10,
+        tokens=tokens_per_month // 4,
+        tokens_per_month=tokens_per_month,
+    )
+
+
+ESTIMATE = IngestEstimateResponse(
+    sources=[
+        IngestEstimateSource(
+            source="discord",
+            source_instance="g1",
+            first_import=IngestEstimateTotals(records=58, tokens=1200),
+            pace=[_pace(7, 40_000), _pace(30, 36_000)],
+        ),
+        IngestEstimateSource(
+            source="github",
+            source_instance="org1",
+            first_import=IngestEstimateTotals(records=4, tokens=34),
+            pace=[_pace(7, 900, partial=True), _pace(30, 900, partial=True)],
+        ),
+    ],
+    total=IngestEstimateTotal(
+        first_import=IngestEstimateTotals(records=62, tokens=1234),
+        pace=[
+            IngestEstimateTotalPace(days=7, tokens_per_month=40_900),
+            IngestEstimateTotalPace(days=30, tokens_per_month=36_900),
+        ],
+    ),
+    as_of=AS_OF,
+    dry_run=True,
+)
+
+
+def _run(runner, args: list[str], client: MagicMock, **invoke) -> Result:
+    with patch(
+        "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+    ):
+        return runner.invoke(app, args, **invoke)
+
+
+def test_estimate_prints_a_row_per_source_and_a_total(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    client = _client(ingest_estimate=MagicMock(return_value=ESTIMATE))
+
+    result = _run(runner, ["ingest", "estimate", "-w", "ws1"], client)
+
+    assert result.exit_code == 0, result.stderr
+    out = result.stdout
+    assert "discord" in out and "github" in out and "Total" in out
+    assert "1,234" in out and "40,900" in out and "36,900" in out
+    assert "Per month (7d)" in out and "Per month (30d)" in out
+    assert "900*" in out
+    client.ingest_estimate.assert_called_once_with(
+        days=None, source=None, source_instance=None
+    )
+
+
+def test_estimate_json_is_the_server_response(cfg, runner):
+    client = _client(ingest_estimate=MagicMock(return_value=ESTIMATE))
+
+    result = _run(
+        runner,
+        ["ingest", "estimate", "-w", "ws1", "--days", "7", "--source", "github"],
+        client,
+    )
+
+    assert result.exit_code == 0, result.stderr
+    assert json.loads(result.stdout) == ESTIMATE.model_dump(mode="json")
+    client.ingest_estimate.assert_called_once_with(
+        days=[7], source="github", source_instance=None
+    )
+
+
+def _derive_client(**extra) -> MagicMock:
+    methods = {
+        "ingest_estimate": MagicMock(return_value=ESTIMATE),
+        "ingest_derive": MagicMock(
+            return_value=IngestDeriveResponse(pending=62, remaining=0)
+        ),
+        "ingest_status": MagicMock(return_value=STATUS),
+    }
+    return _client(**{**methods, **extra})
+
+
+def test_derive_asks_and_releases_on_yes_with_created_before(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    client = _derive_client()
+
+    result = _run(runner, ["ingest", "derive", "-w", "ws1"], client, input="y\n")
+
+    assert result.exit_code == 0, result.stderr
+    assert "Derive 62 records (1,234 tokens)?" in result.stdout
+    client.ingest_derive.assert_called_once_with(
+        source=None, source_instance=None, created_before=AS_OF
+    )
+
+
+def test_derive_releases_nothing_on_no(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    client = _derive_client()
+
+    result = _run(runner, ["ingest", "derive", "-w", "ws1"], client, input="n\n")
+
+    assert result.exit_code == 1
+    client.ingest_derive.assert_not_called()
+
+
+def test_derive_warns_that_the_dry_run_ends(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    warning = "This ends the dry run for the whole workspace."
+
+    during = _run(
+        runner, ["ingest", "derive", "-w", "ws1"], _derive_client(), input="n\n"
+    )
+    after_client = _derive_client(
+        ingest_estimate=MagicMock(
+            return_value=ESTIMATE.model_copy(update={"dry_run": False})
+        )
+    )
+    after = _run(runner, ["ingest", "derive", "-w", "ws1"], after_client, input="n\n")
+
+    assert warning in " ".join(during.stdout.split())
+    assert warning not in " ".join(after.stdout.split())
+
+
+def test_derive_without_a_tty_needs_yes(cfg, runner):
+    client = _derive_client()
+
+    result = _run(runner, ["ingest", "derive", "-w", "ws1"], client)
+
+    assert result.exit_code == 1
+    assert json.loads(result.stderr)["error"]["code"] == "CONFIRMATION_REQUIRED"
+    client.ingest_derive.assert_not_called()
+
+
+def test_derive_json_needs_yes(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    client = _derive_client()
+
+    result = _run(runner, ["ingest", "derive", "-w", "ws1", "--json"], client)
+
+    assert result.exit_code == 1
+    assert json.loads(result.stderr)["error"]["code"] == "CONFIRMATION_REQUIRED"
+    client.ingest_derive.assert_not_called()
+
+
+def test_derive_source_passes_the_filter(cfg, runner):
+    client = _derive_client()
+
+    result = _run(
+        runner,
+        ["ingest", "derive", "-w", "ws1", "--yes", "--source", "github"],
+        client,
+    )
+
+    assert result.exit_code == 0, result.stderr
+    client.ingest_estimate.assert_called_once_with(
+        source="github", source_instance=None
+    )
+    client.ingest_derive.assert_called_once_with(
+        source="github", source_instance=None, created_before=AS_OF
+    )
+
+
+def test_derive_source_instance_needs_source(cfg, runner):
+    client = _derive_client()
+
+    result = _run(
+        runner,
+        ["ingest", "derive", "-w", "ws1", "--yes", "--source-instance", "g1"],
+        client,
+    )
+
+    assert result.exit_code == 1
+    assert json.loads(result.stderr)["error"]["code"] == "INVALID_ARGUMENT"
+    client.ingest_derive.assert_not_called()
+
+
+def test_derive_with_nothing_deferred_does_not_ask(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    empty = ESTIMATE.model_copy(
+        update={
+            "total": IngestEstimateTotal(
+                first_import=IngestEstimateTotals(records=0, tokens=0), pace=[]
+            )
+        }
+    )
+    nothing = STATUS.model_copy(
+        update={"records": IngestRecordCounts(deferred=0, pending=0, queued=58)}
+    )
+    client = _derive_client(
+        ingest_estimate=MagicMock(return_value=empty),
+        ingest_status=MagicMock(return_value=nothing),
+    )
+
+    result = _run(runner, ["ingest", "derive", "-w", "ws1"], client)
+
+    assert result.exit_code == 0, result.stderr
+    assert "Nothing to derive." in result.stdout
+    client.ingest_derive.assert_not_called()
+
+
+def test_derive_source_with_nothing_waiting_does_not_end_the_dry_run(
+    cfg, runner, monkeypatch
+):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    empty = ESTIMATE.model_copy(
+        update={
+            "total": IngestEstimateTotal(
+                first_import=IngestEstimateTotals(records=0, tokens=0), pace=[]
+            )
+        }
+    )
+    # Another source still has deferred records workspace-wide.
+    client = _derive_client(ingest_estimate=MagicMock(return_value=empty))
+
+    result = _run(
+        runner,
+        ["ingest", "derive", "-w", "ws1", "--yes", "--source", "github"],
+        client,
+    )
+
+    assert result.exit_code == 0, result.stderr
+    assert "Nothing to derive." in result.stdout
+    client.ingest_derive.assert_not_called()
+
+
+def test_derive_on_a_server_without_the_estimate_still_derives(cfg, runner):
+    client = _derive_client(
+        ingest_estimate=MagicMock(side_effect=NotFoundError("Not Found"))
+    )
+
+    result = _run(runner, ["ingest", "derive", "-w", "ws1", "--yes"], client)
+
+    assert result.exit_code == 0, result.stderr
+    client.ingest_derive.assert_called_once_with(
+        source=None, source_instance=None, created_before=None
+    )
+
+
+def test_derive_source_on_a_server_without_the_estimate_is_refused(cfg, runner):
+    client = _derive_client(
+        ingest_estimate=MagicMock(side_effect=NotFoundError("Not Found"))
+    )
+
+    result = _run(
+        runner,
+        ["ingest", "derive", "-w", "ws1", "--yes", "--source", "github"],
+        client,
+    )
+
+    assert result.exit_code == 1
+    assert json.loads(result.stderr)["error"]["code"] == "ESTIMATE_UNSUPPORTED"
+    client.ingest_derive.assert_not_called()
+
+
+def test_derive_in_a_missing_workspace_reports_it(cfg, runner):
+    client = _derive_client(
+        ingest_estimate=MagicMock(side_effect=NotFoundError("Not Found")),
+        ingest_status=MagicMock(side_effect=NotFoundError("Not Found")),
+    )
+
+    result = _run(runner, ["ingest", "derive", "-w", "ws1", "--yes"], client)
+
+    assert result.exit_code == 1
+    assert json.loads(result.stderr)["error"]["code"] == "WORKSPACE_NOT_FOUND"
+    client.ingest_derive.assert_not_called()
+
+
+def test_derive_watch_with_nothing_deferred_still_watches(cfg, runner):
+    empty = ESTIMATE.model_copy(
+        update={
+            "total": IngestEstimateTotal(
+                first_import=IngestEstimateTotals(records=0, tokens=0), pace=[]
+            )
+        }
+    )
+    done = STATUS.model_copy(
+        update={"records": IngestRecordCounts(deferred=0, pending=0, queued=58)}
+    )
+    client = _derive_client(
+        ingest_estimate=MagicMock(return_value=empty),
+        ingest_status=MagicMock(return_value=done),
+        queue_status=MagicMock(
+            return_value=QueueStatusResponse(
+                total_work_units=1,
+                completed_work_units=1,
+                in_progress_work_units=0,
+                pending_work_units=0,
+            )
+        ),
+    )
+
+    with patch("honcho_cli.commands.ingest.time.sleep"):
+        result = _run(
+            runner, ["ingest", "derive", "--watch", "--yes", "-w", "ws1"], client
+        )
+
+    assert result.exit_code == 0, result.stderr
+    assert json.loads(result.stdout) == {"released": 0, "finished": True}
+    client.queue_status.assert_called()
+    client.ingest_derive.assert_not_called()
+
+
+def test_status_shows_the_first_import_line(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    client = _review_client(ingest_estimate=MagicMock(return_value=ESTIMATE))
+
+    result = _status(runner, client)
+
+    assert result.exit_code == 0, result.stderr
+    line = " ".join(result.stdout.split())
+    assert (
+        "First import: 1,234 tokens to derive. Run `honcho ingest estimate` for the"
+        " breakdown" in line
+    )
+    assert "waiting to be derived" not in line
+
+
+def test_status_falls_back_when_the_server_has_no_estimate(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    client = _review_client(
+        ingest_estimate=MagicMock(side_effect=NotFoundError("Not Found"))
+    )
+
+    result = _status(runner, client)
+
+    assert result.exit_code == 0, result.stderr
+    assert "1,234 tokens waiting to be derived" in " ".join(result.stdout.split())
 
 
 # --- workspace create --auto ---------------------------------------------------------
@@ -690,7 +1193,7 @@ def test_unlink_finds_the_account_by_name_or_source_and_id(cfg, runner):
             )
         )
         client = _client(
-            ingest_people=MagicMock(return_value=iter([linked])), ingest_unlink=unlink
+            ingest_peers=MagicMock(return_value=iter([linked])), ingest_unlink=unlink
         )
         with patch(
             "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
@@ -706,7 +1209,7 @@ def test_unlink_finds_the_account_by_name_or_source_and_id(cfg, runner):
 
 
 def test_unlink_of_an_unknown_account_lists_the_persons_accounts(cfg, runner):
-    client = _client(ingest_people=MagicMock(return_value=iter(PEOPLE)))
+    client = _client(ingest_peers=MagicMock(return_value=iter(PEOPLE)))
     with patch(
         "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
     ):
@@ -750,7 +1253,7 @@ def test_unlink_reads_an_account_id_that_contains_a_colon(cfg, runner):
             return_value=IngestUnlinkResponse(peer_id="x-1", account=account)
         )
         client = _client(
-            ingest_people=MagicMock(return_value=iter([person])), ingest_unlink=unlink
+            ingest_peers=MagicMock(return_value=iter([person])), ingest_unlink=unlink
         )
         with patch(
             "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
@@ -1095,6 +1598,44 @@ def test_from_runs_the_source_and_imports_each_container(cfg, runner):
     assert summary["containers"] == 2
     assert summary["records"] == 3
     assert summary["bot_records_held_back"] == 1
+
+
+class _Notetaker(_FakeSource):
+    """A source whose bot records are its content, as a notetaker's summaries are."""
+
+    bots = "all"
+
+
+def test_from_takes_the_sources_own_bots_default(cfg, runner):
+    client, ingest = _sending_client()
+
+    result = _from(
+        runner,
+        ["fake", "-w", "ws1"],
+        client,
+        fake=_Notetaker({"#ci": _bot_thread()[1:]}),
+    )
+
+    assert result.exit_code == 0, result.stderr
+    sent = [r.source_id for (chunk,), _ in ingest.call_args_list for r in chunk]
+    assert sent == ["m1", "m2", "m3"]
+    assert json.loads(result.stdout)["bot_records_held_back"] == 0
+
+
+def test_from_bots_given_overrides_the_sources_default(cfg, runner):
+    client, ingest = _sending_client()
+
+    result = _from(
+        runner,
+        ["fake", "-w", "ws1", "--bots", "interacted"],
+        client,
+        fake=_Notetaker({"#ci": _bot_thread()[1:]}),
+    )
+
+    assert result.exit_code == 0, result.stderr
+    sent = [r.source_id for (chunk,), _ in ingest.call_args_list for r in chunk]
+    assert sent == ["m2", "m3"]
+    assert json.loads(result.stdout)["bot_records_held_back"] == 1
 
 
 def test_from_an_unknown_source_is_an_error(cfg, runner):
@@ -1776,10 +2317,10 @@ def test_decisions_list_the_log_for_a_person(cfg, runner):
     assert decisions.call_args.kwargs["peer"] is None
 
     # A listed person resolves by display name.
-    assert run("--person", "Jessica", "--json").exit_code == 0
+    assert run("--peer", "Jessica", "--json").exit_code == 0
     assert decisions.call_args.kwargs["peer"] == "jess-1"
     # A person merged away is no longer listed; their ID is taken as it is.
-    assert run("--person", "alexdev-1", "--json").exit_code == 0
+    assert run("--peer", "alexdev-1", "--json").exit_code == 0
     assert decisions.call_args.kwargs["peer"] == "alexdev-1"
 
 
@@ -1867,3 +2408,47 @@ def test_decisions_for_an_unknown_record_say_the_record_is_missing(cfg, runner):
     error = json.loads(result.stdout or result.stderr)["error"]
     assert error["code"] == "RECORD_NOT_FOUND"
     assert error["details"]["record"] == "rec-9"
+
+
+def test_release_resolves_people(cfg, runner):
+    from honcho.api_types import IngestHoldResult
+
+    assert _status(runner, _review_client()).exit_code == 0
+    release = MagicMock(return_value=IngestHoldResult(peers=["alex-1"], records=4))
+    with patch(
+        "honcho_cli.commands.ingest.get_client",
+        return_value=(_review_client(ingest_release=release), _config()),
+    ):
+        result = runner.invoke(app, ["ingest", "release", "2", "-w", "ws1"])
+
+    assert result.exit_code == 0, result.stderr
+    release.assert_called_once_with(["alex-1"])
+    assert json.loads(result.stdout) == {"peers": ["alex-1"], "records": 4}
+
+
+def test_discard_resolves_people(cfg, runner):
+    from honcho.api_types import IngestHoldResult
+
+    discard = MagicMock(return_value=IngestHoldResult(peers=["stats-1"], records=3))
+    with patch(
+        "honcho_cli.commands.ingest.get_client",
+        return_value=(_review_client(ingest_discard=discard), _config()),
+    ):
+        result = runner.invoke(app, ["ingest", "discard", "Usage Stats", "-w", "ws1"])
+
+    assert result.exit_code == 0, result.stderr
+    discard.assert_called_once_with(["stats-1"])
+
+
+def test_a_refused_release_says_why(cfg, runner):
+    release = MagicMock(side_effect=ConflictError("Nothing is held for jess-1"))
+    with patch(
+        "honcho_cli.commands.ingest.get_client",
+        return_value=(_review_client(ingest_release=release), _config()),
+    ):
+        result = runner.invoke(app, ["ingest", "release", "jess-1", "-w", "ws1"])
+
+    assert result.exit_code == 1
+    error = json.loads(result.stderr)["error"]
+    assert error["code"] == "RELEASE_REFUSED"
+    assert "Nothing is held" in error["message"]

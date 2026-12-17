@@ -76,12 +76,20 @@ class OrganizerConfiguration(BaseModel):
     model_enabled: bool | None = None
     """Whether the organizer works out who is who past the identity rules: one
     model call reads the workspace's accounts and groups the ones that are one
-    person. ``False`` leaves it to the rules. Unset follows the server's
+    peer. ``False`` leaves it to the rules. Unset follows the server's
     setting, on by default."""
     apply: bool | None = None
     """Whether the organizer links the ``high`` same-person suggestions on its
     own during the dry run (each one can be undone). Unset means ``true``;
     ``false`` leaves every suggestion for a person."""
+    hold_new_accounts: bool | None = None
+    """Whether records from an account first seen after the dry run wait for
+    review until it's linked, released or discarded. ``False`` writes them
+    right away. Unset follows the server's setting, on by default."""
+    hold_minutes: int | None = Field(default=None, ge=0)
+    """How long a held account that matches no one waits before the organizer
+    releases it as a new peer. Unset follows the server's setting, 60 by
+    default."""
 
 
 class _SharedConfiguration(BaseModel):
@@ -230,6 +238,9 @@ class PeerResponse(BaseModel):
     created_at: datetime.datetime
     metadata: dict[str, Any] = Field(default_factory=dict)
     configuration: PeerConfig = Field(default_factory=PeerConfig)
+    merged_into: str | None = None
+    """In an auto workspace, the ID of the peer this peer was linked into as the
+    same peer; ``None`` for every other peer and on servers that predate it."""
 
 
 class PeerCreateParams(BaseModel):
@@ -447,6 +458,36 @@ class MessageResponse(BaseModel):
     created_at: datetime.datetime
     workspace_id: str
     token_count: int
+    receipt_id: str | None = None
+
+
+class WriteReceiptEntry(BaseModel):
+    """One thing a write's queued work covers, and how it ended."""
+
+    kind: str = Field(..., description="representation, summary_short or summary_long")
+    observer: str | None = None
+    observed: str | None = None
+    status: str = Field(
+        ...,
+        description="pending, applied (stored, not necessarily searchable yet) or failed",
+    )
+    error: str | None = None
+    completed_at: datetime.datetime | None = None
+    erased: bool = False
+
+
+class WriteReceipt(BaseModel):
+    """What a message write's queued background work covers, and how it ended.
+
+    ``status`` is ``pending`` while any entry is, then ``applied``, or ``failed``
+    if any entry failed; ``erased`` once the session was deleted. A write that
+    queued nothing reads ``applied`` with no entries.
+    """
+
+    id: str
+    created_at: datetime.datetime
+    status: str
+    entries: list[WriteReceiptEntry] = Field(default_factory=list)
 
 
 class MessageCreateParams(BaseModel):
@@ -566,6 +607,8 @@ class SessionQueueStatus(BaseModel):
     session_id: str | None = None
     total_work_units: int
     completed_work_units: int
+    failed_work_units: int = 0
+    """Work units that ended in an error. 0 from a server that doesn't report it."""
     in_progress_work_units: int
     pending_work_units: int
 
@@ -585,6 +628,8 @@ class QueueStatusResponse(BaseModel):
 
     total_work_units: int
     completed_work_units: int
+    failed_work_units: int = 0
+    """Work units that ended in an error. 0 from a server that doesn't report it."""
     in_progress_work_units: int
     pending_work_units: int
     sessions: dict[str, SessionQueueStatus] | None = None
@@ -679,14 +724,14 @@ def _email_or_none(value: Any) -> str | None:
 
 
 class IngestParticipant(BaseModel):
-    """A person on a source record. ``id`` is what connects them across records."""
+    """A peer on a source record. ``id`` is what connects them across records."""
 
     model_config = ConfigDict(extra="forbid")  # pyright: ignore[reportUnannotatedClassAttribute]
 
     id: _ExternalId | None = None
-    """The person's ID in the source, if it has one."""
+    """The account's ID in the source, if it has one."""
     name: _DisplayName
-    """The person's display name."""
+    """The account's display name."""
     handle: _DisplayName | None = None
     """The account's username in the source, unique there (a GitHub login, a
     Discord username). Used only to suggest which accounts are one person."""
@@ -700,6 +745,10 @@ class IngestParticipant(BaseModel):
     bot: bool = False
     """The source marks this account as a bot. Its peer is created with
     ``observe_me`` off, so nothing is derived about it."""
+    linkable: bool = True
+    """False for an account that must never be linked with another one, such as
+    a meeting room's voices. Unlike a bot it is still modeled, so memory builds
+    up on it, but the server never links it or suggests it as a bot."""
 
 
 class IngestContainer(BaseModel):
@@ -825,9 +874,19 @@ class IngestRecordCounts(BaseModel):
     pending: int
     """Released, about to be queued."""
     queued: int
-    """Queued for derivation, or derived."""
+    """Queued, their derivation not yet finished."""
+    derived: int = 0
+    """Derived: the work their release queued has finished."""
+    failed: int = 0
+    """Some of their derivation failed, and isn't retried. Other work for the
+    same records may still be running."""
     deleted: int = 0
     """Tombstones: records the source deleted, kept so they don't come back."""
+    held: int = 0
+    """From accounts first seen after the dry run, waiting for review: written
+    once the peer is linked or released."""
+    discarded: int = 0
+    """From accounts a person discarded: never written."""
 
 
 class IngestSuggestionStageCounts(BaseModel):
@@ -891,9 +950,14 @@ class IngestStatusResponse(BaseModel):
     records: IngestRecordCounts
     deferred_tokens: int
     """Tokens in the messages of deferred records."""
-    people: int
+    held_tokens: int = 0
+    """Tokens in the messages of held records."""
+    peers: int
     """Peers created for imported accounts."""
-    people_not_modeled: int
+    peers_held: int = 0
+    """Of those, peers with accounts held for review: ``ingest_link()``,
+    ``ingest_release()`` or ``ingest_discard()`` them."""
+    peers_not_modeled: int
     """Of those, peers with ``observe_me`` off: nothing is derived about them."""
     sessions: int
     """Sessions created for imported containers."""
@@ -917,7 +981,7 @@ class IngestAccount(BaseModel):
     display_name: str | None = None
 
 
-class IngestPerson(BaseModel):
+class IngestPeer(BaseModel):
     """A peer created for imported accounts."""
 
     peer_id: str
@@ -926,6 +990,8 @@ class IngestPerson(BaseModel):
     accounts: list[IngestAccount]
     messages: int
     """Records its accounts wrote."""
+    held: int = 0
+    """Records its accounts wrote that are held for review, not written yet."""
     modeled: bool
     """False when ``observe_me`` is off: nothing is derived about it."""
 
@@ -944,15 +1010,24 @@ class IngestSession(BaseModel):
     """False when reasoning is off for the session: only summaries are made."""
 
 
+class IngestHoldResult(BaseModel):
+    """What ``ingest_release()`` or ``ingest_discard()`` did."""
+
+    peers: list[str]
+    """The peers it applied to."""
+    records: int
+    """Held records written (a release) or dropped (a discard)."""
+
+
 class IngestLinkResponse(BaseModel):
-    """The kept person and every account that now maps to it."""
+    """The kept peer and every account that now maps to it."""
 
     peer_id: str
     merged: list[str]
-    """The people linked into it."""
+    """The peers linked into it."""
     accounts: list[IngestAccount]
     moved_records: int = 0
-    """Stored records that now have the kept person as author: during the dry
+    """Stored records that now have the kept peer as author: during the dry
     run, a link moves them instead of waiting for the next import."""
     sessions: list[str] = Field(default_factory=list)
     """Sessions whose members changed."""
@@ -967,7 +1042,7 @@ class IngestSuggestionAccount(BaseModel):
     display_name: str | None = None
     handle: str | None = None
     peer_id: str | None = None
-    """The person it maps to now; None if it's gone."""
+    """The peer it maps to now; None if it's gone."""
     records: int
     """Records it had written when the suggestion was made."""
 
@@ -1015,14 +1090,14 @@ class IngestSuggestion(BaseModel):
     score: float
     status: Literal["open", "applied", "accepted", "dismissed"]
     """``open``: waiting. ``applied``: the organizer linked the accounts and no
-    person has confirmed it; accepting confirms it, undoing takes it back.
+    peer has confirmed it; accepting confirms it, undoing takes it back.
     ``accepted``: a person did. ``dismissed``: a person said no, and the
     organizer won't apply it."""
     linked: bool
     """For ``same_person``: the two accounts map to one person now, however it
     happened."""
     excluded: bool = False
-    """For ``bot``: the account's person isn't modeled now. For
+    """For ``bot``: the account's peer isn't modeled now. For
     ``noisy_session``: the session isn't reasoned about now."""
     keeps: str | None = None
     """For ``same_person``: the person accepting it keeps, whose name and
@@ -1073,17 +1148,19 @@ class IngestDecision(BaseModel):
         "unlinked",
         "promoted",
         "dropped",
+        "released",
+        "discarded",
     ]
     actor: Literal["organizer", "person"]
     """Who decided: the organizer, or a person through the API."""
     peer_id: str | None = None
-    """For a link, the person kept; for an unlink or an undo, the person kept
+    """For a link, the peer kept; for an unlink or an undo, the peer kept
     before."""
     merged: list[str] = Field(default_factory=list)
-    """For a link, the people merged into ``peer_id``; for an unlink or an
-    undo, the people given their accounts back."""
+    """For a link, the peers merged into ``peer_id``; for an unlink or an
+    undo, the peers given their accounts back."""
     accounts: list[IngestSuggestionAccount]
-    """The accounts it was about, each with the person it mapped to when
+    """The accounts it was about, each with the peer it mapped to when
     decided."""
     confidence: Literal["high", "low"] | None = None
     score: float | None = None
@@ -1095,12 +1172,12 @@ class IngestDecision(BaseModel):
 
 
 class IngestUnlinkResponse(BaseModel):
-    """The person a linked account maps to again."""
+    """The peer a linked account maps to again."""
 
     peer_id: str
     account: IngestAccount
     moved_records: int = 0
-    """Stored records that went back to the account's person during the dry
+    """Stored records that went back to the account's peer during the dry
     run."""
     sessions: list[str] = Field(default_factory=list)
     """Sessions whose members changed."""
@@ -1119,6 +1196,69 @@ class IngestDeriveResponse(BaseModel):
     """Records released for derivation."""
     remaining: int
     """Records in the workspace still deferred."""
+
+
+class IngestEstimateTotals(BaseModel):
+    """Records and their tokens."""
+
+    records: int
+    tokens: int
+    """Their messages' stored token counts."""
+
+
+class IngestEstimatePace(BaseModel):
+    """A source's going-forward pace over one window."""
+
+    days: int
+    """The window, in days."""
+    window_end: datetime.datetime | None
+    """The source's newest message: the window ends there."""
+    covered_days: float
+    """Days the window covers: ``days``, or the source's shorter history (at least 1)."""
+    partial: bool
+    """The source's history is shorter than the window."""
+    records: int
+    """Modeled records in the window."""
+    tokens: int
+    """Their tokens."""
+    tokens_per_month: int
+    """``tokens / covered_days * 30``, rounded."""
+
+
+class IngestEstimateSource(BaseModel):
+    """One source instance's estimate."""
+
+    source: str
+    source_instance: str
+    first_import: IngestEstimateTotals
+    """Deferred records that will be derived."""
+    pace: list[IngestEstimatePace]
+
+
+class IngestEstimateTotalPace(BaseModel):
+    days: int
+    tokens_per_month: int
+    """The sources' sum."""
+
+
+class IngestEstimateTotal(BaseModel):
+    first_import: IngestEstimateTotals
+    pace: list[IngestEstimateTotalPace]
+
+
+class IngestEstimateResponse(BaseModel):
+    """The tokens an import will derive, per source instance.
+
+    Only what the deriver will model is counted. These are the tokens hosted
+    Honcho bills for ingestion.
+    """
+
+    sources: list[IngestEstimateSource]
+    total: IngestEstimateTotal
+    as_of: datetime.datetime
+    """When the estimate was read: pass it to ``ingest_derive(created_before=...)``."""
+    dry_run: bool
+    """The workspace's dry run is still on. Any derive ends it for every source."""
 
 
 # ==============================================================================
@@ -1213,6 +1353,12 @@ class DialecticParams(BaseModel):
     reasoning_level: ReasoningLevel = "low"
     response_format: dict[str, Any] | None = None
     include_evidence: bool = False
+    as_of: datetime.datetime | None = None
+    """The time the question is asked from; its date is the answer's today.
+
+    A time without a timezone is UTC. None means the current time. It does not
+    limit which messages or conclusions are read.
+    """
 
 
 class EvidenceObservation(BaseModel):

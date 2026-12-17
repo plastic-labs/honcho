@@ -2,7 +2,9 @@
 
 Registered under the ``honcho.ingest_sources`` entry point. The CLI owns the
 workspace, credentials, bot filtering and sending; this reads the selected
-channels and hands their records over, one channel at a time.
+channels and hands their records over, one channel at a time. With
+``--follow`` (``honcho ingest from slack --follow``) it then follows the
+workspace live: see `honcho_slack.follow`.
 """
 
 import argparse
@@ -13,6 +15,12 @@ from typing import Any, Protocol
 
 from honcho_slack.client import TOKEN_ERRORS, SlackClient, SlackError
 from honcho_slack.export import SelectionError, export
+from honcho_slack.follow import (
+    FOLLOW_METHODS,
+    Follower,
+    FollowSink,
+    SocketModeEvents,
+)
 from honcho_slack.mapping import Container
 from honcho_slack.options import (
     add_limit_option,
@@ -55,6 +63,7 @@ class _ToCli:
 
 class SlackSource:
     help: str = "A Slack workspace's channels, threads included"
+    follows: bool = True
 
     def __init__(self, make_client: Callable[[str], SlackClient] = SlackClient) -> None:
         self._make_client: Callable[[str], SlackClient] = make_client
@@ -70,11 +79,42 @@ class SlackSource:
         )
         add_read_options(parser)
         add_limit_option(parser)
+        parser.add_argument(
+            "--follow",
+            action="store_true",
+            help="Catch up from the saved position, then follow the workspace live"
+            + " until stopped (passed by `honcho ingest from slack --follow`). Needs"
+            + " --app-token-file",
+        )
+        parser.add_argument(
+            "--app-token-file",
+            help="With --follow: file holding the app-level token (xapp-...), with"
+            + " connections:write, for Socket Mode",
+        )
         args = parser.parse_args(argv)
         logging.basicConfig(level=logging.INFO, format="%(message)s")
         logging.getLogger("httpx").setLevel(logging.WARNING)
+        logging.getLogger("websockets").setLevel(logging.WARNING)
 
         selected = channel_ids(args)
+        if args.follow:
+            if args.limit_per_container is not None:
+                raise SystemExit("--follow and --limit-per-container don't go together")
+            if not all(hasattr(sink, name) for name in FOLLOW_METHODS):
+                raise SystemExit("--follow needs `honcho ingest from slack --follow`")
+            if not args.app_token_file:
+                raise SystemExit(
+                    "--follow needs --app-token-file: an app-level token (xapp-...)"
+                    + " with connections:write, from the app's Basic Information page"
+                )
+            return self._follow(
+                selected,
+                read_token(args.token_file),
+                read_token(args.app_token_file),
+                sink,  # pyright: ignore[reportArgumentType]
+            )
+        if args.app_token_file:
+            raise SystemExit("--app-token-file goes with --follow")
         token = read_token(args.token_file)
         try:
             with self._make_client(token) as client:
@@ -102,6 +142,29 @@ class SlackSource:
                 file=sys.stderr,
             )
             return 1
+        return 0
+
+    def _follow(
+        self,
+        selected: set[str] | None,
+        token: str,
+        app_token: str,
+        sink: FollowSink,
+    ) -> int:
+        if not app_token.startswith("xapp-"):
+            raise SystemExit(
+                "--app-token-file should hold an app-level token (xapp-...), not a"
+                + " bot token"
+            )
+        with self._make_client(token) as client:
+            stats = Follower(
+                client, sink, SocketModeEvents(app_token), channel_ids=selected
+            ).run()
+        print(
+            f"followed: {stats.records} new records, {stats.edits} edits,"
+            + f" {stats.deletes} deletes; {stats.catch_ups} catch-ups",
+            file=sys.stderr,
+        )
         return 0
 
 

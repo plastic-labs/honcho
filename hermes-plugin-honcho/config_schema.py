@@ -113,6 +113,15 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             default="true",
             group="Identity",
         ),
+        _field(
+            "observeAi",
+            "Model the agent",
+            KIND_BOOL,
+            "Let Honcho reason about the agent's own messages and build a model of it. Off, only the user is "
+            "modelled.",
+            default="true",
+            group="Identity",
+        ),
         # — Recall —
         _field(
             "autoRecall",

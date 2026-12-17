@@ -10,6 +10,7 @@ Covers the CloudEvents `tenantid` extension attribute (the emitter), the
 from __future__ import annotations
 
 from collections.abc import Iterator
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -27,6 +28,7 @@ from src.telemetry.events.reconciliation import SyncVectorsCompletedEvent
 from src.telemetry.events.representation import RepresentationCompletedEvent
 from src.telemetry.prometheus.metrics import prometheus_metrics
 from src.telemetry.tenant import TENANTLESS_CATEGORIES, current_tenant_id
+from src.utils import tenant_fence
 
 
 def unique_ns(tag: str) -> str:
@@ -320,6 +322,13 @@ class TestRequireAuthSentryTenantTag:
         # goes through require_auth without sentry's ASGI middleware, so its tag lands
         # on the process-wide isolation scope that every isolation_scope() here forks.
         sentry_sdk.get_isolation_scope().remove_tag("tenant_id")
+
+    @pytest.fixture(autouse=True)
+    def _tenant_is_served(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # ai: these pin the tag, not the fence (tests/deriver/test_purge_fence.py), and run without a database.
+        monkeypatch.setattr(
+            tenant_fence, "is_tenant_refused", AsyncMock(return_value=False)
+        )
 
     @pytest.mark.asyncio
     async def test_tag_outlives_the_dependency_for_the_error_handler_when_flag_on(

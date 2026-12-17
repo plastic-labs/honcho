@@ -218,3 +218,87 @@ async def test_a_batch_that_lands_as_a_refresh_is_queued_keeps_its_mark(
 
     pending, changed = await _marks(db_session, workspace)
     assert pending is not None and changed is not None
+
+
+@pytest.mark.asyncio
+async def test_a_hold_deadline_makes_a_refresh_due(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client)
+    past = datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=1)
+    await db_session.execute(
+        update(models.Workspace)
+        .where(models.Workspace.name == workspace)
+        .values(organize_hold_due_at=past)
+    )
+    await db_session.commit()
+    assert await has_due_refresh(db_session)
+
+    done = await queue_due_refreshes()
+
+    assert done.failed == 0
+    assert await _refreshes(db_session, workspace) == 1
+    db_session.expire_all()
+    # Not cleared before the refresh runs: a failed one must leave a deadline.
+    due = await db_session.scalar(
+        select(models.Workspace.organize_hold_due_at).where(
+            models.Workspace.name == workspace
+        )
+    )
+    assert due is not None and due > datetime.datetime.now(datetime.UTC)
+
+
+@pytest.mark.asyncio
+async def test_due_is_judged_by_the_database_clock(
+    client: TestClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deriver host whose clock runs a day ahead finds nothing due early."""
+    import types
+
+    from src.crud import ingest_refresh
+
+    workspace = _workspace(client)
+    _ingest(client, workspace, _record(1))
+    await db_session.execute(
+        update(models.Workspace)
+        .where(models.Workspace.name == workspace)
+        .values(organize_hold_due_at=func.now() + datetime.timedelta(minutes=30))
+    )
+    await db_session.commit()
+    ahead = datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=1)
+
+    class _Ahead(datetime.datetime):
+        @classmethod
+        def now(cls, tz: datetime.tzinfo | None = None) -> "_Ahead":
+            return cls.fromtimestamp(ahead.timestamp(), tz)
+
+    monkeypatch.setattr(
+        ingest_refresh,
+        "datetime",
+        types.SimpleNamespace(
+            datetime=_Ahead, timedelta=datetime.timedelta, UTC=datetime.UTC
+        ),
+    )
+
+    assert not await has_due_refresh(db_session)
+
+
+@pytest.mark.asyncio
+async def test_a_day_long_wait_is_24_hours_across_a_clock_change(
+    db_session: AsyncSession,
+) -> None:
+    """In a zone that changes its clocks, a day of seconds is still 24 hours, not
+    a calendar day of 23 or 25."""
+    from sqlalchemy import DateTime, literal, text
+
+    from src.crud.ingest_refresh import interval_of_seconds
+
+    await db_session.execute(text("SET LOCAL TIME ZONE 'America/New_York'"))
+    # 12:00 EST on 2026-03-07; clocks spring forward that night.
+    start = datetime.datetime(2026, 3, 7, 17, 0, tzinfo=datetime.UTC)
+
+    later = await db_session.scalar(
+        select(literal(start, DateTime(timezone=True)) + interval_of_seconds(86400))
+    )
+
+    assert later == start + datetime.timedelta(hours=24)

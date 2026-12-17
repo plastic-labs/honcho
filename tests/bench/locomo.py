@@ -311,7 +311,7 @@ class LoCoMoRunner(BaseRunner[ConversationResult]):
         # Add messages in batches of 100
         for i in range(0, len(messages), 100):
             batch = messages[i : i + 100]
-            await ctx.session.aio.add_messages(batch)
+            await ctx.add_messages(ctx.session, batch)
 
         return len(messages)
 

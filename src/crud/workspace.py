@@ -34,6 +34,7 @@ from src.crud.lifecycle import (
     live_session_row,
     live_workspace_row,
 )
+from src.crud.write_receipt import erase_deleted_session_receipts
 from src.exceptions import (
     ConflictException,
     DisabledException,
@@ -102,6 +103,7 @@ def _cached_row(workspace: models.Workspace) -> dict[str, Any]:
     ttl=f"{settings.CACHE.DEFAULT_TTL_SECONDS}s",
     prefix=cache_prefix_namespace(),
     condition=NOT_NONE,
+    protected=False,  # in-flight task keys omit the tenant prefix the backend middleware adds
 )
 async def _fetch_auto_enabled_at(
     db: AsyncSession, workspace_name: str, workspace_id: str
@@ -146,6 +148,7 @@ def workspace_cache_key(workspace_name: str) -> str:
     ttl=f"{settings.CACHE.DEFAULT_TTL_SECONDS}s",
     prefix=cache_prefix_namespace(),
     condition=NOT_NONE,
+    protected=False,  # in-flight task keys omit the tenant prefix the backend middleware adds
 )
 @cache.locked(
     key=WORKSPACE_CACHE_KEY_TEMPLATE,
@@ -637,6 +640,19 @@ async def delete_workspace(
         await db.delete(honcho_workspace)
         await db.commit()
 
+        # After the commit, in transactions of their own (see the helper). Best
+        # effort: the workspace is gone either way, and the queue cleanup erases
+        # a receipt left unerased.
+        try:
+            await erase_deleted_session_receipts(db, workspace_name=workspace_name)
+        except Exception:
+            await db.rollback()
+            logger.warning(
+                "Failed to erase the write receipts of deleted workspace %s",
+                workspace_name,
+                exc_info=True,
+            )
+
         # Delete vector store namespaces for this workspace
         external_vector_store = get_external_vector_store()
 
@@ -864,7 +880,11 @@ async def get_active_peers(
     if session_names is not None:
         msg_filters.append(models.Message.session_name.in_(session_names))
 
-    # Subquery: aggregate messages per peer within the activity window
+    # Messages per peer within the activity window, computed once. MATERIALIZED
+    # keeps Postgres from running the aggregation again for every peer row: on a
+    # workspace the planner has no statistics for (a new tenant or workspace),
+    # it estimates one peer, puts the aggregation on the inner side of a nested
+    # loop, and reruns it once per peer, which is quadratic in the workspace.
     subq = (
         select(
             models.Message.peer_name,
@@ -873,7 +893,8 @@ async def get_active_peers(
         )
         .where(*msg_filters)
         .group_by(models.Message.peer_name)
-        .subquery()
+        .cte("peer_activity")
+        .prefix_with("MATERIALIZED")
     )
 
     columns = (

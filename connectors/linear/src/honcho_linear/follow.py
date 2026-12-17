@@ -5,15 +5,26 @@ team, what changed since its watermark: the issues updated since or with a
 comment changed since, each in full, and in the team's projects the updates and
 documents changed or commented on since, and a project's own text if it
 changed. It sends what it hasn't sent already. The position it saves in Honcho
-is a watermark per team, for its issues, and per project:
+is a watermark per team, and an entry for each project still waiting on
+records:
 
 * **Watermark:** a poll notes when it starts; once everything it sent for a
-  team's issues, or for a project, is settled (accepted by ingest, or a bot
-  record nobody answered), its watermark becomes that start time less a
-  minute, for clock skew. Until then it stays where it was, so a restart reads
-  it all again. A project has its own watermark because several teams can
-  share it: whichever selected team reads it, it's read from there. A project
-  without one (new to this follower) is read in full, or since `--since`.
+  team is settled (accepted by ingest, or a bot record nobody answered), its
+  issues and the projects it read, the team's watermarks become that start
+  time less a minute, for clock skew: one for its issues, one for its
+  projects. Until then they stay where they were, so a restart reads it all
+  again. A team that wasn't read keeps its watermarks; a poll that didn't read
+  projects (`--no-projects`) keeps the projects one; a team saved without one
+  reads its projects from the start.
+* **A project waiting on records:** several teams can share a project, and
+  it's read with the first selected team that has it. While records of a
+  project are unsettled, the project keeps the time it was read from, so a
+  restart that follows another team reads it from there. Once they settle the
+  entry goes, and the project is read from the watermark of whichever team
+  reads it. The position stays small however many projects there are.
+
+A project that joins a followed team is read from the team's watermark: what
+it held before then isn't read (an export with `--since` reads it).
 
 A document's new version is new records beside the old (see
 `honcho_linear.mapping`), so editing a document while following adds its new
@@ -155,10 +166,13 @@ class LinearFollower:
         self.instance: str = ""
         self.stats: FollowStats = FollowStats()
         self.teams: dict[str, _State] = {}
-        self.projects_state: dict[str, _State] = {}
         self._loaded: dict[str, Any] = {}
-        self._loaded_projects: dict[str, Any] = {}
-        self._shared: str | None = None
+        # Projects with unsettled records: the time each was read from (None:
+        # from the start), and the source IDs still to settle.
+        self._waiting: dict[str, str | None] = {}
+        self._waiting_keys: dict[str, set[str]] = {}
+        # Settled during the poll that's running (by a flush it made midway).
+        self._settled_now: set[str] = set()
         self._people: dict[str, Person] = {}
         # What was handed over this run, by source ID: its revision (edit time,
         # else creation time), so a poll that reads it again doesn't resend it.
@@ -183,9 +197,21 @@ class LinearFollower:
             raise SystemExit(str(error)) from None
         saved = self.sink.position(self.instance) or {}
         self._loaded = dict(obj(saved.get("teams")))
-        self._loaded_projects = dict(obj(saved.get("projects")))
-        shared = saved.get("project_since")
-        self._shared = str(shared) if shared else None
+        # A position saved before each team kept a projects time had one shared
+        # time for them all. Give each team that has a watermark but no projects
+        # time the earlier of the two, so the bound is saved with the team and
+        # survives restarts, whether or not this run reads that team's projects.
+        legacy = saved.get("project_since")
+        if legacy:
+            for team_id, entry in self._loaded.items():
+                team_saved = dict(obj(entry))
+                watermark = team_saved.get("updated_since")
+                if watermark and not team_saved.get("projects_since"):
+                    team_saved["projects_since"] = min(str(watermark), str(legacy))
+                    self._loaded[team_id] = team_saved
+        for key, entry in obj(saved.get("projects")).items():
+            since = obj(entry).get("updated_since")
+            self._waiting[str(key)] = str(since) if since else None
         first = True
         while not self.sink.stop.is_set():
             if self._failures and not self._flush_and_save():
@@ -221,31 +247,24 @@ class LinearFollower:
     def _wait(self, seconds: float) -> None:
         self.sink.stop.wait(seconds)
 
-    def _state(
-        self, states: dict[str, _State], loaded: dict[str, Any], key: str
-    ) -> _State:
-        state = states.get(key)
-        if state is None:
-            state = _State(saved=dict(obj(loaded.get(key))))
-            states[key] = state
-        return state
-
     def _poll(
         self,
         team: Team,
         started: datetime.datetime,
         projects_seen: set[str] | None,
     ) -> None:
-        state = self._state(self.teams, self._loaded, team.id)
+        self._settled_now.clear()
+        state = self.teams.get(team.id)
+        if state is None:
+            state = _State(saved=dict(obj(self._loaded.get(team.id))))
+            self.teams[team.id] = state
         since = state.saved.get("updated_since") or self.since
-        # A project with an entry is read from it (a null entry: from the start);
-        # one without is read from the shared time, if its team is followed
-        # already, else from --since.
-        project_since = {
-            key: entry.get("updated_since")
-            for key, entry in self._project_entries().items()
-        }
-        project_default = self._shared if state.saved else self.since
+        # Projects have their own time per team: only a poll that read them
+        # moves it, and a position without one reads them from the start.
+        projects_since = state.saved.get("projects_since") or self.since
+        # A project waiting on records is read from its own time; any other,
+        # from this team's watermark.
+        project_since = dict(self._waiting)
         before = set(projects_seen) if projects_seen is not None else None
         try:
             fetched = fetch(
@@ -255,7 +274,7 @@ class LinearFollower:
                 projects_seen=projects_seen,
                 organization_id=self.instance,
                 project_since=project_since,
-                project_default=project_default,
+                project_default=projects_since,
             )
             sessions, skipped = records_for(
                 team,
@@ -274,18 +293,11 @@ class LinearFollower:
             return
         self._problems.pop(team.key, None)
         self.stats.skipped.update(skipped)
-        mark = {"updated_since": _stamp(started - OVERLAP)}
-        project_states = {
-            fp.project.id: self._state(
-                self.projects_state, self._loaded_projects, fp.project.id
-            )
-            for fp in fetched.projects
-        }
         sent = 0
+        sent_for: dict[str, set[str]] = {}
         for place, _, records in sessions:
             if not records:
                 continue
-            owner = state if isinstance(place, Team) else project_states[place.id]
             self.sink.container(place.label)
             for record in records:
                 key = str(record["source_id"])
@@ -297,33 +309,37 @@ class LinearFollower:
                 self._seen[key] = revision
                 self._created[key] = str(record["created_at"])
                 self.sink.record(record)
-                owner.unsettled.add(key)
+                # Sent again after a flush that settled an older revision.
+                self._settled_now.discard(key)
+                state.unsettled.add(key)
+                if not isinstance(place, Team):
+                    sent_for.setdefault(place.id, set()).add(key)
                 sent += 1
                 self._handed += 1
                 # While Honcho is failing, the run loop retries with backoff.
                 if self._handed >= FLUSH_RECORDS and not self._failures:
                     self._flush_and_save()
-        state.next = dict(mark)
-        for project_state in project_states.values():
-            project_state.next = dict(mark)
+        for fetched_project in fetched.projects:
+            project_id = fetched_project.project.id
+            keys = sent_for.get(project_id, set()) - self._settled_now
+            if keys:
+                self._waiting.setdefault(
+                    project_id, project_since.get(project_id, projects_since)
+                )
+                self._waiting_keys.setdefault(project_id, set()).update(keys)
+            elif project_id not in self._waiting_keys:
+                # Read from its own time, with nothing left to wait for.
+                self._waiting.pop(project_id, None)
+        self._settled_now.clear()
+        mark = _stamp(started - OVERLAP)
+        state.next = {"updated_since": mark}
+        if self.projects:
+            state.next["projects_since"] = mark
+        elif state.saved.get("projects_since"):
+            state.next["projects_since"] = state.saved["projects_since"]
         self.stats.records += sent
         if sent:
             logger.info("%s: %d new or changed records", team.key, sent)
-
-    def _project_entries(self) -> dict[str, dict[str, Any]]:
-        """Each project's watermark, saved or this run's: `updated_since` is
-        its time, or `self.since` for one whose first records aren't settled."""
-        entries: dict[str, dict[str, Any]] = {
-            key: {"updated_since": obj(value).get("updated_since")}
-            for key, value in self._loaded_projects.items()
-            if "updated_since" in obj(value)
-        }
-        for key, state in self.projects_state.items():
-            if state.saved:
-                entries[key] = {"updated_since": state.saved.get("updated_since")}
-            else:
-                entries[key] = {"updated_since": self.since}
-        return entries
 
     def _flush_and_save(self) -> bool:
         """Send what's pending, move the watermarks it settled, and save them.
@@ -337,10 +353,16 @@ class LinearFollower:
             created = self._created.pop(key, None)
             if created is not None and (self._newest is None or created > self._newest):
                 self._newest = created
-        for state in [*self.teams.values(), *self.projects_state.values()]:
+        self._settled_now |= settled
+        for state in self.teams.values():
             state.unsettled -= settled
             if state.next is not None and not state.unsettled:
                 state.saved, state.next = state.next, None
+        for project_id in list(self._waiting_keys):
+            self._waiting_keys[project_id] -= settled
+            if not self._waiting_keys[project_id]:
+                del self._waiting_keys[project_id]
+                self._waiting.pop(project_id, None)
         if flushed.error is not None:
             self._failures += 1
             logger.warning("Couldn't send to Honcho (%s); trying again", flushed.error)
@@ -361,27 +383,12 @@ class LinearFollower:
                 if state.saved
             }
         )
-        entries = self._project_entries()
-        stamps = [
-            str(e["updated_since"]) for e in entries.values() if e["updated_since"]
-        ]
-        if self._shared:
-            stamps.append(self._shared)
-        if stamps:
-            # Every project settled to the newest time shares it; only those
-            # behind it (unsettled records) keep an entry, so the position
-            # stays small however many projects there are.
-            self._shared = max(stamps)
-        projects = {
-            key: entry
-            for key, entry in entries.items()
-            if entry["updated_since"] != self._shared
-        }
         position: dict[str, Any] = {"teams": dict(sorted(teams.items()))}
-        if self._shared:
-            position["project_since"] = self._shared
-        if projects:
-            position["projects"] = dict(sorted(projects.items()))
+        if self._waiting:
+            position["projects"] = {
+                key: {"updated_since": since}
+                for key, since in sorted(self._waiting.items())
+            }
         problems = [f"{name}: {why}" for name, why in sorted(self._problems.items())]
         error = "; ".join(problems)[:2000] or None
         if self._saved == (position, error):
