@@ -204,7 +204,11 @@ def _provider(
     session = MagicMock()
     provider._manager.get_or_create.return_value = session
     provider._writes_enabled = lambda: True
-    provider._wait_until_ready = lambda _timeout: True
+
+    def wait_until_ready(_timeout: float) -> bool:
+        return True
+
+    provider._wait_until_ready = wait_until_ready
 
     class Completed:
         def __init__(self, fn: Any) -> None:
