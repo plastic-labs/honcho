@@ -1941,7 +1941,7 @@ class IngestPeerBinding(Base, TenantPartitioned):
 class IngestSuggestion(Base, TenantPartitioned):
     """A suggestion about an import for a person to confirm.
 
-    `kind` says what it suggests: `same_person`, two accounts that look like
+    `kind` says what it suggests: `same_peer`, two accounts that look like
     one person; `bot`, an account that looks like a bot its source didn't
     flag; or `noisy_session`, a session whose records come mostly from bots.
     `subject_key` names what it is about, so a refresh updates a suggestion
@@ -2000,7 +2000,10 @@ class IngestSuggestion(Base, TenantPartitioned):
             name="uq_ingest_suggestions_subject",
         ),
         CheckConstraint(
-            "kind IN ('same_person', 'bot', 'noisy_session')", name="kind_valid"
+            # Images before 5ab7c3e19d42 write `same_person`; a trigger that
+            # migration adds rewrites it to `same_peer` before this check runs.
+            "kind IN ('same_peer', 'bot', 'noisy_session')",
+            name="kind_valid",
         ),
         CheckConstraint("confidence IN ('high', 'low')", name="confidence_valid"),
         CheckConstraint(
@@ -2080,7 +2083,10 @@ class IngestDecision(Base, TenantPartitioned):
             "id",
         ),
         CheckConstraint(
-            "kind IN ('same_person', 'bot', 'noisy_session')", name="kind_valid"
+            # Images before 5ab7c3e19d42 write `same_person`; a trigger that
+            # migration adds rewrites it to `same_peer` before this check runs.
+            "kind IN ('same_peer', 'bot', 'noisy_session')",
+            name="kind_valid",
         ),
         CheckConstraint(
             "action IN ('applied', 'accepted', 'dismissed', 'undone', 'linked',"

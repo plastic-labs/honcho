@@ -39,7 +39,7 @@ async def log_decision(
     *,
     action: Action,
     actor: Actor,
-    kind: str = "same_person",
+    kind: str = "same_peer",
     suggestion: models.IngestSuggestion | None = None,
     peer_name: str | None = None,
     merged: Sequence[str] = (),

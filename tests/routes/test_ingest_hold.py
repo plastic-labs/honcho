@@ -469,7 +469,7 @@ DANA_LEE = {"id": "g1", "name": "Dana Lee", "email": "dana@team.example"}
 async def _suggest(
     db: AsyncSession, workspace: str, *bindings: models.IngestPeerBinding
 ) -> str:
-    """An open, high same-person suggestion naming the accounts, as a refresh writes."""
+    """An open, high same-peer suggestion naming the accounts, as a refresh writes."""
     accounts = [
         {
             "subject": b.id,
@@ -485,7 +485,7 @@ async def _suggest(
     ]
     row = models.IngestSuggestion(
         workspace_name=workspace,
-        kind="same_person",
+        kind="same_peer",
         subject_key=subject_key([b.id for b in bindings]),
         accounts=accounts,
         confidence="high",
@@ -644,7 +644,7 @@ async def test_the_organizer_reads_held_records(client: TestClient) -> None:
 
     await refresh_suggestions(workspace)
 
-    [found] = _suggestions(client, workspace, kind="same_person")
+    [found] = _suggestions(client, workspace, kind="same_peer")
     assert {a["id"] for a in found["accounts"]} == {"u1", "g1"}
     assert (found["confidence"], found["status"]) == ("high", "open")
 
@@ -800,7 +800,7 @@ async def test_an_uncertain_match_stays_held(
 
     await refresh_suggestions(workspace)
 
-    [low] = _suggestions(client, workspace, kind="same_person")
+    [low] = _suggestions(client, workspace, kind="same_peer")
     assert low["confidence"] == "low"
     assert (await _record_row(db_session, held["record_id"])).derivation == "held"
 
@@ -816,7 +816,7 @@ async def test_apply_off_leaves_a_held_link_for_a_person(
 
     await refresh_suggestions(workspace)
 
-    [found] = _suggestions(client, workspace, kind="same_person")
+    [found] = _suggestions(client, workspace, kind="same_peer")
     assert (found["confidence"], found["status"]) == ("high", "open")
     assert (await _record_row(db_session, held["record_id"])).derivation == "held"
 

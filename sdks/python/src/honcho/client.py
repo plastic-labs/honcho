@@ -1493,7 +1493,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         status: Literal["open", "applied", "accepted", "dismissed"] | None = "open",
         confidence: Literal["high", "low"] | None = None,
         stage: Literal["rules", "model"] | None = None,
-        kind: Literal["same_person", "bot", "noisy_session"] | None = None,
+        kind: Literal["same_peer", "bot", "noisy_session"] | None = None,
         page: int = 1,
         size: int = 50,
     ) -> SyncPage[IngestSuggestion, IngestSuggestion]:
@@ -1503,11 +1503,11 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
         Experimental: ingest may change or stop working without notice.
 
-        Each suggestion's ``kind`` says what it is: ``same_person`` (two
+        Each suggestion's ``kind`` says what it is: ``same_peer`` (two
         accounts that look like one person), ``bot`` (an account that looks
         like a bot its source didn't flag) or ``noisy_session`` (a session whose
         records come mostly from bots). During the dry run the organizer
-        applies ``high`` ``same_person`` suggestions on its own (``applied``)
+        applies ``high`` ``same_peer`` suggestions on its own (``applied``)
         unless the workspace's ``organizer.apply`` is false; the rest wait for
         ``ingest_accept_suggestion``. ``status=None`` lists every
         state; ``kind``, ``stage`` and ``confidence`` narrow it, such as
@@ -1540,14 +1540,14 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
         Experimental: ingest may change or stop working without notice.
 
-        For ``same_person`` it is ``ingest_link`` for the suggestion's two
+        For ``same_peer`` it is ``ingest_link`` for the suggestion's two
         people, keeping the one in its ``keeps`` (or ``keep``): during the dry
         run their stored records move, and after it it is refused as a link is
         (``ConflictError``). Accepting an ``applied`` suggestion confirms it.
         For ``bot`` it turns
         ``observe_me`` off for the account's person (``ConflictError`` when
         that person holds other accounts too); for ``noisy_session`` it turns
-        reasoning off for the session. ``keep`` applies to ``same_person``
+        reasoning off for the session. ``keep`` applies to ``same_peer``
         only.
         """
         body: dict[str, Any] = {}
@@ -1581,7 +1581,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
     def ingest_undo_suggestion(self, suggestion_id: str) -> IngestSuggestionUndone:
         """
-        Take back the link an applied or accepted ``same_person`` suggestion made.
+        Take back the link an applied or accepted ``same_peer`` suggestion made.
 
         Experimental: ingest may change or stop working without notice.
 

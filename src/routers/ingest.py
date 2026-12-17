@@ -942,21 +942,21 @@ async def list_suggestions(
     ),
     kind: str | None = Query(
         None,
-        pattern="^(same_person|bot|noisy_session)$",
-        description="Only this kind: `same_person`, `bot` or `noisy_session`",
+        pattern="^(same_peer|bot|noisy_session)$",
+        description="Only this kind: `same_peer`, `bot` or `noisy_session`",
     ),
     params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
 ):
     """What the organizer noticed about the imports, strongest first, with the evidence.
 
-    A `same_person` suggestion names two accounts that look like one person,
+    A `same_peer` suggestion names two accounts that look like one person,
     as they were when it was made, the person each maps to now (`linked` once
     they're one), and the person accepting it would keep (`keeps`). A `bot`
     one names an account that looks like a bot its source didn't flag, and a
     `noisy_session` one a session whose records come mostly from bots
     (`excluded` once they're no longer modeled). During the dry run the
-    organizer applies a `high` `same_person` suggestion on its own (`applied`)
+    organizer applies a `high` `same_peer` suggestion on its own (`applied`)
     unless the workspace's `organizer.apply` is false; nothing else changes
     until a suggestion is accepted. The evidence can reveal that two accounts
     are one person, so only workspace and admin keys may call it.
@@ -1004,7 +1004,7 @@ async def accept(
 ) -> schemas.IngestSuggestionAccepted:
     """Accept a suggestion.
 
-    A `same_person` suggestion is `POST /ingest/link` for its two people,
+    A `same_peer` suggestion is `POST /ingest/link` for its two people,
     keeping the one in its `keeps` (or `keep`): during the dry run their
     stored records move, and after it the import must be reset first, as for
     a link. Accepting a pair that is already one person just marks it
@@ -1038,7 +1038,7 @@ async def accept(
         await safe_cache_delete(session_cache_key(workspace_id, row.subject_key))
     else:
         touched = {*peers.values()}
-        if row.kind == "same_person":
+        if row.kind == "same_peer":
             touched.update(a["subject"] for a in row.accounts)
         if link_result is not None:
             touched.update((link_result.peer_id, *link_result.merged))
@@ -1092,7 +1092,7 @@ async def undo(
     suggestion_id: str = Path(..., description="ID of the suggestion"),
     db: AsyncSession = db,
 ) -> schemas.IngestSuggestionUndone:
-    """Take back the link an applied or accepted `same_person` suggestion made.
+    """Take back the link an applied or accepted `same_peer` suggestion made.
 
     Only during the dry run. Every account the link moved goes back to the
     person it was on before, with its stored records and its places in

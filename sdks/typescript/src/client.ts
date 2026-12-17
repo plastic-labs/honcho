@@ -1984,10 +1984,10 @@ export class Honcho {
    * What the organizer noticed about the imports, strongest first, with the
    * evidence.
    *
-   * Each suggestion's `kind` says what it is: `same_person` (two accounts that
+   * Each suggestion's `kind` says what it is: `same_peer` (two accounts that
    * look like one person), `bot` (an account that looks like a bot its source
    * didn't flag) or `noisy_session` (a session whose records come mostly from
-   * bots). During the dry run the organizer applies `high` `same_person`
+   * bots). During the dry run the organizer applies `high` `same_peer`
    * suggestions on its own (`applied`) unless the workspace's
    * `organizer.apply` is false; the rest wait for `ingestAcceptSuggestion`.
    * `status: null` lists every state; `kind`, `stage`
@@ -2031,13 +2031,13 @@ export class Honcho {
   /**
    * Accept a suggestion.
    *
-   * For `same_person` it is `ingestLink` for the suggestion's two people,
+   * For `same_peer` it is `ingestLink` for the suggestion's two people,
    * keeping the one in its `keeps` (or `keep`): during the dry run their stored
    * records move, and after it it is refused as a link is. Accepting an
    * `applied` suggestion confirms it. For `bot` it
    * turns `observeMe` off for the account's person (refused when that person
    * holds other accounts too); for `noisy_session` it turns reasoning off for
-   * the session. `keep` applies to `same_person` only.
+   * the session. `keep` applies to `same_peer` only.
    *
    * @experimental Ingest may change or stop working without notice.
    */
@@ -2077,7 +2077,7 @@ export class Honcho {
   }
 
   /**
-   * Take back the link an applied or accepted `same_person` suggestion made.
+   * Take back the link an applied or accepted `same_peer` suggestion made.
    *
    * Only during the dry run (`ConflictError` after it). Every account the link
    * moved goes back to the person it was on before, with its stored records,

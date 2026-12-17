@@ -1104,7 +1104,7 @@ class HonchoAio(AsyncMetadataConfigMixin):
         status: Literal["open", "applied", "accepted", "dismissed"] | None = "open",
         confidence: Literal["high", "low"] | None = None,
         stage: Literal["rules", "model"] | None = None,
-        kind: Literal["same_person", "bot", "noisy_session"] | None = None,
+        kind: Literal["same_peer", "bot", "noisy_session"] | None = None,
         page: int = 1,
         size: int = 50,
     ) -> AsyncPage[IngestSuggestion, IngestSuggestion]:

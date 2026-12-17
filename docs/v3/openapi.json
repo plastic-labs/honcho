@@ -5647,7 +5647,7 @@
           "ingest"
         ],
         "summary": "List Suggestions",
-        "description": "What the organizer noticed about the imports, strongest first, with the evidence.\n\nA `same_person` suggestion names two accounts that look like one person,\nas they were when it was made, the person each maps to now (`linked` once\nthey're one), and the person accepting it would keep (`keeps`). A `bot`\none names an account that looks like a bot its source didn't flag, and a\n`noisy_session` one a session whose records come mostly from bots\n(`excluded` once they're no longer modeled). During the dry run the\norganizer applies a `high` `same_person` suggestion on its own (`applied`)\nunless the workspace's `organizer.apply` is false; nothing else changes\nuntil a suggestion is accepted. The evidence can reveal that two accounts\nare one person, so only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "What the organizer noticed about the imports, strongest first, with the evidence.\n\nA `same_peer` suggestion names two accounts that look like one person,\nas they were when it was made, the person each maps to now (`linked` once\nthey're one), and the person accepting it would keep (`keeps`). A `bot`\none names an account that looks like a bot its source didn't flag, and a\n`noisy_session` one a session whose records come mostly from bots\n(`excluded` once they're no longer modeled). During the dry run the\norganizer applies a `high` `same_peer` suggestion on its own (`applied`)\nunless the workspace's `organizer.apply` is false; nothing else changes\nuntil a suggestion is accepted. The evidence can reveal that two accounts\nare one person, so only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "list_suggestions_v3_workspaces__workspace_id__ingest_suggestions_get",
         "security": [
           {
@@ -5725,16 +5725,16 @@
               "anyOf": [
                 {
                   "type": "string",
-                  "pattern": "^(same_person|bot|noisy_session)$"
+                  "pattern": "^(same_peer|bot|noisy_session)$"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "description": "Only this kind: `same_person`, `bot` or `noisy_session`",
+              "description": "Only this kind: `same_peer`, `bot` or `noisy_session`",
               "title": "Kind"
             },
-            "description": "Only this kind: `same_person`, `bot` or `noisy_session`"
+            "description": "Only this kind: `same_peer`, `bot` or `noisy_session`"
           },
           {
             "name": "page",
@@ -5851,7 +5851,7 @@
           "ingest"
         ],
         "summary": "Accept",
-        "description": "Accept a suggestion.\n\nA `same_person` suggestion is `POST /ingest/link` for its two people,\nkeeping the one in its `keeps` (or `keep`): during the dry run their\nstored records move, and after it the import must be reset first, as for\na link. Accepting a pair that is already one person just marks it\naccepted, which is how a person confirms a suggestion the organizer\napplied. A `bot` suggestion turns `observe_me` off\nfor the account's person, refused when that person holds other accounts\ntoo; a `noisy_session` one turns reasoning off for the session. Both apply\nto records derived from then on, as excluding them by hand does. Only\nworkspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Accept a suggestion.\n\nA `same_peer` suggestion is `POST /ingest/link` for its two people,\nkeeping the one in its `keeps` (or `keep`): during the dry run their\nstored records move, and after it the import must be reset first, as for\na link. Accepting a pair that is already one person just marks it\naccepted, which is how a person confirms a suggestion the organizer\napplied. A `bot` suggestion turns `observe_me` off\nfor the account's person, refused when that person holds other accounts\ntoo; a `noisy_session` one turns reasoning off for the session. Both apply\nto records derived from then on, as excluding them by hand does. Only\nworkspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "accept_v3_workspaces__workspace_id__ingest_suggestions__suggestion_id__accept_post",
         "security": [
           {
@@ -6062,7 +6062,7 @@
           "ingest"
         ],
         "summary": "Undo",
-        "description": "Take back the link an applied or accepted `same_person` suggestion made.\n\nOnly during the dry run. Every account the link moved goes back to the\nperson it was on before, with its stored records and its places in\nsessions; one unlinked by hand since stays where it is. The suggestion\nbecomes `dismissed`, so the organizer never applies it again.\nLogged in `GET /ingest/decisions`. Only workspace and admin keys may call\nit.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Take back the link an applied or accepted `same_peer` suggestion made.\n\nOnly during the dry run. Every account the link moved goes back to the\nperson it was on before, with its stored records and its places in\nsessions; one unlinked by hand since stays where it is. The suggestion\nbecomes `dismissed`, so the organizer never applies it again.\nLogged in `GET /ingest/decisions`. Only workspace and admin keys may call\nit.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "undo_v3_workspaces__workspace_id__ingest_suggestions__suggestion_id__undo_post",
         "security": [
           {
@@ -9758,7 +9758,7 @@
           "kind": {
             "type": "string",
             "enum": [
-              "same_person",
+              "same_peer",
               "bot",
               "noisy_session"
             ],
@@ -10932,12 +10932,12 @@
           "kind": {
             "type": "string",
             "enum": [
-              "same_person",
+              "same_peer",
               "bot",
               "noisy_session"
             ],
             "title": "Kind",
-            "description": "`same_person`: two accounts that look like one person. `bot`: an account that looks like a bot its source didn't flag. `noisy_session`: a session whose records come mostly from bots"
+            "description": "`same_peer`: two accounts that look like one person. `bot`: an account that looks like a bot its source didn't flag. `noisy_session`: a session whose records come mostly from bots"
           },
           "stage": {
             "type": "string",
@@ -10976,7 +10976,7 @@
           "linked": {
             "type": "boolean",
             "title": "Linked",
-            "description": "For `same_person`: the two accounts map to one person now, however it happened"
+            "description": "For `same_peer`: the two accounts map to one person now, however it happened"
           },
           "excluded": {
             "type": "boolean",
@@ -10994,7 +10994,7 @@
               }
             ],
             "title": "Keeps",
-            "description": "For `same_person`: the person accepting it keeps, whose name and configuration stay (unless `keep` names the other): a peer a link can't merge away, else the account with the most complete name, then the one with more records. Null when accepting links nothing: dismissed, an account is gone, or they're one person already"
+            "description": "For `same_peer`: the person accepting it keeps, whose name and configuration stay (unless `keep` names the other): a peer a link can't merge away, else the account with the most complete name, then the one with more records. Null when accepting links nothing: dismissed, an account is gone, or they're one person already"
           },
           "accounts": {
             "items": {
@@ -11002,7 +11002,7 @@
             },
             "type": "array",
             "title": "Accounts",
-            "description": "The two accounts of `same_person`, or the one account of `bot`"
+            "description": "The two accounts of `same_peer`, or the one account of `bot`"
           },
           "session": {
             "anyOf": [
@@ -11043,7 +11043,7 @@
           "refreshed_at"
         ],
         "title": "IngestSuggestion",
-        "description": "Something the organizer noticed about an import, and why.\n\nDuring the dry run the organizer applies a `same_person` suggestion it is\nconfident about (`applied`), unless the workspace turns that off; anything\nelse waits for a person."
+        "description": "Something the organizer noticed about an import, and why.\n\nDuring the dry run the organizer applies a `same_peer` suggestion it is\nconfident about (`applied`), unless the workspace turns that off; anything\nelse waits for a person."
       },
       "IngestSuggestionAccept": {
         "properties": {
@@ -11058,12 +11058,12 @@
               }
             ],
             "title": "Keep",
-            "description": "For `same_person` only: the peer to keep. By default the suggestion's `keeps`"
+            "description": "For `same_peer` only: the peer to keep. By default the suggestion's `keeps`"
           }
         },
         "type": "object",
         "title": "IngestSuggestionAccept",
-        "description": "Which person to keep when accepting a `same_person` suggestion."
+        "description": "Which person to keep when accepting a `same_peer` suggestion."
       },
       "IngestSuggestionAccepted": {
         "properties": {
@@ -11820,7 +11820,7 @@
               }
             ],
             "title": "Apply",
-            "description": "Whether the organizer links two accounts it is confident are one person (a `high` `same_person` suggestion) on its own during the dry run, instead of waiting for a person. Each one can be undone, and a dismissed suggestion is never applied. `false` leaves every suggestion for a person. Unset means `true`."
+            "description": "Whether the organizer links two accounts it is confident are one person (a `high` `same_peer` suggestion) on its own during the dry run, instead of waiting for a person. Each one can be undone, and a dismissed suggestion is never applied. `false` leaves every suggestion for a person. Unset means `true`."
           },
           "hold_new_accounts": {
             "anyOf": [
@@ -12671,7 +12671,7 @@
               }
             ],
             "title": "Merged Into",
-            "description": "Experimental. In an auto workspace, the ID of the peer this peer was linked into as the same person: its imported records and session memberships moved there, and ingest refuses records sent to this peer's ID. Null for every other peer."
+            "description": "Experimental. In an auto workspace, the ID of the peer this peer was linked into as the same peer: its imported records and session memberships moved there, and ingest refuses records sent to this peer's ID. Null for every other peer."
           }
         },
         "type": "object",

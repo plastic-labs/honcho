@@ -1639,7 +1639,7 @@ def test_a_sources_help_needs_no_opt_in(cfg, runner, monkeypatch):
 def _suggestion(n: int, confidence: str = "high", **changes) -> IngestSuggestion:
     data = {
         "id": f"sg{n}",
-        "kind": "same_person",
+        "kind": "same_peer",
         "confidence": confidence,
         "score": 3.0 - n,
         "status": "open",
@@ -1977,10 +1977,10 @@ def test_suggestions_show_bots_and_noisy_sessions_and_filter_by_kind(
 
     result = _invoke(runner, _suggestions_client(), "--no-refresh", "--kind", "bots")
     assert result.exit_code == 1
-    assert "same_person, bot, noisy_session" in result.stderr
+    assert "same_peer, bot, noisy_session" in " ".join(result.stderr.split())
 
 
-def test_a_label_accepts_same_person_only_unless_kind_says_otherwise(cfg, runner):
+def test_a_label_accepts_same_peer_only_unless_kind_says_otherwise(cfg, runner):
     accept = MagicMock(
         return_value=IngestSuggestionAccepted(suggestion=_bot_suggestion(), link=None)
     )
@@ -1989,7 +1989,7 @@ def test_a_label_accepts_same_person_only_unless_kind_says_otherwise(cfg, runner
     result = _invoke(runner, client, "accept", "rules:high", "--json")
 
     assert result.exit_code == 0, result.stderr
-    assert client.ingest_suggestions.call_args.kwargs["kind"] == "same_person"
+    assert client.ingest_suggestions.call_args.kwargs["kind"] == "same_peer"
 
     # With --kind bot, a bot already excluded by hand is left alone.
     client.ingest_suggestions = MagicMock(
@@ -2040,7 +2040,7 @@ def test_status_counts_open_suggestions_by_kind(cfg, runner, monkeypatch):
 
     assert result.exit_code == 0, result.stderr
     assert (
-        "Open suggestions: 2 same person (1 high) · 1 bot (1 high) · 2 noisy"
+        "Open suggestions: 2 same peer (1 high) · 1 bot (1 high) · 2 noisy"
         + " session (0 high)"
     ) in " ".join(result.stdout.split())
 
@@ -2133,7 +2133,7 @@ def _decision(**changes):
     data = {
         "id": "d1",
         "suggestion_id": "sg1",
-        "kind": "same_person",
+        "kind": "same_peer",
         "action": "applied",
         "actor": "organizer",
         "peer_id": "alex-1",

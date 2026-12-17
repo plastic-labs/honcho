@@ -393,7 +393,7 @@ class Peer(PeerBase):
         validation_alias=AliasPath("internal_metadata", "ingest", "merged_into"),
         description=(
             "Experimental. In an auto workspace, the ID of the peer this peer "
-            "was linked into as the same person: its imported records and session memberships "
+            "was linked into as the same peer: its imported records and session memberships "
             "moved there, and ingest refuses records sent to this peer's ID. "
             "Null for every other peer."
         ),
@@ -1197,15 +1197,15 @@ class IngestSuggestionSession(BaseModel):
 class IngestSuggestion(BaseModel):
     """Something the organizer noticed about an import, and why.
 
-    During the dry run the organizer applies a `same_person` suggestion it is
+    During the dry run the organizer applies a `same_peer` suggestion it is
     confident about (`applied`), unless the workspace turns that off; anything
     else waits for a person.
     """
 
     id: str
-    kind: Literal["same_person", "bot", "noisy_session"] = Field(
+    kind: Literal["same_peer", "bot", "noisy_session"] = Field(
         ...,
-        description="`same_person`: two accounts that look like one person."
+        description="`same_peer`: two accounts that look like one person."
         + " `bot`: an account that looks like a bot its source didn't flag."
         + " `noisy_session`: a session whose records come mostly from bots",
     )
@@ -1230,7 +1230,7 @@ class IngestSuggestion(BaseModel):
     )
     linked: bool = Field(
         ...,
-        description="For `same_person`: the two accounts map to one person now,"
+        description="For `same_peer`: the two accounts map to one person now,"
         + " however it happened",
     )
     excluded: bool = Field(
@@ -1240,7 +1240,7 @@ class IngestSuggestion(BaseModel):
     )
     keeps: str | None = Field(
         default=None,
-        description="For `same_person`: the person accepting it keeps, whose name"
+        description="For `same_peer`: the person accepting it keeps, whose name"
         + " and configuration stay (unless `keep` names the other): a peer a link"
         + " can't merge away, else the account with the most complete name, then"
         + " the one with more records. Null when accepting links nothing:"
@@ -1248,7 +1248,7 @@ class IngestSuggestion(BaseModel):
     )
     accounts: list[IngestSuggestionAccount] = Field(
         ...,
-        description="The two accounts of `same_person`, or the one account of `bot`",
+        description="The two accounts of `same_peer`, or the one account of `bot`",
     )
     session: IngestSuggestionSession | None = Field(
         default=None, description="The session of `noisy_session`"
@@ -1260,12 +1260,12 @@ class IngestSuggestion(BaseModel):
 
 
 class IngestSuggestionAccept(BaseModel):
-    """Which person to keep when accepting a `same_person` suggestion."""
+    """Which person to keep when accepting a `same_peer` suggestion."""
 
     keep: str | None = Field(
         default=None,
         max_length=512,
-        description="For `same_person` only: the peer to keep. By default the"
+        description="For `same_peer` only: the peer to keep. By default the"
         + " suggestion's `keeps`",
     )
 
@@ -1289,7 +1289,7 @@ class IngestDecision(BaseModel):
         default=None,
         description="The suggestion decided, or null for a direct link or unlink",
     )
-    kind: Literal["same_person", "bot", "noisy_session"]
+    kind: Literal["same_peer", "bot", "noisy_session"]
     action: Literal[
         "applied",
         "accepted",

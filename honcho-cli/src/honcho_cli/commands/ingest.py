@@ -773,10 +773,10 @@ def _modeled(modeled: bool) -> Text:
 
 
 def _open_suggestions(st: IngestStatusResponse) -> str:
-    """The open suggestions by kind, such as "2 same person · 1 bot"; "" for none."""
+    """The open suggestions by kind, such as "2 same peer · 1 bot"; "" for none."""
     counts = st.suggestions
     kinds = (
-        ("same person", (counts.rules, counts.model)),
+        ("same peer", (counts.rules, counts.model)),
         ("bot", (counts.bots,)),
         ("noisy session", (counts.noisy_sessions,)),
     )
@@ -1705,7 +1705,7 @@ SUGGESTION_LABELS = tuple(
 # What a suggestion is about: two accounts that look like one person, an
 # account that looks like a bot its source didn't flag, or a session whose
 # records come mostly from bots.
-SUGGESTION_KINDS = ("same_person", "bot", "noisy_session")
+SUGGESTION_KINDS = ("same_peer", "bot", "noisy_session")
 
 
 def _parse_kind(value: str | None) -> str | None:
@@ -1776,7 +1776,7 @@ def _print_suggestions(
         table.add_column("status")
     table.add_column("kind")
     table.add_column("about", overflow="fold")
-    # Only same-person suggestions that accepting would link keep someone.
+    # Only same-peer suggestions that accepting would link keep someone.
     show_keeps = any(s.keeps for s in found)
     if show_keeps:
         table.add_column("keeps", overflow="fold")
@@ -1806,20 +1806,20 @@ def _print_suggestions(
             + " `honcho ingest suggestions undo N`."
         )
     if show_status and any(
-        s.kind == "same_person" and s.status == "dismissed" for s in found
+        s.kind == "same_peer" and s.status == "dismissed" for s in found
     ):
         status(
             "A dismissed suggestion can't be accepted; to link that pair anyway, use"
             + " `honcho ingest link`."
         )
-    if any(s.kind == "same_person" and s.status == "open" for s in found):
+    if any(s.kind == "same_peer" and s.status == "open" for s in found):
         status(
             "Accept links with `honcho ingest suggestions accept N` (or a label,"
             + " such as `accept rules:high`; it keeps the person under `keeps`, or"
             + " pass `--keep`). Before anything is derived the records move at"
             + " once; after, add `--reset` and run `honcho ingest import` again."
         )
-    if any(s.kind != "same_person" for s in found):
+    if any(s.kind != "same_peer" for s in found):
         status(
             "Accepting a bot or a noisy session stops modeling it:"
             + " `honcho ingest suggestions accept N`."
@@ -1862,15 +1862,15 @@ def list_suggestions(
 
     Refreshes the suggestions from the imported records first (run it after
     importing, before a reset), then lists them numbered, strongest first. Each
-    has a kind: `same_person` (accounts from different sources that look like
+    has a kind: `same_peer` (accounts from different sources that look like
     one person), `bot` (an account that looks like a bot its source didn't
     flag) or `noisy_session` (a session whose records come mostly from bots).
     Each has a label too: the stage that made it and its confidence. `rules:high`
     ones have evidence to accept at a glance; `rules:low` ones need a closer
-    look. Unless it's turned off, a model judges the `rules:low` same-person ones
+    look. Unless it's turned off, a model judges the `rules:low` same-peer ones
     first: `model:high` when it finds them one person, `model:low` when it isn't
     sure. Before anything is derived, the organizer links the `high`
-    same-person ones on its own (status `applied`) unless the workspace's
+    same-peer ones on its own (status `applied`) unless the workspace's
     `organizer.apply` is false; `--status applied` lists them. Nothing else
     changes until you accept one.
     """
@@ -1954,11 +1954,11 @@ def accept_suggestions(
         + " suggestions list shows under `keeps`",
     ),
     kind: str = typer.Option(
-        "same_person",
+        "same_peer",
         "--kind",
         help="The kind a label accepts: "
         + ", ".join(SUGGESTION_KINDS)
-        + " (same_person by default: a bot or noisy session is accepted by name)",
+        + " (same_peer by default: a bot or noisy session is accepted by name)",
     ),
     reset: bool = typer.Option(
         False,
@@ -1976,8 +1976,8 @@ def accept_suggestions(
     """Accept suggestions.
 
     Name them by number, by ID, or by label: `rules:high` accepts every open
-    same-person suggestion with that label (`--kind bot` for bots). Accepting a
-    same-person suggestion is `honcho ingest link` for its two people: before
+    same-peer suggestion with that label (`--kind bot` for bots). Accepting a
+    same-peer suggestion is `honcho ingest link` for its two people: before
     anything is derived their stored records move at once; after, reset first
     (`--reset`), accept, then run `honcho ingest import` again. The suggestions
     are found before the reset, so their numbers stay right. Accepting one the
@@ -2022,7 +2022,7 @@ def accept_suggestions(
         print_error(
             "NOTHING_TO_ACCEPT",
             "No open "
-            + ("" if kind == "same_person" else f"{kind} ")
+            + ("" if kind == "same_peer" else f"{kind} ")
             + "suggestions with "
             + " or ".join(f"{stage}:{confidence}" for stage, confidence in labels)
             + ".",
@@ -2071,7 +2071,7 @@ def accept_suggestions(
             print_error(
                 "ACCEPT_REFUSED", f"{failure['suggestion']}: {failure['reason']}"
             )
-        if reset and any(a["suggestion"]["kind"] == "same_person" for a in accepted):
+        if reset and any(a["suggestion"]["kind"] == "same_peer" for a in accepted):
             status("Run `honcho ingest import` again: linked records go to one person.")
     if failed:
         raise typer.Exit(1)

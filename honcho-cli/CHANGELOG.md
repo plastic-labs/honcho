@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- `honcho ingest` says same peer for the same-person suggestion kind: `ingest status` lists "2 same peer (1 high)", `--kind same_peer` replaces `--kind same_person`, and suggestion and decision output use the new kind (#PR)
+
 ## [0.8.0] - 2026-12-14
 
 ### Added
