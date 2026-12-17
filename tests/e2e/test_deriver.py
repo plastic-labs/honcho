@@ -110,7 +110,9 @@ def _honcho_cli() -> list[str]:
         return [str(found)]
     on_path = shutil.which("honcho")
     if on_path is None:
-        pytest.fail("the honcho CLI is not installed (uv sync --dev installs it)")
+        pytest.fail(
+            "the honcho CLI is not installed (uv sync --dev --all-packages installs it)"
+        )
     return [on_path]
 
 
