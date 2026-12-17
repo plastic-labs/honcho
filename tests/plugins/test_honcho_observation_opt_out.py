@@ -50,6 +50,7 @@ def _authed_call(_label: str, fn: Callable[[], Any]) -> Any:
 def plugin(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     """Load the plugin against narrow Hermes API stubs; no network or Hermes install is needed."""
     agent = _stub(monkeypatch, "agent", package=True)
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
 
     def sanitize_context(text: str) -> str:
         return re.sub(
@@ -109,6 +110,12 @@ def plugin(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
         "utils",
         read_json_or_empty=read_json_or_empty,
         atomic_json_write=_noop,
+    )
+    _stub(monkeypatch, "session_rules", package=True)
+    _stub(
+        monkeypatch,
+        "session_rules.turns",
+        extract_user_instruction_from_skill_message=identity,
     )
     _stub(monkeypatch, "hermes_cli", package=True)
     _stub(
@@ -197,7 +204,7 @@ def _provider(
     session = MagicMock()
     provider._manager.get_or_create.return_value = session
     provider._writes_enabled = lambda: True
-    provider._ready_or_kick_init = lambda: True
+    provider._wait_until_ready = lambda _timeout: True
 
     class Completed:
         def __init__(self, fn: Any) -> None:
