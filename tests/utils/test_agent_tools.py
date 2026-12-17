@@ -29,6 +29,7 @@ from src.utils.agent_tools import (
     MAX_PEER_CARD_ENTRY_LENGTH,
     MAX_PEER_CARD_FACTS,
     PEER_CARD_ALLOWED_PREFIXES,
+    READ_ONLY_TOOLS,
     SEARCH_MESSAGES_MODE_HANDLERS,
     WORKSPACE_DIALECTIC_TOOLS,
     WORKSPACE_TOOLS_MINIMAL,
@@ -3235,21 +3236,31 @@ class TestSearchMessagesDispatch:
         return mocks
 
     @pytest.mark.parametrize(
-        ("tool_input", "mode"),
+        ("tool_input", "mode", "tool_mode"),
         [
-            ({"query": "coffee"}, "_handle_semantic_search_messages"),
+            ({"query": "coffee"}, "_handle_semantic_search_messages", "semantic"),
             (
                 {"query": "coffee", "after_date": "2024-01-01"},
                 "_handle_search_messages_temporal",
+                "temporal",
             ),
             (
                 {"query": "coffee", "before_date": "2024-01-01"},
                 "_handle_search_messages_temporal",
+                "temporal",
             ),
-            ({"text": "coffee"}, "_handle_grep_messages"),
-            ({"after_date": "2024-01-01"}, "_handle_get_messages_by_date_range"),
-            ({"limit": 5, "order": "asc"}, "_handle_get_messages_by_date_range"),
-            ({}, "_handle_get_messages_by_date_range"),
+            ({"text": "coffee"}, "_handle_grep_messages", "text"),
+            (
+                {"after_date": "2024-01-01"},
+                "_handle_get_messages_by_date_range",
+                "date_range",
+            ),
+            (
+                {"limit": 5, "order": "asc"},
+                "_handle_get_messages_by_date_range",
+                "date_range",
+            ),
+            ({}, "_handle_get_messages_by_date_range", "date_range"),
         ],
     )
     async def test_routes_by_arguments(
@@ -3257,10 +3268,14 @@ class TestSearchMessagesDispatch:
         modes: dict[str, AsyncMock],
         tool_input: dict[str, Any],
         mode: str,
+        tool_mode: str,
     ):
         ctx = AsyncMock(spec=ToolContext)
         result = await _handle_search_messages(ctx, tool_input)
-        assert result == mode
+        assert isinstance(result, ToolResult)
+        assert result.content == mode
+        # Every mode runs under one tool name, so telemetry reads the mode here.
+        assert result.metadata["tool_mode"] == tool_mode
         modes[mode].assert_awaited_once_with(ctx, tool_input)
         for other, mock in modes.items():
             if other != mode:
@@ -3280,11 +3295,41 @@ class TestSearchMessagesDispatch:
         fragment: str,
     ):
         result = await _handle_search_messages(AsyncMock(spec=ToolContext), tool_input)
-        assert isinstance(result, str)
-        assert result.startswith("ERROR:")
+        assert isinstance(result, ToolResult)
+        assert result.content.startswith("ERROR:")
         assert fragment in result
+        assert result.metadata["tool_mode"] == "invalid"
         for mock in modes.values():
             mock.assert_not_awaited()
+
+    async def test_keeps_the_mode_handlers_metadata(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        import src.utils.agent_tools as agent_tools
+
+        monkeypatch.setattr(
+            agent_tools,
+            "_handle_semantic_search_messages",
+            AsyncMock(return_value=ToolResult(content="rows", metadata={"top_k": 10})),
+        )
+        result = await _handle_search_messages(
+            AsyncMock(spec=ToolContext), {"query": "coffee"}
+        )
+        assert isinstance(result, ToolResult)
+        assert result.metadata == {"top_k": 10, "tool_mode": "semantic"}
+
+    async def test_read_only_tools_name_only_offered_tools(self):
+        """READ_ONLY_TOOLS is built from TOOLS keys at import, so a removed
+        tool left in it fails the import; this pins what it should hold."""
+        assert "search_messages" in READ_ONLY_TOOLS
+        assert (
+            not {
+                "grep_messages",
+                "search_messages_temporal",
+                "get_messages_by_date_range",
+            }
+            & READ_ONLY_TOOLS
+        )
 
     async def test_is_the_only_message_tool_offered(self):
         loadouts = (

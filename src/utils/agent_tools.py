@@ -802,10 +802,7 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
         "search_memory",
         "search_memory_workspace",
         "search_messages",
-        "grep_messages",
         "get_observation_context",
-        "get_messages_by_date_range",
-        "search_messages_temporal",
         "get_reasoning_chain",
         "get_peer_card_by_name",
     )
@@ -2090,28 +2087,46 @@ async def _handle_search_messages(
     One tool covers the four ways the agents read raw messages, so the model
     picks a mode by which arguments it sets instead of choosing among tools
     whose capabilities overlap. Each mode runs the handler that served it as a
-    separate tool.
+    separate tool. The mode goes into the result's metadata as ``tool_mode``,
+    so tool-call telemetry can still tell the modes apart.
     """
     query = tool_input.get("query") or None
     text = tool_input.get("text") or None
     dated = bool(tool_input.get("after_date") or tool_input.get("before_date"))
     if query and text:
-        return (
+        return _with_tool_mode(
             "ERROR: set either 'query' (search by meaning) or 'text' (exact "
-            + "match), not both"
+            + "match), not both",
+            "invalid",
         )
     if text:
         if dated:
-            return (
-                "ERROR: date filters cannot be combined with 'text'. Use 'query' "
-                + "with dates, or 'text' alone"
+            return _with_tool_mode(
+                "ERROR: date filters cannot be combined with 'text'. Use "
+                + "'query' with dates, or 'text' alone",
+                "invalid",
             )
-        return await _handle_grep_messages(ctx, tool_input)
+        return _with_tool_mode(await _handle_grep_messages(ctx, tool_input), "text")
     if query:
         if dated:
-            return await _handle_search_messages_temporal(ctx, tool_input)
-        return await _handle_semantic_search_messages(ctx, tool_input)
-    return await _handle_get_messages_by_date_range(ctx, tool_input)
+            return _with_tool_mode(
+                await _handle_search_messages_temporal(ctx, tool_input), "temporal"
+            )
+        return _with_tool_mode(
+            await _handle_semantic_search_messages(ctx, tool_input), "semantic"
+        )
+    return _with_tool_mode(
+        await _handle_get_messages_by_date_range(ctx, tool_input), "date_range"
+    )
+
+
+def _with_tool_mode(result: "str | ToolResult", mode: str) -> "ToolResult":
+    """Tag a handler result with the mode that produced it (``tool_mode``)."""
+    if isinstance(result, ToolResult):
+        return ToolResult(
+            content=result.content, metadata={**result.metadata, "tool_mode": mode}
+        )
+    return ToolResult(content=result, metadata={"tool_mode": mode})
 
 
 async def _handle_semantic_search_messages(
@@ -3044,6 +3059,7 @@ def _emit_agent_tool_call_completed(
                 results_count=metadata.get("results_count"),
                 used_embedding=metadata.get("used_embedding"),
                 embedding_query_count=int(metadata.get("embedding_query_count") or 0),
+                tool_mode=metadata.get("tool_mode"),
             )
         )
     except Exception:  # pragma: no cover - telemetry must not raise
