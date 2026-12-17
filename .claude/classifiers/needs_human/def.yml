@@ -9,6 +9,9 @@ prompt: |
     Also pick this when the change touches authentication, authorization, tenant isolation
     or row-level security, such as src/security.py, require_auth flags, auth route allowlists
     and the tenant validators, or any file under migrations/.
+    Also pick this when the change edits an agent prompt or a tool schema, even when titled
+    refactor or fix, such as src/deriver/prompts.py, src/dialectic/prompts.py,
+    src/dreamer/ and src/utils/agent_tools.py. Those changes need evals.
     Also pick this when you cannot tell.
   routine: anything else, such as bug fixes, refactors, tests, docs,
     changelog and version updates, and dependency bumps.
