@@ -123,7 +123,7 @@ repos:
         name: TypeScript SDK tests
         entry: bash -c 'cd sdks/typescript && bun run test'
         language: system
-        files: ^(sdks/typescript/(src|__tests__)/.*\.ts|scripts/run_ts_sdk_tests\.py)$
+        files: ^(sdks/typescript/(src|__tests__)/.*\.ts|scripts/run_ts_sdk_tests\.py|scripts/mock_stack\.py)$
         stages: [pre-push]
         pass_filenames: false
 
