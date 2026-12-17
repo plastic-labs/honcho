@@ -1201,7 +1201,8 @@ def _watch_records(client: Honcho, released: int, first: Any) -> None:
     try:
         while True:
             left = r.pending + r.queued
-            if left == 0:
+            settled = left == 0
+            if settled:
                 # A receipt can settle while some of its queue rows still run (a
                 # failure is recorded on the first errored row), so finish only
                 # once the queue is empty too.
@@ -1213,14 +1214,28 @@ def _watch_records(client: Honcho, released: int, first: Any) -> None:
                 last_left, last_change = left, time.monotonic()
                 if not use_json():
                     failed = f" · {r.failed:,} failed" if r.failed else ""
-                    status(f"{r.derived:,} derived{failed} · {left:,} to go")
+                    if settled:
+                        # `left` counts queue work units here, not records.
+                        status(
+                            f"{r.derived:,} derived{failed} · all records settled,"
+                            f" waiting on {left:,} queue work units"
+                        )
+                    else:
+                        status(f"{r.derived:,} derived{failed} · {left:,} to go")
             elif not explained and time.monotonic() - last_change > STALL_SECONDS:
                 explained = True
-                status(
-                    "The rest may be waiting to batch: the server derives a small"
-                    + " group of messages once it has waited a while (30 minutes by"
-                    + " default)."
-                )
+                queue = client.queue_status()
+                if queue.in_progress_work_units:
+                    status(
+                        "The rest is still running; a unit that fails is retried,"
+                        + " which can take a while."
+                    )
+                else:
+                    status(
+                        "The rest may be waiting to batch: the server derives a small"
+                        + " group of messages once it has waited a while (30 minutes"
+                        + " by default)."
+                    )
             time.sleep(2)
             r = client.ingest_status().records
     except KeyboardInterrupt:
