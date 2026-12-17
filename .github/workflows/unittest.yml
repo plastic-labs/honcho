@@ -42,6 +42,7 @@ jobs:
     outputs:
       python: ${{ steps.filter.outputs.python }}
       typescript: ${{ steps.filter.outputs.typescript }}
+      e2e: ${{ steps.filter.outputs.e2e }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -60,6 +61,19 @@ jobs:
               - 'migrations/**'
               - 'sdks/typescript/**'
               - 'scripts/run_ts_sdk_tests.py'
+              - 'scripts/mock_stack.py'
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - '.python-version'
+              - '.github/workflows/unittest.yml'
+            e2e:
+              - 'src/**'
+              - 'migrations/**'
+              - 'sdks/python/**'
+              - 'honcho-cli/**'
+              - 'tests/e2e/**'
+              - 'scripts/mock_stack.py'
+              - 'scripts/run_mock_e2e.py'
               - 'pyproject.toml'
               - 'uv.lock'
               - '.python-version'
@@ -204,6 +218,53 @@ jobs:
       - name: Run TypeScript SDK tests
         run: bun run test
         working-directory: sdks/typescript
+        env:
+          DB_CONNECTION_URI: postgresql+psycopg://postgres:postgres@localhost:5432/test_db
+
+  # The end-to-end tests run a real API and deriver on the mock LLM provider,
+  # started by scripts/run_mock_e2e.py; tests/e2e skips under plain pytest.
+  # --all-packages installs the honcho CLI, which the ingest test drives.
+  test-mock-e2e:
+    needs: changes
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      database:
+        image: pgvector/pgvector:pg15
+        env:
+          POSTGRES_DB: test_db
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: "Set up Python"
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install the project
+        run: uv sync --dev --all-packages
+
+      - name: Run end-to-end tests
+        run: uv run --no-sync python -m scripts.run_mock_e2e -v
         env:
           DB_CONNECTION_URI: postgresql+psycopg://postgres:postgres@localhost:5432/test_db
 

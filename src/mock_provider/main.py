@@ -29,6 +29,10 @@ global base URL.
 
 Embeddings are hash-derived and carry no semantic similarity. Recall assertions
 against this provider must use lexical/full-text search, not vector ranking.
+
+A chat request whose messages contain ``[mock:fail]`` (``chat.FAIL_SENTINEL``)
+fails with a 500, so a test can make the work that reads one message fail
+while everything else succeeds.
 """
 
 from __future__ import annotations
