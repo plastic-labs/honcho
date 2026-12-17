@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `derived` and `failed` in `(await honcho.ingestStatus()).records`: released records whose derivation finished, and those some of whose work failed; `queued` counts only those still in flight on a server that reports them. 0 from an older server (#1762)
+
 ## [2.12.0] - 2026-12-14
 
 ### Added

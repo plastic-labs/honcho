@@ -567,6 +567,160 @@ def test_derive_watch_follows_the_queue_until_it_is_empty(cfg, runner):
     assert client.queue_status.call_count == 4
 
 
+def _queue_left(n: int) -> QueueStatusResponse:
+    return QueueStatusResponse(
+        total_work_units=10,
+        completed_work_units=10 - n,
+        in_progress_work_units=n,
+        pending_work_units=0,
+    )
+
+
+def _records(**counts: int) -> IngestRecordCounts:
+    """Record counts as a server that reports derived and failed sends them."""
+    return IngestRecordCounts.model_validate(
+        {"deferred": 0, "pending": 0, "queued": 0, "derived": 0, "failed": 0, **counts}
+    )
+
+
+def test_derive_watch_follows_the_records_until_derived(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    steps = [
+        _records(pending=5, queued=53),
+        _records(queued=10, derived=48),
+        _records(derived=56, failed=2),
+        _records(derived=56, failed=2),
+    ]
+    client = _client(
+        ingest_derive=MagicMock(
+            return_value=IngestDeriveResponse(pending=58, remaining=0)
+        ),
+        ingest_estimate=MagicMock(return_value=ESTIMATE),
+        ingest_status=MagicMock(
+            side_effect=[STATUS.model_copy(update={"records": r}) for r in steps]
+        ),
+        # The receipts settled with one queue item still running: not done yet.
+        queue_status=MagicMock(side_effect=[_queue_left(1), _queue_left(0)]),
+    )
+    with (
+        patch(
+            "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+        ),
+        patch("honcho_cli.commands.ingest.time.sleep"),
+    ):
+        result = runner.invoke(
+            app, ["ingest", "derive", "--watch", "-w", "ws1", "--yes"]
+        )
+
+    assert result.exit_code == 0, result.stderr
+    # Progress is this import's own records; the queue only confirms the end.
+    assert client.queue_status.call_count == 2
+    assert "48 derived · 10 to go" in result.stderr
+    out = " ".join(result.stdout.split())
+    assert "Derivation finished: 56 records derived, 2 failed." in out
+
+
+def _stalled_watch(runner, queue: QueueStatusResponse):
+    """Watch a workspace whose records stay queued, then let the queue empty."""
+    stuck = STATUS.model_copy(update={"records": _records(queued=3, derived=2)})
+    done = STATUS.model_copy(update={"records": _records(derived=5)})
+    client = _client(
+        ingest_derive=MagicMock(
+            return_value=IngestDeriveResponse(pending=5, remaining=0)
+        ),
+        ingest_estimate=MagicMock(return_value=ESTIMATE),
+        ingest_status=MagicMock(side_effect=[stuck, stuck, done]),
+        queue_status=MagicMock(side_effect=[queue, _queue_left(0)]),
+    )
+    clock = iter(range(0, 1000, 100))
+    with (
+        patch(
+            "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+        ),
+        patch("honcho_cli.commands.ingest.time.sleep"),
+        patch("honcho_cli.commands.ingest.time.monotonic", lambda: next(clock)),
+    ):
+        return runner.invoke(app, ["ingest", "derive", "--watch", "-w", "ws1", "--yes"])
+
+
+def test_derive_watch_says_still_running_when_units_are_in_progress(
+    cfg, runner, monkeypatch
+):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+
+    result = _stalled_watch(runner, _queue_left(2))
+
+    assert result.exit_code == 0, result.stderr
+    err = " ".join(result.stderr.split())
+    assert "still running" in err
+    assert "waiting to batch" not in err
+
+
+def test_derive_watch_says_waiting_to_batch_when_nothing_is_running(
+    cfg, runner, monkeypatch
+):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    idle = QueueStatusResponse(
+        total_work_units=10,
+        completed_work_units=9,
+        in_progress_work_units=0,
+        pending_work_units=1,
+    )
+
+    result = _stalled_watch(runner, idle)
+
+    assert result.exit_code == 0, result.stderr
+    err = " ".join(result.stderr.split())
+    assert "waiting to batch" in err
+    assert "still running" not in err
+
+
+def test_derive_watch_separates_queue_wait_from_record_counts(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    steps = [_records(derived=48), _records(derived=48), _records(derived=48)]
+    client = _client(
+        ingest_derive=MagicMock(
+            return_value=IngestDeriveResponse(pending=48, remaining=0)
+        ),
+        ingest_estimate=MagicMock(return_value=ESTIMATE),
+        ingest_status=MagicMock(
+            side_effect=[STATUS.model_copy(update={"records": r}) for r in steps]
+        ),
+        queue_status=MagicMock(side_effect=[_queue_left(7), _queue_left(0)]),
+    )
+    with (
+        patch(
+            "honcho_cli.commands.ingest.get_client", return_value=(client, _config())
+        ),
+        patch("honcho_cli.commands.ingest.time.sleep"),
+    ):
+        result = runner.invoke(
+            app, ["ingest", "derive", "--watch", "-w", "ws1", "--yes"]
+        )
+
+    assert result.exit_code == 0, result.stderr
+    err = " ".join(result.stderr.split())
+    assert "48 derived · all records settled, waiting on 7 queue work units" in err
+    assert "7 to go" not in err
+
+
+def test_status_shows_derived_and_failed_records(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    client = _review_client(
+        ingest_status=MagicMock(
+            return_value=STATUS.model_copy(
+                update={"records": _records(queued=3, derived=50, failed=5)}
+            )
+        )
+    )
+
+    result = _status(runner, client)
+
+    assert result.exit_code == 0, result.stderr
+    line = " ".join(result.stdout.split())
+    assert "3 queued · 50 derived · 5 failed" in line
+
+
 AS_OF = datetime.datetime(2026, 12, 9, 12, tzinfo=datetime.UTC)
 
 

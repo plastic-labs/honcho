@@ -111,7 +111,7 @@ console.log(released.pending, released.remaining);
 ```
 </CodeGroup>
 
-`ingest_derive()` releases deferred records in batches until none remain, then returns how many it released. Track reasoning progress with [queue status](/v3/documentation/features/advanced/queue-status).
+`ingest_derive()` releases deferred records in batches until none remain, then returns how many it released. `ingest_status().records` then follows them: `queued` while their derivation runs, `derived` once it finished, `failed` when some of it failed (failed work isn't retried, and other work for the same records may still be running). Each record takes its write receipt's outcome, so records whose receipt expired count as derived. [Queue status](/v3/documentation/features/advanced/queue-status) shows the workspace's whole queue; `honcho ingest derive --watch` shows the records, and waits for the queue to empty before it says derivation finished.
 
 ### The dry run: edits and deletes
 

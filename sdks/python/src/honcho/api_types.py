@@ -874,7 +874,12 @@ class IngestRecordCounts(BaseModel):
     pending: int
     """Released, about to be queued."""
     queued: int
-    """Queued for derivation, or derived."""
+    """Queued, their derivation not yet finished."""
+    derived: int = 0
+    """Derived: the work their release queued has finished."""
+    failed: int = 0
+    """Some of their derivation failed, and isn't retried. Other work for the
+    same records may still be running."""
     deleted: int = 0
     """Tombstones: records the source deleted, kept so they don't come back."""
     held: int = 0

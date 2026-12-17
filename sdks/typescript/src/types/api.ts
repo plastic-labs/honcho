@@ -732,6 +732,8 @@ export interface IngestStatusResponse {
     deferred: number
     pending: number
     queued: number
+    derived?: number
+    failed?: number
     deleted?: number
     held?: number
     discarded?: number
@@ -814,6 +816,8 @@ export interface IngestSessionResponse {
 export interface IngestStatus {
   /**
    * Records by derivation state: `deferred` waits for `ingestDerive()`;
+   * `queued` is being derived, `derived` finished and `failed` finished with
+   * some of its work failed (failed work isn't retried);
    * `deleted` counts tombstones, records the source deleted; `held` waits for
    * review, from accounts first seen after the dry run; `discarded` came from
    * accounts a person discarded and is never written.
@@ -822,6 +826,8 @@ export interface IngestStatus {
     deferred: number
     pending: number
     queued: number
+    derived: number
+    failed: number
     deleted: number
     held: number
     discarded: number
