@@ -420,6 +420,6 @@ class TestWorkspaceAgentEvidence:
         assert evidence.conclusions == {}, "the stats prefetch has nothing to cite"
 
         tool_executor = llm_call_kwargs(mock_llm_call)["tool_executor"]
-        await tool_executor("grep_messages", {"text": "coffee", "context_window": 0})
+        await tool_executor("search_messages", {"text": "coffee", "context_window": 0})
 
         assert messages[0].public_id in evidence.messages
