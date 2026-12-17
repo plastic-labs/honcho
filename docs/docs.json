@@ -4,6 +4,10 @@
   "name": "Honcho",
   "redirects": [
     {
+      "source": "/v3/guides/integrations/zo-computer",
+      "destination": "/v3/guides/overview"
+    },
+    {
       "source": "/v3/documentation/features/advanced/ingest",
       "destination": "/v3/contributing/experimental/ingest"
     },
@@ -390,8 +394,7 @@
             "group": "Apps & Workflows",
             "pages": [
               "v3/guides/integrations/sillytavern",
-              "v3/guides/integrations/n8n",
-              "v3/guides/integrations/zo-computer"
+              "v3/guides/integrations/n8n"
             ]
           },
           {
