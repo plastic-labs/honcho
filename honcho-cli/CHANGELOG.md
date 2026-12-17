@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Changed
 
-- `honcho ingest` says same peer for the same-person suggestion kind: `ingest status` lists "2 same peer (1 high)", `--kind same_peer` replaces `--kind same_person`, and suggestion and decision output use the new kind (#PR)
+- `honcho ingest` says same peer for the same-person suggestion kind: `ingest status` lists "2 same peer (1 high)", `--kind same_peer` replaces `--kind same_person`, and suggestion and decision output use the new kind (#1765)
 
 ## [0.8.0] - 2026-12-14
 
