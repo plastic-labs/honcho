@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from nanoid import generate as generate_nanoid
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models
@@ -84,6 +84,8 @@ def test_status_counts_an_import_waiting_to_be_derived(client: TestClient) -> No
         "deferred": 6,
         "pending": 0,
         "queued": 0,
+        "derived": 0,
+        "failed": 0,
         "deleted": 0,
         "held": 0,
         "discarded": 0,
@@ -91,6 +93,77 @@ def test_status_counts_an_import_waiting_to_be_derived(client: TestClient) -> No
     assert status["deferred_tokens"] > 0
     assert (status["peers"], status["peers_not_modeled"]) == (3, 1)
     assert (status["sessions"], status["sessions_not_modeled"]) == (2, 0)
+
+
+async def _receipts(db: AsyncSession, workspace: str) -> dict[str, str]:
+    """Each session's receipt id, by session name."""
+    rows = await db.execute(
+        select(models.IngestRecord.session_name, models.IngestRecord.receipt_id)
+        .where(models.IngestRecord.workspace_name == workspace)
+        .distinct()
+    )
+    found: dict[str | None, str | None] = {
+        session: receipt for session, receipt in rows.tuples()
+    }
+    assert all(found.values()), found
+    return {k: v for k, v in found.items() if k is not None and v is not None}
+
+
+async def _settle(db: AsyncSession, receipt_id: str, *statuses: str) -> None:
+    """Set the receipt's entries, in id order, to `statuses`; the rest applied."""
+    entry = models.WriteReceiptEntry
+    ids = list(
+        await db.scalars(
+            select(entry.id).where(entry.receipt_id == receipt_id).order_by(entry.id)
+        )
+    )
+    assert ids, receipt_id
+    for n, entry_id in enumerate(ids):
+        await db.execute(
+            update(entry)
+            .where(entry.id == entry_id)
+            .values(status=statuses[n] if n < len(statuses) else "applied")
+        )
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_status_tells_derived_and_failed_records_from_queued_ones(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client)
+    _import(client, workspace)
+    derived = client.post(f"/v3/workspaces/{workspace}/ingest/derive", json={})
+    assert derived.status_code == 200, derived.text
+
+    def records() -> tuple[int, int, int]:
+        r = _status(client, workspace)["records"]
+        return r["queued"], r["derived"], r["failed"]
+
+    # Released and queued: every record's work is still in flight.
+    assert records() == (6, 0, 0)
+
+    receipts = await _receipts(db_session, workspace)
+    sessions = {
+        s["display_name"]: s["session_id"] for s in _sessions(client, workspace)
+    }
+    dev, random = receipts[sessions["#dev"]], receipts[sessions["#random"]]
+
+    await _settle(db_session, dev)
+    assert records() == (2, 4, 0)
+
+    # One part of #random's work is still running: in flight, not failed yet.
+    await _settle(db_session, random, "failed", "pending")
+    assert records() == (2, 4, 0)
+    await _settle(db_session, random, "failed")
+    assert records() == (0, 4, 2)
+
+    # Retention deleted #dev's receipt: its records were derived long ago.
+    await db_session.execute(
+        delete(models.WriteReceipt).where(models.WriteReceipt.id == dev)
+    )
+    await db_session.commit()
+    assert records() == (0, 4, 2)
 
 
 def test_people_list_each_peer_with_its_accounts_most_records_first(
@@ -316,6 +389,8 @@ def test_an_empty_auto_workspace_has_an_empty_status(client: TestClient) -> None
             "deferred": 0,
             "pending": 0,
             "queued": 0,
+            "derived": 0,
+            "failed": 0,
             "deleted": 0,
             "held": 0,
             "discarded": 0,

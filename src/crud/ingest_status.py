@@ -24,7 +24,7 @@ import datetime
 from collections.abc import Iterable
 from typing import Any
 
-from sqlalchemy import Select, and_, case, func, literal, null, select
+from sqlalchemy import Select, and_, case, func, literal, null, select, true
 from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -435,7 +435,7 @@ async def get_ingest_status(
         records=schemas.IngestRecordCounts(
             deferred=by_state.get("deferred", 0),
             pending=by_state.get("pending", 0),
-            queued=by_state.get("queued", 0),
+            **await _queued_by_outcome(db, workspace_name),
             held=by_state.get("held", 0),
             discarded=by_state.get("discarded", 0),
             # Every tombstone, with or without a session: a reset keeps them.
@@ -470,6 +470,61 @@ async def get_ingest_status(
             for state in await list_sync_states(db, workspace_name)
         ],
     )
+
+
+async def _queued_by_outcome(db: AsyncSession, workspace_name: str) -> dict[str, int]:
+    """Queued records by how their derivation went: `queued` while in flight,
+    `derived` or `failed` once it ended.
+
+    A record's outcome is its write receipt's (crud.write_receipt
+    `receipt_status`): in flight while any entry is pending, failed if any
+    failed or was cancelled, else derived. A receipt with no entries queued
+    nothing to wait for, and one retention deleted ended long ago: both count
+    as derived, as does a record queued without a receipt.
+    """
+    tenant_id = models.scoped_tenant_id()
+    record = models.IngestRecord
+    entry = models.WriteReceiptEntry
+    by_receipt = (
+        select(record.receipt_id, func.count().label("records"))
+        .where(
+            record.tenant_id == tenant_id,
+            record.workspace_name == workspace_name,
+            record.derivation == "queued",
+            _in_active_session(record),
+        )
+        .group_by(record.receipt_id)
+        .subquery("by_receipt")
+    )
+    # Over no entries every bool_or is null, so the outcome is `derived`.
+    outcome = (
+        select(
+            case(
+                (
+                    func.bool_or(
+                        (entry.status == "pending") & entry.erased_at.is_(None)
+                    ),
+                    "queued",
+                ),
+                (func.bool_or(entry.status.in_(("failed", "cancelled"))), "failed"),
+                else_="derived",
+            ).label("outcome")
+        )
+        .where(
+            entry.tenant_id == tenant_id,
+            entry.receipt_id == by_receipt.c.receipt_id,
+        )
+        .lateral("outcome")
+    )
+    rows = await db.execute(
+        select(outcome.c.outcome, func.sum(by_receipt.c.records))
+        .select_from(by_receipt)
+        .join(outcome, true())
+        .group_by(outcome.c.outcome)
+    )
+    counts = {"queued": 0, "derived": 0, "failed": 0}
+    counts.update({state: int(n) for state, n in rows.tuples()})
+    return counts
 
 
 async def _suggestions(

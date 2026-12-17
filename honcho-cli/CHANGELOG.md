@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Changed
 
 - The ingest commands list imported peers through `ingest_peers()` (`GET /ingest/peers`), so the CLI needs the honcho-ai release that renames `ingest_people()` and a server with `/ingest/peers`; raise its `honcho-ai` minimum with that release. `honcho ingest status` lists peers rather than people (its `--json` key is `peers`), and a reference that names no imported peer is `PEER_NOT_FOUND` (was `PERSON_NOT_FOUND`); run `honcho ingest status` again after upgrading so `link 1 2` numbers resolve. `honcho ingest decisions --person` is `--peer`, as the API calls it (#1759)
+- `honcho ingest status` shows derived and failed records next to queued ones, and `honcho ingest derive --watch` follows the workspace's released records ("48 derived · 10 to go") instead of every queued work unit, ending with how many were derived and failed once the queue is empty too. Against a server that doesn't report derived records it follows the queue as before (#1762)
 
 ## [0.8.0] - 2026-12-14
 

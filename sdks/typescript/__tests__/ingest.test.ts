@@ -314,6 +314,8 @@ describe('ingest', () => {
       deferred: 0,
       pending: 0,
       queued: 0,
+      derived: 0,
+      failed: 0,
       deleted: 0,
       held: 0,
       discarded: 0,

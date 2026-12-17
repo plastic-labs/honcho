@@ -796,8 +796,14 @@ def _print_status(
     first_import_tokens: int | None = None,
 ) -> None:
     r = st.records
+    outcomes = ""
+    if _reports_outcomes(r):
+        outcomes = f" · {r.derived:,} derived" + (
+            f" · {r.failed:,} failed" if r.failed else ""
+        )
     stdout_console.print(
         f"Records: {r.deferred:,} deferred · {r.pending:,} pending · {r.queued:,} queued"
+        + outcomes
         + (f" · {r.deleted:,} deleted" if r.deleted else "")
     )
     if r.deferred:
@@ -1166,9 +1172,93 @@ def derive_records(
     _watch(client, released.pending)
 
 
+def _reports_outcomes(records: Any) -> bool:
+    """Whether the server told derived and failed records from queued ones.
+
+    An older server counts both as `queued`, and an older SDK has no such fields.
+    """
+    return "derived" in getattr(records, "model_fields_set", set())
+
+
 def _watch(client: Honcho, released: int) -> None:
     if not use_json():
         stdout_console.print(f"Released {released:,} records for derivation.")
+    first = client.ingest_status().records
+    if _reports_outcomes(first):
+        _watch_records(client, released, first)
+    else:
+        _watch_queue(client, released, first.pending)
+
+
+def _watch_records(client: Honcho, released: int, first: Any) -> None:
+    """Follow this workspace's released records until none is in flight."""
+    r = first
+    last_left: int | None = None
+    last_change = time.monotonic()
+    explained = False
+    try:
+        while True:
+            left = r.pending + r.queued
+            settled = left == 0
+            if settled:
+                # A receipt can settle while some of its queue rows still run (a
+                # failure is recorded on the first errored row), so finish only
+                # once the queue is empty too.
+                queue = client.queue_status()
+                left = queue.pending_work_units + queue.in_progress_work_units
+                if left == 0:
+                    break
+            if left != last_left:
+                last_left, last_change = left, time.monotonic()
+                if not use_json():
+                    failed = f" · {r.failed:,} failed" if r.failed else ""
+                    if settled:
+                        # `left` counts queue work units here, not records.
+                        status(
+                            f"{r.derived:,} derived{failed} · all records settled,"
+                            f" waiting on {left:,} queue work units"
+                        )
+                    else:
+                        status(f"{r.derived:,} derived{failed} · {left:,} to go")
+            elif not explained and time.monotonic() - last_change > STALL_SECONDS:
+                explained = True
+                queue = client.queue_status()
+                if queue.in_progress_work_units:
+                    status(
+                        "The rest is still running; a unit that fails is retried,"
+                        + " which can take a while."
+                    )
+                else:
+                    status(
+                        "The rest may be waiting to batch: the server derives a small"
+                        + " group of messages once it has waited a while (30 minutes"
+                        + " by default)."
+                    )
+            time.sleep(2)
+            r = client.ingest_status().records
+    except KeyboardInterrupt:
+        status("Stopped watching; derivation continues on the server.")
+        raise typer.Exit(130) from None
+    if use_json():
+        print_json(
+            {
+                "released": released,
+                "finished": True,
+                "derived": r.derived,
+                "failed": r.failed,
+            }
+        )
+    else:
+        failed = f", {r.failed:,} failed" if r.failed else ""
+        stdout_console.print(
+            f"Derivation finished: {r.derived:,} records derived{failed}."
+        )
+
+
+def _watch_queue(client: Honcho, released: int, first_pending: int) -> None:
+    """Follow the workspace's queue: for a server that doesn't report derived
+    records."""
+    pending: int | None = first_pending
     last_left: int | None = None
     last_change = time.monotonic()
     explained = False
@@ -1178,7 +1268,8 @@ def _watch(client: Honcho, released: int) -> None:
             # when their session was busy; until then they aren't in the queue.
             # Read them first: a sweep between the two reads then shows up in
             # the queue rather than being missed.
-            pending = client.ingest_status().records.pending
+            if pending is None:
+                pending = client.ingest_status().records.pending
             queue = client.queue_status()
             left = queue.pending_work_units + queue.in_progress_work_units
             if left == 0 and pending == 0:
@@ -1200,6 +1291,7 @@ def _watch(client: Honcho, released: int) -> None:
                     + " default)."
                 )
             time.sleep(2)
+            pending = None
     except KeyboardInterrupt:
         status("Stopped watching; derivation continues on the server.")
         raise typer.Exit(130) from None
@@ -1218,10 +1310,11 @@ def _watch(client: Honcho, released: int) -> None:
 def _note_derived(client: Honcho) -> None:
     """Say that an exclusion doesn't undo what was already derived."""
     try:
-        queued = client.ingest_status().records.queued
+        r = client.ingest_status().records
+        released = r.queued + getattr(r, "derived", 0) + getattr(r, "failed", 0)
     except Exception:
         return
-    if queued:
+    if released:
         status(
             "Applies to records not yet released; conclusions already derived"
             + " stay as they are."
