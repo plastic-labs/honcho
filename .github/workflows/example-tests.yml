@@ -8,13 +8,11 @@ on:
   push:
     branches: [main]
     paths:
-      - 'examples/zo/**'
       - 'examples/crewai/python/**'
       - '.github/workflows/example-tests.yml'
   pull_request:
     branches: [main]
     paths:
-      - 'examples/zo/**'
       - 'examples/crewai/python/**'
       - '.github/workflows/example-tests.yml'
 
@@ -28,8 +26,6 @@ jobs:
       fail-fast: false
       matrix:
         example:
-          - dir: examples/zo
-            sync: uv sync --locked --extra dev
           - dir: examples/crewai/python
             sync: uv sync --locked
     name: test (${{ matrix.example.dir }})
