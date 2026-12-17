@@ -1142,6 +1142,21 @@ class IngestUnlinkResult(BaseModel):
     )
 
 
+# The same-peer suggestion kind is stored as `same_person`, its name before the
+# API called it `same_peer`, so every release reads and writes the same rows.
+_STORED_SAME_PEER = "same_person"
+
+
+def ingest_kind_for_api(stored: str) -> str:
+    """A stored suggestion or decision kind, as the API names it."""
+    return "same_peer" if stored == _STORED_SAME_PEER else stored
+
+
+def ingest_kind_stored(kind: str) -> str:
+    """An API suggestion kind, as it is stored."""
+    return _STORED_SAME_PEER if kind == "same_peer" else kind
+
+
 class IngestSuggestionAccount(BaseModel):
     """One account of a suggestion, as it was when the suggestion was made."""
 

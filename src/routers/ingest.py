@@ -981,7 +981,7 @@ async def list_suggestions(
             status=None if status == "all" else status,
             confidence=confidence,
             stage=stage,
-            kind=kind,
+            kind=schemas.ingest_kind_stored(kind) if kind is not None else None,
         ),
         params,
         transformer=resolve,
@@ -1038,7 +1038,7 @@ async def accept(
         await safe_cache_delete(session_cache_key(workspace_id, row.subject_key))
     else:
         touched = {*peers.values()}
-        if row.kind == "same_peer":
+        if row.kind == "same_person":
             touched.update(a["subject"] for a in row.accounts)
         if link_result is not None:
             touched.update((link_result.peer_id, *link_result.merged))

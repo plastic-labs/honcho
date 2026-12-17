@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Changed
 
-- The ingest suggestion and decision kind `same_person` is `same_peer` (`IngestSuggestion.kind`, `IngestDecision.kind`, the `kind` filter of `ingest_suggestions()` and `ingest_accept()`). Needs a server with migration `5ab7c3e19d42` (#PR)
+- The ingest suggestion and decision kind `same_person` is `same_peer` (`IngestSuggestion.kind`, `IngestDecision.kind`, the `kind` filter of `ingest_suggestions()`). Needs a server that names it so (#PR)
 
 ## [2.12.0] - 2026-12-14
 

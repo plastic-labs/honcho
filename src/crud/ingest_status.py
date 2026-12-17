@@ -459,8 +459,8 @@ async def _suggestions(
         )
 
     return schemas.IngestSuggestionCounts(
-        rules=made("same_peer", "rules"),
-        model=made("same_peer", "model"),
+        rules=made("same_person", "rules"),
+        model=made("same_person", "model"),
         bots=made("bot", "rules"),
         noisy_sessions=made("noisy_session", "rules"),
         refreshing=refreshing,

@@ -126,6 +126,8 @@ from src.schemas.api import (
     WriteReceipt,
     WriteReceiptEntry,
     WriteReceiptStatus,
+    ingest_kind_for_api,
+    ingest_kind_stored,
 )
 from src.schemas.configuration import (
     DialecticConfiguration,
@@ -162,6 +164,8 @@ from src.schemas.internal import (
 )
 
 __all__ = [
+    "ingest_kind_for_api",
+    "ingest_kind_stored",
     # configuration
     "DialecticConfiguration",
     "DreamConfiguration",
