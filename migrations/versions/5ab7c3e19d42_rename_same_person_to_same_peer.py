@@ -66,9 +66,26 @@ def _drop_check(table: str) -> None:
 
 
 def _rename(tables: Sequence[str], old: str, new: str) -> None:
-    """Drop each kind check, rewrite `old` rows to `new`, then check for `new`."""
+    """Drop each kind check, rewrite `old` rows to `new`, then check for `new`.
+
+    A `new` suggestion that shares a subject with an `old` one is dropped first.
+    """
     for table in tables:
         _drop_check(table)
+    if "ingest_suggestions" in tables:
+        # An older image's refresh can land after the trigger exists and before the
+        # rewrite: the trigger stores its upsert as `new` ahead of the unique check,
+        # so it adds a row beside the `old` one for the same subject, and the
+        # rewrite below would then fail on `uq_ingest_suggestions_subject`. Keep the
+        # `old` row, which holds any decision, and drop the row the refresh added.
+        op.execute(
+            f'DELETE FROM "{schema}".ingest_suggestions n'
+            + f" WHERE n.kind = '{new}' AND EXISTS (SELECT 1"
+            + f' FROM "{schema}".ingest_suggestions o'
+            + f" WHERE o.kind = '{old}' AND o.tenant_id = n.tenant_id"
+            + " AND o.workspace_name = n.workspace_name"
+            + " AND o.subject_key = n.subject_key)"
+        )
     for table in tables:
         op.execute(
             f"UPDATE \"{schema}\".{table} SET kind = '{new}' WHERE kind = '{old}'"
