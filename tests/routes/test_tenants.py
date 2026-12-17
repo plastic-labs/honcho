@@ -8,7 +8,7 @@ database through ``service_db`` (patched onto the per-test engine by conftest's
 
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from nanoid import generate as generate_nanoid
@@ -377,7 +377,7 @@ async def test_delete_accepts_a_tenant_with_data(
 
 def _patch(
     client: TestClient, enabled: str, tenant_id: str, body: dict[str, Any]
-) -> httpx.Response:
+) -> httpx2.Response:
     return client.patch(
         f"/v3/tenants/{tenant_id}", json=body, headers={HEADER: enabled}
     )

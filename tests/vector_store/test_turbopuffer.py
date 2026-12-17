@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
 
-import httpx
+import httpx2
 import pytest
 from turbopuffer import InternalServerError
 
@@ -15,10 +15,10 @@ from src.vector_store.turbopuffer import TurbopufferVectorStore
 
 
 def _internal_server_error(status_code: int = 503) -> InternalServerError:
-    request = httpx.Request(
+    request = httpx2.Request(
         "POST", "https://api.turbopuffer.com/v2/namespaces/ns/write"
     )
-    response = httpx.Response(status_code, request=request)
+    response = httpx2.Response(status_code, request=request)
     return InternalServerError("turbopuffer unavailable", response=response, body=None)
 
 
