@@ -8,11 +8,13 @@ on:
     types: [labeled]
 
 # Cap spend: at most one active run per PR. Re-triggering a PR run cancels the
-# in-flight one instead of stacking Fly machines. The cleanup-machine job runs
-# `if: always()`, which still executes on cancelled runs, so a cancelled run's
-# Fly machine and runner are still torn down.
+# in-flight one instead of stacking Fly machines. The group includes the label
+# name, so adding an unrelated label (whose run skips every job) does not
+# cancel a run in progress. The cleanup-machine job runs `if: always()`, which
+# still executes on cancelled runs, so a cancelled run's Fly machine and runner
+# are still torn down.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
   cancel-in-progress: true
 
 permissions:
@@ -35,10 +37,14 @@ jobs:
   start-runner:
     name: Start Fly Runner
     needs: gate
-    # Label adds other than run-unified-tests trigger the workflow but skip
-    # every job here; the run-unified-tests label additionally requires the
-    # gate's CODEOWNERS check to have passed.
+    # always() so only the gate's `authorized` output decides, not its
+    # conclusion: its best-effort label removal can fail without blocking the
+    # tests (see manual-trigger-gate.yml). Label adds other than
+    # run-unified-tests trigger the workflow but skip every job here; the
+    # run-unified-tests label additionally requires the gate's CODEOWNERS
+    # check to have passed.
     if: >-
+      always() &&
       github.event.label.name == 'run-unified-tests' &&
       needs.gate.outputs.authorized == 'true'
     uses: ./.github/workflows/start-fly-runner.yml
