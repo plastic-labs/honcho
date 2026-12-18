@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Fixed
 
+- An ingest batch sent with `derive: "now"` that ended an auto workspace's dry run and then failed to write made its retry a batch after the dry run, so the retry's new accounts were held for review. The failed batch is noted on the workspace, and resending the same batch still counts as the one that ended the dry run.
 - The queue cleanup erases the write receipts of deleted sessions that the deletion's own erasure left. That erasure is best effort, and when it failed the entries stayed as written in storage, `pending` ones included, until retention deleted their receipt; reads already reported such a receipt as `erased`. The cleanup skips a receipt another transaction holds and takes it on a later run (#1740)
 
 ### Changed

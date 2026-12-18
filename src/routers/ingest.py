@@ -37,10 +37,12 @@ from src.config import settings
 from src.crud.ingest import (
     IngestRaced,
     after_commit,
+    batch_fingerprint,
     count_deferred,
     in_dry_run_now,
     ingest_batch,
     release_deferred,
+    remember_unwritten_initial_batch,
 )
 from src.crud.ingest_decisions import decisions_query, record_account
 from src.crud.ingest_decisions import to_schema as decision_schema
@@ -80,7 +82,7 @@ from src.crud.ingest_sync import (
 )
 from src.crud.peer import peer_cache_key
 from src.crud.session import session_cache_key
-from src.dependencies import db, read_db
+from src.dependencies import db, read_db, tracked_db
 from src.deriver.ingest_enqueue import enqueue_session
 from src.dreamer.dream_scheduler import get_dream_scheduler
 from src.exceptions import ResourceNotFoundException, ValidationException
@@ -117,6 +119,29 @@ _T = TypeVar("_T")
 def _sqlstate(error: DBAPIError) -> str | None:
     original = getattr(error, "orig", None)
     return getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+
+
+async def _remember_unwritten_batch(
+    db: AsyncSession, workspace_name: str, batch: schemas.IngestBatch
+) -> None:
+    """Note a failed derive-now batch that began in the dry run.
+
+    It may have ended the dry run before failing, with nothing of it stored:
+    its retry should still be the initial import, not a batch after the dry
+    run whose new accounts are held. A failure here is logged; the batch's own
+    error is the one to report.
+    """
+    await db.rollback()
+    try:
+        async with tracked_db("ingest_unwritten_batch") as note_db:
+            await remember_unwritten_initial_batch(
+                note_db, workspace_name, batch_fingerprint(batch)
+            )
+    except Exception:
+        logger.exception(
+            "Couldn't note the failed batch that ended workspace %s's dry run",
+            workspace_name,
+        )
 
 
 async def _with_retries(
@@ -240,13 +265,18 @@ async def ingest(
     # Read once, so a retry after the first attempt ended the dry run still
     # treats this batch's accounts as the initial import.
     began_in_dry_run = await in_dry_run_now(db, workspace_id)
-    outcome = await _with_retries(
-        db,
-        workspace_id,
-        lambda: ingest_batch(
-            db, workspace_id, batch, began_in_dry_run=began_in_dry_run
-        ),
-    )
+    try:
+        outcome = await _with_retries(
+            db,
+            workspace_id,
+            lambda: ingest_batch(
+                db, workspace_id, batch, began_in_dry_run=began_in_dry_run
+            ),
+        )
+    except Exception:
+        if began_in_dry_run and batch.derive == "now":
+            await _remember_unwritten_batch(db, workspace_id, batch)
+        raise
 
     await after_commit(workspace_id, outcome)
     await _cancel_dreams(workspace_id, outcome.authors)
