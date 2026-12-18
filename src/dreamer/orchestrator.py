@@ -7,8 +7,9 @@ This module coordinates the full dream cycle:
 2. Run induction specialist (self-directed exploration, creates inductive observations)
 
 Specialists are self-directed agents that explore the observation space and create
-higher-level observations. When surprisal sampling finds interesting observations,
-they're passed as hints, but specialists are free to follow the evidence wherever it leads.
+higher-level observations. When surprisal sampling picks conclusions, their ids
+are passed as handles to read the source messages of, but specialists are free to
+follow the evidence wherever it leads.
 """
 
 from __future__ import annotations
@@ -17,7 +18,6 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
 
 import sentry_sdk
 from nanoid import generate as generate_nanoid
@@ -55,6 +55,9 @@ from src.utils.config_helpers import get_configuration
 from src.utils.queue_payload import DreamPayload
 
 logger = logging.getLogger(__name__)
+
+# How many surprisal-picked conclusions a dream's specialists are handed.
+SURPRISAL_HANDLE_COUNT = 5
 
 
 @dataclass
@@ -251,8 +254,9 @@ async def run_dream(
     )
 
     # Surprisal-based sampling (if enabled)
-    # Specialists are self-directed by default - hints are optional suggestions
-    exploration_hints: list[str] | None = None
+    # Ids of the conclusions surprisal picked, for the specialists to follow to
+    # their source messages. None leaves the specialists to explore freely.
+    handles: list[str] | None = None
 
     if settings.DREAM.SURPRISAL.ENABLED:
         logger.info(f"[{run_id}] Computing surprisal scores")
@@ -274,11 +278,10 @@ async def run_dream(
             )
 
             if len(high_surprisal_obs) > 0:
-                # Use high-surprisal observations as hints for exploration
-                exploration_hints = _create_queries_from_surprisal(high_surprisal_obs)
+                handles = _surprisal_handles(high_surprisal_obs)
                 logger.info(
-                    f"[{run_id}] ✨ SURPRISAL HINTS: Suggesting {len(exploration_hints)} "
-                    + "high-surprisal topics for specialists to investigate"
+                    f"[{run_id}] Surprisal: handing specialists {len(handles)} "
+                    + "conclusions to follow to their source messages"
                 )
                 logger.info(
                     f"[{run_id}] Targeting observations with surprisal range: "
@@ -292,7 +295,7 @@ async def run_dream(
         except SurprisalError as e:
             logger.error(f"[{run_id}] Surprisal sampling failed: {e}", exc_info=True)
             accumulate_metric(task_name, "surprisal_error", str(e), "blob")
-            # Specialists will explore freely without hints
+            # Specialists will explore freely without handles
 
     # Loaded once for both specialists, so deduction's writes don't change the
     # work list induction is shown and the cursor advances once per dream.
@@ -343,7 +346,7 @@ async def run_dream(
                 observer=observer,
                 observed=observed,
                 session_name=session_name,
-                hints=exploration_hints,
+                handles=handles,
                 configuration=configuration,
                 parent_run_id=run_id,
                 session_id=resolved_session_id,
@@ -376,7 +379,7 @@ async def run_dream(
                 observer=observer,
                 observed=observed,
                 session_name=session_name,
-                hints=exploration_hints,
+                handles=handles,
                 configuration=configuration,
                 parent_run_id=run_id,
                 session_id=resolved_session_id,
@@ -653,28 +656,18 @@ async def run_card_refresh_dream(
     )
 
 
-def _create_queries_from_surprisal(
-    high_surprisal_obs: list[SurprisalScore],
-) -> list[str]:
-    """
-    Create search queries from high-surprisal observations.
-
-    Strategy: Use observation content as semantic search queries.
-    Truncate if too long (>200 chars).
+def _surprisal_handles(high_surprisal_obs: list[SurprisalScore]) -> list[str]:
+    """Ids of the highest-surprisal conclusions, most surprising first.
 
     Args:
-        high_surprisal_obs: List of SurprisalScore objects
+        high_surprisal_obs: Scores ranked by surprisal, highest first
 
     Returns:
-        List of query strings (max 10)
+        At most `SURPRISAL_HANDLE_COUNT` conclusion ids
     """
-    queries: list[Any] = []
-    for score in high_surprisal_obs:
-        content = score.observation.content
-        if len(content) > 200:
-            content = content[:200] + "..."
-        queries.append(content)
-    return queries[:10]  # Limit to 10 queries
+    return [
+        score.observation.id for score in high_surprisal_obs[:SURPRISAL_HANDLE_COUNT]
+    ]
 
 
 @sentry_sdk.trace

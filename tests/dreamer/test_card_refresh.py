@@ -280,14 +280,16 @@ class TestCardRefreshSpecialist:
         assert "Only a current conclusion counts as support" in system_prompt
         assert f"at most {specialist.get_max_iterations()} tool rounds" in system_prompt
 
-        user_prompt = specialist.build_user_prompt("alice", hints=None, peer_card=None)
+        user_prompt = specialist.build_user_prompt(
+            "alice", handles=None, peer_card=None
+        )
         assert "Rebuild the peer card" in user_prompt
         assert "CURRENT PEER CARD" not in user_prompt
 
     def test_refresh_prompt_shows_an_empty_card(self):
         """Refresh mode asks for a card to be built when there is none (DEV-3588)."""
         user_prompt = CardRefreshSpecialist().build_user_prompt(
-            "alice", hints=None, peer_card=[], peer_card_enabled=True
+            "alice", handles=None, peer_card=[], peer_card_enabled=True
         )
         assert "CURRENT PEER CARD (empty" in user_prompt
         assert "no peer card yet" in user_prompt
@@ -296,7 +298,7 @@ class TestCardRefreshSpecialist:
     def test_rebuild_prompt_never_shows_an_empty_card(self):
         """A rebuild withholds the card, so it says nothing about it, empty or not."""
         user_prompt = CardRefreshSpecialist(rebuild=True).build_user_prompt(
-            "alice", hints=None, peer_card=None, peer_card_enabled=True
+            "alice", handles=None, peer_card=None, peer_card_enabled=True
         )
         assert "CURRENT PEER CARD" not in user_prompt
 
