@@ -2176,7 +2176,8 @@ def _format_source_messages(
 
     Output over ``MAX_TOOL_OUTPUT_CHARS`` keeps whole groups from the front and
     ends with the ids of the conclusions left out, so the model can ask for
-    those again instead of guessing what was cut.
+    those again instead of guessing what was cut. A first group that is over
+    the limit alone is cut to fit, and the rest are still named.
 
     Returns:
         ``(text, conclusions_with_a_readable_message, was_truncated,
@@ -2275,9 +2276,20 @@ def _format_source_messages(
             break
         shown = count
     if shown == 0:
-        # The first group alone is over the limit: cut it from the end.
+        # The first group alone is over the limit: cut it, and still name the
+        # groups after it.
+        notice = left_out_notice(1)
+        cut = "\n[Cut at the output limit]"
+        room = max_chars - len(header) - len(cut) - len(notice)
+        if room <= 0:
+            return (
+                _truncate_tool_output(full_output, max_chars)[0],
+                with_messages,
+                True,
+                original_chars,
+            )
         return (
-            _truncate_tool_output(full_output, max_chars)[0],
+            header + blocks[0][:room] + cut + notice,
             with_messages,
             True,
             original_chars,

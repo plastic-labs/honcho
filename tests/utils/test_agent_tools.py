@@ -1952,6 +1952,42 @@ class TestGetSourceMessages:
         assert result.metadata["was_truncated"] is True
         assert result.metadata["result_chars_before_truncation"] == len(whole.content)
 
+    async def test_a_first_group_over_the_limit_still_names_the_rest(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        first = await _conclusion_citing(db_session, tool_test_data, messages[0])
+        second = await _conclusion_citing(
+            db_session, tool_test_data, messages[4], content="User walks to work"
+        )
+        whole = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [first, second]}
+        )
+        assert isinstance(whole, ToolResult)
+        marker = "--- Messages behind:"
+        second_group = whole.content.index(marker, whole.content.index(marker) + 1)
+        # Room for the header and most of the first group, but not all of it.
+        limit = second_group - 10
+        monkeypatch.setattr(settings.LLM, "MAX_TOOL_OUTPUT_CHARS", limit)
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [first, second]}
+        )
+
+        assert isinstance(result, ToolResult)
+        assert f"[id:{first}] User likes tea" in result.content
+        assert "[Cut at the output limit]" in result.content
+        assert messages[4].content not in result.content
+        assert result.content.endswith(
+            f"[Output limit reached. Not shown, ask again for: id:{second}]"
+        )
+        assert len(result.content) <= limit
+        assert result.metadata["was_truncated"] is True
+
     async def test_a_long_list_of_unknown_ids_stays_under_the_limit(
         self,
         make_tool_context: Callable[..., ToolContext],
