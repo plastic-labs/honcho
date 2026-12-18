@@ -47,6 +47,19 @@ def test_budget_line_wording():
     assert "Calls 8 to 10 are" in (dream_budget_line(3)(2, 10) or "")
 
 
+@pytest.mark.parametrize("specialist", [DeductionSpecialist(), InductionSpecialist()])
+def test_deduction_and_induction_offer_get_source_messages(specialist: Any):
+    assert "get_source_messages" in [t["name"] for t in specialist.get_tools()]
+    assert "`get_source_messages`" in specialist.build_system_prompt("alice")
+
+
+def test_get_source_messages_is_refused_in_the_write_window():
+    assert "get_source_messages" in SEARCH_TOOL_NAMES
+    refuse = _handler_resolver(11, {})
+    set_current_iteration(11)
+    assert refuse("get_source_messages") is not get_tool_handler("get_source_messages")
+
+
 @pytest.mark.asyncio
 async def test_resolver_refuses_searches_only_inside_the_window():
     resolve = _handler_resolver(11, {})

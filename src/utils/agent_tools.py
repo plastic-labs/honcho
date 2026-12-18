@@ -911,6 +911,7 @@ DEDUCTION_SPECIALIST_TOOLS: list[dict[str, Any]] = [
     # Discovery tools
     TOOLS["get_recent_observations"],
     TOOLS["search_memory"],
+    TOOLS["get_source_messages"],
     TOOLS["search_messages"],
     # Action tools
     TOOLS["create_observations_deductive"],
@@ -927,6 +928,7 @@ INDUCTION_SPECIALIST_TOOLS: list[dict[str, Any]] = [
     # Discovery tools
     TOOLS["get_recent_observations"],
     TOOLS["search_memory"],
+    TOOLS["get_source_messages"],
     TOOLS["search_messages"],
     # Action tools
     TOOLS["create_observations_inductive"],

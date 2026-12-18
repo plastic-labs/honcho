@@ -225,6 +225,10 @@ class TestCardRefreshSpecialist:
         assert rebuild == read_tools | {"update_peer_card"}
         assert not (refresh | rebuild) & OBSERVATION_MUTATION_TOOLS
 
+    def test_tools_do_not_read_source_messages(self):
+        refresh = {t["name"] for t in CardRefreshSpecialist().get_tools()}
+        assert "get_source_messages" not in refresh
+
     def test_tools_without_peer_card_strip_card_writes(self):
         for rebuild in (False, True):
             specialist = CardRefreshSpecialist(rebuild=rebuild)
