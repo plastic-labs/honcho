@@ -18,5 +18,8 @@ First release, in the Agent Plugins 1.1 format.
 - Skills `honcho-memory` (the recall, respond, record loop) and
   `honcho-setup` (sign-in, workspace and peer choice, hook sign-in through the
   bundled `scripts/honcho.mjs`).
+- On a self-hosted Honcho the hooks capture prompts and load memory, and the
+  agent is told not to record replies through the bundled MCP server, which
+  reaches Honcho cloud only.
 - One `agent` peer for every client, workspace `agent-plugin`, one session per
   project.

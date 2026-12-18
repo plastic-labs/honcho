@@ -465,6 +465,9 @@ var plugin_default = {
 var HOST = "agent-plugin";
 var AI_PEER = "agent";
 var PLUGIN_VERSION = plugin_default.version;
+function toPeerId(name) {
+  return name.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "user";
+}
 
 // src/cli.ts
 var CLIENT_ID = "agent-plugin-honcho";
@@ -496,13 +499,19 @@ function openBrowser(url) {
     spawn(cmd, [url], { stdio: "ignore", detached: true }).on("error", () => {}).unref();
   } catch {}
 }
+function peerLine(set) {
+  if (!set)
+    return 'not set (the hooks fall back to your OS user name, with characters other than letters, digits, "_" and "-" replaced by "-")';
+  const id = toPeerId(set);
+  return id === set ? set : `${id} (the configured "${set}" has characters Honcho ids do not allow; run use --peer to pick one)`;
+}
 function status() {
   const file = readConfigFile();
   const block = effectiveBlock(file, HOST);
   const config = loadConfig({ host: HOST, defaults: { aiPeer: AI_PEER } });
   const cred = pickCredential(file, { host: HOST, baseUrl: config.baseUrl });
   const capture = !cred ? "off (not signed in)" : cred.source === "env" ? "on (HONCHO_API_KEY in this shell; hooks see it only if the client passes it through)" : cred.source === "apiKey" ? "on (API key)" : cred.expired && !cred.expiresAt ? "on (signed in)" : "on (signed in; the token refreshes on its own)";
-  out(`config: ${configPath()} (hosts.${HOST})`, `capture: ${capture}`, `server: ${config.baseUrl}`, `workspace: ${config.workspace}`, `user peer: ${block.peerName || "not set (the hooks fall back to your OS user name)"}`, `agent peer: ${config.aiPeer}`, `prompt context: ${block.promptContext === true ? "on" : "off"}`, ...config.warnings.map((w) => `warning: ${w}`));
+  out(`config: ${configPath()} (hosts.${HOST})`, `capture: ${capture}`, `server: ${config.baseUrl}`, `workspace: ${config.workspace}`, `user peer: ${peerLine(block.peerName)}`, `agent peer: ${config.aiPeer}`, `prompt context: ${block.promptContext === true ? "on" : "off"}`, ...config.warnings.map((w) => `warning: ${w}`));
 }
 async function startSignIn() {
   const config = loadConfig({ host: HOST, defaults: { aiPeer: AI_PEER } });
@@ -593,27 +602,38 @@ async function use(args) {
   status();
 }
 async function readSecret() {
-  if (process.stdin.isTTY)
-    process.stderr.write("Honcho API key (input hidden): ");
-  if (process.stdin.isTTY)
-    process.stdin.setRawMode?.(true);
   let key = "";
-  for await (const chunk of process.stdin) {
-    const s = String(chunk);
-    if (!process.stdin.isTTY) {
-      key += s;
-      continue;
-    }
-    if (s === "\x03")
-      process.exit(1);
-    if (s.includes("\r") || s.includes(`
-`)) {
-      key += s.split(/[\r\n]/)[0];
-      break;
-    }
-    key += s;
+  if (!process.stdin.isTTY) {
+    for await (const chunk of process.stdin)
+      key += String(chunk);
+    return key.trim();
   }
-  if (process.stdin.isTTY) {
+  process.stderr.write("Honcho API key (input hidden): ");
+  process.stdin.setRawMode?.(true);
+  let done = false;
+  try {
+    for await (const chunk of process.stdin) {
+      for (const ch of String(chunk)) {
+        if (ch === "\x03") {
+          process.stdin.setRawMode?.(false);
+          process.stderr.write(`
+`);
+          process.exit(1);
+        }
+        if (ch === "\r" || ch === `
+`) {
+          done = true;
+          break;
+        }
+        if (ch === "" || ch === "\b")
+          key = key.slice(0, -1);
+        else if (ch >= " ")
+          key += ch;
+      }
+      if (done)
+        break;
+    }
+  } finally {
     process.stdin.setRawMode?.(false);
     process.stderr.write(`
 `);

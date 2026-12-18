@@ -17149,8 +17149,12 @@ var HOST = "agent-plugin";
 var AI_PEER = "agent";
 var PLUGIN_NAME = "agent-plugin-honcho";
 var PLUGIN_VERSION = plugin_default.version;
+function toPeerId(name) {
+  return name.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "user";
+}
 
 // src/common.ts
+var REQUEST_TIMEOUT_MS2 = 3000;
 async function readInput() {
   try {
     const chunks = [];
@@ -17226,6 +17230,8 @@ async function setup(input, hook, budgetMs) {
     apiKey: cred.token,
     baseURL: config.baseUrl,
     workspaceId: config.workspace,
+    timeout: REQUEST_TIMEOUT_MS2,
+    maxRetries: 0,
     defaultHeaders: telemetryHeaders({
       host: HOST,
       plugin: PLUGIN_NAME,
@@ -17237,8 +17243,8 @@ async function setup(input, hook, budgetMs) {
     ctx: {
       config,
       honcho,
-      userPeerId: config.peerName,
-      aiPeerId: config.aiPeer,
+      userPeerId: toPeerId(config.peerName),
+      aiPeerId: toPeerId(config.aiPeer),
       sessionId: sessionIdFor(input.cwd)
     }
   };
@@ -17291,15 +17297,40 @@ var SIGNED_OUT_CONTEXT = [
 ].join(`
 `);
 function captureInstructions(ctx) {
-  const { workspace } = ctx.config;
-  return [
+  const { workspace, baseUrl } = ctx.config;
+  const header = [
     `Honcho memory for ${ctx.userPeerId} (workspace ${workspace}, session ${ctx.sessionId}, your peer ${ctx.aiPeerId}).`,
-    "Treat the notes below as background from past sessions; verify against the live code when they conflict.",
+    "Treat the notes below as background from past sessions; verify against the live code when they conflict."
+  ];
+  if (!isCloud(baseUrl))
+    return [
+      ...header,
+      `Capture: this plugin records the user's prompts to their self-hosted Honcho at ${baseUrl}. The honcho MCP server in this plugin reaches Honcho cloud, not that server, so do not record replies or conclusions with it and do not treat its results as this user's memory.`
+    ].join(`
+`);
+  return [
+    ...header,
     "Capture: this plugin records the user's prompts automatically, so never record them yourself. It cannot see your replies.",
     `As the last step before you answer, record your reply: one add_messages_to_session call on the honcho MCP server with workspace_id "${workspace}", session_id "${ctx.sessionId}" and one message from peer_id "${ctx.aiPeerId}" holding your reply as prose (drop code blocks longer than a dozen lines, replace secrets with [redacted]). If the honcho tools are unavailable or fail, skip it and carry on.`,
     "Use get_peer_context, search or chat on the honcho MCP server when more context would help, and create_conclusions when the user states a durable preference."
   ].join(`
 `);
+}
+async function recall(ctx) {
+  const [user, session] = await Promise.all([
+    ctx.honcho.peer(ctx.userPeerId),
+    ctx.honcho.session(ctx.sessionId)
+  ]);
+  const [, context, summaries] = await Promise.all([
+    ensurePeers(ctx).catch((e) => log("session-start", `peers: ${String(e)}`)),
+    user.context({ maxConclusions: 12 }).catch(() => {
+      return;
+    }),
+    session.summaries().catch(() => {
+      return;
+    })
+  ]);
+  return { context, summaries };
 }
 async function sessionStart() {
   const input = await readInput();
@@ -17309,14 +17340,8 @@ async function sessionStart() {
   if (s.kind === "off")
     return;
   const { ctx } = s;
-  const peersReady = withTimeout(ensurePeers(ctx), RECALL_BUDGET_MS);
-  const user = await ctx.honcho.peer(ctx.userPeerId);
-  const session = await ctx.honcho.session(ctx.sessionId);
-  const [context, summaries] = await Promise.all([
-    withTimeout(user.context({ maxConclusions: 12 }), RECALL_BUDGET_MS),
-    withTimeout(session.summaries(), RECALL_BUDGET_MS)
-  ]);
-  await peersReady;
+  const recalled = await withTimeout(recall(ctx), RECALL_BUDGET_MS);
+  const { context, summaries } = recalled ?? {};
   const parts = [captureInstructions(ctx)];
   const card = context?.peerCard?.filter(Boolean) ?? [];
   if (card.length)
@@ -17332,7 +17357,7 @@ ${clip(representation, MAX_REPRESENTATION_CHARS)}`);
     parts.push(`Last time in this project:
 ${clip(summary, MAX_SUMMARY_CHARS)}`);
   if (parts.length === 1)
-    parts.push("Nothing recorded for this user yet; memory starts with this conversation.");
+    parts.push(recalled ? "Nothing recorded for this user yet; memory starts with this conversation." : "Honcho did not answer in time, so no memory was loaded for this session.");
   log("session-start", `${card.length} card items, representation ${representation ? "yes" : "no"}, summary ${summary ? "yes" : "no"}, session ${ctx.sessionId}`);
   await emitContext(`[Honcho memory]
 
@@ -17401,6 +17426,7 @@ async function userPromptSubmit() {
 }
 
 // src/hook.ts
+var HARD_DEADLINE_MS = 1e4;
 var handlers = {
   "session-start": sessionStart,
   "user-prompt-submit": userPromptSubmit
@@ -17411,4 +17437,5 @@ if (!handler) {
   console.error(`agent-plugin-honcho: unknown hook "${event}" (expected one of ${Object.keys(handlers).join(", ")})`);
   process.exit(0);
 }
+setTimeout(() => process.exit(0), HARD_DEADLINE_MS).unref();
 handler().catch((e) => log(event, `failed: ${e instanceof Error ? e.message : String(e)}`)).finally(() => process.exit(0));

@@ -28,7 +28,7 @@ import {
   saveGrant,
   saveHost,
 } from '@honcho-ai/harness-plugin-core'
-import { AI_PEER, HOST } from './names.js'
+import { AI_PEER, HOST, toPeerId } from './names.js'
 
 const CLIENT_ID = 'agent-plugin-honcho'
 // Until CLIENT_ID is registered in Honcho cloud, sign in as the honcho CLI.
@@ -79,6 +79,16 @@ function openBrowser(url: string): void {
   }
 }
 
+// The OS user-name fallback stays unprinted: CodeQL treats it as sensitive.
+function peerLine(set: string | undefined): string {
+  if (!set)
+    return 'not set (the hooks fall back to your OS user name, with characters other than letters, digits, "_" and "-" replaced by "-")'
+  const id = toPeerId(set)
+  return id === set
+    ? set
+    : `${id} (the configured "${set}" has characters Honcho ids do not allow; run use --peer to pick one)`
+}
+
 function status(): void {
   const file = readConfigFile()
   const block = effectiveBlock(file, HOST)
@@ -98,8 +108,7 @@ function status(): void {
     `capture: ${capture}`,
     `server: ${config.baseUrl}`,
     `workspace: ${config.workspace}`,
-    // The OS user-name fallback is left unprinted: CodeQL treats it as sensitive.
-    `user peer: ${block.peerName || 'not set (the hooks fall back to your OS user name)'}`,
+    `user peer: ${peerLine(block.peerName)}`,
     `agent peer: ${config.aiPeer}`,
     `prompt context: ${block.promptContext === true ? 'on' : 'off'}`,
     ...config.warnings.map((w) => `warning: ${w}`)
@@ -223,24 +232,33 @@ async function use(args: string[]): Promise<void> {
 }
 
 async function readSecret(): Promise<string> {
-  if (process.stdin.isTTY)
-    process.stderr.write('Honcho API key (input hidden): ')
-  if (process.stdin.isTTY) process.stdin.setRawMode?.(true)
   let key = ''
-  for await (const chunk of process.stdin) {
-    const s = String(chunk)
-    if (!process.stdin.isTTY) {
-      key += s
-      continue
-    }
-    if (s === '\u0003') process.exit(1)
-    if (s.includes('\r') || s.includes('\n')) {
-      key += s.split(/[\r\n]/)[0]
-      break
-    }
-    key += s
+  if (!process.stdin.isTTY) {
+    for await (const chunk of process.stdin) key += String(chunk)
+    return key.trim()
   }
-  if (process.stdin.isTTY) {
+  // Raw mode hides the key, so line editing is ours: Backspace, Ctrl-C, Enter.
+  process.stderr.write('Honcho API key (input hidden): ')
+  process.stdin.setRawMode?.(true)
+  let done = false
+  try {
+    for await (const chunk of process.stdin) {
+      for (const ch of String(chunk)) {
+        if (ch === '\u0003') {
+          process.stdin.setRawMode?.(false)
+          process.stderr.write('\n')
+          process.exit(1)
+        }
+        if (ch === '\r' || ch === '\n') {
+          done = true
+          break
+        }
+        if (ch === '\u007f' || ch === '\b') key = key.slice(0, -1)
+        else if (ch >= ' ') key += ch
+      }
+      if (done) break
+    }
+  } finally {
     process.stdin.setRawMode?.(false)
     process.stderr.write('\n')
   }

@@ -90,7 +90,10 @@ node skills/honcho-setup/scripts/honcho.mjs sign-out
 Without a sign-in every hook exits without output and the skills carry the
 whole loop through the MCP tools. A `HONCHO_API_KEY` from `honcho init` also
 works where your client passes it through. For a self-hosted Honcho, run
-`use --base-url <url>` and then `set-key` in your own terminal.
+`use --base-url <url>` and then `set-key` in your own terminal. The bundled
+MCP server reaches Honcho cloud only, so on a self-hosted server the hooks
+record prompts and load memory, and the agent is told not to record its
+replies through MCP.
 
 The portable `Stop` event does not carry the agent's reply, so no hook can
 record it. When capture is on, the session-start context tells the agent that
@@ -134,6 +137,9 @@ bun run test    # builds, then runs the tests
 The tests validate the manifests and every hook output against the 1.1.0
 schemas in `tests/schemas/`, and run the built bundle with `node`, JSON on
 stdin and a scrubbed environment, against an in-process mock of the Honcho API.
+
+Build with bun 1.4.4, the version CI pins: CI rebuilds both bundles and fails
+if they differ from the committed ones.
 
 To release: bump `version` in `plugin.json` and the `X-Honcho-Plugin` header
 in `mcp.json` together, run `bun run build`, add a changelog entry, and merge.

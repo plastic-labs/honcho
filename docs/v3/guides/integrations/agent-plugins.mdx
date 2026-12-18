@@ -65,6 +65,8 @@ Already using Honcho with Claude Code or another tool? Choose that tool's worksp
 
 A hook is a separate process and cannot use the OAuth token your client holds for the MCP server, so the hooks sign in on their own. The `honcho-setup` skill does this with a small bundled helper: it prints a link and a code, you approve them in the browser, and the sign-in is saved in `~/.honcho/config.json` under `hosts.agent-plugin`. Without it, the hooks do nothing and the skills keep working through the MCP tools. The hooks need Node.js 18 or newer.
 
+For a self-hosted Honcho, the skill points the hooks at your server and has you enter an API key in your own terminal instead. The plugin's MCP server reaches Honcho cloud only, so on a self-hosted server your prompts are recorded and memory is loaded at session start, but the agent's replies are not recorded.
+
 The portable format does not show a hook the agent's reply, so the hooks record only your prompts. When capture is on, the context added at session start tells the agent to record its own reply through the MCP server, and not your prompt, so nothing is recorded twice.
 
 To also add the conclusions that match each prompt to the agent's context, ask the agent to turn on prompt context, or run `node scripts/honcho.mjs use --prompt-context on` from the `honcho-setup` skill's folder. It adds a request to every prompt, so it is off by default.

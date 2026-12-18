@@ -15,6 +15,8 @@ import {
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { HookContext } from '../src/common.js'
+import { captureInstructions } from '../src/session-start.js'
 import { outputValidator } from './spec.js'
 
 const HOOK = join(import.meta.dir, '..', 'dist', 'hook.mjs')
@@ -173,7 +175,7 @@ describe('hooks', () => {
     expect(seen).toHaveLength(0)
   })
 
-  test('session start injects memory and the names the agent records under', async () => {
+  test('session start injects memory, and on a self-hosted server keeps replies off the cloud MCP', async () => {
     writeConfig(signedIn())
     const out = parsed(
       await runHook('session-start', { ...start, cwd: project }),
@@ -184,9 +186,10 @@ describe('hooks', () => {
     expect(text).toContain('MOCK CARD ITEM')
     expect(text).toContain('MOCK REPRESENTATION')
     expect(text).toContain('MOCK SUMMARY')
-    expect(text).toContain('session_id "agent-my-project"')
-    expect(text).toContain('peer_id "agent"')
-    expect(text).toContain('never record them yourself')
+    expect(text).toContain('session agent-my-project, your peer agent')
+    // The mock is a self-hosted server, which the bundled MCP server can't reach.
+    expect(text).toContain('self-hosted Honcho')
+    expect(text).not.toContain('add_messages_to_session')
 
     const peers = seen.find(
       (r) =>
@@ -217,7 +220,7 @@ describe('hooks', () => {
       await runHook('session-start', { ...start, cwd: repo }),
       'sessionStartOutput'
     )
-    expect(out.additional_context).toContain('session_id "agent-acme-widgets"')
+    expect(out.additional_context).toContain('session agent-acme-widgets,')
   })
 
   test('a prompt is recorded redacted, and adds no context by default', async () => {
@@ -254,9 +257,53 @@ describe('hooks', () => {
     expect(seen.some((r) => r.path.endsWith('/messages'))).toBe(true)
   })
 
+  test('a user name Honcho ids do not allow is made into a valid peer id', async () => {
+    writeConfig({ ...signedIn(), peerName: 'first.last' })
+    await runHook('user-prompt-submit', prompt('hello'))
+    const post = seen.find((r) => r.path.endsWith('/messages'))
+    expect(post?.body.messages[0].peer_id).toBe('first-last')
+  })
+
+  test('an unresponsive Honcho cannot hold up session start', async () => {
+    const hung = Bun.serve({
+      port: 0,
+      fetch: () => new Promise<Response>(() => {}),
+    })
+    try {
+      writeConfig({ ...signedIn(), baseUrl: `http://127.0.0.1:${hung.port}` })
+      const began = Date.now()
+      const out = parsed(
+        await runHook('session-start', { ...start, cwd: project }),
+        'sessionStartOutput'
+      )
+      expect(Date.now() - began).toBeLessThan(8_000)
+      expect(out.additional_context).toContain('did not answer in time')
+    } finally {
+      hung.stop(true)
+    }
+  }, 15_000)
+
   test('an empty prompt is ignored', async () => {
     writeConfig(signedIn())
     expect(await runHook('user-prompt-submit', prompt('   '))).toBe('')
     expect(seen).toHaveLength(0)
+  })
+})
+
+describe('capture instructions', () => {
+  const ctx = (baseUrl: string) =>
+    ({
+      config: { workspace: 'agent-plugin', baseUrl },
+      userPeerId: 'tester',
+      aiPeerId: 'agent',
+      sessionId: 'agent-my-project',
+    }) as unknown as HookContext
+
+  test('on Honcho cloud the agent records only its reply, through MCP', () => {
+    const text = captureInstructions(ctx('https://api.honcho.dev'))
+    expect(text).toContain('never record them yourself')
+    expect(text).toContain(
+      'workspace_id "agent-plugin", session_id "agent-my-project" and one message from peer_id "agent"'
+    )
   })
 })

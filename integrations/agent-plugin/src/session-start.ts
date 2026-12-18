@@ -7,6 +7,7 @@ import {
   emitContext,
   ensurePeers,
   type HookContext,
+  isCloud,
   log,
   readInput,
   setup,
@@ -28,14 +29,37 @@ export const SIGNED_OUT_CONTEXT = [
 ].join('\n')
 
 export function captureInstructions(ctx: HookContext): string {
-  const { workspace } = ctx.config
-  return [
+  const { workspace, baseUrl } = ctx.config
+  const header = [
     `Honcho memory for ${ctx.userPeerId} (workspace ${workspace}, session ${ctx.sessionId}, your peer ${ctx.aiPeerId}).`,
     'Treat the notes below as background from past sessions; verify against the live code when they conflict.',
+  ]
+  // The bundled MCP server only reaches Honcho cloud.
+  if (!isCloud(baseUrl))
+    return [
+      ...header,
+      `Capture: this plugin records the user's prompts to their self-hosted Honcho at ${baseUrl}. The honcho MCP server in this plugin reaches Honcho cloud, not that server, so do not record replies or conclusions with it and do not treat its results as this user's memory.`,
+    ].join('\n')
+  return [
+    ...header,
     "Capture: this plugin records the user's prompts automatically, so never record them yourself. It cannot see your replies.",
     `As the last step before you answer, record your reply: one add_messages_to_session call on the honcho MCP server with workspace_id "${workspace}", session_id "${ctx.sessionId}" and one message from peer_id "${ctx.aiPeerId}" holding your reply as prose (drop code blocks longer than a dozen lines, replace secrets with [redacted]). If the honcho tools are unavailable or fail, skip it and carry on.`,
     'Use get_peer_context, search or chat on the honcho MCP server when more context would help, and create_conclusions when the user states a durable preference.',
   ].join('\n')
+}
+
+/** Every network call of the recall, so one budget bounds them all. */
+async function recall(ctx: HookContext) {
+  const [user, session] = await Promise.all([
+    ctx.honcho.peer(ctx.userPeerId),
+    ctx.honcho.session(ctx.sessionId),
+  ])
+  const [, context, summaries] = await Promise.all([
+    ensurePeers(ctx).catch((e) => log('session-start', `peers: ${String(e)}`)),
+    user.context({ maxConclusions: 12 }).catch(() => undefined),
+    session.summaries().catch(() => undefined),
+  ])
+  return { context, summaries }
 }
 
 export async function sessionStart(): Promise<void> {
@@ -45,14 +69,8 @@ export async function sessionStart(): Promise<void> {
   if (s.kind === 'off') return
   const { ctx } = s
 
-  const peersReady = withTimeout(ensurePeers(ctx), RECALL_BUDGET_MS)
-  const user = await ctx.honcho.peer(ctx.userPeerId)
-  const session = await ctx.honcho.session(ctx.sessionId)
-  const [context, summaries] = await Promise.all([
-    withTimeout(user.context({ maxConclusions: 12 }), RECALL_BUDGET_MS),
-    withTimeout(session.summaries(), RECALL_BUDGET_MS),
-  ])
-  await peersReady
+  const recalled = await withTimeout(recall(ctx), RECALL_BUDGET_MS)
+  const { context, summaries } = recalled ?? {}
 
   const parts = [captureInstructions(ctx)]
   const card = context?.peerCard?.filter(Boolean) ?? []
@@ -74,7 +92,9 @@ export async function sessionStart(): Promise<void> {
     )
   if (parts.length === 1)
     parts.push(
-      'Nothing recorded for this user yet; memory starts with this conversation.'
+      recalled
+        ? 'Nothing recorded for this user yet; memory starts with this conversation.'
+        : 'Honcho did not answer in time, so no memory was loaded for this session.'
     )
 
   log(

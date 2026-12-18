@@ -10,15 +10,25 @@ import {
   configPath,
   effectiveBlock,
   ensureFreshCredential,
+  isCloud,
   loadConfig,
   type ResolvedConfig,
   readConfigFile,
   telemetryHeaders,
 } from '@honcho-ai/harness-plugin-core'
 import { Honcho } from '@honcho-ai/sdk'
-import { AI_PEER, HOST, PLUGIN_NAME, PLUGIN_VERSION } from './names.js'
+import {
+  AI_PEER,
+  HOST,
+  PLUGIN_NAME,
+  PLUGIN_VERSION,
+  toPeerId,
+} from './names.js'
 
-export { AI_PEER, HOST, PLUGIN_NAME, PLUGIN_VERSION }
+export { AI_PEER, HOST, isCloud, PLUGIN_NAME, PLUGIN_VERSION }
+
+/** Per request, so one slow call can't eat a hook's whole budget. */
+const REQUEST_TIMEOUT_MS = 3_000
 
 /** The portable input. Every event has the first three; UserPromptSubmit adds `prompt`. */
 export interface HookInput {
@@ -155,6 +165,8 @@ export async function setup(
     apiKey: cred.token,
     baseURL: config.baseUrl,
     workspaceId: config.workspace,
+    timeout: REQUEST_TIMEOUT_MS,
+    maxRetries: 0,
     defaultHeaders: telemetryHeaders({
       host: HOST,
       plugin: PLUGIN_NAME,
@@ -166,8 +178,8 @@ export async function setup(
     ctx: {
       config,
       honcho,
-      userPeerId: config.peerName,
-      aiPeerId: config.aiPeer,
+      userPeerId: toPeerId(config.peerName),
+      aiPeerId: toPeerId(config.aiPeer),
       sessionId: sessionIdFor(input.cwd),
     },
   }

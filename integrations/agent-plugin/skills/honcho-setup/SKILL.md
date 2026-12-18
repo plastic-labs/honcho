@@ -75,6 +75,9 @@ Run every command below with Node from this skill's directory
    `node scripts/honcho.mjs use --base-url <url>`, then ask the user to run
    `node <this skill's directory>/scripts/honcho.mjs set-key` in their own
    terminal and paste their key there. Never ask for a key in chat.
+   The honcho MCP server in this plugin reaches Honcho cloud only, so on a
+   self-hosted server the hooks record prompts and load memory at session
+   start, but replies are not recorded.
 
 Capture starts with the next session. `node scripts/honcho.mjs sign-out`
 turns it off; the skills keep working through the MCP tools.

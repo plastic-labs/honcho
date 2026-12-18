@@ -28,8 +28,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # Pinned so the rebuilt bundles can be compared byte for byte below.
       - name: Install bun
         uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
 
       # hooks.json runs the bundle with node, so the tests do too, on the
       # oldest version the skills promise.
@@ -48,3 +51,7 @@ jobs:
       # tests then cover the source, not whatever is committed.
       - name: Build and test
         run: bun run test
+
+      # Clients run the committed bundles, so they must match src.
+      - name: Committed bundles are up to date
+        run: git diff --exit-code -- dist skills/honcho-setup/scripts
