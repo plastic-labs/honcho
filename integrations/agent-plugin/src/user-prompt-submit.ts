@@ -36,7 +36,7 @@ export async function userPromptSubmit(): Promise<void> {
   const input = await readInput()
   const prompt = (input.prompt ?? '').trim()
   if (!prompt) return
-  const s = await setup(input, 'user-prompt-submit', BUDGET_MS)
+  const s = await setup(input, 'user-prompt-submit')
   if (s.kind !== 'ready') return
   const { ctx } = s
 

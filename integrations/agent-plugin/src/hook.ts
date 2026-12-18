@@ -7,8 +7,6 @@ import { log } from './common.js'
 import { sessionStart } from './session-start.js'
 import { userPromptSubmit } from './user-prompt-submit.js'
 
-const HARD_DEADLINE_MS = 10_000
-
 const handlers: Record<string, () => Promise<void>> = {
   'session-start': sessionStart,
   'user-prompt-submit': userPromptSubmit,
@@ -22,9 +20,6 @@ if (!handler) {
   )
   process.exit(0)
 }
-
-// Last resort if a request outlives its own timeout: the agent never waits on memory.
-setTimeout(() => process.exit(0), HARD_DEADLINE_MS).unref()
 
 handler()
   .catch((e) =>

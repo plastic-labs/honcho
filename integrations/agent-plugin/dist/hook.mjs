@@ -17155,6 +17155,7 @@ function toPeerId(name) {
 
 // src/common.ts
 var REQUEST_TIMEOUT_MS2 = 3000;
+var HARD_DEADLINE_MS = 1e4;
 async function readInput() {
   try {
     const chunks = [];
@@ -17211,13 +17212,13 @@ function withTimeout(promise, ms) {
     });
   });
 }
-async function setup(input, hook, budgetMs) {
+async function setup(input, hook) {
   const config = loadConfig({ host: HOST, defaults: { aiPeer: AI_PEER } });
-  const cred = await withTimeout(ensureFreshCredential({
+  const cred = await ensureFreshCredential({
     path: configPath(),
     host: HOST,
     baseUrl: config.baseUrl
-  }), budgetMs);
+  }).catch(() => null);
   if (!cred) {
     log(hook, "no credential; skipping");
     return { kind: "off" };
@@ -17226,6 +17227,7 @@ async function setup(input, hook, budgetMs) {
     log(hook, `sign-in expired (${cred.error ?? "reauth required"})`);
     return { kind: "signed-out" };
   }
+  setTimeout(() => process.exit(0), HARD_DEADLINE_MS).unref();
   const honcho = new import_sdk.Honcho({
     apiKey: cred.token,
     baseURL: config.baseUrl,
@@ -17334,7 +17336,7 @@ async function recall(ctx) {
 }
 async function sessionStart() {
   const input = await readInput();
-  const s = await setup(input, "session-start", RECALL_BUDGET_MS);
+  const s = await setup(input, "session-start");
   if (s.kind === "signed-out")
     return emitContext(SIGNED_OUT_CONTEXT);
   if (s.kind === "off")
@@ -17413,7 +17415,7 @@ async function userPromptSubmit() {
   const prompt = (input.prompt ?? "").trim();
   if (!prompt)
     return;
-  const s = await setup(input, "user-prompt-submit", BUDGET_MS);
+  const s = await setup(input, "user-prompt-submit");
   if (s.kind !== "ready")
     return;
   const { ctx } = s;
@@ -17426,7 +17428,6 @@ async function userPromptSubmit() {
 }
 
 // src/hook.ts
-var HARD_DEADLINE_MS = 1e4;
 var handlers = {
   "session-start": sessionStart,
   "user-prompt-submit": userPromptSubmit
@@ -17437,5 +17438,4 @@ if (!handler) {
   console.error(`agent-plugin-honcho: unknown hook "${event}" (expected one of ${Object.keys(handlers).join(", ")})`);
   process.exit(0);
 }
-setTimeout(() => process.exit(0), HARD_DEADLINE_MS).unref();
 handler().catch((e) => log(event, `failed: ${e instanceof Error ? e.message : String(e)}`)).finally(() => process.exit(0));

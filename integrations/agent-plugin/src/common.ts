@@ -29,6 +29,8 @@ export { AI_PEER, HOST, isCloud, PLUGIN_NAME, PLUGIN_VERSION }
 
 /** Per request, so one slow call can't eat a hook's whole budget. */
 const REQUEST_TIMEOUT_MS = 3_000
+/** Once signed in, the hook exits by then whatever is still pending. */
+const HARD_DEADLINE_MS = 10_000
 
 /** The portable input. Every event has the first three; UserPromptSubmit adds `prompt`. */
 export interface HookInput {
@@ -139,20 +141,15 @@ export function withTimeout<T>(
  * and a credential for it. `signed-out` means the sign-in expired; `off` means
  * there was never a credential, so the skills carry the whole memory loop.
  */
-export async function setup(
-  input: HookInput,
-  hook: string,
-  budgetMs: number
-): Promise<Setup> {
+export async function setup(input: HookInput, hook: string): Promise<Setup> {
   const config = loadConfig({ host: HOST, defaults: { aiPeer: AI_PEER } })
-  const cred: Credential | null | undefined = await withTimeout(
-    ensureFreshCredential({
-      path: configPath(),
-      host: HOST,
-      baseUrl: config.baseUrl,
-    }),
-    budgetMs
-  )
+  // No timeout here: a refresh rotates the refresh token, so exiting before the
+  // new grant is saved would sign the user out. The refresh bounds itself.
+  const cred: Credential | null = await ensureFreshCredential({
+    path: configPath(),
+    host: HOST,
+    baseUrl: config.baseUrl,
+  }).catch(() => null)
   if (!cred) {
     log(hook, 'no credential; skipping')
     return { kind: 'off' }
@@ -161,6 +158,8 @@ export async function setup(
     log(hook, `sign-in expired (${cred.error ?? 'reauth required'})`)
     return { kind: 'signed-out' }
   }
+  // Armed only after the credential step, so it never cuts a refresh short.
+  setTimeout(() => process.exit(0), HARD_DEADLINE_MS).unref()
   const honcho = new Honcho({
     apiKey: cred.token,
     baseURL: config.baseUrl,

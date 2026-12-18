@@ -64,7 +64,7 @@ async function recall(ctx: HookContext) {
 
 export async function sessionStart(): Promise<void> {
   const input = await readInput()
-  const s = await setup(input, 'session-start', RECALL_BUDGET_MS)
+  const s = await setup(input, 'session-start')
   if (s.kind === 'signed-out') return emitContext(SIGNED_OUT_CONTEXT)
   if (s.kind === 'off') return
   const { ctx } = s
