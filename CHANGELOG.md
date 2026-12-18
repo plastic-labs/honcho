@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Changed
 
+- With `DREAM_SURPRISAL__ENABLED`, dream specialists are handed the ids of the conclusions surprisal picked and read the messages behind them with `get_source_messages`, instead of getting the conclusions' text as topics. Sampling draws from the whole collection by default (`DREAM_SURPRISAL__SAMPLING_STRATEGY=random`; it was `recent`, the newest `SAMPLE_SIZE` conclusions) (#1778)
 - Ingest calls imported peers peers, as the rest of Honcho does: `GET /ingest/status` returns `peers`, `peers_held` and `peers_not_modeled` (were `people`, `people_held`, `people_not_modeled`), and the release and discard body schema is `IngestPeers` (was `IngestPeople`). Experimental, like the rest of ingest (#1759)
 - The imported peers list moved from `GET /workspaces/{workspace_id}/ingest/people` to `GET /workspaces/{workspace_id}/ingest/peers`, and its item schema from `IngestPerson` to `IngestPeer`: Honcho calls them peers everywhere else. `/ingest/people` is gone: SDKs before this release can't list imported peers. Experimental, like the rest of ingest (#1759)
 - `GET /workspaces/{workspace_id}/ingest/status` tells released records apart by how their derivation went. `records.queued` counts only records whose work is still running; `records.derived` counts records whose work finished, and `records.failed` records some of whose work failed (it isn't retried; other work for the same records may still be running). Each record takes its write receipt's outcome, so a record whose receipt retention deleted (`DERIVER_RECEIPT_RETENTION_SECONDS`) counts as derived. Before, `queued` counted all three. Experimental, like the rest of ingest (#1762)
@@ -23,6 +24,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Fixed
 
+- Surprisal's `random` and `all` sampling strategies no longer return deleted conclusions (#1778)
 - The queue cleanup erases the write receipts of deleted sessions that the deletion's own erasure left. That erasure is best effort, and when it failed the entries stayed as written in storage, `pending` ones included, until retention deleted their receipt; reads already reported such a receipt as `erased`. The cleanup skips a receipt another transaction holds and takes it on a later run (#1740)
 
 ### Changed

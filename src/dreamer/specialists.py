@@ -110,6 +110,20 @@ SEARCH_TOOL_NAMES = frozenset(
 )
 
 
+def surprisal_handles_section(handles: list[str]) -> str:
+    """The user-prompt paragraph that hands a specialist surprisal's picks.
+
+    It names the conclusions by id only: the agent reads what they say, and the
+    messages behind them, with `get_source_messages`.
+    """
+    listed = "\n".join(f"- [id:{handle}]" for handle in handles)
+    return f"""These conclusions stand out from the rest of what is known about the target observee:
+
+{listed}
+
+Read the messages behind them with `get_source_messages` before deciding what to create. Follow the evidence - if you find something more interesting, pursue that instead."""
+
+
 def write_window_size(limit: int) -> int:
     """Iterations reserved for writes at the end of a pass of `limit` rounds."""
     override = settings.DREAM.WRITE_WINDOW_ITERATIONS
@@ -383,13 +397,16 @@ class BaseSpecialist(ABC):
     def build_user_prompt(
         self,
         observed: str,
-        hints: list[str] | None,
+        handles: list[str] | None,
         peer_card: list[str] | None = None,
         *,
         work_list_shown: bool = False,
         peer_card_enabled: bool = False,
     ) -> str:
-        """Build the user prompt with optional exploration hints and current peer card.
+        """Build the user prompt with optional surprisal handles and current peer card.
+
+        `handles` are ids of conclusions surprisal picked, for the agent to
+        follow to their source messages.
 
         `work_list_shown` means the since-last-dream list precedes this prompt,
         so the agent starts from it instead of re-fetching recent conclusions.
@@ -439,7 +456,7 @@ The target observee has no peer card yet. {self.empty_peer_card_instruction}
         observer: str,
         observed: str,
         session_name: str | None,
-        hints: list[str] | None = None,
+        handles: list[str] | None = None,
         configuration: ResolvedConfiguration | None = None,
         parent_run_id: str | None = None,
         *,
@@ -459,7 +476,8 @@ The target observee has no peer card yet. {self.empty_peer_card_instruction}
             observer: The observing peer
             observed: The peer being observed
             session_name: Session identifier
-            hints: Optional hints to guide exploration (specialists explore freely if None)
+            handles: Ids of conclusions surprisal picked, to follow to their
+                source messages (specialists explore freely if None)
             configuration: Resolved configuration for checking feature flags (optional)
             parent_run_id: Optional run_id from orchestrator for correlation
             state: Working state loaded by the orchestrator (cursor, notes and
@@ -594,7 +612,7 @@ The target observee has no peer card yet. {self.empty_peer_card_instruction}
             work_list_shown = working_memory and work_list is not None
             user_prompt = self.build_user_prompt(
                 observed=observed,
-                hints=hints,
+                handles=handles,
                 peer_card=current_peer_card,
                 work_list_shown=work_list_shown,
                 peer_card_enabled=peer_card_enabled,
@@ -1009,7 +1027,7 @@ Use `create_observations_deductive`.
     def build_user_prompt(
         self,
         observed: str,
-        hints: list[str] | None,
+        handles: list[str] | None,
         peer_card: list[str] | None = None,
         *,
         work_list_shown: bool = False,
@@ -1030,18 +1048,13 @@ Use `create_observations_deductive`.
             else ""
         )
 
-        if hints:
-            hints_str = "\n".join(f"- {q}" for q in hints[:5])
+        if handles:
             begin = (
                 WORK_LIST_START
                 if work_list_shown
                 else "Begin with `get_recent_observations` to see what's there."
             )
-            return f"""{target_observee_context}{peer_card_context}Start by exploring recent observations and messages. These topics may be worth investigating:
-
-{hints_str}
-
-But follow the evidence - if you find something more interesting, pursue that instead.{hinted_card_task}
+            return f"""{target_observee_context}{peer_card_context}{surprisal_handles_section(handles)}{hinted_card_task}
 
 {begin}"""
 
@@ -1168,7 +1181,7 @@ Use `create_observations_inductive`.
     def build_user_prompt(
         self,
         observed: str,
-        hints: list[str] | None,
+        handles: list[str] | None,
         peer_card: list[str] | None = None,
         *,
         work_list_shown: bool = False,
@@ -1180,13 +1193,8 @@ Use `create_observations_inductive`.
         _ = peer_card
         _ = peer_card_enabled
 
-        if hints:
-            hints_str = "\n".join(f"- {q}" for q in hints[:5])
-            return f"""{target_observee_context}Explore and find patterns. These areas may be worth investigating:
-
-{hints_str}
-
-But follow the evidence - if you find patterns elsewhere, pursue those.
+        if handles:
+            return f"""{target_observee_context}{surprisal_handles_section(handles)}
 
 {WORK_LIST_START if work_list_shown else "Start with `get_recent_observations`."}"""
 
@@ -1321,13 +1329,13 @@ Refresh the peer card and nothing else. You cannot create or delete observations
     def build_user_prompt(
         self,
         observed: str,
-        hints: list[str] | None,
+        handles: list[str] | None,
         peer_card: list[str] | None = None,
         *,
         work_list_shown: bool = False,
         peer_card_enabled: bool = False,
     ) -> str:
-        _ = hints
+        _ = handles
         _ = work_list_shown
         target_observee_context = self._build_target_observee_context(observed)
         peer_card_context = self._build_peer_card_context(
