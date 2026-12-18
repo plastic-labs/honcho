@@ -46,7 +46,7 @@ def test_dreamer_user_prompts_include_target_observee() -> None:
     for specialist in (DeductionSpecialist(), InductionSpecialist()):
         prompt = specialist.build_user_prompt(
             observed="alice",
-            hints=None,
+            handles=None,
             peer_card=None,
         )
 

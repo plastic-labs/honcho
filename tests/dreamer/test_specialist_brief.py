@@ -117,12 +117,12 @@ async def test_brief_includes_the_work_list():
 
 
 @pytest.mark.parametrize("specialist", [DeductionSpecialist(), InductionSpecialist()])
-@pytest.mark.parametrize("hints", [None, ["coffee"]])
+@pytest.mark.parametrize("handles", [None, ["a" * 21]])
 def test_start_instruction_follows_the_work_list(
-    specialist: BaseSpecialist, hints: list[str] | None
+    specialist: BaseSpecialist, handles: list[str] | None
 ):
-    plain = specialist.build_user_prompt("alice", hints)
-    listed = specialist.build_user_prompt("alice", hints, work_list_shown=True)
+    plain = specialist.build_user_prompt("alice", handles)
+    listed = specialist.build_user_prompt("alice", handles, work_list_shown=True)
     assert "Start from the conclusions under NEW SINCE THE LAST DREAM" in listed
     assert "get_recent_observations" not in listed
     assert "NEW SINCE THE LAST DREAM" not in plain
