@@ -8,7 +8,11 @@ A source's own bot flag already keeps a bot from being modeled. These rules
 look for the bots a source doesn't flag, such as a webhook or an integration
 posting through an ordinary account, and for sessions that are mostly bots.
 Every suggestion waits for a person: flagging a person as a bot costs more
-than missing a bot.
+than missing a bot. An account whose person also has an account in another
+source is never suggested: the way it writes in one tool, such as issues
+filed from a shared template, doesn't make a person who also chats or meets a
+bot, and accepting would be refused anyway while that person holds other
+accounts.
 
 An account gets one signal from each family it shows:
 
@@ -248,6 +252,16 @@ def _schedule(posts: Sequence[Post]) -> Evidence | None:
     )
 
 
+def people_in_other_sources(accounts: Iterable[Account]) -> set[str]:
+    """Accounts on a person who also has an account in another source."""
+    sources: defaultdict[str, set[str]] = defaultdict(set)
+    accounts = list(accounts)
+    for account in accounts:
+        if account.peer is not None:
+            sources[account.peer].add(account.source)
+    return {a.key for a in accounts if a.peer is not None and len(sources[a.peer]) > 1}
+
+
 def find_bots(
     accounts: Iterable[Account],
     posts: Iterable[Post],
@@ -258,12 +272,13 @@ def find_bots(
 
     `posts` are all the records, for who addresses whom; `samples` are each
     account's latest messages with their full text. An account the source
-    flags, an explicit or source peer, and an account whose person is already
-    excluded from modeling get no suggestion.
+    flags, an explicit or source peer, an account whose person is already
+    excluded from modeling, and one whose person has an account in another
+    source get no suggestion.
     """
     accounts = list(accounts)
     excluded = set(excluded_peers)
-    candidates = {
+    judged = {
         a.key: a
         for a in accounts
         if not a.bot
@@ -271,6 +286,10 @@ def find_bots(
         and a.kind in ("external", "provisional")
         and (a.peer is None or a.peer not in excluded)
     }
+    # People in other sources are never suggested, but how they open their
+    # messages still shows the source's framing.
+    elsewhere = people_in_other_sources(accounts)
+    candidates = {k: a for k, a in judged.items() if k not in elsewhere}
     written: Counter[str] = Counter()
     addressing: set[str] = set()
     addressed: Counter[str] = Counter()
@@ -283,7 +302,7 @@ def find_bots(
             addressed[other] += 1
             addressed_by[other].add(post.author)
     openings = _openings(
-        {k: v for k, v in samples.items() if k in candidates},
+        {k: v for k, v in samples.items() if k in judged},
         {a.key: a.source for a in accounts},
     )
 

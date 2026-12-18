@@ -1054,6 +1054,43 @@ async def test_a_bot_whose_person_holds_another_account_is_not_excluded(
 
 
 @pytest.mark.asyncio
+async def test_a_bot_suggestion_is_withdrawn_once_its_person_is_in_another_source(
+    client: TestClient,
+) -> None:
+    # Issues filed from one template look like a bot's posts until the account
+    # turns out to be a person who also chats.
+    workspace = _workspace(client)
+    tracker = {"id": "t1", "name": "Alex R", "handle": "alexr"}
+    filed = [
+        _record(n, tracker, f"Opened ML-{n}: [Experiment] TEST RUN {n}", "linear")
+        for n in range(1, 7)
+    ]
+    chats = [
+        _record(20 + n, ALEX, text)
+        for n, text in enumerate(["Morning!", "Lunch?", "Reviewing the parser PR"])
+    ]
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={"derive": "later", "records": filed + chats},
+    )
+    assert response.status_code == 200, response.text
+    await _refresh(client, workspace)
+    [bot] = _suggestions(client, workspace, kind="bot")
+    assert [a["handle"] for a in bot["accounts"]] == ["alexr"]
+
+    people = client.get(f"/v3/workspaces/{workspace}/ingest/peers").json()["items"]
+    by_name = {p["display_name"]: p["peer_id"] for p in people}
+    linked = client.post(
+        f"/v3/workspaces/{workspace}/ingest/link",
+        json={"peers": [by_name["Alex"], by_name["Alex R"]]},
+    )
+    assert linked.status_code == 200, linked.text
+    await _refresh(client, workspace)
+
+    assert _suggestions(client, workspace, kind="bot", status="all") == []
+
+
+@pytest.mark.asyncio
 async def test_a_dismissed_bot_does_not_count_toward_a_noisy_session(
     client: TestClient,
 ) -> None:
