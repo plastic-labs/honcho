@@ -5,6 +5,9 @@
 
 const SECRET_NAME =
   '(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIALS?)'
+// A quoted value, escaped quotes included
+const QUOTED = `"(?:[^"\\\\\\n]|\\\\.)*"|'(?:[^'\\\\\\n]|\\\\.)*'`
+const KEY = `([\\w-]*${SECRET_NAME}[\\w-]*)`
 
 const RULES: Array<{ pattern: RegExp; replacement: string }> = [
   // PEM private keys, including one cut off before its END line
@@ -16,17 +19,26 @@ const RULES: Array<{ pattern: RegExp; replacement: string }> = [
   // KEY=value assignments with a secret-bearing key
   {
     pattern: new RegExp(
-      `\\b(\\w*${SECRET_NAME}\\w*)\\s*=\\s*("[^"]*"|'[^']*'|[^\\s;|&"']+)`,
+      `\\b(\\w*${SECRET_NAME}\\w*)\\s*=\\s*(${QUOTED}|[^\\s;|&"']+)`,
       'gi'
     ),
     replacement: '$1=[redacted]',
   },
-  // key: value with a secret-bearing key, where a key starts: a line (YAML,
-  // headers) or after a quote, brace or comma (JSON, curl -H "X-Api-Key: ...")
+  // key: value with a secret-bearing key at the start of a line (YAML,
+  // headers): an unquoted value runs to the end of the line
   {
     pattern: new RegExp(
-      `(^[ \\t-]*|["'{,][ \\t]*)(["']?)([\\w-]*${SECRET_NAME}[\\w-]*)\\2([ \\t]*:[ \\t]*)("[^"\\n]*"|'[^'\\n]*'|[^\\s,;}"']+)`,
+      `^([ \\t-]*)(["']?)${KEY}\\2([ \\t]*:[ \\t]*)(${QUOTED}|[^\\n]+)`,
       'gim'
+    ),
+    replacement: '$1$2$3$2$4[redacted]',
+  },
+  // ...or after a quote, brace or comma (JSON, curl -H "X-Api-Key: ..."): an
+  // unquoted value runs to the next quote, comma, semicolon or brace
+  {
+    pattern: new RegExp(
+      `(["'{,][ \\t]*)(["']?)${KEY}\\2([ \\t]*:[ \\t]*)(${QUOTED}|[^\\n,;}"']+)`,
+      'gi'
     ),
     replacement: '$1$2$3$2$4[redacted]',
   },

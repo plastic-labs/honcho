@@ -413,6 +413,14 @@ describe('redaction', () => {
       'HONCHO_API_KEY=[redacted] go',
     ],
     ['postgres://app:s3cret@db:5432/x', 'postgres://app:[redacted]@db:5432/x'],
+    // Whole values: spaces, commas and escaped quotes don't end them early
+    [
+      'db:\n  password: correct horse battery\n  db_password: abc,def\nok',
+      'db:\n  password: [redacted]\n  db_password: [redacted]\nok',
+    ],
+    ['{"api_key": "ab\\"cdef", "n": 1}', '{"api_key": [redacted], "n": 1}'],
+    ['curl -H "X-Api-Key: abc def" x', 'curl -H "X-Api-Key: [redacted]" x'],
+    ['PASSWORD="ab\\"cd" make', 'PASSWORD=[redacted] make'],
   ])('%p is redacted', (text, want) => {
     expect(redactSecrets(text)).toBe(want)
   })

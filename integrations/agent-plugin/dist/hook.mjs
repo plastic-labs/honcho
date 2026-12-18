@@ -17418,17 +17418,23 @@ ${parts.join(`
 
 // src/redact.ts
 var SECRET_NAME = "(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIALS?)";
+var QUOTED = `"(?:[^"\\\\\\n]|\\\\.)*"|'(?:[^'\\\\\\n]|\\\\.)*'`;
+var KEY = `([\\w-]*${SECRET_NAME}[\\w-]*)`;
 var RULES = [
   {
     pattern: /-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----[\s\S]*?(?:-----END \1PRIVATE KEY-----|$)/g,
     replacement: "[redacted private key]"
   },
   {
-    pattern: new RegExp(`\\b(\\w*${SECRET_NAME}\\w*)\\s*=\\s*("[^"]*"|'[^']*'|[^\\s;|&"']+)`, "gi"),
+    pattern: new RegExp(`\\b(\\w*${SECRET_NAME}\\w*)\\s*=\\s*(${QUOTED}|[^\\s;|&"']+)`, "gi"),
     replacement: "$1=[redacted]"
   },
   {
-    pattern: new RegExp(`(^[ \\t-]*|["'{,][ \\t]*)(["']?)([\\w-]*${SECRET_NAME}[\\w-]*)\\2([ \\t]*:[ \\t]*)("[^"\\n]*"|'[^'\\n]*'|[^\\s,;}"']+)`, "gim"),
+    pattern: new RegExp(`^([ \\t-]*)(["']?)${KEY}\\2([ \\t]*:[ \\t]*)(${QUOTED}|[^\\n]+)`, "gim"),
+    replacement: "$1$2$3$2$4[redacted]"
+  },
+  {
+    pattern: new RegExp(`(["'{,][ \\t]*)(["']?)${KEY}\\2([ \\t]*:[ \\t]*)(${QUOTED}|[^\\n,;}"']+)`, "gi"),
     replacement: "$1$2$3$2$4[redacted]"
   },
   {
