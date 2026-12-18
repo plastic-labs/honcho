@@ -48,7 +48,7 @@ Already using Honcho with Claude Code or another tool? Choose that tool's worksp
 ## What You Get
 
 - **Recall on every conversation.** The agent reads Honcho's picture of you (`get_peer_context`) before it starts working, and searches past sessions or asks Honcho a reasoned question (`chat`) when context would help.
-- **Record after every exchange.** Your messages and the agent's replies go to Honcho, which reasons over them in the background. Anything that looks like a secret is replaced with `[redacted]`, and raw tool output is never recorded.
+- **Record after every exchange.** Your messages and the agent's replies go to Honcho, which reasons over them in the background. Common secret formats (API keys, tokens, passwords, private keys) are replaced with `[redacted]`, and raw tool output is never recorded. Redaction matches patterns, so a secret in an unusual format can still get through.
 - **One session per project.** Each project maps to one Honcho session, named from its git remote so two clones share it and two projects with the same folder name do not.
 - **Automatic capture**, where your client runs hooks: `SessionStart` adds your peer card, representation and the project's last session summary to the agent's context, and `UserPromptSubmit` records each prompt.
 

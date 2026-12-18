@@ -13,22 +13,24 @@ import {
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
+  type Credential,
   configPath,
   type DeviceCode,
   effectiveBlock,
+  ensureFreshCredential,
   type HostConfig,
   isCloud,
   loadConfig,
   normalizeBaseUrl,
   OAuthError,
-  pickCredential,
   pollForToken,
   readConfigFile,
   requestDeviceCode,
   saveGrant,
   saveHost,
 } from '@honcho-ai/harness-plugin-core'
-import { AI_PEER, HOST, toPeerId } from './names.js'
+import { signInExpired } from './credential.js'
+import { AI_PEER, HOST, legacy, toPeerId } from './names.js'
 
 const CLIENT_ID = 'agent-plugin-honcho'
 // Until CLIENT_ID is registered in Honcho cloud, sign in as the honcho CLI.
@@ -89,23 +91,37 @@ function peerLine(set: string | undefined): string {
     : `${id} (the configured "${set}" has characters Honcho ids do not allow; run use --peer to pick one)`
 }
 
-function status(): void {
-  const file = readConfigFile()
-  const block = effectiveBlock(file, HOST)
-  const config = loadConfig({ host: HOST, defaults: { aiPeer: AI_PEER } })
-  const cred = pickCredential(file, { host: HOST, baseUrl: config.baseUrl })
-  const capture = !cred
-    ? 'off (not signed in)'
-    : cred.source === 'env'
-      ? 'on (HONCHO_API_KEY in this shell; hooks see it only if the client passes it through)'
-      : cred.source === 'apiKey'
-        ? 'on (API key)'
-        : cred.expired && !cred.expiresAt
-          ? 'on (signed in)'
-          : 'on (signed in; the token refreshes on its own)'
+function captureLine(cred: Credential | null): string {
+  if (!cred) return 'off (not signed in)'
+  if (cred.source === 'env')
+    return 'on (HONCHO_API_KEY in this shell; hooks see it only if the client passes it through)'
+  if (cred.source === 'apiKey') return 'on (API key)'
+  if (signInExpired(cred))
+    return 'off (signed out: the sign-in expired, so sign in again)'
+  if (cred.expired && cred.expiresAt)
+    return `on (signed in, but the last token refresh failed${cred.error ? ` with ${cred.error}` : ''}; the hooks retry it)`
+  return cred.expiresAt
+    ? 'on (signed in; the token refreshes on its own)'
+    : 'on (signed in)'
+}
+
+async function status(): Promise<void> {
+  const block = effectiveBlock(readConfigFile(), HOST, legacy)
+  const config = loadConfig({
+    host: HOST,
+    defaults: { aiPeer: AI_PEER },
+    legacy,
+  })
+  // Refreshes a sign-in that is due, the way the hooks do, so a dead one shows.
+  const cred = await ensureFreshCredential({
+    path: configPath(),
+    host: HOST,
+    baseUrl: config.baseUrl,
+    legacy,
+  }).catch(() => null)
   out(
     `config: ${configPath()} (hosts.${HOST})`,
-    `capture: ${capture}`,
+    `capture: ${captureLine(cred)}`,
     `server: ${config.baseUrl}`,
     `workspace: ${config.workspace}`,
     `user peer: ${peerLine(block.peerName)}`,
@@ -116,7 +132,11 @@ function status(): void {
 }
 
 async function startSignIn(): Promise<void> {
-  const config = loadConfig({ host: HOST, defaults: { aiPeer: AI_PEER } })
+  const config = loadConfig({
+    host: HOST,
+    defaults: { aiPeer: AI_PEER },
+    legacy,
+  })
   if (!isCloud(config.baseUrl)) {
     out(
       `Sign-in is for Honcho cloud; ${config.baseUrl} uses an API key.`,
@@ -227,8 +247,8 @@ async function use(args: string[]): Promise<void> {
     process.exitCode = 1
     return
   }
-  await saveHost(configPath(), HOST, patch as Partial<HostConfig>)
-  status()
+  await saveHost(configPath(), HOST, patch as Partial<HostConfig>, legacy)
+  await status()
 }
 
 async function readSecret(): Promise<string> {
@@ -272,14 +292,14 @@ async function setKey(): Promise<void> {
     process.exitCode = 1
     return
   }
-  await saveHost(configPath(), HOST, { apiKey: key })
+  await saveHost(configPath(), HOST, { apiKey: key }, legacy)
   out(`Saved the key to hosts.${HOST}.`)
-  status()
+  await status()
 }
 
 async function signOut(): Promise<void> {
   await saveGrant(configPath(), HOST, null)
-  await saveHost(configPath(), HOST, { apiKey: undefined })
+  await saveHost(configPath(), HOST, { apiKey: undefined }, legacy)
   clearPending()
   out(
     'Signed out: automatic capture is off. The skills keep working through the MCP tools.'

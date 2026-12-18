@@ -1,14 +1,34 @@
 /**
  * Best-effort secret redaction before anything is sent to Honcho.
- * Same rules as claude-honcho's redact.ts; novel formats pass through.
+ * Formats it doesn't know pass through.
  */
 
+const SECRET_NAME =
+  '(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIALS?)'
+
 const RULES: Array<{ pattern: RegExp; replacement: string }> = [
-  // KEY=value assignments with a secret-bearing key
+  // PEM private keys, including one cut off before its END line
   {
     pattern:
-      /\b(\w*(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|API_?KEY|ACCESS_KEY|CREDENTIALS?)\w*)\s*=\s*("[^"]*"|'[^']*'|[^\s;|&"']+)/gi,
+      /-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----[\s\S]*?(?:-----END \1PRIVATE KEY-----|$)/g,
+    replacement: '[redacted private key]',
+  },
+  // KEY=value assignments with a secret-bearing key
+  {
+    pattern: new RegExp(
+      `\\b(\\w*${SECRET_NAME}\\w*)\\s*=\\s*("[^"]*"|'[^']*'|[^\\s;|&"']+)`,
+      'gi'
+    ),
     replacement: '$1=[redacted]',
+  },
+  // key: value with a secret-bearing key, where a key starts: a line (YAML,
+  // headers) or after a quote, brace or comma (JSON, curl -H "X-Api-Key: ...")
+  {
+    pattern: new RegExp(
+      `(^[ \\t-]*|["'{,][ \\t]*)(["']?)([\\w-]*${SECRET_NAME}[\\w-]*)\\2([ \\t]*:[ \\t]*)("[^"\\n]*"|'[^'\\n]*'|[^\\s,;}"']+)`,
+      'gim'
+    ),
+    replacement: '$1$2$3$2$4[redacted]',
   },
   // --password / --token style CLI flags
   {
@@ -16,9 +36,13 @@ const RULES: Array<{ pattern: RegExp; replacement: string }> = [
       /(--(?:password|passwd|pwd|token|api-?key|secret|auth)[= ])(?:"[^"]*"|'[^']*'|[^\s;|&"']+)/gi,
     replacement: '$1[redacted]',
   },
-  // Authorization headers
+  // Authorization headers, then a Bearer token on its own
   {
     pattern: /(authorization:\s*(?:bearer|basic|token)\s+)[^\s"']+/gi,
+    replacement: '$1[redacted]',
+  },
+  {
+    pattern: /\b(bearer\s+)[A-Za-z0-9._~+/-]{12,}=*/gi,
     replacement: '$1[redacted]',
   },
   // Credentials embedded in URLs (scheme://user:pass@host)
@@ -26,10 +50,11 @@ const RULES: Array<{ pattern: RegExp; replacement: string }> = [
     pattern: /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)[^@\s]+@/gi,
     replacement: '$1[redacted]@',
   },
-  // Well-known token shapes: Honcho, AWS, sk-, GitHub, Slack, GitLab, npm
+  // Well-known token shapes: Honcho, AWS, OpenAI/Anthropic sk-, Stripe,
+  // Google, GitHub, Slack, GitLab, npm, JWTs
   {
     pattern:
-      /\b(?:hch[_-]?[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{16,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36})\b/g,
+      /\b(?:hch[_-]?[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/g,
     replacement: '[redacted]',
   },
 ]

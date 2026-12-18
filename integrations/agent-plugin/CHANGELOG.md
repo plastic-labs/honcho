@@ -11,7 +11,9 @@ First release, in the Agent Plugins 1.1 format.
 - Two portable hooks, run with `node` from the committed `dist/hook.mjs`:
   `SessionStart` loads the peer card, representation and last session summary
   into the agent's context, and `UserPromptSubmit` records each prompt with
-  secrets redacted. Prompt-time conclusion search is behind
+  common secret formats (keys, tokens, passwords, private keys) redacted.
+  The hooks use only their own sign-in in `hosts.agent-plugin`, never the
+  honcho CLI's top-level key. Prompt-time conclusion search is behind
   `promptContext`, off by default.
 - The agent records its own replies through the MCP server, since the
   portable `Stop` event does not carry them.

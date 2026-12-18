@@ -16,6 +16,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HookContext } from '../src/common.js'
+import { redactSecrets } from '../src/redact.js'
 import {
   captureFailedContext,
   captureInstructions,
@@ -23,6 +24,14 @@ import {
 import { outputValidator } from './spec.js'
 
 const HOOK = join(import.meta.dir, '..', 'dist', 'hook.mjs')
+const HELPER = join(
+  import.meta.dir,
+  '..',
+  'skills',
+  'honcho-setup',
+  'scripts',
+  'honcho.mjs'
+)
 const now = new Date().toISOString()
 
 interface Seen {
@@ -109,14 +118,13 @@ beforeEach(() => {
   rmSync(join(home, '.honcho'), { recursive: true, force: true })
 })
 
-function writeConfig(block: Record<string, unknown>) {
+function writeFile(file: Record<string, unknown>) {
   mkdirSync(join(home, '.honcho'), { recursive: true })
-  writeFileSync(
-    join(home, '.honcho', 'config.json'),
-    JSON.stringify({
-      hosts: { 'agent-plugin': { schemaVersion: 2, ...block } },
-    })
-  )
+  writeFileSync(join(home, '.honcho', 'config.json'), JSON.stringify(file))
+}
+
+function writeConfig(block: Record<string, unknown>) {
+  writeFile({ hosts: { 'agent-plugin': { schemaVersion: 2, ...block } } })
 }
 
 const signedIn = () => ({
@@ -142,6 +150,20 @@ async function runHook(
       PLUGIN_ROOT: join(import.meta.dir, '..'),
       PLUGIN_DATA: join(home, 'plugin-data'),
     },
+  })
+  const [stdout, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    proc.exited,
+  ])
+  expect(code).toBe(0)
+  return stdout
+}
+
+async function runHelper(...args: string[]): Promise<string> {
+  const proc = Bun.spawn(['node', HELPER, ...args], {
+    stdout: 'pipe',
+    stderr: 'pipe',
+    env: { PATH: process.env.PATH ?? '', HOME: home },
   })
   const [stdout, code] = await Promise.all([
     new Response(proc.stdout).text(),
@@ -312,6 +334,96 @@ describe('hooks', () => {
     writeConfig(signedIn())
     expect(await runHook('user-prompt-submit', prompt('   '))).toBe('')
     expect(seen).toHaveLength(0)
+  })
+
+  test("the honcho CLI's top-level key never turns capture on", async () => {
+    const url = `http://127.0.0.1:${server.port}`
+    // What the honcho CLI's paste-key login leaves, with no hosts block yet.
+    writeFile({ apiKey: 'cli-key', environmentUrl: url, workspace: 'cli-ws' })
+    expect(await runHook('session-start', { ...start, cwd: project })).toBe('')
+    expect(await runHook('user-prompt-submit', prompt('hello'))).toBe('')
+    // A block the helper has written to doesn't inherit it either.
+    writeFile({
+      apiKey: 'cli-key',
+      environmentUrl: url,
+      hosts: { 'agent-plugin': { peerName: 'tester' } },
+    })
+    expect(await runHook('user-prompt-submit', prompt('hello'))).toBe('')
+    expect(seen).toHaveLength(0)
+    expect(await runHelper('status')).toContain('capture: off (not signed in)')
+  })
+
+  test('a long prompt is cut without splitting a character', async () => {
+    writeConfig(signedIn())
+    await runHook('user-prompt-submit', prompt(`${'a'.repeat(7_999)}😀 more`))
+    const post = seen.find((r) => r.path.endsWith('/messages'))
+    expect(post?.body.messages[0].content).toBe('a'.repeat(7_999))
+  })
+
+  test('an expired sign-in that cannot refresh shows as signed out', async () => {
+    writeConfig({
+      peerName: 'tester',
+      oauth: {
+        accessToken: 'old',
+        refreshToken: '',
+        accessExpiresAt: Math.floor(Date.now() / 1000) - 3_600,
+        clientId: 'honcho-cli',
+        scope: '',
+      },
+    })
+    const out = parsed(
+      await runHook('session-start', { ...start, cwd: project }),
+      'sessionStartOutput'
+    )
+    expect(out.additional_context).toContain('sign-in expired')
+    expect(seen).toHaveLength(0)
+    expect(await runHelper('status')).toContain('capture: off (signed out')
+  })
+})
+
+describe('redaction', () => {
+  test.each([
+    [
+      '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk=\n-----END OPENSSH PRIVATE KEY-----\nok',
+      '[redacted private key]\nok',
+    ],
+    [
+      'key: -----BEGIN RSA PRIVATE KEY-----\nMIIEow',
+      'key: [redacted private key]',
+    ],
+    [
+      '{"password": "hunter2", "user": "bob"}',
+      '{"password": [redacted], "user": "bob"}',
+    ],
+    [
+      'config:\n  api_key: abc123\n  name: demo',
+      'config:\n  api_key: [redacted]\n  name: demo',
+    ],
+    ['curl -H "X-Api-Key: abc123def" x', 'curl -H "X-Api-Key: [redacted]" x'],
+    ['use Bearer eyJhbGciOiJIUzI1NiJ9abc', 'use Bearer [redacted]'],
+    [
+      'Authorization: Bearer abcdefghijklmnop',
+      'Authorization: Bearer [redacted]',
+    ],
+    ['stripe sk_live_51Habcdefghijklmnop done', 'stripe [redacted] done'],
+    [`google AIza${'B'.repeat(35)} x`, 'google [redacted] x'],
+    ['jwt eyJhbGciOiJI.eyJzdWIiOiIx.c2lnbmF0dXJl here', 'jwt [redacted] here'],
+    [
+      'HONCHO_API_KEY=hch_abcdefghijklmnopqrstuvwxyz go',
+      'HONCHO_API_KEY=[redacted] go',
+    ],
+    ['postgres://app:s3cret@db:5432/x', 'postgres://app:[redacted]@db:5432/x'],
+  ])('%p is redacted', (text, want) => {
+    expect(redactSecrets(text)).toBe(want)
+  })
+
+  test.each([
+    'Fix the auth token: it expires too fast',
+    'const token: string = getToken()',
+    'a bearer token is a credential',
+    'max tokens: 4000 for this run',
+  ])('prose and code like %p are left alone', (text) => {
+    expect(redactSecrets(text)).toBe(text)
   })
 })
 

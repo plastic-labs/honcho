@@ -111,9 +111,10 @@ stderr.
 
 - MCP requests go to `https://mcp.honcho.dev`, which calls
   `https://api.honcho.dev` on your behalf with your OAuth token.
-- With capture on, the hooks send your prompts (secrets replaced with
-  `[redacted]`, at most 8,000 characters) to `https://api.honcho.dev`, or your
-  own server.
+- With capture on, the hooks send your prompts (common secret formats
+  replaced with `[redacted]`, at most 8,000 characters) to
+  `https://api.honcho.dev`, or your own server. They use only their own
+  sign-in, never the honcho CLI's key at the top of the config file.
 - Recorded content: your prompts, the agent's replies as prose, and
   conclusions about you. The skills tell the agent to redact secrets and never
   to record raw tool output or file contents.

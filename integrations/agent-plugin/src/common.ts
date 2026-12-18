@@ -17,9 +17,11 @@ import {
   telemetryHeaders,
 } from '@honcho-ai/harness-plugin-core'
 import { Honcho } from '@honcho-ai/sdk'
+import { signInExpired } from './credential.js'
 import {
   AI_PEER,
   HOST,
+  legacy,
   PLUGIN_NAME,
   PLUGIN_VERSION,
   toPeerId,
@@ -113,7 +115,7 @@ export function log(hook: string, message: string): void {
 
 /** This plugin's own keys in `hosts.agent-plugin`, beside the shared ones. */
 export function hostSettings(): { promptContext: boolean } {
-  const block = effectiveBlock(readConfigFile(), HOST)
+  const block = effectiveBlock(readConfigFile(), HOST, legacy)
   return { promptContext: block.promptContext === true }
 }
 
@@ -162,20 +164,25 @@ export function withTimeout<T>(
  * there was never a credential, so the skills carry the whole memory loop.
  */
 export async function setup(input: HookInput, hook: string): Promise<Setup> {
-  const config = loadConfig({ host: HOST, defaults: { aiPeer: AI_PEER } })
+  const config = loadConfig({
+    host: HOST,
+    defaults: { aiPeer: AI_PEER },
+    legacy,
+  })
   // No timeout here: a refresh rotates the refresh token, so exiting before the
   // new grant is saved would sign the user out. The refresh bounds itself.
   const cred: Credential | null = await ensureFreshCredential({
     path: configPath(),
     host: HOST,
     baseUrl: config.baseUrl,
+    legacy,
   }).catch(() => null)
   if (!cred) {
     log(hook, 'no credential; skipping')
     return { kind: 'off' }
   }
-  if (cred.reauthRequired) {
-    log(hook, `sign-in expired (${cred.error ?? 'reauth required'})`)
+  if (signInExpired(cred)) {
+    log(hook, `sign-in expired (${cred.error ?? 'no refresh token'})`)
     return { kind: 'signed-out' }
   }
   // Armed only after the credential step, so it never cuts a refresh short.

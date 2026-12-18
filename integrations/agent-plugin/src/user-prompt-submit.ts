@@ -20,6 +20,12 @@ const BUDGET_MS = 4_000
 const MAX_PROMPT_CHARS = 8_000
 const SEARCH_TOP_K = 5
 
+/** At most `max` UTF-16 units, never half a surrogate pair, which Honcho can't store. */
+export function clip(text: string, max: number): string {
+  const cut = text.slice(0, max)
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut
+}
+
 async function relevantConclusions(
   ctx: HookContext,
   query: string
@@ -40,7 +46,7 @@ export async function userPromptSubmit(): Promise<void> {
   if (s.kind !== 'ready') return
   const { ctx } = s
 
-  const content = redactSecrets(prompt).slice(0, MAX_PROMPT_CHARS)
+  const content = clip(redactSecrets(prompt), MAX_PROMPT_CHARS)
   const recorded = withTimeout(
     record(
       ctx,

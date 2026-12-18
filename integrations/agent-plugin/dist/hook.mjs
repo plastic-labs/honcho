@@ -17117,6 +17117,11 @@ function telemetryHeaders(id = {}, extra) {
 }
 // src/common.ts
 var import_sdk = __toESM(require_dist(), 1);
+
+// src/credential.ts
+function signInExpired(cred) {
+  return cred.source === "oauth" && (cred.reauthRequired === true || cred.expired === true && !!cred.expiresAt && !cred.error);
+}
 // plugin.json
 var plugin_default = {
   $schema: "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
@@ -17152,6 +17157,7 @@ var PLUGIN_VERSION = plugin_default.version;
 function toPeerId(name) {
   return name.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "user";
 }
+var legacy = (file, host) => v01Reader({ hosts: file.hosts }, host);
 
 // src/common.ts
 var REQUEST_TIMEOUT_MS2 = 3000;
@@ -17197,7 +17203,7 @@ function log(hook, message) {
     console.error(`[${PLUGIN_NAME} ${hook}] ${message}`);
 }
 function hostSettings() {
-  const block = effectiveBlock(readConfigFile(), HOST);
+  const block = effectiveBlock(readConfigFile(), HOST, legacy);
   return { promptContext: block.promptContext === true };
 }
 function settle(promise, ms) {
@@ -17225,18 +17231,23 @@ function withTimeout(promise, ms) {
   });
 }
 async function setup(input, hook) {
-  const config = loadConfig({ host: HOST, defaults: { aiPeer: AI_PEER } });
+  const config = loadConfig({
+    host: HOST,
+    defaults: { aiPeer: AI_PEER },
+    legacy
+  });
   const cred = await ensureFreshCredential({
     path: configPath(),
     host: HOST,
-    baseUrl: config.baseUrl
+    baseUrl: config.baseUrl,
+    legacy
   }).catch(() => null);
   if (!cred) {
     log(hook, "no credential; skipping");
     return { kind: "off" };
   }
-  if (cred.reauthRequired) {
-    log(hook, `sign-in expired (${cred.error ?? "reauth required"})`);
+  if (signInExpired(cred)) {
+    log(hook, `sign-in expired (${cred.error ?? "no refresh token"})`);
     return { kind: "signed-out" };
   }
   setTimeout(() => process.exit(0), HARD_DEADLINE_MS).unref();
@@ -17406,10 +17417,19 @@ ${parts.join(`
 }
 
 // src/redact.ts
+var SECRET_NAME = "(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIALS?)";
 var RULES = [
   {
-    pattern: /\b(\w*(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|API_?KEY|ACCESS_KEY|CREDENTIALS?)\w*)\s*=\s*("[^"]*"|'[^']*'|[^\s;|&"']+)/gi,
+    pattern: /-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----[\s\S]*?(?:-----END \1PRIVATE KEY-----|$)/g,
+    replacement: "[redacted private key]"
+  },
+  {
+    pattern: new RegExp(`\\b(\\w*${SECRET_NAME}\\w*)\\s*=\\s*("[^"]*"|'[^']*'|[^\\s;|&"']+)`, "gi"),
     replacement: "$1=[redacted]"
+  },
+  {
+    pattern: new RegExp(`(^[ \\t-]*|["'{,][ \\t]*)(["']?)([\\w-]*${SECRET_NAME}[\\w-]*)\\2([ \\t]*:[ \\t]*)("[^"\\n]*"|'[^'\\n]*'|[^\\s,;}"']+)`, "gim"),
+    replacement: "$1$2$3$2$4[redacted]"
   },
   {
     pattern: /(--(?:password|passwd|pwd|token|api-?key|secret|auth)[= ])(?:"[^"]*"|'[^']*'|[^\s;|&"']+)/gi,
@@ -17420,11 +17440,15 @@ var RULES = [
     replacement: "$1[redacted]"
   },
   {
+    pattern: /\b(bearer\s+)[A-Za-z0-9._~+/-]{12,}=*/gi,
+    replacement: "$1[redacted]"
+  },
+  {
     pattern: /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)[^@\s]+@/gi,
     replacement: "$1[redacted]@"
   },
   {
-    pattern: /\b(?:hch[_-]?[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{16,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36})\b/g,
+    pattern: /\b(?:hch[_-]?[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/g,
     replacement: "[redacted]"
   }
 ];
@@ -17439,6 +17463,10 @@ function redactSecrets(text) {
 var BUDGET_MS = 4000;
 var MAX_PROMPT_CHARS = 8000;
 var SEARCH_TOP_K = 5;
+function clip2(text, max) {
+  const cut = text.slice(0, max);
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+}
 async function relevantConclusions(ctx, query) {
   const user = await ctx.honcho.peer(ctx.userPeerId);
   const found = await user.conclusions.query(query, SEARCH_TOP_K);
@@ -17456,7 +17484,7 @@ async function userPromptSubmit() {
   if (s.kind !== "ready")
     return;
   const { ctx } = s;
-  const content = redactSecrets(prompt).slice(0, MAX_PROMPT_CHARS);
+  const content = clip2(redactSecrets(prompt), MAX_PROMPT_CHARS);
   const recorded = withTimeout(record(ctx, ctx.userPeerId, content, messageMetadata("UserPromptSubmit", input)).then(() => true), BUDGET_MS);
   const recall = hostSettings().promptContext ? withTimeout(relevantConclusions(ctx, content), BUDGET_MS) : Promise.resolve(undefined);
   const [done, context] = await Promise.all([recorded, recall]);

@@ -66,7 +66,8 @@ Run every command below with Node from this skill's directory
    workspace and peers the hooks use. It never prints a key or token.
 2. Make the hooks write where the skills read:
    `node scripts/honcho.mjs use --workspace <workspace from Step 2> --peer <handle from Step 3>`.
-3. If `status` says capture is off, or signed out:
+3. If `status` says capture is off or signed out, or the session-start
+   context said the sign-in expired:
    `node scripts/honcho.mjs sign-in`. Show the user the link and code it
    prints and ask them to approve it in the browser. Then run
    `node scripts/honcho.mjs check` until it prints `approved` (each run

@@ -158,6 +158,12 @@ async function pollForToken(device, opts) {
     throw err;
   }
 }
+async function refreshAccessToken(prev, opts = {}) {
+  const r = await post(opts.tokenUrl ?? OAUTH_TOKEN_URL, { grant_type: "refresh_token", refresh_token: prev.refreshToken, client_id: prev.clientId }, opts);
+  if (r.status !== 200)
+    throw errorOf(r);
+  return tokensFrom(r.body, prev.clientId, prev);
+}
 function isObj2(v) {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
@@ -177,6 +183,9 @@ function readFile(path) {
     return {};
   const parsed = JSON.parse(readFileSync(path, "utf-8"));
   return isObj2(parsed) ? parsed : {};
+}
+function readGrant(file, host, legacy) {
+  return asTokens(effectiveBlock(file, host, legacy).oauth);
 }
 function holderAlive(token, ageMs) {
   if (token === "")
@@ -266,6 +275,45 @@ function pickCredential(file, opts) {
   if (g)
     return { token: g.accessToken, source: "oauth", expiresAt: g.accessExpiresAt, ...accessValid(g, 0) ? {} : { expired: true } };
   return typeof block.apiKey === "string" && block.apiKey ? { token: block.apiKey, source: "apiKey" } : null;
+}
+async function ensureFreshCredential(opts) {
+  const env = opts.env ?? process.env;
+  if (env.HONCHO_API_KEY)
+    return { token: env.HONCHO_API_KEY, source: "env" };
+  let file;
+  try {
+    file = readFile(opts.path);
+  } catch {
+    file = {};
+  }
+  const block = effectiveBlock(file, opts.host, opts.legacy);
+  const g = isCloud(serverOf(block, opts.baseUrl, env)) ? asTokens(block.oauth) : undefined;
+  if (!g || accessValid(g) || !g.refreshToken)
+    return pickCredential(file, opts);
+  let error;
+  try {
+    await withConfigLock(opts.path, async () => {
+      const current = readGrant(readFile(opts.path), opts.host, opts.legacy);
+      if (!current || accessValid(current))
+        return;
+      const next = await refreshAccessToken(current, opts);
+      const latest = readFile(opts.path);
+      setGrant(latest, opts.host, next);
+      writeFileAtomic(opts.path, latest);
+    });
+  } catch (e) {
+    error = e instanceof OAuthError ? e.code : e.message;
+  }
+  try {
+    file = readFile(opts.path);
+  } catch {}
+  const cred = pickCredential(file, opts);
+  if (cred && error) {
+    cred.error = error;
+    if (PERMANENT_ERRORS.has(error))
+      cred.reauthRequired = true;
+  }
+  return cred;
 }
 
 // node_modules/@honcho-ai/harness-plugin-core/dist/config.js
@@ -434,6 +482,10 @@ function writeBlock(file, host, { set, remove }) {
     delete block[k];
   return block;
 }
+// src/credential.ts
+function signInExpired(cred) {
+  return cred.source === "oauth" && (cred.reauthRequired === true || cred.expired === true && !!cred.expiresAt && !cred.error);
+}
 // plugin.json
 var plugin_default = {
   $schema: "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
@@ -468,6 +520,7 @@ var PLUGIN_VERSION = plugin_default.version;
 function toPeerId(name) {
   return name.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "user";
 }
+var legacy = (file, host) => v01Reader({ hosts: file.hosts }, host);
 
 // src/cli.ts
 var CLIENT_ID = "agent-plugin-honcho";
@@ -505,16 +558,40 @@ function peerLine(set) {
   const id = toPeerId(set);
   return id === set ? set : `${id} (the configured "${set}" has characters Honcho ids do not allow; run use --peer to pick one)`;
 }
-function status() {
-  const file = readConfigFile();
-  const block = effectiveBlock(file, HOST);
-  const config = loadConfig({ host: HOST, defaults: { aiPeer: AI_PEER } });
-  const cred = pickCredential(file, { host: HOST, baseUrl: config.baseUrl });
-  const capture = !cred ? "off (not signed in)" : cred.source === "env" ? "on (HONCHO_API_KEY in this shell; hooks see it only if the client passes it through)" : cred.source === "apiKey" ? "on (API key)" : cred.expired && !cred.expiresAt ? "on (signed in)" : "on (signed in; the token refreshes on its own)";
-  out(`config: ${configPath()} (hosts.${HOST})`, `capture: ${capture}`, `server: ${config.baseUrl}`, `workspace: ${config.workspace}`, `user peer: ${peerLine(block.peerName)}`, `agent peer: ${config.aiPeer}`, `prompt context: ${block.promptContext === true ? "on" : "off"}`, ...config.warnings.map((w) => `warning: ${w}`));
+function captureLine(cred) {
+  if (!cred)
+    return "off (not signed in)";
+  if (cred.source === "env")
+    return "on (HONCHO_API_KEY in this shell; hooks see it only if the client passes it through)";
+  if (cred.source === "apiKey")
+    return "on (API key)";
+  if (signInExpired(cred))
+    return "off (signed out: the sign-in expired, so sign in again)";
+  if (cred.expired && cred.expiresAt)
+    return `on (signed in, but the last token refresh failed${cred.error ? ` with ${cred.error}` : ""}; the hooks retry it)`;
+  return cred.expiresAt ? "on (signed in; the token refreshes on its own)" : "on (signed in)";
+}
+async function status() {
+  const block = effectiveBlock(readConfigFile(), HOST, legacy);
+  const config = loadConfig({
+    host: HOST,
+    defaults: { aiPeer: AI_PEER },
+    legacy
+  });
+  const cred = await ensureFreshCredential({
+    path: configPath(),
+    host: HOST,
+    baseUrl: config.baseUrl,
+    legacy
+  }).catch(() => null);
+  out(`config: ${configPath()} (hosts.${HOST})`, `capture: ${captureLine(cred)}`, `server: ${config.baseUrl}`, `workspace: ${config.workspace}`, `user peer: ${peerLine(block.peerName)}`, `agent peer: ${config.aiPeer}`, `prompt context: ${block.promptContext === true ? "on" : "off"}`, ...config.warnings.map((w) => `warning: ${w}`));
 }
 async function startSignIn() {
-  const config = loadConfig({ host: HOST, defaults: { aiPeer: AI_PEER } });
+  const config = loadConfig({
+    host: HOST,
+    defaults: { aiPeer: AI_PEER },
+    legacy
+  });
   if (!isCloud(config.baseUrl)) {
     out(`Sign-in is for Honcho cloud; ${config.baseUrl} uses an API key.`, `Ask the user to run this in their own terminal and paste the key there: node ${script} set-key`);
     return;
@@ -598,8 +675,8 @@ async function use(args) {
     process.exitCode = 1;
     return;
   }
-  await saveHost(configPath(), HOST, patch);
-  status();
+  await saveHost(configPath(), HOST, patch, legacy);
+  await status();
 }
 async function readSecret() {
   let key = "";
@@ -647,13 +724,13 @@ async function setKey() {
     process.exitCode = 1;
     return;
   }
-  await saveHost(configPath(), HOST, { apiKey: key });
+  await saveHost(configPath(), HOST, { apiKey: key }, legacy);
   out(`Saved the key to hosts.${HOST}.`);
-  status();
+  await status();
 }
 async function signOut() {
   await saveGrant(configPath(), HOST, null);
-  await saveHost(configPath(), HOST, { apiKey: undefined });
+  await saveHost(configPath(), HOST, { apiKey: undefined }, legacy);
   clearPending();
   out("Signed out: automatic capture is off. The skills keep working through the MCP tools.");
 }
