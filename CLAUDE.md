@@ -200,7 +200,7 @@ The Dialectic answers questions about peers by strategically gathering context f
 The Dreamer is an orchestrated multi-specialist system that runs during scheduled "dreams" to consolidate conclusions and build reasoning trees.
 
 - **Trigger**: Scheduled via `DreamScheduler` (`src/dreamer/dream_scheduler.py`) or explicit dream task on the queue.
-- **Strategy**: Surprisal-based prioritization (`src/dreamer/surprisal.py`) selects which conclusions to expand. The orchestrator (`orchestrator.run_dream`) runs two specialist phases:
+- **Strategy**: The orchestrator (`orchestrator.run_dream`) runs two specialist phases. Surprisal sampling (`src/dreamer/surprisal.py`, off by default) picks a few conclusions across the collection and hands both specialists their ids to follow with `get_source_messages`:
   1. **DeductionSpecialist** (`specialists.py`) — produces deductive conclusions from explicit conclusions. Tools: `get_recent_observations`, `search_memory`, `get_source_messages` (the messages a conclusion was drawn from), `search_messages`, `create_observations_deductive`, `delete_observations`, `update_peer_card`.
   2. **InductionSpecialist** — produces inductive conclusions from explicit + deductive conclusions. Tools: same discovery set + `create_observations_inductive`, `update_peer_card`.
 - **Reasoning trees** (`src/dreamer/trees/`, migration `f1a2b3c4d5e6_add_reasoning_tree_columns`): each conclusion links to its premises and downstream conclusions, enabling `get_reasoning_chain` traversal at recall time.
