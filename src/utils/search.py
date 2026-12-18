@@ -26,6 +26,7 @@ from sqlalchemy import (
     or_,
     select,
     text,
+    true,
 )
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,7 +38,7 @@ from src.embedding_client import EmbeddingTokenLimitError, embedding_client
 from src.exceptions import SearchTimeoutError, ValidationException
 from src.models import session_peers_table
 from src.telemetry.events import EmbeddingCallPurpose
-from src.utils.filter import apply_filter
+from src.utils.filter import apply_filter, build_filter_condition
 from src.utils.formatting import ILIKE_ESCAPE_CHAR, escape_ilike_pattern
 from src.utils.types import embedding_call_purpose
 from src.vector_store import get_external_vector_store
@@ -365,6 +366,7 @@ async def _filter_by_peer_perspective(
 
 
 TEXT_MATCH_PAGE_SIZE = 100
+MAX_INLINE_TEXT_SCOPE = 1024
 
 
 def message_text_condition(query: str, *, use_fts: bool) -> ColumnElement[bool]:
@@ -412,17 +414,47 @@ def message_text_page(
     return select(page.c.id, page.c.created_at, page.c.rank)
 
 
-async def matching_messages(
+async def _rank_matching_messages(
     db: AsyncSession,
     stmt: Select[tuple[models.Message]],
-    workspace_name: str,
     query: str,
     *,
     use_fts: bool,
     limit: int,
 ) -> list[models.Message]:
+    stmt = stmt.where(message_text_condition(query, use_fts=use_fts))
+    if use_fts:
+        stmt = stmt.order_by(
+            func.coalesce(
+                func.ts_rank(
+                    func.to_tsvector("english", models.Message.content),
+                    func.plainto_tsquery("english", query),
+                ),
+                0,
+            ).desc()
+        )
+    stmt = stmt.order_by(models.Message.created_at.desc(), models.Message.id.desc())
+    await bound_search_statement(db)
+    return list((await db.execute(stmt.limit(limit))).scalars().all())
+
+
+async def matching_messages(
+    db: AsyncSession,
+    stmt: Select[tuple[models.Message]],
+    workspace_name: str | None,
+    query: str,
+    *,
+    use_fts: bool,
+    limit: int,
+    has_scope_filter: bool = False,
+) -> list[models.Message]:
     """The first ``limit`` messages of ``stmt`` whose content matches ``query``,
     under row-level security."""
+    if not settings.MULTI_TENANT or workspace_name is None:
+        return await _rank_matching_messages(
+            db, stmt, query, use_fts=use_fts, limit=limit
+        )
+
     found: list[models.Message] = []
     after: tuple[float, datetime, int] | None = None
     while len(found) < limit:
@@ -446,8 +478,25 @@ async def matching_messages(
             await db.execute(stmt.where(models.Message.id.in_(list(position))))
         ).scalars()
         found.extend(sorted(rows, key=lambda m: position[m.id]))
-        if len(page) < TEXT_MATCH_PAGE_SIZE:
+        if len(page) < TEXT_MATCH_PAGE_SIZE or len(found) >= limit:
             break
+        if has_scope_filter and after is None:
+            # Only switch away from indexed matching when the first page is
+            # insufficient and the scope is small enough for matching under RLS.
+            scoped = stmt.where(
+                models.Message.tenant_id == models.scoped_tenant_id(),
+                models.Message.workspace_name == workspace_name,
+            )
+            await bound_search_statement(db)
+            overflow = await db.scalar(
+                scoped.with_only_columns(models.Message.id)
+                .offset(MAX_INLINE_TEXT_SCOPE)
+                .limit(1)
+            )
+            if overflow is None:
+                return await _rank_matching_messages(
+                    db, scoped, query, use_fts=use_fts, limit=limit
+                )
         last = page[-1]
         after = (last.rank, last.created_at, last.id)
     return found[:limit]
@@ -459,6 +508,8 @@ async def _fulltext_search(
     stmt: Select[tuple[models.Message]],
     limit: int,
     workspace_name: str | None = None,
+    *,
+    has_scope_filter: bool = False,
 ) -> list[models.Message]:
     """
     Perform full-text search using PostgreSQL FTS and ILIKE fallback.
@@ -469,6 +520,7 @@ async def _fulltext_search(
         stmt: Base SQL query conditions
         limit: Maximum number of results to return
         workspace_name: The workspace the statement is scoped to, if known
+        has_scope_filter: Whether the statement restricts rows within the workspace
 
     Returns:
         list of messages ordered by text search relevance
@@ -478,38 +530,15 @@ async def _fulltext_search(
         re.search(r'[~`!@#$%^&*()_+=\[\]{};\':"\\|,.<>/?-]', query)
     )
 
-    if settings.MULTI_TENANT and workspace_name is not None:
-        return await matching_messages(
-            db, stmt, workspace_name, query, use_fts=not has_special_chars, limit=limit
-        )
-
-    if has_special_chars:
-        # For queries with special characters, use exact string matching (ILIKE)
-        search_condition = message_text_condition(query, use_fts=False)
-        fulltext_query = stmt.where(search_condition).order_by(
-            models.Message.created_at.desc()
-        )
-    else:
-        # For natural language queries, use full text search with ranking
-        combined_condition = message_text_condition(query, use_fts=True)
-
-        fulltext_query = stmt.where(combined_condition).order_by(
-            # Order by FTS relevance first, then by creation time
-            func.coalesce(
-                func.ts_rank(
-                    func.to_tsvector("english", models.Message.content),
-                    func.plainto_tsquery("english", query),
-                ),
-                0,
-            ).desc(),
-            models.Message.created_at.desc(),
-        )
-
-    fulltext_query = fulltext_query.limit(limit)
-
-    await bound_search_statement(db)
-    result = await db.execute(fulltext_query)
-    return list(result.scalars().all())
+    return await matching_messages(
+        db,
+        stmt,
+        workspace_name,
+        query,
+        use_fts=not has_special_chars,
+        limit=limit,
+        has_scope_filter=has_scope_filter,
+    )
 
 
 async def search(
@@ -576,8 +605,23 @@ async def search(
             live_session_peer_row(),
         )
 
-    stmt = apply_filter(stmt, models.Message, filters)
-
+    workspace_keys = {"workspace_id", "workspace_name"}
+    scope_condition = build_filter_condition(
+        models.Message,
+        {
+            key: value
+            for key, value in (filters or {}).items()
+            if key not in workspace_keys
+        },
+    )
+    stmt = apply_filter(
+        stmt,
+        models.Message,
+        {key: value for key, value in (filters or {}).items() if key in workspace_keys},
+    ).where(scope_condition)
+    has_scope_filter = bool(peer_perspective_name) or not scope_condition.compare(
+        true()
+    )
     workspace_name: str | None = None
     if filters:
         workspace_value = filters.get("workspace_id") or filters.get("workspace_name")
@@ -651,6 +695,7 @@ async def search(
             stmt=stmt,
             limit=limit * 2,
             workspace_name=workspace_name,
+            has_scope_filter=has_scope_filter,
         )
         search_results.append(fulltext_results)
 

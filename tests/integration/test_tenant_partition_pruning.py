@@ -17,11 +17,12 @@ from __future__ import annotations
 import datetime
 import pickle
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
 from nanoid import generate as generate_nanoid
-from sqlalchemy import create_engine, func, select, text
+from sqlalchemy import create_engine, event, func, select, text
 from sqlalchemy.engine.url import URL
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.orm import Session as OrmSession
@@ -36,6 +37,7 @@ from src.config import settings
 from src.crud import graph as graph_crud
 from src.crud import ingest as ingest_crud
 from src.crud import ingest_estimate, ingest_link, ingest_status
+from src.crud.lifecycle import live_message_row
 from src.crud.message import (
     _grep_messages_internal,  # pyright: ignore[reportPrivateUsage]
 )
@@ -48,9 +50,13 @@ from src.db import (
 )
 from src.db import connect_args as app_connect_args
 from src.exceptions import ConflictException
+from src.utils.filter import apply_filter
 from src.utils.search import (
+    TEXT_MATCH_PAGE_SIZE,
     _fulltext_search,  # pyright: ignore[reportPrivateUsage]
     _semantic_search_pgvector,  # pyright: ignore[reportPrivateUsage]
+    matching_messages,
+    search,
 )
 from tests.conftest import (
     _drop_database,  # pyright: ignore[reportPrivateUsage]
@@ -116,6 +122,7 @@ def _seed(url: str) -> dict[str, str]:
                             peer_name="p",
                             content=f"{tenant} message {seq}",
                             seq_in_session=seq,
+                            h_metadata={"eligible": seq != 3},
                         )
                         for seq in (1, 2, 3)
                     ]
@@ -310,6 +317,77 @@ async def _message_fulltext_search(db: AsyncSession, _source_id: str) -> list[An
     stmt = select(models.Message).where(models.Message.workspace_name == "w")
     rows = await _fulltext_search(db, "message", stmt, limit=5, workspace_name="w")
     return sorted(m.content for m in rows)
+
+
+async def test_scoped_text_ranks_only_live_candidates_under_rls(
+    partitioned_dbs: dict[int, _PartitionedDb],
+    async_engines: dict[int, AsyncEngine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "MULTI_TENANT", True)
+    monkeypatch.setattr(settings, "EMBED_MESSAGES", False)
+    db_info = partitioned_dbs[_SMALL]
+
+    async def search_case(db: AsyncSession, _source_id: str) -> list[str]:
+        db.add(
+            models.Message(
+                workspace_name="w",
+                session_name="s",
+                peer_name="p",
+                seq_in_session=4,
+                content="message",
+                deleted_at=datetime.datetime.now(datetime.UTC),
+                h_metadata={"eligible": True},
+            )
+        )
+        db.add_all(
+            models.Message(
+                workspace_name="w",
+                session_name="s",
+                peer_name="p",
+                seq_in_session=seq,
+                content="message",
+                h_metadata={"eligible": False},
+            )
+            for seq in range(5, 5 + TEXT_MATCH_PAGE_SIZE)
+        )
+        await db.flush()
+        filters = {
+            "workspace_id": "w",
+            "session_id": "s",
+            "peer_id": "p",
+            "metadata": {"eligible": True},
+        }
+        stmt = apply_filter(
+            select(models.Message).where(live_message_row()), models.Message, filters
+        )
+        baseline = await matching_messages(
+            db, stmt, "w", "message", use_fts=True, limit=2
+        )
+
+        @asynccontextmanager
+        async def use_rls_probe(_operation_name: str) -> AsyncGenerator[AsyncSession]:
+            yield db
+
+        monkeypatch.setattr("src.utils.search.search_db", use_rls_probe)
+        conn = (await db.connection()).sync_connection
+        statements: list[str] = []
+
+        def capture(_conn: Any, _cursor: Any, sql: str, *_: Any) -> None:
+            statements.append(sql)
+
+        event.listen(conn, "before_cursor_execute", capture)
+        try:
+            scoped = await search("message", filters=filters, limit=2)
+        finally:
+            event.remove(conn, "before_cursor_execute", capture)
+        assert sum(models.MESSAGE_TEXT_MATCHES in sql for sql in statements) == 1
+        assert sum("ts_rank(" in sql for sql in statements) == 1
+        assert [m.id for m in scoped] == [m.id for m in baseline]
+        return [m.content for m in scoped]
+
+    _, results = await _run_case(async_engines[_SMALL], db_info, search_case)
+    assert results == ["tenant-a message 2", "tenant-a message 1"]
 
 
 async def _message_ingest(db: AsyncSession, _source_id: str) -> list[Any]:

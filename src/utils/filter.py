@@ -427,15 +427,25 @@ def apply_filter(
     if filters is None:
         return stmt
 
+    return stmt.where(
+        build_filter_condition(model_class, filters, column_overrides=column_overrides)
+    )
+
+
+def build_filter_condition(
+    model_class: type[Any],
+    filters: dict[str, Any],
+    *,
+    column_overrides: Mapping[str, ColumnElement[Any]] | None = None,
+) -> ColumnElement[bool]:
+    """Build a validated predicate; a no-op filter returns SQL TRUE."""
     # Fail closed. The filter body is arbitrary client JSON, so any shape the
     # DSL doesn't recognize must become a 422, not an unhandled 500 from
     # somewhere deep in SQLAlchemy. The exception is still logged in full so a
     # genuine bug in the builder stays visible rather than being swallowed.
     try:
-        stmt = stmt.where(
-            _build_filter_conditions(
-                filters, model_class, column_overrides=column_overrides
-            )
+        return _build_filter_conditions(
+            filters, model_class, column_overrides=column_overrides
         )
     except FilterError:
         raise
@@ -449,8 +459,6 @@ def apply_filter(
             sorted(filters),
         )
         raise FilterError("Invalid filter configuration") from None
-
-    return stmt
 
 
 def _build_filter_conditions(
@@ -486,7 +494,6 @@ def _build_filter_conditions(
             raise FilterError(
                 f"AND operator must contain a list, got {type(filter_dict['AND']).__name__}"
             )
-        and_conditions: list[ColumnElement[bool]] = []
         for sub_filter in filter_dict["AND"]:  # pyright: ignore
             sub_condition = _build_filter_conditions(
                 sub_filter,  # pyright: ignore[reportUnknownArgumentType]
@@ -494,9 +501,7 @@ def _build_filter_conditions(
                 column_overrides=column_overrides,
                 _depth=_depth + 1,
             )
-            and_conditions.append(sub_condition)
-        if and_conditions:
-            conditions.append(and_(*and_conditions))
+            conditions.append(sub_condition)
 
     if "OR" in filter_dict:
         if not isinstance(filter_dict["OR"], list):
@@ -513,7 +518,11 @@ def _build_filter_conditions(
             )
             or_conditions.append(sub_condition)
         if or_conditions:
-            conditions.append(or_(*or_conditions))
+            conditions.append(
+                true()
+                if any(condition.compare(true()) for condition in or_conditions)
+                else or_(*or_conditions)
+            )
 
     if "NOT" in filter_dict:
         if filter_dict["NOT"] is None:
@@ -558,12 +567,10 @@ def _build_filter_conditions(
     # Combine all conditions with AND. A field builder returning None means that
     # field constrains nothing (a wildcard), so leaving it out of this AND is
     # exact; only the whole dict needs to become an explicit TRUE.
-    if len(conditions) == 0:
-        return true()
-    elif len(conditions) == 1:
-        return conditions[0]
-    else:
-        return and_(*conditions)
+    condition = _combine_conditions_with_and(
+        [condition for condition in conditions if not condition.compare(true())]
+    )
+    return condition if condition is not None else true()
 
 
 def _build_source_ids_condition(

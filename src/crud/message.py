@@ -26,7 +26,6 @@ from src.utils.scopes import is_scope_peer_name
 from src.utils.search import (
     bound_search_statement,
     matching_messages,
-    message_text_condition,
     search_db,
 )
 from src.utils.types import embedding_call_purpose
@@ -1216,18 +1215,15 @@ async def _grep_messages_internal(
         match_stmt = match_stmt.where(models.Message.session_name == session_name)
     match_stmt = match_stmt.where(*scope_clauses)
 
-    if settings.MULTI_TENANT:
-        matched_messages = await matching_messages(
-            db, match_stmt, workspace_name, text, use_fts=False, limit=limit
-        )
-    else:
-        match_stmt = (
-            match_stmt.where(message_text_condition(text, use_fts=False))
-            .order_by(models.Message.created_at.desc())
-            .limit(limit)
-        )
-        await bound_search_statement(db)
-        matched_messages = list((await db.execute(match_stmt)).scalars().all())
+    matched_messages = await matching_messages(
+        db,
+        match_stmt,
+        workspace_name,
+        text,
+        use_fts=False,
+        limit=limit,
+        has_scope_filter=bool(session_name or scope_clauses),
+    )
 
     return await _build_merged_snippets(
         db, workspace_name, matched_messages, context_window
