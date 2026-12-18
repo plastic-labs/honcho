@@ -586,7 +586,7 @@ Compose file. This installs the dependencies; also set
 DREAM_SURPRISAL__ENABLED=false
 DREAM_SURPRISAL__TREE_TYPE=kdtree  # needs the 'surprisal' extra; see warning above
 DREAM_SURPRISAL__TREE_K=5
-DREAM_SURPRISAL__SAMPLING_STRATEGY=recent
+DREAM_SURPRISAL__SAMPLING_STRATEGY=random  # the whole collection; recent and all read only the newest SAMPLE_SIZE
 DREAM_SURPRISAL__SAMPLE_SIZE=200
 DREAM_SURPRISAL__TOP_PERCENT_SURPRISAL=0.10
 DREAM_SURPRISAL__MIN_HIGH_SURPRISAL_FOR_REPLACE=10

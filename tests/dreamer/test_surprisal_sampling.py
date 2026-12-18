@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models
+from src.config import SurprisalSettings
 from src.dreamer.surprisal import (
     _fetch_all_observations,  # pyright: ignore[reportPrivateUsage]
     _fetch_random_observations,  # pyright: ignore[reportPrivateUsage]
@@ -69,3 +70,28 @@ async def test_sampling_skips_deleted_conclusions(
     )
 
     assert sorted(d.id for d in got) == sorted(live)
+
+
+def test_the_default_strategy_samples_across_the_collection():
+    assert SurprisalSettings().SAMPLING_STRATEGY == "random"
+
+
+async def test_random_sampling_reaches_past_the_newest_conclusions(
+    db_session: AsyncSession, sample_data: tuple[models.Workspace, models.Peer]
+):
+    workspace, peer = sample_data
+    workspace_name, peer_name = workspace.name, peer.name
+    live, _ = await _conclusions(db_session, workspace_name, peer_name, 30)
+
+    got = await _fetch_random_observations(
+        db=db_session,
+        workspace_name=workspace_name,
+        observer=peer_name,
+        observed=peer_name,
+        limit=5,
+        levels=["explicit"],
+    )
+
+    assert len(got) == 5
+    # Five of thirty at random are the newest five once in 142,506 draws.
+    assert {d.id for d in got} - set(live[-5:])
