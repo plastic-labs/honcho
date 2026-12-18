@@ -1091,6 +1091,41 @@ async def test_a_bot_suggestion_is_withdrawn_once_its_person_is_in_another_sourc
 
 
 @pytest.mark.asyncio
+async def test_an_integration_linked_across_sources_keeps_its_bot_suggestion(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client)
+    _import_alerts(client, workspace)
+    deploys = [
+        _record(
+            n, DEPLOY_BOT, f"Deploy finished | **api-{n}** in {n} minutes", "github"
+        )
+        for n in range(30, 36)
+    ]
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={"derive": "later", "records": deploys},
+    )
+    assert response.status_code == 200, response.text
+    await _refresh(client, workspace)
+    before = _suggestions(client, workspace, kind="bot")
+    assert sorted(s["accounts"][0]["source"] for s in before) == ["discord", "github"]
+    peers = [s["accounts"][0]["peer_id"] for s in before]
+    linked = client.post(
+        f"/v3/workspaces/{workspace}/ingest/link", json={"peers": peers}
+    )
+    assert linked.status_code == 200, linked.text
+
+    await _refresh(client, workspace)
+
+    # Its name says it's automated: one peer in two sources is still flagged,
+    # as the same suggestions, not removed and made again.
+    after = _suggestions(client, workspace, kind="bot")
+    assert sorted(s["id"] for s in after) == sorted(s["id"] for s in before)
+    assert all(s["evidence"][0]["signal"] == "bot_name" for s in after)
+
+
+@pytest.mark.asyncio
 async def test_a_dismissed_bot_does_not_count_toward_a_noisy_session(
     client: TestClient,
 ) -> None:

@@ -518,9 +518,9 @@ async def save_suggestions(
     suggestions (`finding_rows`), stored the same way. `present` names the
     accounts the refresh read in records, as writer or participant: a pair
     with one of them is rewritten even if neither account wrote a record.
-    `not_bots` names accounts the bot rules no longer suggest whatever they
-    write (`bots.people_in_other_sources`): their open bot suggestions are
-    removed.
+    `not_bots` names accounts the bot rules no longer suggest on how they
+    write (`bots.people_in_other_sources`) and didn't suggest by name this
+    refresh: their open bot suggestions are removed.
 
     Takes the shared workspace fence first, so workspace deletion can't
     interleave, then writes nothing unless the workspace is still the one the

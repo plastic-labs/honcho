@@ -173,6 +173,19 @@ def test_an_account_whose_person_is_in_another_source_is_never_a_bot() -> None:
     assert people_in_other_sources([tracker, chat, alone]) == {"tracker", "chat"}
 
 
+def test_an_account_named_for_an_integration_is_flagged_though_linked() -> None:
+    # Two integration accounts linked into one peer are no person: the name
+    # still flags them, and with their template they still count as bots.
+    slack = _account("slack", "Sentry", "slack", peer="sentry")
+    discord = _account("discord", "Sentry", peer="sentry")
+    posts = _posts("slack", ALERTS) + _posts("discord", ALERTS)
+
+    assert _run([slack, discord], posts) == {
+        "discord": ("high", ["bot_name", "templated"]),
+        "slack": ("high", ["bot_name", "templated"]),
+    }
+
+
 def test_people_in_other_sources_still_show_the_sources_framing() -> None:
     # Three of the four reviewers also have a chat account; the "Comment on PR
     # #N:" they share is still the source's framing, not the fourth's template.

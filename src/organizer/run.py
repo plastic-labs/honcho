@@ -499,7 +499,8 @@ async def refresh_suggestions(workspace_name: str) -> None:
             withdrawn,
             others,
             present,
-            bots.people_in_other_sources(inputs.accounts),
+            bots.people_in_other_sources(inputs.accounts)
+            - {f.subject for f in found_bots},
         )
         await db.commit()
     # Drops first: a link taken back is `low` now, so it isn't applied again.
