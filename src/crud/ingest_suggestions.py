@@ -41,6 +41,7 @@ from sqlalchemy import (
     delete,
     func,
     literal,
+    not_,
     or_,
     select,
     update,
@@ -802,6 +803,45 @@ async def _same_peer_pairs(
 # ---------------------------------------------------------------------------
 
 
+def already_linked() -> ColumnElement[bool]:
+    """Whether an open `same_peer` suggestion's accounts are already one peer.
+
+    Several accounts of one person are linked through a pair at a time, so the
+    other pairs among them stay open with nothing left to decide. They're
+    judged by the accounts' bindings now: one an unlink splits again is a
+    question again.
+    """
+    table = models.IngestSuggestion
+    binding = models.IngestPeerBinding
+    account = func.jsonb_array_elements(table.accounts).table_valued("value")
+    subject = account.c.value.op("->>")("subject")
+    peer = func.coalesce(
+        binding.peer_name,
+        case(
+            (subject.startswith(EXPLICIT), func.substr(subject, len(EXPLICIT) + 1)),
+            else_=None,
+        ),
+    )
+    one_peer = (
+        select(
+            and_(
+                func.count(peer.distinct()) == 1,
+                func.count().filter(peer.is_(None)) == 0,
+            )
+        )
+        .select_from(account)
+        .outerjoin(
+            binding,
+            (binding.tenant_id == models.scoped_tenant_id())
+            & (binding.workspace_name == table.workspace_name)
+            & (binding.id == subject),
+        )
+        .correlate(table)
+        .scalar_subquery()
+    )
+    return and_(table.kind == "same_peer", table.status == "open", one_peer)
+
+
 def suggestions_query(
     workspace_name: str,
     *,
@@ -809,13 +849,20 @@ def suggestions_query(
     confidence: str | None,
     stage: str | None = None,
     kind: str | None = None,
+    include_linked: bool = True,
 ) -> Select[tuple[models.IngestSuggestion]]:
-    """A workspace's suggestions, best first."""
+    """A workspace's suggestions, best first.
+
+    Without `include_linked`, open same-peer suggestions whose accounts are
+    already one peer (`already_linked`) are left out.
+    """
     table = models.IngestSuggestion
     query = select(table).where(
         table.tenant_id == models.scoped_tenant_id(),
         table.workspace_name == workspace_name,
     )
+    if not include_linked:
+        query = query.where(not_(already_linked()))
     if status is not None:
         query = query.where(table.status == status)
     if confidence is not None:
@@ -1644,7 +1691,11 @@ async def _refuse_if_built_on(
 async def suggestion_counts(
     db: AsyncSession, workspace_name: str
 ) -> dict[tuple[str, str, str], int]:
-    """Open suggestions by (kind, stage, confidence)."""
+    """Open suggestions by (kind, stage, confidence).
+
+    Same-peer ones whose accounts are already one peer (`already_linked`)
+    aren't counted: there's nothing left to decide.
+    """
     table = models.IngestSuggestion
     counts: defaultdict[tuple[str, str, str], int] = defaultdict(int)
     rows = await db.execute(
@@ -1653,6 +1704,7 @@ async def suggestion_counts(
             table.tenant_id == models.scoped_tenant_id(),
             table.workspace_name == workspace_name,
             table.status == "open",
+            not_(already_linked()),
         )
         .group_by(table.kind, table.stage, table.confidence)
     )

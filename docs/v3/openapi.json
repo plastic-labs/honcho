@@ -4401,7 +4401,7 @@
           "ingest"
         ],
         "summary": "Peers",
-        "description": "The peers created for imported accounts, most records first.\n\nEach lists its accounts (source, ID and display name), how many records\nthey wrote, and whether the peer is modeled. With `since` or `until`,\n`messages` counts the records in that window and the list is ranked by it;\npeers with none there are listed with 0. Only workspace and admin keys may\ncall it.\nExperimental: ingest may change or stop working without notice.",
+        "description": "The peers created for imported accounts, most records first.\n\nEach lists its accounts (source, ID and display name), how many records\nthey wrote, how many are held for review and since when, and whether the\npeer is modeled. With `since` or `until`, `messages` counts the records in\nthat window and the list is ranked by it; peers with none there are listed\nwith 0. With `held`, only the peers with held records are listed. Only\nworkspace and admin keys may call it.\nExperimental: ingest may change or stop working without notice.",
         "operationId": "peers_v3_workspaces__workspace_id__ingest_peers_get",
         "security": [
           {
@@ -4457,6 +4457,18 @@
               "title": "Until"
             },
             "description": "Count only records whose message is from before this time"
+          },
+          {
+            "name": "held",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Only peers with records held for review",
+              "default": false,
+              "title": "Held"
+            },
+            "description": "Only peers with records held for review"
           },
           {
             "name": "page",
@@ -5685,7 +5697,7 @@
           "ingest"
         ],
         "summary": "List Suggestions",
-        "description": "What the organizer noticed about the imports, strongest first, with the evidence.\n\nA `same_peer` suggestion names two accounts that look like one person,\nas they were when it was made, the peer each maps to now (`linked` once\nthey're one), and the person accepting it would keep (`keeps`). A `bot`\none names an account that looks like a bot its source didn't flag, and a\n`noisy_session` one a session whose records come mostly from bots\n(`excluded` once they're no longer modeled). During the dry run the\norganizer applies a `high` `same_peer` suggestion on its own (`applied`)\nunless the workspace's `organizer.apply` is false; nothing else changes\nuntil a suggestion is accepted. The evidence can reveal that two accounts\nare one person, so only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "What the organizer noticed about the imports, strongest first, with the evidence.\n\nA `same_peer` suggestion names two accounts that look like one person,\nas they were when it was made, the peer each maps to now (`linked` once\nthey're one), and the person accepting it would keep (`keeps`). A `bot`\none names an account that looks like a bot its source didn't flag, and a\n`noisy_session` one a session whose records come mostly from bots\n(`excluded` once they're no longer modeled). During the dry run the\norganizer applies a `high` `same_peer` suggestion on its own (`applied`)\nunless the workspace's `organizer.apply` is false; nothing else changes\nuntil a suggestion is accepted. An open `same_peer` suggestion whose\naccounts are already one peer, through other links, is left out unless\n`include_linked` is true, and isn't counted in the status: an unlink that\nsplits them brings it back. The evidence can reveal that two accounts\nare one person, so only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "list_suggestions_v3_workspaces__workspace_id__ingest_suggestions_get",
         "security": [
           {
@@ -5773,6 +5785,18 @@
               "title": "Kind"
             },
             "description": "Only this kind: `same_peer`, `bot` or `noisy_session`"
+          },
+          {
+            "name": "include_linked",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Also list open `same_peer` suggestions whose accounts are already one peer, which leave nothing to decide",
+              "default": false,
+              "title": "Include Linked"
+            },
+            "description": "Also list open `same_peer` suggestions whose accounts are already one peer, which leave nothing to decide"
           },
           {
             "name": "page",
@@ -10391,6 +10415,19 @@
             "title": "Held",
             "description": "Records its accounts wrote that are held for review, not written yet",
             "default": 0
+          },
+          "held_since": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Held Since",
+            "description": "When its first held account was held; null when nothing is held. Unless someone links, releases or discards it, it's released as a new peer once the workspace's hold window has passed, or waits while an open suggestion names it"
           },
           "modeled": {
             "type": "boolean",

@@ -789,11 +789,40 @@ def _open_suggestions(st: IngestStatusResponse) -> str:
     return " · ".join(parts)
 
 
+def _print_held(held_peers: list[Any]) -> None:
+    """The held peers, who each is, and the three ways to settle them."""
+    table = Table(
+        title=f"Held for review ({len(held_peers):,})",
+        show_header=True,
+        header_style="bold",
+    )
+    table.add_column("peer", no_wrap=True)
+    table.add_column("accounts", overflow="fold")
+    table.add_column("held", justify="right")
+    table.add_column("since")
+    for p in held_peers:
+        table.add_row(
+            p.peer_id,
+            ", ".join(f"{a.source} {a.display_name or a.id or ''}" for a in p.accounts),
+            _n_records(p.held),
+            f"held {_ago(p.held_since)}" if p.held_since else "",
+        )
+    stdout_console.print(table)
+    stdout_console.print(
+        "Unless someone acts, each is released as a new peer once the hold window"
+        + " has passed, or waits while an open suggestion names it. Put one on an"
+        + " existing peer with `honcho ingest link <peer> <held peer>` (the first is kept), write it as"
+        + " a new peer now with `honcho ingest release <peer>`, or drop its"
+        + " records with `honcho ingest discard <peer>`."
+    )
+
+
 def _print_status(
     st: IngestStatusResponse,
     peers: list[Any],
     sessions: list[Any],
     first_import_tokens: int | None = None,
+    held_peers: list[Any] | None = None,
 ) -> None:
     r = st.records
     outcomes = ""
@@ -819,9 +848,10 @@ def _print_status(
         who = "1 new peer" if st.peers_held == 1 else f"{st.peers_held:,} new peers"
         stdout_console.print(
             f"{_n_records(r.held)} from {who} held for review"
-            + f" ({st.held_tokens:,} tokens): `honcho ingest link`, `release` or"
-            + " `discard` them"
+            + f" ({st.held_tokens:,} tokens)"
         )
+        if held_peers:
+            _print_held(held_peers)
     if r.discarded:
         stdout_console.print(f"{_n_records(r.discarded)} discarded")
     if st.sessions_being_deleted:
@@ -938,6 +968,13 @@ def ingest_status(
         st = client.ingest_status()
         peers = _first(client.ingest_peers(size=size), limit)
         sessions = _first(client.ingest_sessions(size=size), limit)
+        # Held peers often have few records, so the list above can miss them.
+        # A server without the `held` filter lists everyone: keep the held.
+        held_peers = (
+            [p for p in client.ingest_peers(held=True, size=100) if p.held]
+            if st.records.held
+            else []
+        )
     except Exception as e:
         _ingest_error(e, wid)
     save_listing(
@@ -953,6 +990,7 @@ def ingest_status(
                 "status": st.model_dump(mode="json"),
                 "peers": [p.model_dump(mode="json") for p in peers],
                 "sessions": [s.model_dump(mode="json") for s in sessions],
+                "held_peers": [p.model_dump(mode="json") for p in held_peers],
             }
         )
         return
@@ -964,7 +1002,7 @@ def ingest_status(
             ).total.first_import.tokens
         except Exception:
             first_import_tokens = None
-    _print_status(st, peers, sessions, first_import_tokens)
+    _print_status(st, peers, sessions, first_import_tokens, held_peers)
 
 
 # How long `derive --watch` waits without progress before explaining why.
@@ -1878,7 +1916,7 @@ def _print_suggestions(
         )
         about = _subject(s)
         if s.linked:
-            about += " (already one person)"
+            about += " (already one peer)"
         if s.excluded:
             about += " (already excluded)"
         why = "; ".join(e.detail for e in s.evidence)
@@ -1944,6 +1982,12 @@ def list_suggestions(
     limit: int = typer.Option(
         50, "--limit", help="Suggestions to list, strongest first"
     ),
+    include_linked: bool = typer.Option(
+        False,
+        "--include-linked",
+        help="Also list open same-peer suggestions whose accounts are already one"
+        + " peer, which leave nothing to decide",
+    ),
     workspace: str | None = typer.Option(
         None, "--workspace", "-w", help="Override workspace ID"
     ),
@@ -1963,7 +2007,9 @@ def list_suggestions(
     sure. Before anything is derived, the organizer links the `high`
     same-peer ones on its own (status `applied`) unless the workspace's
     `organizer.apply` is false; `--status applied` lists them. Nothing else
-    changes until you accept one.
+    changes until you accept one. An open same-peer suggestion whose accounts
+    are already one peer, through other links, leaves nothing to decide and
+    isn't listed or counted; `--include-linked` lists it.
     """
     # Before any subcommand runs: `-w` here applies to `accept` and `dismiss` too.
     handle_cmd_flags(json_output=json_output, workspace=workspace)
@@ -1998,6 +2044,7 @@ def list_suggestions(
             confidence=confidence,  # pyright: ignore[reportArgumentType]
             stage=stage,  # pyright: ignore[reportArgumentType]
             kind=kind,  # pyright: ignore[reportArgumentType]
+            include_linked=include_linked,
             size=min(limit, 100),
         )
         found = _first(page, limit)

@@ -27,7 +27,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, cast
 
-from sqlalchemy import DateTime, func, select
+from sqlalchemy import DateTime, func, not_, select
 from sqlalchemy.exc import DBAPIError
 
 from src import models
@@ -44,6 +44,7 @@ from src.crud.ingest_refresh import set_hold_due
 from src.crud.ingest_status import session_summaries, sessions_query
 from src.crud.ingest_suggestions import (
     accept_suggestion,
+    already_linked,
     applied_pairs,
     current_peers,
     decided_bots,
@@ -172,7 +173,8 @@ async def settle_held(
     """Release the held people no suggestion names, once their window has passed.
 
     A person held for review whose accounts no open `same_peer` suggestion
-    names (one nobody can apply to it names no one), and who has waited the
+    names (one nobody can apply to it names no one, nor one whose accounts are
+    already one peer), and who has waited the
     workspace's hold window, matches no one: it's released as a new person, each
     in a transaction of its own,
     and logged as the organizer's. Only when this refresh's `assessed` the
@@ -200,7 +202,8 @@ async def settle_held(
         held = await held_accounts(db, workspace_name)
         # An applied suggestion names nobody: its link released what it could,
         # and two people it left held (both new) still wait out their window.
-        # Neither does an open one no one can apply to a held person.
+        # Neither does an open one no one can apply to a held person, nor one
+        # whose accounts are already one peer: it has nothing left to decide.
         open_rows = (
             await db.scalars(
                 select(suggestion).where(
@@ -208,6 +211,7 @@ async def settle_held(
                     suggestion.workspace_name == workspace_name,
                     suggestion.kind == "same_peer",
                     suggestion.status == "open",
+                    not_(already_linked()),
                 )
             )
         ).all()

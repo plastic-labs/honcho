@@ -992,6 +992,8 @@ class IngestPeer(BaseModel):
     """Records its accounts wrote."""
     held: int = 0
     """Records its accounts wrote that are held for review, not written yet."""
+    held_since: datetime.datetime | None = None
+    """When its first held account was held; None when nothing is held."""
     modeled: bool
     """False when ``observe_me`` is off: nothing is derived about it."""
 

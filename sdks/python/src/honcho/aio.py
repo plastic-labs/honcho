@@ -1062,6 +1062,7 @@ class HonchoAio(AsyncMetadataConfigMixin):
         size: int = 50,
         since: datetime | None = None,
         until: datetime | None = None,
+        held: bool = False,
     ) -> AsyncPage[IngestPeer, IngestPeer]:
         """The peers created for imported accounts, asynchronously.
 
@@ -1075,6 +1076,8 @@ class HonchoAio(AsyncMetadataConfigMixin):
             for key, value in (("since", since), ("until", until))
             if value is not None
         }
+        if held:
+            window["held"] = "true"
 
         async def fetch(next_page: int) -> dict[str, Any]:
             return await self._honcho._async_http_client.get(
@@ -1114,6 +1117,7 @@ class HonchoAio(AsyncMetadataConfigMixin):
         confidence: Literal["high", "low"] | None = None,
         stage: Literal["rules", "model"] | None = None,
         kind: Literal["same_peer", "bot", "noisy_session"] | None = None,
+        include_linked: bool = False,
         page: int = 1,
         size: int = 50,
     ) -> AsyncPage[IngestSuggestion, IngestSuggestion]:
@@ -1130,6 +1134,8 @@ class HonchoAio(AsyncMetadataConfigMixin):
             query["stage"] = stage
         if kind is not None:
             query["kind"] = kind
+        if include_linked:
+            query["include_linked"] = "true"
 
         async def fetch(next_page: int) -> dict[str, Any]:
             return await self._honcho._async_http_client.get(

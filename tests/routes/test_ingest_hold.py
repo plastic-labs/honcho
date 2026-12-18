@@ -941,3 +941,107 @@ async def test_a_held_record_edit_and_resend_name_its_person(
     assert resent["peer_id"] == held["peer_id"]
     assert edited["outcome"] == "updated"
     assert edited["peer_id"] == held["peer_id"]
+
+
+@pytest.mark.asyncio
+async def test_the_peers_list_can_show_only_the_held_ones(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _derived_workspace(client)
+    held, _ = _send(
+        client,
+        workspace,
+        _record(2, SAM, "First post here."),
+        _record(3, DANA, "Welcome, Sam."),
+    )
+    url = f"/v3/workspaces/{workspace}/ingest/peers"
+
+    everyone = client.get(url).json()["items"]
+    assert len(everyone) == 2
+    response = client.get(url, params={"held": "true"})
+
+    assert response.status_code == 200, response.text
+    [sam] = response.json()["items"]
+    assert (sam["peer_id"], sam["held"]) == (held["peer_id"], 1)
+    binding = await _binding(db_session, workspace, "u2")
+    assert binding.held_at is not None
+    assert datetime.datetime.fromisoformat(sam["held_since"]) == binding.held_at
+    dana = next(p for p in everyone if p["peer_id"] != held["peer_id"])
+    assert dana["held_since"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_suggestion_already_linked_keeps_no_one_held(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _derived_workspace(client, hold_minutes=0, apply=False)
+    sam, sam_gh = _send(
+        client,
+        workspace,
+        _record(2, {**SAM, "email": "sam@team.example"}, "Hi"),
+        _record(
+            3,
+            {"id": "g2", "name": "Sam", "email": "sam@team.example"},
+            "PR: docs",
+            "github",
+        ),
+    )
+    await refresh_suggestions(workspace)
+    # The open suggestion names them both, so they wait for a person.
+    [open_] = _suggestions(client, workspace, kind="same_peer")
+    assert open_["status"] == "open"
+    assert (await _record_row(db_session, sam["record_id"])).derivation == "held"
+
+    linked = client.post(
+        f"/v3/workspaces/{workspace}/ingest/link",
+        json={"peers": [sam["peer_id"], sam_gh["peer_id"]]},
+    )
+    assert linked.status_code == 200, linked.text
+    await refresh_suggestions(workspace)
+
+    # Linked, the suggestion has nothing left to decide: the window decides.
+    for record in (sam, sam_gh):
+        assert (await _record_row(db_session, record["record_id"])).derivation in (
+            "pending",
+            "queued",
+        )
+
+
+async def _dry_run(db: AsyncSession, workspace: str) -> bool:
+    db.expire_all()
+    ended = await db.scalar(
+        select(models.Workspace.ingest_derived_at).where(
+            models.Workspace.name == workspace
+        )
+    )
+    return ended is None
+
+
+@pytest.mark.asyncio
+async def test_the_retry_of_a_failed_batch_that_ended_the_dry_run_holds_no_one(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client)
+    _send(client, workspace, _record(1, DANA, "Morning!"), derive="later")
+    batch = [_record(2, SAM, "First post here.")]
+
+    # The write fails after the dry run was ended in a transaction of its own.
+    with (
+        patch(
+            "src.crud.ingest.insert_messages_locked",
+            AsyncMock(side_effect=RuntimeError("write failed")),
+        ),
+        pytest.raises(RuntimeError),
+    ):
+        _send(client, workspace, *batch, derive="now")
+    # The request's session here is the test's: roll it back, as a request's
+    # own session is after an error.
+    await db_session.rollback()
+    assert not await _dry_run(db_session, workspace)
+
+    # The client's retry is still the batch that ended it: the initial import.
+    [sam] = _send(client, workspace, *batch, derive="now")
+    assert sam["derivation"] in ("pending", "queued")
+    # Any other batch comes after the dry run.
+    [riley] = _send(client, workspace, _record(3, RILEY, "Hello!"), derive="now")
+    assert riley["derivation"] == "held"
