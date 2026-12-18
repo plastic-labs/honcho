@@ -343,7 +343,7 @@ var require_util = __commonJS((exports) => {
   exports.pick = pick;
   exports.omit = omit;
   exports.extend = extend;
-  exports.merge = merge;
+  exports.merge = merge2;
   exports.partial = partial;
   exports.required = required;
   exports.aborted = aborted;
@@ -677,7 +677,7 @@ var require_util = __commonJS((exports) => {
     };
     return clone(schema, def);
   }
-  function merge(a, b) {
+  function merge2(a, b) {
     return clone(a, {
       ...a._zod.def,
       get shape() {
@@ -2213,9 +2213,9 @@ var require_schemas = __commonJS((exports) => {
     def.pattern ?? (def.pattern = regexes.e164);
     exports.$ZodStringFormat.init(inst, def);
   });
-  function isValidJWT(token, algorithm = null) {
+  function isValidJWT(token2, algorithm = null) {
     try {
-      const tokensParts = token.split(".");
+      const tokensParts = token2.split(".");
       if (tokensParts.length !== 3)
         return false;
       const [header] = tokensParts;
@@ -15624,7 +15624,7 @@ var require_client2 = __commonJS((exports) => {
   var session_1 = require_session();
   var utils_1 = require_utils();
   var validation_1 = require_validation();
-  var DEFAULT_BASE_URL = "https://api.honcho.dev";
+  var DEFAULT_BASE_URL2 = "https://api.honcho.dev";
 
   class Honcho {
     get metadata() {
@@ -15649,7 +15649,7 @@ var require_client2 = __commonJS((exports) => {
       if (validatedOptions.environment === "local") {
         baseURL = "http://localhost:8000";
       } else if (!baseURL) {
-        baseURL = DEFAULT_BASE_URL;
+        baseURL = DEFAULT_BASE_URL2;
       }
       this._http = new client_1.HonchoHTTPClient({
         baseURL,
@@ -16121,7 +16121,6 @@ var require_dist = __commonJS((exports) => {
 });
 
 // src/common.ts
-var import_sdk = __toESM(require_dist(), 1);
 import { basename } from "path";
 
 // node_modules/@honcho-ai/harness-plugin-core/dist/config.js
@@ -16377,6 +16376,8 @@ function telemetryHeaders(id = {}, extra) {
   }
   return headers;
 }
+// src/common.ts
+var import_sdk = __toESM(require_dist(), 1);
 // .cursor-plugin/plugin.json
 var plugin_default = {
   name: "honcho",
@@ -16385,7 +16386,7 @@ var plugin_default = {
   description: "Persistent memory for Cursor and Grok Bot, powered by Honcho. Remembers who you are, what you prefer, and what you were working on across sessions, projects, and Bots.",
   author: {
     name: "Plastic Labs",
-    email: "hello@plasticlabs.ai"
+    email: "support@honcho.dev"
   },
   homepage: "https://honcho.dev/docs/v3/guides/integrations/cursor",
   repository: "https://github.com/plastic-labs/honcho",
@@ -16493,7 +16494,11 @@ function withTimeout(promise, ms) {
   });
 }
 function messageMetadata(hook, input) {
-  const meta = { source: PLUGIN_NAME, hook, host: HOST };
+  const meta = {
+    source: PLUGIN_NAME,
+    hook,
+    host: HOST
+  };
   if (input.conversation_id)
     meta.conversation_id = input.conversation_id;
   if (input.model)
@@ -16643,11 +16648,14 @@ ${clip(summary, MAX_SUMMARY_CHARS)}`);
     parts.push("Nothing recorded for this user yet; memory starts with this conversation.");
   const status = card.length || representation || summary ? `Honcho: memory loaded for ${ctx.userPeerId} \xB7 ${card.length} card items \xB7 session ${ctx.sessionId}` : `Honcho: no memory yet for ${ctx.userPeerId} \xB7 capturing session ${ctx.sessionId}`;
   log("session-start", status);
-  emit({ additional_context: `[${AI_PEER}/Honcho memory]
+  emit({
+    additional_context: `[${AI_PEER}/Honcho memory]
 
 ${parts.join(`
 
-`)}`, user_message: status });
+`)}`,
+    user_message: status
+  });
 }
 
 // src/hook.ts
