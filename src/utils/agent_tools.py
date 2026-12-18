@@ -2165,7 +2165,7 @@ def _format_source_messages(
     resolved: list[crud.ConclusionSourceMessages],
     unresolved_ids: list[str],
     messages: list[models.Message],
-) -> tuple[str, int]:
+) -> tuple[str, int, bool, int]:
     """Lay out the messages read for `get_source_messages` under their conclusions.
 
     Conclusions whose readable messages are the same share one group. A group
@@ -2173,8 +2173,13 @@ def _format_source_messages(
     session. Conclusions with no readable message, and ids that named no
     conclusion, are listed on one line near the top, where truncation keeps it.
 
+    Output over ``MAX_TOOL_OUTPUT_CHARS`` keeps whole groups from the front and
+    ends with the ids of the conclusions left out, so the model can ask for
+    those again instead of guessing what was cut.
+
     Returns:
-        The text, and how many conclusions had a readable message.
+        ``(text, conclusions_with_a_readable_message, was_truncated,
+        original_chars_before_truncation)``.
     """
     by_public_id = {message.public_id: message for message in messages}
     by_position = {
@@ -2199,9 +2204,11 @@ def _format_source_messages(
         + ". Use search_messages for these."
     )
     if not groups:
-        return unreadable_line, 0
+        content, original_chars, was_truncated = _truncate_tool_output(unreadable_line)
+        return content, 0, was_truncated, original_chars
 
     blocks: list[str] = []
+    block_ids: list[list[str]] = []
     for readable, conclusions in groups.items():
         turns: dict[tuple[str, int], models.Message] = {}
         for message_id in readable:
@@ -2227,6 +2234,7 @@ def _format_source_messages(
                 ]
             )
         )
+        block_ids.append([c.conclusion_id for c in conclusions])
 
     with_messages = sum(len(conclusions) for conclusions in groups.values())
     header = (
@@ -2236,7 +2244,43 @@ def _format_source_messages(
     )
     if unreadable:
         header += "\n" + unreadable_line
-    return header + "\n\n" + "\n\n".join(blocks), with_messages
+    header += "\n\n"
+    full_output = header + "\n\n".join(blocks)
+    original_chars = len(full_output)
+    max_chars = settings.LLM.MAX_TOOL_OUTPUT_CHARS
+    if original_chars <= max_chars:
+        return full_output, with_messages, False, original_chars
+
+    def left_out_notice(shown: int) -> str:
+        left_out = [i for ids in block_ids[shown:] for i in ids]
+        if not left_out:
+            return ""
+        return (
+            "\n\n[Output limit reached. Not shown, ask again for: "
+            + ", ".join(f"id:{conclusion_id}" for conclusion_id in left_out)
+            + "]"
+        )
+
+    shown = 0
+    for count in range(1, len(blocks) + 1):
+        candidate = header + "\n\n".join(blocks[:count]) + left_out_notice(count)
+        if len(candidate) > max_chars:
+            break
+        shown = count
+    if shown == 0:
+        # The first group alone is over the limit: cut it from the end.
+        return (
+            _truncate_tool_output(full_output, max_chars)[0],
+            with_messages,
+            True,
+            original_chars,
+        )
+    return (
+        header + "\n\n".join(blocks[:shown]) + left_out_notice(shown),
+        with_messages,
+        True,
+        original_chars,
+    )
 
 
 async def _handle_get_source_messages(
@@ -2279,11 +2323,10 @@ async def _handle_get_source_messages(
         )
         _record_message_evidence(ctx, messages)
         found = {r.conclusion_id for r in resolved}
-        output, with_messages = _format_source_messages(
+        content, with_messages, was_truncated, original_chars = _format_source_messages(
             resolved, [i for i in requested if i not in found], messages
         )
 
-    content, original_chars, was_truncated = _truncate_tool_output(output)
     return ToolResult(
         content=content,
         metadata={

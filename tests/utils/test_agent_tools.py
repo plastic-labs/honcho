@@ -1915,6 +1915,58 @@ class TestGetSourceMessages:
         assert "No readable source messages for:" in result.content
         assert result.metadata["was_truncated"] is True
 
+    async def test_output_over_the_limit_names_the_conclusions_left_out(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        first = await _conclusion_citing(db_session, tool_test_data, messages[0])
+        second = await _conclusion_citing(
+            db_session, tool_test_data, messages[4], content="User walks to work"
+        )
+        whole = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [first, second]}
+        )
+        assert isinstance(whole, ToolResult)
+        monkeypatch.setattr(
+            settings.LLM, "MAX_TOOL_OUTPUT_CHARS", len(whole.content) - 1
+        )
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [first, second]}
+        )
+
+        assert isinstance(result, ToolResult)
+        # The first group is whole, the second is left out and named.
+        assert messages[0].content in result.content
+        assert messages[4].content not in result.content
+        assert result.content.endswith(
+            f"[Output limit reached. Not shown, ask again for: id:{second}]"
+        )
+        assert len(result.content) <= len(whole.content) - 1
+        assert result.metadata["was_truncated"] is True
+        assert result.metadata["result_chars_before_truncation"] == len(whole.content)
+
+    async def test_a_long_list_of_unknown_ids_stays_under_the_limit(
+        self,
+        make_tool_context: Callable[..., ToolContext],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.setattr(settings.LLM, "MAX_TOOL_OUTPUT_CHARS", 300)
+        unknown = [f"{n:021d}" for n in range(40)]
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": unknown}
+        )
+
+        assert isinstance(result, ToolResult)
+        assert result.content.startswith("No readable source messages for:")
+        assert "[OUTPUT TRUNCATED" in result.content
+        assert result.metadata["was_truncated"] is True
+
     async def test_it_records_the_messages_it_returned(
         self,
         db_session: AsyncSession,
