@@ -1789,7 +1789,7 @@ def test_a_sources_help_needs_no_opt_in(cfg, runner, monkeypatch):
 def _suggestion(n: int, confidence: str = "high", **changes) -> IngestSuggestion:
     data = {
         "id": f"sg{n}",
-        "kind": "same_person",
+        "kind": "same_peer",
         "confidence": confidence,
         "score": 3.0 - n,
         "status": "open",
@@ -2127,10 +2127,10 @@ def test_suggestions_show_bots_and_noisy_sessions_and_filter_by_kind(
 
     result = _invoke(runner, _suggestions_client(), "--no-refresh", "--kind", "bots")
     assert result.exit_code == 1
-    assert "same_person, bot, noisy_session" in result.stderr
+    assert "same_peer, bot, noisy_session" in " ".join(result.stderr.split())
 
 
-def test_a_label_accepts_same_person_only_unless_kind_says_otherwise(cfg, runner):
+def test_a_label_accepts_same_peer_only_unless_kind_says_otherwise(cfg, runner):
     accept = MagicMock(
         return_value=IngestSuggestionAccepted(suggestion=_bot_suggestion(), link=None)
     )
@@ -2139,7 +2139,7 @@ def test_a_label_accepts_same_person_only_unless_kind_says_otherwise(cfg, runner
     result = _invoke(runner, client, "accept", "rules:high", "--json")
 
     assert result.exit_code == 0, result.stderr
-    assert client.ingest_suggestions.call_args.kwargs["kind"] == "same_person"
+    assert client.ingest_suggestions.call_args.kwargs["kind"] == "same_peer"
 
     # With --kind bot, a bot already excluded by hand is left alone.
     client.ingest_suggestions = MagicMock(
@@ -2190,7 +2190,7 @@ def test_status_counts_open_suggestions_by_kind(cfg, runner, monkeypatch):
 
     assert result.exit_code == 0, result.stderr
     assert (
-        "Open suggestions: 2 same person (1 high) · 1 bot (1 high) · 2 noisy"
+        "Open suggestions: 2 same peer (1 high) · 1 bot (1 high) · 2 noisy"
         + " session (0 high)"
     ) in " ".join(result.stdout.split())
 
@@ -2283,7 +2283,7 @@ def _decision(**changes):
     data = {
         "id": "d1",
         "suggestion_id": "sg1",
-        "kind": "same_person",
+        "kind": "same_peer",
         "action": "applied",
         "actor": "organizer",
         "peer_id": "alex-1",
@@ -2452,3 +2452,88 @@ def test_a_refused_release_says_why(cfg, runner):
     error = json.loads(result.stderr)["error"]
     assert error["code"] == "RELEASE_REFUSED"
     assert "Nothing is held" in error["message"]
+
+
+# --- what's left to review: held peers, already-linked suggestions -------------
+
+
+def _held_status_client() -> tuple[MagicMock, IngestPeer]:
+    held_since = datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=25)
+    sam = IngestPeer(
+        peer_id="sam-9",
+        display_name="Sam",
+        accounts=[
+            IngestAccount(
+                source="slack", source_instance="T1", id="U9", display_name="Sam"
+            )
+        ],
+        messages=0,
+        held=3,
+        held_since=held_since,
+        modeled=True,
+    )
+    held = STATUS.model_copy(
+        update={
+            "records": IngestRecordCounts(deferred=0, pending=0, queued=10, held=3),
+            "peers_held": 1,
+            "held_tokens": 120,
+        }
+    )
+
+    def peers(**kwargs: Any):
+        return iter([sam] if kwargs.get("held") else PEOPLE)
+
+    client = _review_client(
+        ingest_status=MagicMock(return_value=held),
+        ingest_peers=MagicMock(side_effect=peers),
+    )
+    return client, sam
+
+
+def test_status_lists_the_held_peers_with_what_to_do(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    client, _ = _held_status_client()
+
+    result = _status(runner, client)
+
+    assert result.exit_code == 0, result.stderr
+    out = " ".join(result.stdout.split())
+    assert "Held for review (1)" in out
+    assert "sam-9" in out
+    assert "slack Sam" in out
+    assert "held 25 min ago" in out
+    assert "honcho ingest release" in out
+    assert "honcho ingest link <peer> <held peer>" in out
+    assert "honcho ingest discard" in out
+    assert any(c.kwargs.get("held") for c in client.ingest_peers.call_args_list)
+
+
+def test_status_json_carries_the_held_peers(cfg, runner):
+    client, _ = _held_status_client()
+
+    result = _status(runner, client)
+
+    assert result.exit_code == 0, result.stderr
+    [held] = json.loads(result.stdout)["held_peers"]
+    assert (held["peer_id"], held["held"]) == ("sam-9", 3)
+
+
+def test_status_asks_for_held_peers_only_when_some_are_held(cfg, runner):
+    client = _review_client()
+
+    result = _status(runner, client)
+
+    assert result.exit_code == 0, result.stderr
+    assert json.loads(result.stdout)["held_peers"] == []
+    assert not any(c.kwargs.get("held") for c in client.ingest_peers.call_args_list)
+
+
+def test_suggestions_can_include_the_already_linked_ones(cfg, runner):
+    client = _suggestions_client()
+
+    result = _invoke(runner, client, "--no-refresh", "--include-linked", "--json")
+
+    assert result.exit_code == 0, result.stderr
+    assert client.ingest_suggestions.call_args.kwargs["include_linked"] is True
+    result = _invoke(runner, client, "--no-refresh", "--json")
+    assert client.ingest_suggestions.call_args.kwargs["include_linked"] is False

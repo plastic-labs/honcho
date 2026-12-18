@@ -37,10 +37,12 @@ from src.config import settings
 from src.crud.ingest import (
     IngestRaced,
     after_commit,
+    batch_fingerprint,
     count_deferred,
     in_dry_run_now,
     ingest_batch,
     release_deferred,
+    remember_unwritten_initial_batch,
 )
 from src.crud.ingest_decisions import decisions_query, record_account
 from src.crud.ingest_decisions import to_schema as decision_schema
@@ -80,7 +82,7 @@ from src.crud.ingest_sync import (
 )
 from src.crud.peer import peer_cache_key
 from src.crud.session import session_cache_key
-from src.dependencies import db, read_db
+from src.dependencies import db, read_db, tracked_db
 from src.deriver.ingest_enqueue import enqueue_session
 from src.dreamer.dream_scheduler import get_dream_scheduler
 from src.exceptions import ResourceNotFoundException, ValidationException
@@ -117,6 +119,29 @@ _T = TypeVar("_T")
 def _sqlstate(error: DBAPIError) -> str | None:
     original = getattr(error, "orig", None)
     return getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+
+
+async def _remember_unwritten_batch(
+    db: AsyncSession, workspace_name: str, batch: schemas.IngestBatch
+) -> None:
+    """Note a failed derive-now batch that began in the dry run.
+
+    It may have ended the dry run before failing, with nothing of it stored:
+    its retry should still be the initial import, not a batch after the dry
+    run whose new accounts are held. A failure here is logged; the batch's own
+    error is the one to report.
+    """
+    await db.rollback()
+    try:
+        async with tracked_db("ingest_unwritten_batch") as note_db:
+            await remember_unwritten_initial_batch(
+                note_db, workspace_name, batch_fingerprint(batch)
+            )
+    except Exception:
+        logger.exception(
+            "Couldn't note the failed batch that ended workspace %s's dry run",
+            workspace_name,
+        )
 
 
 async def _with_retries(
@@ -240,13 +265,18 @@ async def ingest(
     # Read once, so a retry after the first attempt ended the dry run still
     # treats this batch's accounts as the initial import.
     began_in_dry_run = await in_dry_run_now(db, workspace_id)
-    outcome = await _with_retries(
-        db,
-        workspace_id,
-        lambda: ingest_batch(
-            db, workspace_id, batch, began_in_dry_run=began_in_dry_run
-        ),
-    )
+    try:
+        outcome = await _with_retries(
+            db,
+            workspace_id,
+            lambda: ingest_batch(
+                db, workspace_id, batch, began_in_dry_run=began_in_dry_run
+            ),
+        )
+    except Exception:
+        if began_in_dry_run and batch.derive == "now":
+            await _remember_unwritten_batch(db, workspace_id, batch)
+        raise
 
     await after_commit(workspace_id, outcome)
     await _cancel_dreams(workspace_id, outcome.authors)
@@ -457,16 +487,18 @@ async def peers(
         None,
         description="Count only records whose message is from before this time",
     ),
+    held: bool = Query(False, description="Only peers with records held for review"),
     params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
 ):
     """The peers created for imported accounts, most records first.
 
     Each lists its accounts (source, ID and display name), how many records
-    they wrote, and whether the peer is modeled. With `since` or `until`,
-    `messages` counts the records in that window and the list is ranked by it;
-    peers with none there are listed with 0. Only workspace and admin keys may
-    call it.
+    they wrote, how many are held for review and since when, and whether the
+    peer is modeled. With `since` or `until`, `messages` counts the records in
+    that window and the list is ranked by it; peers with none there are listed
+    with 0. With `held`, only the peers with held records are listed. Only
+    workspace and admin keys may call it.
     Experimental: ingest may change or stop working without notice.
 
     """
@@ -480,7 +512,7 @@ async def peers(
     # column holds JSON, which can't be hashed.
     return await paginate_offset_or_cursor(
         db,
-        peers_query(workspace_id, since=since, until=until),
+        peers_query(workspace_id, since=since, until=until, held=held),
         params,
         unique=False,
     )
@@ -962,23 +994,31 @@ async def list_suggestions(
     ),
     kind: str | None = Query(
         None,
-        pattern="^(same_person|bot|noisy_session)$",
-        description="Only this kind: `same_person`, `bot` or `noisy_session`",
+        pattern="^(same_peer|bot|noisy_session)$",
+        description="Only this kind: `same_peer`, `bot` or `noisy_session`",
+    ),
+    include_linked: bool = Query(
+        False,
+        description="Also list open `same_peer` suggestions whose accounts are"
+        + " already one peer, which leave nothing to decide",
     ),
     params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
 ):
     """What the organizer noticed about the imports, strongest first, with the evidence.
 
-    A `same_person` suggestion names two accounts that look like one person,
+    A `same_peer` suggestion names two accounts that look like one person,
     as they were when it was made, the peer each maps to now (`linked` once
     they're one), and the person accepting it would keep (`keeps`). A `bot`
     one names an account that looks like a bot its source didn't flag, and a
     `noisy_session` one a session whose records come mostly from bots
     (`excluded` once they're no longer modeled). During the dry run the
-    organizer applies a `high` `same_person` suggestion on its own (`applied`)
+    organizer applies a `high` `same_peer` suggestion on its own (`applied`)
     unless the workspace's `organizer.apply` is false; nothing else changes
-    until a suggestion is accepted. The evidence can reveal that two accounts
+    until a suggestion is accepted. An open `same_peer` suggestion whose
+    accounts are already one peer, through other links, is left out unless
+    `include_linked` is true, and isn't counted in the status: an unlink that
+    splits them brings it back. The evidence can reveal that two accounts
     are one person, so only workspace and admin keys may call it.
 
     Experimental: ingest may change or stop working without notice.
@@ -1002,6 +1042,7 @@ async def list_suggestions(
             confidence=confidence,
             stage=stage,
             kind=kind,
+            include_linked=include_linked,
         ),
         params,
         transformer=resolve,
@@ -1024,7 +1065,7 @@ async def accept(
 ) -> schemas.IngestSuggestionAccepted:
     """Accept a suggestion.
 
-    A `same_person` suggestion is `POST /ingest/link` for its two peers,
+    A `same_peer` suggestion is `POST /ingest/link` for its two peers,
     keeping the one in its `keeps` (or `keep`): during the dry run their
     stored records move, and after it the import must be reset first, as for
     a link. Accepting a pair that is already one person just marks it
@@ -1058,7 +1099,7 @@ async def accept(
         await safe_cache_delete(session_cache_key(workspace_id, row.subject_key))
     else:
         touched = {*peers.values()}
-        if row.kind == "same_person":
+        if row.kind == "same_peer":
             touched.update(a["subject"] for a in row.accounts)
         if link_result is not None:
             touched.update((link_result.peer_id, *link_result.merged))
@@ -1112,7 +1153,7 @@ async def undo(
     suggestion_id: str = Path(..., description="ID of the suggestion"),
     db: AsyncSession = db,
 ) -> schemas.IngestSuggestionUndone:
-    """Take back the link an applied or accepted `same_person` suggestion made.
+    """Take back the link an applied or accepted `same_peer` suggestion made.
 
     Only during the dry run. Every account the link moved goes back to the
     peer it was on before, with its stored records and its places in

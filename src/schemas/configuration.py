@@ -142,7 +142,7 @@ class OrganizerConfiguration(BaseModel):
     )
     apply: bool | None = Field(
         default=None,
-        description="Whether the organizer links two accounts it is confident are one person (a `high` `same_person` suggestion) on its own during the dry run, instead of waiting for a person. Each one can be undone, and a dismissed suggestion is never applied. `false` leaves every suggestion for a person. Unset means `true`.",
+        description="Whether the organizer links two accounts it is confident are one person (a `high` `same_peer` suggestion) on its own during the dry run, instead of waiting for a person. Each one can be undone, and a dismissed suggestion is never applied. `false` leaves every suggestion for a person. Unset means `true`.",
     )
     hold_new_accounts: bool | None = Field(
         default=None,

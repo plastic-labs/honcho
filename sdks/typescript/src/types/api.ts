@@ -800,6 +800,7 @@ export interface IngestPeerResponse {
   accounts: IngestAccountResponse[]
   messages: number
   held?: number
+  held_since?: string | null
   modeled: boolean
 }
 
@@ -874,7 +875,7 @@ export interface IngestSuggestionCounts {
 }
 
 /** The kind of a suggestion. */
-export type IngestSuggestionKind = 'same_person' | 'bot' | 'noisy_session'
+export type IngestSuggestionKind = 'same_peer' | 'bot' | 'noisy_session'
 
 export interface IngestSuggestionCountsResponse {
   rules?: { high: number; low: number }
@@ -903,6 +904,8 @@ export interface IngestPeer {
   messages: number
   /** Records its accounts wrote that are held for review, not written yet. */
   held: number
+  /** When its first held account was held; undefined when nothing is held. */
+  heldSince?: Date
   /** False when `observeMe` is off: nothing is derived about it. */
   modeled: boolean
 }
@@ -1038,7 +1041,7 @@ export type IngestSuggestionStatus =
 
 /**
  * Something the organizer noticed about an import, and why. During the dry run
- * the organizer applies a `high` `same_person` suggestion on its own
+ * the organizer applies a `high` `same_peer` suggestion on its own
  * (`applied`) unless the workspace's `organizer.apply` is false; anything else
  * waits for a person.
  *
@@ -1047,7 +1050,7 @@ export type IngestSuggestionStatus =
 export interface IngestSuggestion {
   id: string
   /**
-   * `same_person`: two accounts that look like one person. `bot`: an account
+   * `same_peer`: two accounts that look like one person. `bot`: an account
    * that looks like a bot its source didn't flag. `noisy_session`: a session
    * whose records come mostly from bots.
    */
@@ -1062,7 +1065,7 @@ export interface IngestSuggestion {
   confidence: 'high' | 'low'
   score: number
   status: IngestSuggestionStatus
-  /** For `same_person`: the two accounts map to one person now, however it happened. */
+  /** For `same_peer`: the two accounts map to one person now, however it happened. */
   linked: boolean
   /**
    * For `bot`: the account's peer isn't modeled now. For `noisy_session`:
@@ -1070,12 +1073,12 @@ export interface IngestSuggestion {
    */
   excluded: boolean
   /**
-   * For `same_person`: the person accepting it keeps, whose name and
+   * For `same_peer`: the person accepting it keeps, whose name and
    * configuration stay (unless `keep` names the other). Undefined when
    * accepting links nothing.
    */
   keeps?: string
-  /** The two accounts of `same_person`, or the one account of `bot`. */
+  /** The two accounts of `same_peer`, or the one account of `bot`. */
   accounts: IngestSuggestionAccount[]
   /** The session of `noisy_session`. */
   session?: IngestSuggestionSession
