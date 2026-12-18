@@ -1566,7 +1566,9 @@ class SurprisalSettings(BaseModel):
     TREE_K: Annotated[int, Field(default=5, gt=0, le=20)] = 5  # k for kNN-based trees
 
     # Sampling strategy
-    SAMPLING_STRATEGY: Literal["recent", "random", "all"] = "recent"
+    # "random" draws SAMPLE_SIZE conclusions from the whole collection; "recent"
+    # and "all" read only the newest SAMPLE_SIZE.
+    SAMPLING_STRATEGY: Literal["recent", "random", "all"] = "random"
     SAMPLE_SIZE: Annotated[int, Field(default=200, gt=0, le=2000)] = 200
 
     # Surprisal filtering (normalized scores: 0.0 = lowest, 1.0 = highest)
