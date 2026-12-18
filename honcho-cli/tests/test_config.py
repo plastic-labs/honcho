@@ -1,5 +1,6 @@
 """Tests for config management."""
 
+import errno
 import json
 import os
 import time
@@ -7,7 +8,15 @@ from pathlib import Path
 
 import pytest
 from honcho_cli import __version__
-from honcho_cli.config import CLIConfig, OAuthTokens, _config_dir, get_client_kwargs
+from honcho_cli.config import (
+    CLIConfig,
+    ConfigFileError,
+    OAuthTokens,
+    _config_dir,
+    check_config_file,
+    get_client_kwargs,
+    write_config_atomic,
+)
 from honcho_cli.oauth import TokenResponse
 
 
@@ -93,6 +102,65 @@ class TestLoad:
 
 
 class TestSave:
+    @pytest.mark.parametrize(
+        "content",
+        ['{"hosts": {"claude_code": {"apiKey": "k"}},', "[1, 2]", '"text"', "\xff\xfe"],
+        ids=["truncated-json", "array", "string", "not-utf8"],
+    )
+    def test_refuses_to_overwrite_an_unparsable_file(self, cfg_path, content):
+        """Other tools' settings live in this file; a bad parse must not erase them."""
+        raw = content.encode("latin-1")
+        cfg_path.write_bytes(raw)
+        with pytest.raises(ConfigFileError, match=str(cfg_path)):
+            CLIConfig(api_key="new-key").save()
+        assert cfg_path.read_bytes() == raw
+
+    def test_refuses_oauth_only_save_too(self, cfg_path):
+        cfg_path.write_text("not-json{{{")
+        cfg = CLIConfig(
+            oauth=OAuthTokens(
+                access_token="at", refresh_token="rt", access_expires_at=1.0
+            )
+        )
+        with pytest.raises(ConfigFileError):
+            cfg.save(oauth_only=True)
+        assert cfg_path.read_text() == "not-json{{{"
+
+    def test_creates_missing_file_owner_only(self, cfg_path):
+        CLIConfig(api_key="k").save()
+        assert json.loads(cfg_path.read_text())["apiKey"] == "k"
+        assert (cfg_path.stat().st_mode & 0o777) == 0o600
+        assert [p.name for p in cfg_path.parent.iterdir()] == ["config.json"]
+
+    def test_writes_through_a_symlink(self, cfg_path, tmp_path):
+        """A dotfile-managed link must stay a link and its target must update."""
+        real = tmp_path / "dotfiles" / "honcho.json"
+        real.parent.mkdir()
+        real.write_text(json.dumps({"hosts": {"claude_code": {"apiKey": "k"}}}))
+        cfg_path.symlink_to(real)
+        CLIConfig(api_key="new-key").save()
+        assert cfg_path.is_symlink()
+        saved = json.loads(real.read_text())
+        assert saved["apiKey"] == "new-key"
+        assert saved["hosts"] == {"claude_code": {"apiKey": "k"}}
+        assert [p.name for p in real.parent.iterdir()] == ["honcho.json"]
+
+    def test_falls_back_to_in_place_when_rename_fails(self, cfg_path, monkeypatch):
+        """A single-file bind mount can't be renamed over (EBUSY); write in place."""
+        cfg_path.write_text(json.dumps({"hosts": {"claude_code": {"apiKey": "k"}}}))
+        inode = cfg_path.stat().st_ino
+
+        def busy(*_args, **_kwargs):
+            raise OSError(errno.EBUSY, "Device or resource busy")
+
+        monkeypatch.setattr(os, "replace", busy)
+        CLIConfig(api_key="new-key").save()
+        saved = json.loads(cfg_path.read_text())
+        assert saved["apiKey"] == "new-key"
+        assert saved["hosts"] == {"claude_code": {"apiKey": "k"}}
+        assert cfg_path.stat().st_ino == inode
+        assert [p.name for p in cfg_path.parent.iterdir()] == ["config.json"]
+
     def test_writes_only_cli_owned_keys(self, cfg_path):
         """apiKey + environmentUrl are written; workspace/peer/session are not."""
         CLIConfig(
@@ -291,3 +359,36 @@ def test_client_kwargs_identify_the_cli_as_the_host():
     assert kwargs["default_headers"]["X-Honcho-Host"].startswith(
         f"honcho-cli/{__version__} ("
     )
+
+
+class TestWriteConfigAtomic:
+    def test_failed_write_leaves_the_old_file_and_no_temp(self, cfg_path, monkeypatch):
+        cfg_path.write_text('{"apiKey": "old"}')
+
+        def boom(*_a, **_k):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(os, "fsync", boom)
+        monkeypatch.setattr("honcho_cli.config._write_in_place", boom)
+        with pytest.raises(OSError):
+            write_config_atomic({"apiKey": "new"})
+        assert cfg_path.read_text() == '{"apiKey": "old"}'
+        assert [p.name for p in cfg_path.parent.iterdir()] == ["config.json"]
+
+    def test_temp_file_lives_next_to_the_config_file(
+        self, cfg_path, tmp_path, monkeypatch
+    ):
+        """Not in CONFIG_DIR, which can be a different (or missing) directory."""
+        elsewhere = tmp_path / "elsewhere"
+        monkeypatch.setattr("honcho_cli.config.CONFIG_DIR", elsewhere)
+        write_config_atomic({"apiKey": "k"})
+        assert json.loads(cfg_path.read_text()) == {"apiKey": "k"}
+        assert not elsewhere.exists()
+
+    def test_check_config_file_matches_what_save_refuses(self, cfg_path):
+        check_config_file()  # missing file is fine
+        cfg_path.write_text("{}")
+        check_config_file()
+        cfg_path.write_text("[1]")
+        with pytest.raises(ConfigFileError):
+            check_config_file()

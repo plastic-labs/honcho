@@ -30,12 +30,14 @@ from rich.panel import Panel
 
 from honcho_cli import __version__, oauth
 from honcho_cli.branding import BANNER, BRAND, ICON_FAIL, ICON_OK, ICON_RUN
-from honcho_cli.common import get_resolved_config, maybe_refresh_token
+from honcho_cli.common import get_resolved_config, maybe_refresh_token, save_config
 from honcho_cli.config import (
     CONFIG_FILE,
     DEFAULT_BASE_URL,
     CLIConfig,
+    ConfigFileError,
     OAuthTokens,
+    check_config_file,
     identity_headers,
 )
 from honcho_cli.output import print_error, print_result, set_json_mode, use_json
@@ -181,7 +183,7 @@ def _init_manual_key(key_val: str, url_val: str, file_key: str, file_url: str) -
     final_key = _prompt_api_key(key_val)
     final_url = _prompt_url(url_val)
     if final_key != file_key or final_url != file_url:
-        CLIConfig(base_url=final_url, api_key=final_key).save()
+        save_config(CLIConfig(base_url=final_url, api_key=final_key))
         if not use_json():
             _console.print(f"  {ICON_OK} [dim]Saved to {CONFIG_FILE}[/dim]")
     _check_connection(final_url, final_key)
@@ -201,7 +203,7 @@ def _init_interactive(key_val: str, url_val: str, file_url: str) -> None:
     if method == "keep":
         if final_url != file_url:
             existing.base_url = final_url
-            existing.save()
+            save_config(existing)
             _console.print(f"  {ICON_OK} [dim]Saved to {CONFIG_FILE}[/dim]")
         # refresh an expired token so "keep" behaves like every live command;
         # a failed refresh surfaces as the connectivity check below, not an abort
@@ -211,15 +213,21 @@ def _init_interactive(key_val: str, url_val: str, file_url: str) -> None:
         return
 
     if method == "device":
+        # Find out now, not after the browser step, that the result can't be saved.
+        try:
+            check_config_file()
+        except ConfigFileError as e:
+            print_error("config_unreadable", str(e))
+            raise typer.Exit(1) from e
         tokens = _device_login(final_url)
-        CLIConfig(base_url=final_url, oauth=tokens).save()
+        save_config(CLIConfig(base_url=final_url, oauth=tokens))
         _console.print(f"  {ICON_OK} [dim]Saved to {CONFIG_FILE}[/dim]")
         _check_connection(final_url, tokens.access_token)
         return
 
     # paste a key
     final_key = _prompt_api_key("")
-    CLIConfig(base_url=final_url, api_key=final_key).save()
+    save_config(CLIConfig(base_url=final_url, api_key=final_key))
     _console.print(f"  {ICON_OK} [dim]Saved to {CONFIG_FILE}[/dim]")
     _check_connection(final_url, final_key)
 
