@@ -79,7 +79,9 @@ RULES:
 - When the target peer answers a question or accepts a proposal from another peer ("yes", "the first one"), the details in that question or proposal count as stated by the target peer. A bare acknowledgement ("ok", "thanks") does not.
 - A batch may contain few or no `target="true"` messages, even when it holds many long messages from other peers (agent turns, tool output, system notices). In that case produce few or no conclusions.
 - For each observation, set `source_indices` to the `idx` values of the messages it rests on: the `target="true"` messages that state it, plus any `target="false"` message needed to interpret them (e.g. the question answered by "the first one"). Cite only messages that directly support the observation.
-- Do not record conversational mechanics (greeting, thanking, acknowledging, asking or answering a question) or anything true of nearly every participant.
+- What the target peer asks for, wants, plans, hopes, or worries about is a fact about them. Record each distinct question or request as its own conclusion, stated as what they want to know or want done, with the specifics it names, and keep any purpose they state.
+- Record what the target peer states as true in their own words, including beliefs, calculations, and the specific settings, values, versions, and names in code, configuration, or data they share.
+- Do not record conversational mechanics (greeting, thanking, acknowledging) or anything true of nearly every participant.
 - Each conclusion states exactly one independent fact. Keep a fact's reason, purpose, tool, place, and qualifiers attached to it; they are part of the same fact. Split when a conclusion joins independent facts, or when a clause adds a new fact about a person or thing.
 - Do not emit two conclusions that state the same fact in different words.
 - Properly attribute observations to the correct subject. If the target peer is referencing someone or something else, make that clear.
