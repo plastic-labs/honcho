@@ -502,7 +502,7 @@ function status() {
   const config = loadConfig({ host: HOST, defaults: { aiPeer: AI_PEER } });
   const cred = pickCredential(file, { host: HOST, baseUrl: config.baseUrl });
   const capture = !cred ? "off (not signed in)" : cred.source === "env" ? "on (HONCHO_API_KEY in this shell; hooks see it only if the client passes it through)" : cred.source === "apiKey" ? "on (API key)" : cred.expired && !cred.expiresAt ? "on (signed in)" : "on (signed in; the token refreshes on its own)";
-  out(`config: ${configPath()} (hosts.${HOST})`, `capture: ${capture}`, `server: ${config.baseUrl}`, `workspace: ${config.workspace}`, `user peer: ${config.peerName}${block.peerName ? "" : " (not set; falls back to $USER)"}`, `agent peer: ${config.aiPeer}`, `prompt context: ${block.promptContext === true ? "on" : "off"}`, ...config.warnings.map((w) => `warning: ${w}`));
+  out(`config: ${configPath()} (hosts.${HOST})`, `capture: ${capture}`, `server: ${config.baseUrl}`, `workspace: ${config.workspace}`, `user peer: ${block.peerName || "not set (the hooks fall back to your OS user name)"}`, `agent peer: ${config.aiPeer}`, `prompt context: ${block.promptContext === true ? "on" : "off"}`, ...config.warnings.map((w) => `warning: ${w}`));
 }
 async function startSignIn() {
   const config = loadConfig({ host: HOST, defaults: { aiPeer: AI_PEER } });

@@ -98,7 +98,8 @@ function status(): void {
     `capture: ${capture}`,
     `server: ${config.baseUrl}`,
     `workspace: ${config.workspace}`,
-    `user peer: ${config.peerName}${block.peerName ? '' : ' (not set; falls back to $USER)'}`,
+    // The OS user-name fallback is left unprinted: CodeQL treats it as sensitive.
+    `user peer: ${block.peerName || 'not set (the hooks fall back to your OS user name)'}`,
     `agent peer: ${config.aiPeer}`,
     `prompt context: ${block.promptContext === true ? 'on' : 'off'}`,
     ...config.warnings.map((w) => `warning: ${w}`)
