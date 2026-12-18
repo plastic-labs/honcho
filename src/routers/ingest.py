@@ -457,16 +457,18 @@ async def peers(
         None,
         description="Count only records whose message is from before this time",
     ),
+    held: bool = Query(False, description="Only peers with records held for review"),
     params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
 ):
     """The peers created for imported accounts, most records first.
 
     Each lists its accounts (source, ID and display name), how many records
-    they wrote, and whether the peer is modeled. With `since` or `until`,
-    `messages` counts the records in that window and the list is ranked by it;
-    peers with none there are listed with 0. Only workspace and admin keys may
-    call it.
+    they wrote, how many are held for review and since when, and whether the
+    peer is modeled. With `since` or `until`, `messages` counts the records in
+    that window and the list is ranked by it; peers with none there are listed
+    with 0. With `held`, only the peers with held records are listed. Only
+    workspace and admin keys may call it.
     Experimental: ingest may change or stop working without notice.
 
     """
@@ -480,7 +482,7 @@ async def peers(
     # column holds JSON, which can't be hashed.
     return await paginate_offset_or_cursor(
         db,
-        peers_query(workspace_id, since=since, until=until),
+        peers_query(workspace_id, since=since, until=until, held=held),
         params,
         unique=False,
     )
@@ -965,6 +967,11 @@ async def list_suggestions(
         pattern="^(same_peer|bot|noisy_session)$",
         description="Only this kind: `same_peer`, `bot` or `noisy_session`",
     ),
+    include_linked: bool = Query(
+        False,
+        description="Also list open `same_peer` suggestions whose accounts are"
+        + " already one peer, which leave nothing to decide",
+    ),
     params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
 ):
@@ -978,7 +985,10 @@ async def list_suggestions(
     (`excluded` once they're no longer modeled). During the dry run the
     organizer applies a `high` `same_peer` suggestion on its own (`applied`)
     unless the workspace's `organizer.apply` is false; nothing else changes
-    until a suggestion is accepted. The evidence can reveal that two accounts
+    until a suggestion is accepted. An open `same_peer` suggestion whose
+    accounts are already one peer, through other links, is left out unless
+    `include_linked` is true, and isn't counted in the status: an unlink that
+    splits them brings it back. The evidence can reveal that two accounts
     are one person, so only workspace and admin keys may call it.
 
     Experimental: ingest may change or stop working without notice.
@@ -1002,6 +1012,7 @@ async def list_suggestions(
             confidence=confidence,
             stage=stage,
             kind=kind,
+            include_linked=include_linked,
         ),
         params,
         transformer=resolve,

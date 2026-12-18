@@ -438,6 +438,9 @@ honcho ingest suggestions
 <ParamField path="--limit" type="number" default="50">
   Suggestions to list, strongest first.
 </ParamField>
+<ParamField path="--include-linked" type="boolean">
+  Also list open same-peer suggestions whose accounts are already one peer, which leave nothing to decide.
+</ParamField>
 </Accordion>
 <Accordion title="unlink">
 Experimental: Take a linked account back out of a peer.

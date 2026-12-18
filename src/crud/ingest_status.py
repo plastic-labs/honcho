@@ -199,7 +199,11 @@ def _peers(
     )
     # Records held for review have no message yet: counted by their account.
     held = (
-        select(binding.peer_name, func.count(record.id).label("held"))
+        select(
+            binding.peer_name,
+            func.count(record.id).label("held"),
+            func.min(binding.held_at).label("held_since"),
+        )
         .join(
             binding,
             (binding.tenant_id == record.tenant_id)
@@ -225,6 +229,7 @@ def _peers(
             func.coalesce(accounts.c.accounts, literal([], JSONB)).label("accounts"),
             func.coalesce(written.c.messages, 0).label("messages"),
             func.coalesce(held.c.held, 0).label("held"),
+            held.c.held_since,
             func.coalesce(peer.configuration["observe_me"].as_boolean(), True).label(
                 "modeled"
             ),
@@ -323,16 +328,21 @@ def peers_query(
     *,
     since: datetime.datetime | None = None,
     until: datetime.datetime | None = None,
+    held: bool = False,
 ) -> Select[Any]:
     """The workspace's imported peers, most records first.
 
     With `since` (inclusive) or `until` (exclusive), each peer's `messages`
     counts only the records whose message is from that window, by the
     message's own time, so the order is by activity in the window. Peers with
-    none there stay listed, with 0.
+    none there stay listed, with 0. With `held`, only peers with records held
+    for review.
     """
     peers = _peers(workspace_name, since=since, until=until)
-    return select(peers).order_by(peers.c.messages.desc(), peers.c.peer_id)
+    query = select(peers)
+    if held:
+        query = query.where(peers.c.held > 0)
+    return query.order_by(peers.c.messages.desc(), peers.c.peer_id)
 
 
 def sessions_query(workspace_name: str) -> Select[Any]:

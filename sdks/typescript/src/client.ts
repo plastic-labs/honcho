@@ -1994,6 +1994,9 @@ export class Honcho {
    * `organizer.apply` is false; the rest wait for `ingestAcceptSuggestion`.
    * `status: null` lists every state; `kind`, `stage`
    * and `confidence` narrow it, such as `{ stage: 'model', confidence: 'high' }`.
+   * An open `same_peer` suggestion whose accounts are already one peer,
+   * through other links, leaves nothing to decide and is left out unless
+   * `includeLinked` is true.
    *
    * @experimental Ingest may change or stop working without notice.
    */
@@ -2002,6 +2005,7 @@ export class Honcho {
     confidence?: 'high' | 'low'
     stage?: 'rules' | 'model'
     kind?: IngestSuggestionKind
+    includeLinked?: boolean
     page?: number
     size?: number
   }): Promise<Page<IngestSuggestion, IngestSuggestionResponse>> {
@@ -2020,6 +2024,7 @@ export class Honcho {
             ...(options?.confidence ? { confidence: options.confidence } : {}),
             ...(options?.stage ? { stage: options.stage } : {}),
             ...(options?.kind ? { kind: options.kind } : {}),
+            ...(options?.includeLinked ? { include_linked: 'true' } : {}),
           },
         }
       )
@@ -2156,6 +2161,8 @@ export class Honcho {
    *   on (inclusive), by the message's own time, and rank by that count
    * @param options.until - Count only records whose message is from before
    *   this time. Peers with no records in the window are listed with 0
+   * @param options.held - Only the peers with records held for review, each
+   *   with `heldSince`
    *
    * @experimental Ingest may change or stop working without notice.
    */
@@ -2164,12 +2171,14 @@ export class Honcho {
     size?: number
     since?: Date | string
     until?: Date | string
+    held?: boolean
   }): Promise<Page<IngestPeer, IngestPeerResponse>> {
     const iso = (value: Date | string): string =>
       value instanceof Date ? value.toISOString() : value
     const window = {
       ...(options?.since !== undefined ? { since: iso(options.since) } : {}),
       ...(options?.until !== undefined ? { until: iso(options.until) } : {}),
+      ...(options?.held ? { held: 'true' } : {}),
     }
     const fetchPage = (
       page?: number,
@@ -2195,6 +2204,7 @@ export class Honcho {
         accounts: p.accounts.map(ingestAccountFromApi),
         messages: p.messages,
         held: p.held ?? 0,
+        heldSince: p.held_since ? new Date(p.held_since) : undefined,
         modeled: p.modeled,
       }),
       fetchPage,

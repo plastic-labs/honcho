@@ -197,6 +197,11 @@ describe('ingest', () => {
     expect(status.records.held).toBe(2)
     expect(status.peersHeld).toBe(2)
     const [keep, drop] = held.records.map((r) => r.peerId ?? '')
+    const listed = await (await client.ingestPeers({ held: true })).toArray()
+    expect(listed.map((p) => p.peerId).sort()).toEqual([keep, drop].sort())
+    expect(
+      listed.every((p) => p.held === 1 && p.heldSince instanceof Date)
+    ).toBe(true)
 
     const released = await client.ingestRelease([keep])
     const discarded = await client.ingestDiscard([drop])

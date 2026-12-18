@@ -1444,6 +1444,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         size: int = 50,
         since: datetime.datetime | None = None,
         until: datetime.datetime | None = None,
+        held: bool = False,
     ) -> SyncPage[IngestPeer, IngestPeer]:
         """
         The peers created for imported accounts, most records first.
@@ -1459,7 +1460,8 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         ``messages`` counts only the records whose message is from that window,
         by the message's own time, and the peers are ranked by that count.
         Peers with none there are listed with 0. A time without an offset is
-        UTC.
+        UTC. With ``held``, only the peers with records held for review, each
+        with ``held_since``.
         """
 
         window = {
@@ -1467,6 +1469,8 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             for key, value in (("since", since), ("until", until))
             if value is not None
         }
+        if held:
+            window["held"] = "true"
 
         def fetch(next_page: int) -> dict[str, Any]:
             return self._http.get(
@@ -1511,6 +1515,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         confidence: Literal["high", "low"] | None = None,
         stage: Literal["rules", "model"] | None = None,
         kind: Literal["same_peer", "bot", "noisy_session"] | None = None,
+        include_linked: bool = False,
         page: int = 1,
         size: int = 50,
     ) -> SyncPage[IngestSuggestion, IngestSuggestion]:
@@ -1528,7 +1533,9 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         unless the workspace's ``organizer.apply`` is false; the rest wait for
         ``ingest_accept_suggestion``. ``status=None`` lists every
         state; ``kind``, ``stage`` and ``confidence`` narrow it, such as
-        ``stage="model", confidence="high"``.
+        ``stage="model", confidence="high"``. An open ``same_peer`` suggestion
+        whose accounts are already one peer, through other links, leaves
+        nothing to decide and is left out unless ``include_linked`` is True.
         """
         query: dict[str, Any] = {"page": page, "size": size, "status": status or "all"}
         if confidence is not None:
@@ -1537,6 +1544,8 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             query["stage"] = stage
         if kind is not None:
             query["kind"] = kind
+        if include_linked:
+            query["include_linked"] = "true"
 
         def fetch(next_page: int) -> dict[str, Any]:
             return self._http.get(

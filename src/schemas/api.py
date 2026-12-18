@@ -1038,6 +1038,13 @@ class IngestPeer(BaseModel):
         description="Records its accounts wrote that are held for review, not"
         + " written yet",
     )
+    held_since: datetime.datetime | None = Field(
+        default=None,
+        description="When its first held account was held; null when nothing is"
+        + " held. Unless someone links, releases or discards it, it's released"
+        + " as a new peer once the workspace's hold window has passed, or waits"
+        + " while an open suggestion names it",
+    )
     modeled: bool = Field(
         ..., description="False when `observe_me` is off: nothing is derived about it"
     )

@@ -800,6 +800,7 @@ export interface IngestPeerResponse {
   accounts: IngestAccountResponse[]
   messages: number
   held?: number
+  held_since?: string | null
   modeled: boolean
 }
 
@@ -903,6 +904,8 @@ export interface IngestPeer {
   messages: number
   /** Records its accounts wrote that are held for review, not written yet. */
   held: number
+  /** When its first held account was held; undefined when nothing is held. */
+  heldSince?: Date
   /** False when `observeMe` is off: nothing is derived about it. */
   modeled: boolean
 }
