@@ -1,0 +1,85 @@
+/**
+ * SessionStart: make sure the project's session and peers exist, then return
+ * what Honcho knows about the user as `additional_context`, with the names the
+ * agent needs to record its own replies.
+ */
+import {
+  emitContext,
+  ensurePeers,
+  type HookContext,
+  log,
+  readInput,
+  setup,
+  withTimeout,
+} from './common.js'
+
+const RECALL_BUDGET_MS = 4_000
+const MAX_REPRESENTATION_CHARS = 3_000
+const MAX_SUMMARY_CHARS = 1_500
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max).trimEnd()}…` : text
+}
+
+export const SIGNED_OUT_CONTEXT = [
+  '[Honcho memory]',
+  "Honcho's automatic capture is signed out: its sign-in expired, so this conversation is not being recorded.",
+  'Memory still works through the honcho MCP tools. Follow the honcho-memory skill and record both sides of each exchange yourself, and offer the user the honcho-setup skill to sign in again.',
+].join('\n')
+
+export function captureInstructions(ctx: HookContext): string {
+  const { workspace } = ctx.config
+  return [
+    `Honcho memory for ${ctx.userPeerId} (workspace ${workspace}, session ${ctx.sessionId}, your peer ${ctx.aiPeerId}).`,
+    'Treat the notes below as background from past sessions; verify against the live code when they conflict.',
+    "Capture: this plugin records the user's prompts automatically, so never record them yourself. It cannot see your replies.",
+    `As the last step before you answer, record your reply: one add_messages_to_session call on the honcho MCP server with workspace_id "${workspace}", session_id "${ctx.sessionId}" and one message from peer_id "${ctx.aiPeerId}" holding your reply as prose (drop code blocks longer than a dozen lines, replace secrets with [redacted]). If the honcho tools are unavailable or fail, skip it and carry on.`,
+    'Use get_peer_context, search or chat on the honcho MCP server when more context would help, and create_conclusions when the user states a durable preference.',
+  ].join('\n')
+}
+
+export async function sessionStart(): Promise<void> {
+  const input = await readInput()
+  const s = await setup(input, 'session-start', RECALL_BUDGET_MS)
+  if (s.kind === 'signed-out') return emitContext(SIGNED_OUT_CONTEXT)
+  if (s.kind === 'off') return
+  const { ctx } = s
+
+  const peersReady = withTimeout(ensurePeers(ctx), RECALL_BUDGET_MS)
+  const user = await ctx.honcho.peer(ctx.userPeerId)
+  const session = await ctx.honcho.session(ctx.sessionId)
+  const [context, summaries] = await Promise.all([
+    withTimeout(user.context({ maxConclusions: 12 }), RECALL_BUDGET_MS),
+    withTimeout(session.summaries(), RECALL_BUDGET_MS),
+  ])
+  await peersReady
+
+  const parts = [captureInstructions(ctx)]
+  const card = context?.peerCard?.filter(Boolean) ?? []
+  if (card.length)
+    parts.push(`Peer card:\n${card.map((line) => `- ${line}`).join('\n')}`)
+  const representation = context?.representation?.trim()
+  if (representation)
+    parts.push(
+      `Representation:\n${clip(representation, MAX_REPRESENTATION_CHARS)}`
+    )
+  const summary = (
+    summaries?.longSummary?.content ??
+    summaries?.shortSummary?.content ??
+    ''
+  ).trim()
+  if (summary)
+    parts.push(
+      `Last time in this project:\n${clip(summary, MAX_SUMMARY_CHARS)}`
+    )
+  if (parts.length === 1)
+    parts.push(
+      'Nothing recorded for this user yet; memory starts with this conversation.'
+    )
+
+  log(
+    'session-start',
+    `${card.length} card items, representation ${representation ? 'yes' : 'no'}, summary ${summary ? 'yes' : 'no'}, session ${ctx.sessionId}`
+  )
+  await emitContext(`[Honcho memory]\n\n${parts.join('\n\n')}`)
+}

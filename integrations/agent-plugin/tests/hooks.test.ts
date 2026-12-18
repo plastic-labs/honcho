@@ -1,0 +1,262 @@
+/**
+ * Black-box tests for the built hook bundle, run the way hooks.json runs it:
+ * `node dist/hook.mjs <event>` with the spec's JSON on stdin and a scrubbed
+ * environment, against an in-process mock of the Honcho API. Every non-empty
+ * output is checked against the event's 1.1.0 output schema.
+ */
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { outputValidator } from './spec.js'
+
+const HOOK = join(import.meta.dir, '..', 'dist', 'hook.mjs')
+const now = new Date().toISOString()
+
+interface Seen {
+  method: string
+  path: string
+  // biome-ignore lint/suspicious/noExplicitAny: request bodies of any shape
+  body: any
+  headers: Record<string, string>
+}
+const seen: Seen[] = []
+let server: ReturnType<typeof Bun.serve>
+let home: string
+let project: string
+
+beforeAll(() => {
+  home = mkdtempSync(join(tmpdir(), 'agent-plugin-honcho-test-'))
+  project = join(home, 'My Project')
+  mkdirSync(project)
+  server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const url = new URL(req.url)
+      const text = req.method === 'GET' ? '' : await req.text()
+      const body = text ? JSON.parse(text) : null
+      const headers: Record<string, string> = {}
+      req.headers.forEach((v, k) => {
+        headers[k] = v
+      })
+      seen.push({ method: req.method, path: url.pathname, body, headers })
+      const p = url.pathname
+      const ws = p.split('/')[3] ?? 'agent-plugin'
+      const base = {
+        workspace_id: ws,
+        metadata: {},
+        configuration: {},
+        created_at: now,
+      }
+      if (p === '/v3/workspaces') return Response.json({ ...base, id: body.id })
+      if (/\/(sessions|peers)$/.test(p) && !/\/sessions\/[^/]+\/peers$/.test(p))
+        return Response.json({ ...base, id: body.id, is_active: true })
+      if (p.endsWith('/context'))
+        return Response.json({
+          peer_id: 'tester',
+          target_id: 'tester',
+          representation: 'MOCK REPRESENTATION',
+          peer_card: ['MOCK CARD ITEM'],
+        })
+      if (p.endsWith('/summaries'))
+        return Response.json({
+          id: 's',
+          short_summary: null,
+          long_summary: {
+            content: 'MOCK SUMMARY',
+            message_id: 1,
+            summary_type: 'long',
+            created_at: now,
+            token_count: 2,
+          },
+        })
+      if (p.endsWith('/conclusions/query'))
+        return Response.json([
+          {
+            id: 'c1',
+            content: 'MOCK CONCLUSION prefers pnpm',
+            observer_id: 'tester',
+            observed_id: 'tester',
+            session_id: null,
+            created_at: now,
+          },
+        ])
+      if (p.endsWith('/messages')) return Response.json([])
+      return Response.json({})
+    },
+  })
+})
+
+afterAll(() => {
+  server.stop(true)
+  rmSync(home, { recursive: true, force: true })
+})
+
+beforeEach(() => {
+  seen.length = 0
+  rmSync(join(home, '.honcho'), { recursive: true, force: true })
+})
+
+function writeConfig(block: Record<string, unknown>) {
+  mkdirSync(join(home, '.honcho'), { recursive: true })
+  writeFileSync(
+    join(home, '.honcho', 'config.json'),
+    JSON.stringify({
+      hosts: { 'agent-plugin': { schemaVersion: 2, ...block } },
+    })
+  )
+}
+
+const signedIn = () => ({
+  apiKey: 'test-key',
+  baseUrl: `http://127.0.0.1:${server.port}`,
+  peerName: 'tester',
+})
+
+async function runHook(
+  event: string,
+  input: Record<string, unknown>
+): Promise<string> {
+  const proc = Bun.spawn(['node', HOOK, event], {
+    cwd: join(import.meta.dir, '..'),
+    stdin: Buffer.from(JSON.stringify(input)),
+    stdout: 'pipe',
+    stderr: 'pipe',
+    // Only what the spec guarantees, plus HOME for the config file. Never
+    // process.env: a developer's real HONCHO_API_KEY must not reach these runs.
+    env: {
+      PATH: process.env.PATH ?? '',
+      HOME: home,
+      PLUGIN_ROOT: join(import.meta.dir, '..'),
+      PLUGIN_DATA: join(home, 'plugin-data'),
+    },
+  })
+  const [stdout, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    proc.exited,
+  ])
+  expect(code).toBe(0)
+  return stdout
+}
+
+function parsed(stdout: string, def: string): { additional_context: string } {
+  const out = JSON.parse(stdout)
+  const validate = outputValidator(def)
+  expect(validate(out) ? [] : validate.errors).toEqual([])
+  return out
+}
+
+const start = {
+  hook_event_name: 'SessionStart',
+  session_id: 'client-1',
+  cwd: '',
+}
+const prompt = (text: string) => ({
+  hook_event_name: 'UserPromptSubmit',
+  session_id: 'client-1',
+  cwd: project,
+  prompt: text,
+})
+
+describe('hooks', () => {
+  test('without a credential every hook says nothing and never calls the API', async () => {
+    expect(await runHook('session-start', { ...start, cwd: project })).toBe('')
+    expect(await runHook('user-prompt-submit', prompt('hello'))).toBe('')
+    expect(await runHook('not-an-event', start)).toBe('')
+    expect(seen).toHaveLength(0)
+  })
+
+  test('session start injects memory and the names the agent records under', async () => {
+    writeConfig(signedIn())
+    const out = parsed(
+      await runHook('session-start', { ...start, cwd: project }),
+      'sessionStartOutput'
+    )
+    expect(Object.keys(out)).toEqual(['additional_context'])
+    const text = out.additional_context
+    expect(text).toContain('MOCK CARD ITEM')
+    expect(text).toContain('MOCK REPRESENTATION')
+    expect(text).toContain('MOCK SUMMARY')
+    expect(text).toContain('session_id "agent-my-project"')
+    expect(text).toContain('peer_id "agent"')
+    expect(text).toContain('never record them yourself')
+
+    const peers = seen.find(
+      (r) =>
+        r.path === '/v3/workspaces/agent-plugin/sessions/agent-my-project/peers'
+    )
+    expect(peers?.body).toEqual({
+      tester: { observe_me: true, observe_others: false },
+      agent: { observe_me: false, observe_others: false },
+    })
+    expect(seen.at(-1)?.headers['x-honcho-plugin']).toMatch(
+      /^agent-plugin-honcho\//
+    )
+    expect(seen.at(-1)?.headers.authorization).toBe('Bearer test-key')
+  })
+
+  test('a project with a git remote is named from the remote', async () => {
+    writeConfig(signedIn())
+    const repo = join(home, 'checkout')
+    mkdirSync(repo, { recursive: true })
+    Bun.spawnSync(['git', 'init', '-q'], { cwd: repo })
+    Bun.spawnSync(
+      ['git', 'remote', 'add', 'origin', 'git@github.com:Acme/Widgets.git'],
+      {
+        cwd: repo,
+      }
+    )
+    const out = parsed(
+      await runHook('session-start', { ...start, cwd: repo }),
+      'sessionStartOutput'
+    )
+    expect(out.additional_context).toContain('session_id "agent-acme-widgets"')
+  })
+
+  test('a prompt is recorded redacted, and adds no context by default', async () => {
+    writeConfig(signedIn())
+    const out = await runHook(
+      'user-prompt-submit',
+      prompt('deploy with HONCHO_API_KEY=hch_abcdefghijklmnopqrstuvwxyz please')
+    )
+    expect(out).toBe('')
+    const posts = seen.filter((r) => r.path.endsWith('/messages'))
+    expect(posts).toHaveLength(1)
+    expect(posts[0].path).toBe(
+      '/v3/workspaces/agent-plugin/sessions/agent-my-project/messages'
+    )
+    expect(posts[0].body.messages[0]).toMatchObject({
+      peer_id: 'tester',
+      content: 'deploy with HONCHO_API_KEY=[redacted] please',
+      metadata: {
+        source: 'agent-plugin-honcho',
+        hook: 'UserPromptSubmit',
+        client_session_id: 'client-1',
+      },
+    })
+    expect(seen.some((r) => r.path.endsWith('/conclusions/query'))).toBe(false)
+  })
+
+  test('with promptContext on, matching conclusions come back as context', async () => {
+    writeConfig({ ...signedIn(), promptContext: true })
+    const out = parsed(
+      await runHook('user-prompt-submit', prompt('which package manager?')),
+      'userPromptSubmitOutput'
+    )
+    expect(out.additional_context).toContain('- MOCK CONCLUSION prefers pnpm')
+    expect(seen.some((r) => r.path.endsWith('/messages'))).toBe(true)
+  })
+
+  test('an empty prompt is ignored', async () => {
+    writeConfig(signedIn())
+    expect(await runHook('user-prompt-submit', prompt('   '))).toBe('')
+    expect(seen).toHaveLength(0)
+  })
+})
