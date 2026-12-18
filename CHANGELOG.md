@@ -9,13 +9,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
-- `GET /workspaces/{workspace_id}/ingest/peers` takes `held=true` to list only the peers with records held for review, and each peer carries `held_since`: when its first held account was held.
+- `GET /workspaces/{workspace_id}/ingest/peers` takes `held=true` to list only the peers with records held for review, and each peer carries `held_since`: when its first held account was held. (#1773)
 - `GET /workspaces/{workspace_id}/ingest/peers` takes `since` (inclusive) and `until` (exclusive). With either, each peer's `messages` counts only the records whose message is from that window, by the message's own time, and the list is ranked by that count; peers with none in the window are listed with 0. A time without an offset is UTC, and a window whose `since` is not before its `until` is a 422. Without them the list is unchanged. Experimental, like the rest of ingest (#1759)
 - `--since YYYY-MM-DD` on the Discord connector (`honcho ingest from discord` and `honcho-discord export`), as the GitHub, Linear and Granola connectors have: only messages sent since that date (UTC) are read. Without it a server's whole history is read. With `--follow` it bounds each channel's first read; after that the saved position is used (#1761)
 
 ### Changed
 
-- An open `same_peer` suggestion whose accounts are already one peer, through other links, leaves nothing to decide: `GET /ingest/suggestions` leaves it out unless `include_linked=true`, and `GET /ingest/status` doesn't count it. It is judged when read, so an unlink that splits the accounts brings it back.
+- An open `same_peer` suggestion whose accounts are already one peer, through other links, leaves nothing to decide: `GET /ingest/suggestions` leaves it out unless `include_linked=true`, and `GET /ingest/status` doesn't count it. It is judged when read, so an unlink that splits the accounts brings it back. (#1773)
 - Ingest calls imported peers peers, as the rest of Honcho does: `GET /ingest/status` returns `peers`, `peers_held` and `peers_not_modeled` (were `people`, `people_held`, `people_not_modeled`), and the release and discard body schema is `IngestPeers` (was `IngestPeople`). Experimental, like the rest of ingest (#1759)
 - The imported peers list moved from `GET /workspaces/{workspace_id}/ingest/people` to `GET /workspaces/{workspace_id}/ingest/peers`, and its item schema from `IngestPerson` to `IngestPeer`: Honcho calls them peers everywhere else. `/ingest/people` is gone: SDKs before this release can't list imported peers. Experimental, like the rest of ingest (#1759)
 - `GET /workspaces/{workspace_id}/ingest/status` tells released records apart by how their derivation went. `records.queued` counts only records whose work is still running; `records.derived` counts records whose work finished, and `records.failed` records some of whose work failed (it isn't retried; other work for the same records may still be running). Each record takes its write receipt's outcome, so a record whose receipt retention deleted (`DERIVER_RECEIPT_RETENTION_SECONDS`) counts as derived. Before, `queued` counted all three. Experimental, like the rest of ingest (#1762)
@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Fixed
 
-- An ingest batch sent with `derive: "now"` that ended an auto workspace's dry run and then failed to write made its retry a batch after the dry run, so the retry's new accounts were held for review. The failed batch is noted on the workspace, and resending the same batch still counts as the one that ended the dry run.
+- An ingest batch sent with `derive: "now"` that ended an auto workspace's dry run and then failed to write made its retry a batch after the dry run, so the retry's new accounts were held for review. The failed batch is noted on the workspace, and resending the same batch still counts as the one that ended the dry run. (#1773)
 - The queue cleanup erases the write receipts of deleted sessions that the deletion's own erasure left. That erasure is best effort, and when it failed the entries stayed as written in storage, `pending` ones included, until retention deleted their receipt; reads already reported such a receipt as `erased`. The cleanup skips a receipt another transaction holds and takes it on a later run (#1740)
 
 ### Changed
