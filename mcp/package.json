@@ -14,6 +14,7 @@
     "stdio": "bun src/stdio.ts",
     "http": "bun src/http.ts",
     "typecheck": "tsc --noEmit",
+    "conformance": "bun conformance/run.ts",
     "check:deploy": "bun install --frozen-lockfile && tsc --noEmit",
     "deploy": "bun run check:deploy && wrangler deploy",
     "deploy:staging": "bun run check:deploy && wrangler deploy --env staging"
