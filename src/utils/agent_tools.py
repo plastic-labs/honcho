@@ -2170,8 +2170,9 @@ def _format_source_messages(
 
     Conclusions whose readable messages are the same share one group. A group
     shows each of those messages with the one before and after it in its
-    session. Conclusions with no readable message, and ids that named no
-    conclusion, are listed on one line near the top, where truncation keeps it.
+    session. Conclusions with no readable message are listed near the top with
+    their text, so the model still learns what they say and can search for
+    them; ids that named no conclusion are listed there too.
 
     Output over ``MAX_TOOL_OUTPUT_CHARS`` keeps whole groups from the front and
     ends with the ids of the conclusions left out, so the model can ask for
@@ -2186,7 +2187,7 @@ def _format_source_messages(
         (message.session_name, message.seq_in_session): message for message in messages
     }
     groups: dict[frozenset[str], list[crud.ConclusionSourceMessages]] = {}
-    unreadable = list(unresolved_ids)
+    unreadable: list[str] = []
     for conclusion in resolved:
         readable = frozenset(
             message_id
@@ -2196,15 +2197,21 @@ def _format_source_messages(
         if readable:
             groups.setdefault(readable, []).append(conclusion)
         else:
-            unreadable.append(conclusion.conclusion_id)
+            unreadable.append(f"[id:{conclusion.conclusion_id}] {conclusion.content}")
+    unreadable.extend(
+        f"id:{conclusion_id} (no conclusion with this id in this collection)"
+        for conclusion_id in unresolved_ids
+    )
 
-    unreadable_line = (
-        "No readable source messages for: "
-        + ", ".join(f"id:{conclusion_id}" for conclusion_id in unreadable)
-        + ". Use search_messages for these."
+    unreadable_block = "\n".join(
+        [
+            "No readable source messages for:",
+            *unreadable,
+            "Use search_messages for these.",
+        ]
     )
     if not groups:
-        content, original_chars, was_truncated = _truncate_tool_output(unreadable_line)
+        content, original_chars, was_truncated = _truncate_tool_output(unreadable_block)
         return content, 0, was_truncated, original_chars
 
     blocks: list[str] = []
@@ -2243,7 +2250,7 @@ def _format_source_messages(
         + "cite them in source_ids; cite the conclusions' ids."
     )
     if unreadable:
-        header += "\n" + unreadable_line
+        header += "\n" + unreadable_block
     header += "\n\n"
     full_output = header + "\n\n".join(blocks)
     original_chars = len(full_output)

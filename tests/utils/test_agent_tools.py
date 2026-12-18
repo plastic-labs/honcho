@@ -1673,12 +1673,10 @@ async def _other_session_message(
     return message
 
 
-def _unreadable_line(content: str) -> str:
-    return next(
-        line
-        for line in content.splitlines()
-        if line.startswith("No readable source messages for:")
-    )
+def _unreadable_block(content: str) -> str:
+    """The part of the output that lists what could not be read."""
+    start = content.index("No readable source messages for:")
+    return content[start : content.index("Use search_messages for these.", start)]
 
 
 @pytest.mark.asyncio
@@ -1764,11 +1762,13 @@ class TestGetSourceMessages:
         )
 
         assert isinstance(result, ToolResult)
-        assert (
-            f"No readable source messages for: id:{unknown}. "
-            + "Use search_messages for these."
-        ) in result.content.splitlines()
-        assert result.content.startswith("Source messages for 1 of 2 conclusions.")
+        lines = result.content.splitlines()
+        assert lines[0].startswith("Source messages for 1 of 2 conclusions.")
+        assert lines[1:4] == [
+            "No readable source messages for:",
+            f"id:{unknown} (no conclusion with this id in this collection)",
+            "Use search_messages for these.",
+        ]
 
     async def test_a_conclusion_with_no_recorded_messages_is_listed_as_unreadable(
         self,
@@ -1783,8 +1783,10 @@ class TestGetSourceMessages:
         )
 
         assert isinstance(result, ToolResult)
+        # Its text is shown, so the dream has something to search with.
         assert result.content == (
-            f"No readable source messages for: id:{uncited}. "
+            "No readable source messages for:\n"
+            + f"[id:{uncited}] User likes tea\n"
             + "Use search_messages for these."
         )
         assert result.metadata["results_count"] == 0
@@ -1813,8 +1815,8 @@ class TestGetSourceMessages:
         assert isinstance(result, ToolResult)
         assert messages[2].content in result.content
         assert other_message.content not in result.content
-        assert f"id:{outside}" in _unreadable_line(result.content)
-        assert f"id:{allowed}" not in _unreadable_line(result.content)
+        assert f"[id:{outside}] User likes tea" in _unreadable_block(result.content)
+        assert f"id:{allowed}" not in _unreadable_block(result.content)
 
     async def test_an_unpinned_dream_reads_each_session_it_may_read(
         self,
@@ -1868,7 +1870,7 @@ class TestGetSourceMessages:
         assert isinstance(result, ToolResult)
         assert messages[2].content in result.content
         assert other_message.content not in result.content
-        assert f"id:{outside}" in _unreadable_line(result.content)
+        assert f"[id:{outside}] User likes tea" in _unreadable_block(result.content)
 
     async def test_an_empty_message_allowlist_reads_nothing(
         self,
@@ -1896,7 +1898,7 @@ class TestGetSourceMessages:
 
         assert result == "ERROR: observation_ids must name at least one conclusion"
 
-    async def test_long_output_keeps_the_unreadable_line(
+    async def test_long_output_keeps_the_unreadable_list(
         self,
         db_session: AsyncSession,
         tool_test_data: Any,
