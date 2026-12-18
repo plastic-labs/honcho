@@ -421,6 +421,8 @@ describe('redaction', () => {
     ['{"api_key": "ab\\"cdef", "n": 1}', '{"api_key": [redacted], "n": 1}'],
     ['curl -H "X-Api-Key: abc def" x', 'curl -H "X-Api-Key: [redacted]" x'],
     ['PASSWORD="ab\\"cd" make', 'PASSWORD=[redacted] make'],
+    ['SECRET_TOKEN="abc\ndef"\nNEXT=1', 'SECRET_TOKEN=[redacted]\nNEXT=1'],
+    ['SECRET="C:\\keys\\"\nok', 'SECRET=[redacted]\nok'],
   ])('%p is redacted', (text, want) => {
     expect(redactSecrets(text)).toBe(want)
   })

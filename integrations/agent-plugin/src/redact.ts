@@ -16,10 +16,11 @@ const RULES: Array<{ pattern: RegExp; replacement: string }> = [
       /-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----[\s\S]*?(?:-----END \1PRIVATE KEY-----|$)/g,
     replacement: '[redacted private key]',
   },
-  // KEY=value assignments with a secret-bearing key
+  // KEY=value assignments with a secret-bearing key; a quoted value may span
+  // lines (dotenv), and one that never closes runs to the end of the line
   {
     pattern: new RegExp(
-      `\\b(\\w*${SECRET_NAME}\\w*)\\s*=\\s*(${QUOTED}|[^\\s;|&"']+)`,
+      `\\b(\\w*${SECRET_NAME}\\w*)\\s*=\\s*("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|["'][^\\n]*|[^\\s;|&"']+)`,
       'gi'
     ),
     replacement: '$1=[redacted]',

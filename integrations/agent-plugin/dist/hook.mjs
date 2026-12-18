@@ -17426,7 +17426,7 @@ var RULES = [
     replacement: "[redacted private key]"
   },
   {
-    pattern: new RegExp(`\\b(\\w*${SECRET_NAME}\\w*)\\s*=\\s*(${QUOTED}|[^\\s;|&"']+)`, "gi"),
+    pattern: new RegExp(`\\b(\\w*${SECRET_NAME}\\w*)\\s*=\\s*("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|["'][^\\n]*|[^\\s;|&"']+)`, "gi"),
     replacement: "$1=[redacted]"
   },
   {
