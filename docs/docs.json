@@ -376,7 +376,8 @@
               "v3/guides/integrations/opencode",
               "v3/guides/integrations/kilo",
               "v3/guides/integrations/cursor",
-              "v3/guides/integrations/deepseek-harness"
+              "v3/guides/integrations/deepseek-harness",
+              "v3/guides/integrations/agent-plugins"
             ]
           },
           {
