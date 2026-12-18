@@ -43,6 +43,7 @@ from src.utils.agent_tools import (
     _handle_get_peer_card,  # pyright: ignore[reportPrivateUsage]
     _handle_get_reasoning_chain,  # pyright: ignore[reportPrivateUsage]
     _handle_get_recent_observations,  # pyright: ignore[reportPrivateUsage]
+    _handle_get_source_messages,  # pyright: ignore[reportPrivateUsage]
     _handle_grep_messages,  # pyright: ignore[reportPrivateUsage]
     _handle_search_memory,  # pyright: ignore[reportPrivateUsage]
     _handle_search_messages,  # pyright: ignore[reportPrivateUsage]
@@ -1626,6 +1627,309 @@ class TestGetObservationContext:
         )
 
         assert "Retrieved" in result or "No messages found" in result
+
+
+async def _conclusion_citing(
+    db_session: AsyncSession,
+    tool_test_data: Any,
+    *messages: models.Message,
+    content: str = "User likes tea",
+    session_name: str | None = None,
+) -> str:
+    """Add an explicit conclusion to the test collection that cites `messages`."""
+    workspace, peer1, peer2, session, _, _ = tool_test_data
+    document = models.Document(
+        workspace_name=workspace.name,
+        observer=peer1.name,
+        observed=peer2.name,
+        content=content,
+        level="explicit",
+        session_name=session_name or session.name,
+        source_message_ids=[m.public_id for m in messages],
+    )
+    db_session.add(document)
+    await db_session.commit()
+    return document.id
+
+
+async def _other_session_message(
+    db_session: AsyncSession, tool_test_data: Any
+) -> models.Message:
+    """A message of the observed peer in a second session."""
+    workspace, _, peer2, _, _, _ = tool_test_data
+    other = models.Session(name=str(generate_nanoid()), workspace_name=workspace.name)
+    db_session.add(other)
+    await db_session.flush()
+    message = models.Message(
+        workspace_name=workspace.name,
+        session_name=other.name,
+        peer_name=peer2.name,
+        content="Said in the other session",
+        seq_in_session=1,
+        token_count=10,
+    )
+    db_session.add(message)
+    await db_session.commit()
+    return message
+
+
+def _unreadable_line(content: str) -> str:
+    return next(
+        line
+        for line in content.splitlines()
+        if line.startswith("No readable source messages for:")
+    )
+
+
+@pytest.mark.asyncio
+class TestGetSourceMessages:
+    """Tests for _handle_get_source_messages."""
+
+    async def test_it_returns_the_cited_message_with_its_neighbours(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        doc_id = await _conclusion_citing(db_session, tool_test_data, messages[2])
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [doc_id]}
+        )
+
+        assert isinstance(result, ToolResult)
+        content = result.content
+        positions = [content.index(messages[i].content) for i in (1, 2, 3)]
+        assert positions == sorted(positions)
+        assert messages[0].content not in content
+        assert messages[4].content not in content
+        assert f"[id:{doc_id}] User likes tea" in content
+        assert content.startswith("Source messages for 1 of 1 conclusions.")
+        assert result.metadata["conclusions_with_messages"] == 1
+        assert result.metadata["results_count"] == 3
+
+    async def test_conclusions_citing_the_same_message_share_one_group(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        first = await _conclusion_citing(db_session, tool_test_data, messages[2])
+        second = await _conclusion_citing(
+            db_session, tool_test_data, messages[2], content="User drinks it daily"
+        )
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [first, second]}
+        )
+
+        assert isinstance(result, ToolResult)
+        assert result.content.count(messages[2].content) == 1
+        assert result.content.count("--- Messages behind:") == 1
+        assert f"[id:{first}] User likes tea" in result.content
+        assert f"[id:{second}] User drinks it daily" in result.content
+        assert result.metadata["conclusions_with_messages"] == 2
+
+    async def test_ids_with_the_id_prefix_and_repeats_are_accepted(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        doc_id = await _conclusion_citing(db_session, tool_test_data, messages[2])
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [f"id:{doc_id}", doc_id]}
+        )
+
+        assert isinstance(result, ToolResult)
+        assert result.metadata["conclusions_requested"] == 1
+        assert messages[2].content in result.content
+
+    async def test_unknown_ids_are_listed_as_unreadable(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        doc_id = await _conclusion_citing(db_session, tool_test_data, messages[2])
+        unknown = "x" * 21
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [unknown, doc_id]}
+        )
+
+        assert isinstance(result, ToolResult)
+        assert (
+            f"No readable source messages for: id:{unknown}. "
+            + "Use search_messages for these."
+        ) in result.content.splitlines()
+        assert result.content.startswith("Source messages for 1 of 2 conclusions.")
+
+    async def test_a_conclusion_with_no_recorded_messages_is_listed_as_unreadable(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        uncited = await _conclusion_citing(db_session, tool_test_data)
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [uncited]}
+        )
+
+        assert isinstance(result, ToolResult)
+        assert result.content == (
+            f"No readable source messages for: id:{uncited}. "
+            + "Use search_messages for these."
+        )
+        assert result.metadata["results_count"] == 0
+
+    async def test_an_unpinned_dream_does_not_read_a_session_outside_its_allowlist(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        _, _, _, session, messages, _ = tool_test_data
+        allowed = await _conclusion_citing(db_session, tool_test_data, messages[2])
+        other_message = await _other_session_message(db_session, tool_test_data)
+        outside = await _conclusion_citing(
+            db_session,
+            tool_test_data,
+            other_message,
+            session_name=other_message.session_name,
+        )
+        ctx = replace(make_tool_context(), message_session_allowlist=[session.name])
+
+        result = await _handle_get_source_messages(
+            ctx, {"observation_ids": [allowed, outside]}
+        )
+
+        assert isinstance(result, ToolResult)
+        assert messages[2].content in result.content
+        assert other_message.content not in result.content
+        assert f"id:{outside}" in _unreadable_line(result.content)
+        assert f"id:{allowed}" not in _unreadable_line(result.content)
+
+    async def test_an_unpinned_dream_reads_each_session_it_may_read(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        _, _, _, session, messages, _ = tool_test_data
+        first = await _conclusion_citing(db_session, tool_test_data, messages[2])
+        other_message = await _other_session_message(db_session, tool_test_data)
+        second = await _conclusion_citing(
+            db_session,
+            tool_test_data,
+            other_message,
+            session_name=other_message.session_name,
+        )
+        ctx = replace(
+            make_tool_context(),
+            message_session_allowlist=[session.name, other_message.session_name],
+        )
+
+        result = await _handle_get_source_messages(
+            ctx, {"observation_ids": [first, second]}
+        )
+
+        assert isinstance(result, ToolResult)
+        assert messages[2].content in result.content
+        assert other_message.content in result.content
+        assert result.content.count("--- Messages behind:") == 2
+
+    async def test_a_pinned_dream_reads_only_its_session(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        mine = await _conclusion_citing(db_session, tool_test_data, messages[2])
+        other_message = await _other_session_message(db_session, tool_test_data)
+        outside = await _conclusion_citing(
+            db_session,
+            tool_test_data,
+            other_message,
+            session_name=other_message.session_name,
+        )
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [mine, outside]}
+        )
+
+        assert isinstance(result, ToolResult)
+        assert messages[2].content in result.content
+        assert other_message.content not in result.content
+        assert f"id:{outside}" in _unreadable_line(result.content)
+
+    async def test_an_empty_message_allowlist_reads_nothing(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        doc_id = await _conclusion_citing(db_session, tool_test_data, messages[2])
+        ctx = replace(make_tool_context(), message_session_allowlist=[])
+
+        result = await _handle_get_source_messages(ctx, {"observation_ids": [doc_id]})
+
+        assert isinstance(result, ToolResult)
+        assert result.content.startswith("No readable source messages for:")
+        assert messages[2].content not in result.content
+
+    @pytest.mark.parametrize("tool_input", [{"observation_ids": []}, {}])
+    async def test_no_ids_is_an_error(
+        self,
+        make_tool_context: Callable[..., ToolContext],
+        tool_input: dict[str, Any],
+    ):
+        result = await _handle_get_source_messages(make_tool_context(), tool_input)
+
+        assert result == "ERROR: observation_ids must name at least one conclusion"
+
+    async def test_long_output_keeps_the_unreadable_line(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        doc_id = await _conclusion_citing(db_session, tool_test_data, messages[2])
+        monkeypatch.setattr(settings.LLM, "MAX_TOOL_OUTPUT_CHARS", 400)
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": ["x" * 21, doc_id]}
+        )
+
+        assert isinstance(result, ToolResult)
+        assert "No readable source messages for:" in result.content
+        assert result.metadata["was_truncated"] is True
+
+    async def test_it_records_the_messages_it_returned(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        doc_id = await _conclusion_citing(db_session, tool_test_data, messages[2])
+        evidence = EvidenceAccumulator()
+
+        await _handle_get_source_messages(
+            make_tool_context(evidence=evidence), {"observation_ids": [doc_id]}
+        )
+
+        assert messages[2].public_id in evidence.messages
 
 
 @pytest.mark.asyncio

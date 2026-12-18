@@ -572,6 +572,21 @@ TOOLS: dict[str, dict[str, Any]] = {
             "required": ["message_ids"],
         },
     },
+    "get_source_messages": {
+        "name": "get_source_messages",
+        "description": "Read the messages one or more conclusions were drawn from, with the message just before and after each. Pass conclusion IDs exactly as shown in [id:xxx]. A deductive or inductive conclusion is followed through its sources to the explicit conclusions beneath it. Use this to check what was actually said before building on a conclusion.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "observation_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "IDs of the conclusions to read the source messages of",
+                },
+            },
+            "required": ["observation_ids"],
+        },
+    },
     "search_messages": {
         "name": "search_messages",
         "description": "Search for messages using semantic similarity and retrieve conversation snippets. Returns matching messages with surrounding context (2 messages before and after). Nearby matches within the same session are merged into a single snippet to avoid repetition.",
@@ -2144,6 +2159,140 @@ async def _handle_get_observation_context(
     return _maybe_truncated_result(output)
 
 
+def _format_source_messages(
+    resolved: list[crud.ConclusionSourceMessages],
+    unresolved_ids: list[str],
+    messages: list[models.Message],
+) -> tuple[str, int]:
+    """Lay out the messages read for `get_source_messages` under their conclusions.
+
+    Conclusions whose readable messages are the same share one group. A group
+    shows each of those messages with the one before and after it in its
+    session. Conclusions with no readable message, and ids that named no
+    conclusion, are listed on one line near the top, where truncation keeps it.
+
+    Returns:
+        The text, and how many conclusions had a readable message.
+    """
+    by_public_id = {message.public_id: message for message in messages}
+    by_position = {
+        (message.session_name, message.seq_in_session): message for message in messages
+    }
+    groups: dict[frozenset[str], list[crud.ConclusionSourceMessages]] = {}
+    unreadable = list(unresolved_ids)
+    for conclusion in resolved:
+        readable = frozenset(
+            message_id
+            for message_id in conclusion.message_ids
+            if message_id in by_public_id
+        )
+        if readable:
+            groups.setdefault(readable, []).append(conclusion)
+        else:
+            unreadable.append(conclusion.conclusion_id)
+
+    unreadable_line = (
+        "No readable source messages for: "
+        + ", ".join(f"id:{conclusion_id}" for conclusion_id in unreadable)
+        + ". Use search_messages for these."
+    )
+    if not groups:
+        return unreadable_line, 0
+
+    blocks: list[str] = []
+    for readable, conclusions in groups.items():
+        turns: dict[tuple[str, int], models.Message] = {}
+        for message_id in readable:
+            cited = by_public_id[message_id]
+            for offset in (-1, 0, 1):
+                position = (cited.session_name, cited.seq_in_session + offset)
+                if position in by_position:
+                    turns[position] = by_position[position]
+        blocks.append(
+            "\n".join(
+                [
+                    "--- Messages behind:",
+                    *(f"[id:{c.conclusion_id}] {c.content}" for c in conclusions),
+                    "---",
+                    *(
+                        format_new_turn_with_timestamp(
+                            _truncate_message_content(message.content),
+                            message.created_at,
+                            message.peer_name,
+                        )
+                        for _, message in sorted(turns.items())
+                    ),
+                ]
+            )
+        )
+
+    with_messages = sum(len(conclusions) for conclusions in groups.values())
+    header = (
+        f"Source messages for {with_messages} of {with_messages + len(unreadable)} "
+        + "conclusions. These are raw messages with no observation ID - do not "
+        + "cite them in source_ids; cite the conclusions' ids."
+    )
+    if unreadable:
+        header += "\n" + unreadable_line
+    return header + "\n\n" + "\n\n".join(blocks), with_messages
+
+
+async def _handle_get_source_messages(
+    ctx: ToolContext, tool_input: dict[str, Any]
+) -> "str | ToolResult":
+    """Handle get_source_messages tool."""
+    raw_ids: Any = tool_input.get("observation_ids")
+    requested = list(
+        dict.fromkeys(
+            _normalize_observation_id(raw_id)
+            for raw_id in cast(list[Any], raw_ids if isinstance(raw_ids, list) else [])
+            if isinstance(raw_id, str) and raw_id.strip()
+        )
+    )
+    if not requested:
+        return "ERROR: observation_ids must name at least one conclusion"
+
+    async with tracked_db("tool.get_source_messages", read_only=True) as db:
+        resolved = await crud.get_conclusion_source_messages(
+            db,
+            ctx.workspace_name,
+            observer=ctx.observer,
+            observed=ctx.observed,
+            conclusion_ids=requested,
+        )
+        # The same sessions any message read may use, cut down to the ones these
+        # conclusions came from: the query then names a few sessions however
+        # many the allowlist holds.
+        allowlist = _message_allowlist(ctx)
+        if allowlist is not None:
+            sessions = {name for r in resolved for name in r.session_names}
+            allowlist = sorted(sessions.intersection(allowlist))
+        messages = await get_observation_context(
+            db,
+            workspace_name=ctx.workspace_name,
+            session_name=_message_session(ctx),
+            message_ids=list(dict.fromkeys(m for r in resolved for m in r.message_ids)),
+            observer=_message_observer(ctx),
+            session_allowlist=allowlist,
+        )
+        _record_message_evidence(ctx, messages)
+        found = {r.conclusion_id for r in resolved}
+        output, with_messages = _format_source_messages(
+            resolved, [i for i in requested if i not in found], messages
+        )
+
+    content, original_chars, was_truncated = _truncate_tool_output(output)
+    return ToolResult(
+        content=content,
+        metadata={
+            "results_count": len(messages),
+            "conclusions_requested": len(requested),
+            "conclusions_with_messages": with_messages,
+            **_truncation_metadata(was_truncated, original_chars),
+        },
+    )
+
+
 async def _handle_search_messages(
     ctx: ToolContext, tool_input: dict[str, Any]
 ) -> "str | ToolResult":
@@ -2740,6 +2889,7 @@ _TOOL_HANDLERS: dict[str, Callable[[ToolContext, dict[str, Any]], Any]] = {
     "edit_peer_card": _handle_edit_peer_card,
     "search_memory": _handle_search_memory,
     "get_observation_context": _handle_get_observation_context,
+    "get_source_messages": _handle_get_source_messages,
     "search_messages": _handle_search_messages,
     "grep_messages": _handle_grep_messages,
     "get_messages_by_date_range": _handle_get_messages_by_date_range,
