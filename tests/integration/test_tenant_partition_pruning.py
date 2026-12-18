@@ -296,6 +296,13 @@ async def _child_observations(db: AsyncSession, source_id: str) -> list[Any]:
     return [d.content for d in (await db.execute(stmt)).scalars()]
 
 
+async def _conclusion_source_messages(db: AsyncSession, source_id: str) -> list[Any]:
+    resolved = await crud.get_conclusion_source_messages(
+        db, "w", observer="p", observed="p", conclusion_ids=[source_id]
+    )
+    return [(r.content, r.message_ids) for r in resolved]
+
+
 async def _semantic_message_search(db: AsyncSession, _source_id: str) -> list[Any]:
     rows = await _semantic_search_pgvector(db, "w", _VECTOR, limit=5)
     return sorted(m.content for m in rows)
@@ -463,6 +470,7 @@ _CASES: dict[str, _Case] = {
     "session messages read": _session_messages,
     "conclusions read with a source filter": _conclusions_by_source,
     "reasoning chain read": _child_observations,
+    "conclusion source messages read": _conclusion_source_messages,
     "message_embeddings search": _semantic_message_search,
     "message grep": _message_grep,
     "message full-text search": _message_fulltext_search,

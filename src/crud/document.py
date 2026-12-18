@@ -2250,6 +2250,117 @@ async def get_documents_by_ids(
     return result.scalars().all()
 
 
+# How far a derived conclusion is followed towards the explicit conclusions it
+# rests on: an inductive conclusion's sources, and their sources.
+_SOURCE_HOPS = 2
+
+
+@dataclass(frozen=True)
+class ConclusionSourceMessages:
+    """The messages one conclusion was drawn from."""
+
+    conclusion_id: str
+    content: str
+    # Public ids in citation order, without repeats.
+    message_ids: list[str]
+    # Sessions of the explicit conclusions those messages came through.
+    session_names: frozenset[str]
+
+
+async def get_conclusion_source_messages(
+    db: AsyncSession,
+    workspace_name: str,
+    *,
+    observer: str,
+    observed: str,
+    conclusion_ids: list[str],
+) -> list[ConclusionSourceMessages]:
+    """Resolve conclusions of one collection to the messages they cite.
+
+    An explicit conclusion cites messages directly. A derived conclusion is
+    followed through its sources, up to `_SOURCE_HOPS` levels down, to the
+    explicit conclusions beneath it. Only live conclusions of this collection
+    are read, both as requested ids and as sources.
+
+    Args:
+        db: Database session
+        workspace_name: Name of the workspace
+        observer: The collection's observer
+        observed: The collection's observed peer
+        conclusion_ids: Conclusion ids to resolve
+
+    Returns:
+        One entry per requested conclusion found, in request order. A found
+        conclusion with no recorded messages has an empty `message_ids`.
+    """
+    requested = list(dict.fromkeys(conclusion_ids))
+    loaded: dict[str, models.Document] = {}
+    frontier = requested
+    for _ in range(_SOURCE_HOPS + 1):
+        if not frontier:
+            break
+        result = await db.execute(
+            select(models.Document).where(
+                live_document_row(workspace_name),
+                models.Document.observer == observer,
+                models.Document.observed == observed,
+                models.Document.id.in_(frontier),
+            )
+        )
+        rows = result.scalars().all()
+        loaded.update((row.id, row) for row in rows)
+        frontier = list(
+            dict.fromkeys(
+                source_id
+                for row in rows
+                if row.level != "explicit"
+                for source_id in row.source_ids or []
+                if source_id not in loaded
+            )
+        )
+
+    def explicit_beneath(
+        document: models.Document, seen: set[str]
+    ) -> list[models.Document]:
+        if document.id in seen:
+            return []
+        seen.add(document.id)
+        if document.level == "explicit":
+            return [document]
+        return [
+            explicit
+            for source_id in document.source_ids or []
+            if source_id in loaded
+            for explicit in explicit_beneath(loaded[source_id], seen)
+        ]
+
+    resolved: list[ConclusionSourceMessages] = []
+    for conclusion_id in requested:
+        document = loaded.get(conclusion_id)
+        if document is None:
+            continue
+        explicit_documents = explicit_beneath(document, set())
+        resolved.append(
+            ConclusionSourceMessages(
+                conclusion_id=document.id,
+                content=document.content,
+                message_ids=list(
+                    dict.fromkeys(
+                        message_id
+                        for explicit in explicit_documents
+                        for message_id in explicit.source_message_ids or []
+                    )
+                ),
+                session_names=frozenset(
+                    explicit.session_name
+                    for explicit in explicit_documents
+                    if explicit.session_name is not None
+                ),
+            )
+        )
+    return resolved
+
+
 def get_child_observations(
     workspace_name: str,
     parent_id: str,
