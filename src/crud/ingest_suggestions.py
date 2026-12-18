@@ -503,6 +503,7 @@ async def save_suggestions(
     withdrawn: Iterable[tuple[str, str]] = (),
     others: Iterable[dict[str, Any]] = (),
     present: Collection[str] = (),
+    not_bots: Collection[str] = (),
 ) -> int:
     """Store a refresh's suggestions; return how many rows it added or updated.
 
@@ -517,6 +518,9 @@ async def save_suggestions(
     suggestions (`finding_rows`), stored the same way. `present` names the
     accounts the refresh read in records, as writer or participant: a pair
     with one of them is rewritten even if neither account wrote a record.
+    `not_bots` names accounts the bot rules no longer suggest on how they
+    write (`bots.people_in_other_sources`) and didn't suggest by name this
+    refresh: their open bot suggestions are removed.
 
     Takes the shared workspace fence first, so workspace deletion can't
     interleave, then writes nothing unless the workspace is still the one the
@@ -591,6 +595,20 @@ async def save_suggestions(
         )
         withdrawn_rows = list(result.scalars().all())
         written += len(withdrawn_rows)
+    if cleared := sorted(set(not_bots)):
+        result = await db.execute(
+            delete(table)
+            .where(
+                table.tenant_id == models.scoped_tenant_id(),
+                table.workspace_name == workspace_name,
+                table.kind == "bot",
+                table.status == "open",
+                table.subject_key.in_(cleared),
+            )
+            .returning(table.id)
+            .execution_options(synchronize_session=False)
+        )
+        written += len(result.all())
     for pair, reason in sorted((demoted or {}).items()):
         conflict = func.jsonb_build_array(
             func.jsonb_build_object(
