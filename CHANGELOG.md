@@ -73,6 +73,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 - Cached workspace, session, peer and collection reads no longer join an in-flight read of the same name started by another request in the process. Each request now reads through its own tenant-scoped cache key and lock, and concurrent misses within one tenant still share one read (#1724)
 
+### Changed
+
+- The pair dialectic's prompt states the goal, the reasons and what a good answer looks like, in place of a fixed seven-step workflow, `MANDATORY` verification and deduplication tables, an instruction to write out reasoning before answering, and capitalized `CRITICAL`/`ALWAYS`/`NEVER` emphasis. It keeps the same rules: complete, de-duplicated counts, the latest value for updates, contradictions reported, abstaining when memory is empty. The workspace dialectic prompt is unchanged (#1696)
+
 ## [3.8.0] - 2026-12-04
 
 ### Added
