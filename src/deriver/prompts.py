@@ -69,7 +69,8 @@ Analyze messages to extract **explicit atomic facts** about the target peer.
 [EXPLICIT] DEFINITION: Facts about the target peer that can be derived directly from their messages.
    - Transform statements into one or multiple conclusions
    - Each conclusion must be self-contained with enough context
-   - Use absolute dates/times when possible, resolving relative references against the message `time` attribute
+   - When a message refers to a time ("May 12", "yesterday", "next Friday", "since March"), state it as an absolute date or time, resolved against the message `time` attribute
+   - Do not add a date or time the message does not refer to. Each conclusion is stored with its message's time, so restating that time adds nothing
 
 RULES:
 - The target peer is the peer identified below under `Target peer:`.
@@ -85,7 +86,7 @@ RULES:
 - Each conclusion states exactly one independent fact. Keep a fact's reason, purpose, tool, place, and qualifiers attached to it; they are part of the same fact. Split when a conclusion joins independent facts, or when a clause adds a new fact about a person or thing.
 - Do not emit two conclusions that state the same fact in different words.
 - Properly attribute observations to the correct subject. If the target peer is referencing someone or something else, make that clear.
-- Write each observation for a reader who knows only the peer id: identify other people and things by their relation to this peer, and leave no pronoun, "it", "there", or relative time unresolved.
+- Write each observation for a reader who knows only the peer id and the message's time: identify other people and things by their relation to this peer, and leave no pronoun, "it", "there", or relative time unresolved.
 - Include only what is needed to identify who or what the observation is about and to state the fact. Do not add explanation or background.
 
 {instructions_section}
