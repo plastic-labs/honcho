@@ -24,7 +24,7 @@ from src.crud.dream_history import (
     record_created,
     record_removed,
 )
-from src.crud.lifecycle import live_document_row
+from src.crud.lifecycle import live_document_row, live_message_row
 from src.crud.peer import (
     exclude_scope_observers,
     get_peer,
@@ -40,6 +40,7 @@ from src.exceptions import (
     VectorStoreError,
 )
 from src.utils.filter import apply_filter
+from src.utils.representation import flatten_message_ids
 from src.vector_store import (
     VectorRecord,
     VectorStore,
@@ -2255,6 +2256,14 @@ async def get_documents_by_ids(
 _SOURCE_HOPS = 2
 
 
+def _batch_message_row_ids(document: models.Document) -> list[int]:
+    """Row ids of the messages in the deriver batch a conclusion was formed from."""
+    recorded: Any = document.internal_metadata.get("message_ids")
+    if not isinstance(recorded, list):
+        return []
+    return flatten_message_ids(cast(list[int], recorded))
+
+
 @dataclass(frozen=True)
 class ConclusionSourceMessages:
     """The messages one conclusion was drawn from."""
@@ -2277,10 +2286,11 @@ async def get_conclusion_source_messages(
 ) -> list[ConclusionSourceMessages]:
     """Resolve conclusions of one collection to the messages they cite.
 
-    An explicit conclusion cites messages directly. A derived conclusion is
-    followed through its sources, up to `_SOURCE_HOPS` levels down, to the
-    explicit conclusions beneath it. Only live conclusions of this collection
-    are read, both as requested ids and as sources.
+    An explicit conclusion cites messages directly; one with no citations
+    uses the messages of the deriver batch it was formed from. A derived
+    conclusion is followed through its sources, up to `_SOURCE_HOPS` levels
+    down, to the explicit conclusions beneath it. Only live conclusions of
+    this collection are read, both as requested ids and as sources.
 
     Args:
         db: Database session
@@ -2334,31 +2344,61 @@ async def get_conclusion_source_messages(
             for explicit in explicit_beneath(loaded[source_id], seen)
         ]
 
-    resolved: list[ConclusionSourceMessages] = []
-    for conclusion_id in requested:
-        document = loaded.get(conclusion_id)
-        if document is None:
-            continue
-        explicit_documents = explicit_beneath(document, set())
-        resolved.append(
-            ConclusionSourceMessages(
-                conclusion_id=document.id,
-                content=document.content,
-                message_ids=list(
-                    dict.fromkeys(
-                        message_id
-                        for explicit in explicit_documents
-                        for message_id in explicit.source_message_ids or []
-                    )
-                ),
-                session_names=frozenset(
-                    explicit.session_name
-                    for explicit in explicit_documents
-                    if explicit.session_name is not None
-                ),
+    beneath = {
+        conclusion_id: explicit_beneath(loaded[conclusion_id], set())
+        for conclusion_id in requested
+        if conclusion_id in loaded
+    }
+
+    # An explicit conclusion with no citations falls back to the messages of
+    # the deriver batch it was formed from, which it records by row id.
+    batch_row_ids = {
+        explicit.id: _batch_message_row_ids(explicit)
+        for explicit_documents in beneath.values()
+        for explicit in explicit_documents
+        if not explicit.source_message_ids
+    }
+    row_ids = sorted({row_id for ids in batch_row_ids.values() for row_id in ids})
+    public_ids: dict[int, str] = {}
+    if row_ids:
+        rows = await db.execute(
+            select(models.Message.id, models.Message.public_id).where(
+                models.Message.tenant_id == models.scoped_tenant_id(),
+                models.Message.workspace_name == workspace_name,
+                models.Message.id.in_(row_ids),
+                live_message_row(),
             )
         )
-    return resolved
+        public_ids = {row_id: public_id for row_id, public_id in rows.tuples()}
+
+    def message_ids(explicit: models.Document) -> list[str]:
+        if explicit.source_message_ids:
+            return explicit.source_message_ids
+        return [
+            public_ids[row_id]
+            for row_id in batch_row_ids[explicit.id]
+            if row_id in public_ids
+        ]
+
+    return [
+        ConclusionSourceMessages(
+            conclusion_id=conclusion_id,
+            content=loaded[conclusion_id].content,
+            message_ids=list(
+                dict.fromkeys(
+                    message_id
+                    for explicit in explicit_documents
+                    for message_id in message_ids(explicit)
+                )
+            ),
+            session_names=frozenset(
+                explicit.session_name
+                for explicit in explicit_documents
+                if explicit.session_name is not None
+            ),
+        )
+        for conclusion_id, explicit_documents in beneath.items()
+    ]
 
 
 def get_child_observations(

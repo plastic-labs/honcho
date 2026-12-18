@@ -4,7 +4,7 @@ import datetime
 
 import pytest
 from nanoid import generate as generate_nanoid
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models, schemas
@@ -599,3 +599,95 @@ async def test_unknown_ids_are_absent_and_request_order_is_kept(
     )
 
     assert [r.conclusion_id for r in got] == [second, first]
+
+
+async def _resolve_one(
+    db_session: AsyncSession, workspace_name: str, peer_name: str, doc_id: str
+) -> list[str]:
+    (resolved,) = await crud.get_conclusion_source_messages(
+        db_session,
+        workspace_name,
+        observer=peer_name,
+        observed=peer_name,
+        conclusion_ids=[doc_id],
+    )
+    return resolved.message_ids
+
+
+async def test_an_uncited_explicit_conclusion_falls_back_to_its_batch_messages(
+    db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, peer = sample_data
+    workspace_name, peer_name = workspace.name, peer.name
+    session_name, row_ids, ids = await _seed(db_session, workspace, peer)
+    (doc_id,) = await _add(
+        db_session,
+        _conclusion(
+            workspace_name,
+            peer_name,
+            session_name=session_name,
+            internal_metadata={"message_ids": [row_ids[1], row_ids[0]]},
+        ),
+    )
+
+    assert await _resolve_one(db_session, workspace_name, peer_name, doc_id) == [
+        ids[0],
+        ids[1],
+    ]
+
+
+async def test_a_cited_conclusion_ignores_its_batch_messages(
+    db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, peer = sample_data
+    workspace_name, peer_name = workspace.name, peer.name
+    session_name, row_ids, ids = await _seed(db_session, workspace, peer)
+    (doc_id,) = await _add(
+        db_session,
+        _conclusion(
+            workspace_name,
+            peer_name,
+            session_name=session_name,
+            source_message_ids=[ids[1]],
+            internal_metadata={"message_ids": [row_ids[0]]},
+        ),
+    )
+
+    assert await _resolve_one(db_session, workspace_name, peer_name, doc_id) == [ids[1]]
+
+
+async def test_a_conclusion_with_neither_has_no_messages(
+    db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, peer = sample_data
+    workspace_name, peer_name = workspace.name, peer.name
+    session_name, _row_ids, _ids = await _seed(db_session, workspace, peer)
+    (doc_id,) = await _add(
+        db_session, _conclusion(workspace_name, peer_name, session_name=session_name)
+    )
+
+    assert await _resolve_one(db_session, workspace_name, peer_name, doc_id) == []
+
+
+async def test_the_fallback_skips_deleted_messages(
+    db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, peer = sample_data
+    workspace_name, peer_name = workspace.name, peer.name
+    session_name, row_ids, ids = await _seed(db_session, workspace, peer)
+    await db_session.execute(
+        update(models.Message)
+        .where(models.Message.id == row_ids[0])
+        .values(deleted_at=datetime.datetime.now(datetime.UTC))
+    )
+    (doc_id,) = await _add(
+        db_session,
+        _conclusion(
+            workspace_name,
+            peer_name,
+            session_name=session_name,
+            internal_metadata={"message_ids": row_ids},
+        ),
+    )
+
+    assert await _resolve_one(db_session, workspace_name, peer_name, doc_id) == [ids[1]]

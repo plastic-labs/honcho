@@ -139,6 +139,8 @@ def _seed(url: str) -> dict[str, str]:
                         observed="p",
                         workspace_name="w",
                         session_name="s",
+                        # No citations: its source messages come from this batch.
+                        internal_metadata={"message_ids": [messages[0].id]},
                     )
                     db.add(source)
                     db.flush()
@@ -300,7 +302,9 @@ async def _conclusion_source_messages(db: AsyncSession, source_id: str) -> list[
     resolved = await crud.get_conclusion_source_messages(
         db, "w", observer="p", observed="p", conclusion_ids=[source_id]
     )
-    return [(r.content, r.message_ids) for r in resolved]
+    # The seeded conclusion has no citations, so this also runs the batch lookup.
+    assert [len(r.message_ids) for r in resolved] == [1]
+    return [r.content for r in resolved]
 
 
 async def _semantic_message_search(db: AsyncSession, _source_id: str) -> list[Any]:
