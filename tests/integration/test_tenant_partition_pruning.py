@@ -139,6 +139,8 @@ def _seed(url: str) -> dict[str, str]:
                         observed="p",
                         workspace_name="w",
                         session_name="s",
+                        # No citations: its source messages come from this batch.
+                        internal_metadata={"message_ids": [messages[0].id]},
                     )
                     db.add(source)
                     db.flush()
@@ -294,6 +296,15 @@ async def _conclusions_by_source(db: AsyncSession, source_id: str) -> list[Any]:
 async def _child_observations(db: AsyncSession, source_id: str) -> list[Any]:
     stmt = crud.get_child_observations("w", source_id)
     return [d.content for d in (await db.execute(stmt)).scalars()]
+
+
+async def _conclusion_source_messages(db: AsyncSession, source_id: str) -> list[Any]:
+    resolved = await crud.get_conclusion_source_messages(
+        db, "w", observer="p", observed="p", conclusion_ids=[source_id]
+    )
+    # The seeded conclusion has no citations, so this also runs the batch lookup.
+    assert [len(r.message_ids) for r in resolved] == [1]
+    return [r.content for r in resolved]
 
 
 async def _semantic_message_search(db: AsyncSession, _source_id: str) -> list[Any]:
@@ -463,6 +474,7 @@ _CASES: dict[str, _Case] = {
     "session messages read": _session_messages,
     "conclusions read with a source filter": _conclusions_by_source,
     "reasoning chain read": _child_observations,
+    "conclusion source messages read": _conclusion_source_messages,
     "message_embeddings search": _semantic_message_search,
     "message grep": _message_grep,
     "message full-text search": _message_fulltext_search,

@@ -104,6 +104,7 @@ SEARCH_TOOL_NAMES = frozenset(
         "get_recent_observations",
         "get_session_summaries",
         "search_memory",
+        "get_source_messages",
         "search_messages",
     }
 )
@@ -955,6 +956,7 @@ Create deductive observations by finding logical implications in what's already 
 Explore what's actually in memory. Use these tools freely:
 - `get_recent_observations` - See what's been learned recently
 - `search_memory` - Search for specific topics
+- `get_source_messages` - Read the messages a conclusion was drawn from (pass its [id:xxx])
 - `search_messages` - See actual conversation content
 
 Spend a few tool calls understanding the landscape before creating anything.
@@ -998,7 +1000,7 @@ Use `create_observations_deductive`.
 1. Don't explain your reasoning - just call tools
 2. Create observations based on what you ACTUALLY FIND, not what you expect
 3. Always include source_ids linking to the observations you're synthesizing
-4. Copy source_ids exactly from the [id:xxx] shown in observation results - `search_messages` results have no ID and cannot be cited; invented IDs are discarded
+4. Copy source_ids exactly from the [id:xxx] shown in observation results - messages from `get_source_messages` and `search_messages` have no ID and cannot be cited; invented IDs are discarded
 5. Empty or missing source_ids will be rejected
 6. Delete outdated observations - don't leave duplicates
 7. Quality over quantity - fewer good deductions beat many weak ones
@@ -1110,6 +1112,7 @@ Create inductive observations by finding patterns across multiple observations. 
 Explore broadly to find patterns. Use these tools:
 - `get_recent_observations` - Recent learnings
 - `search_memory` - Topic-specific search
+- `get_source_messages` - Read the messages a conclusion was drawn from (pass its [id:xxx])
 - `search_messages` - Actual conversation content
 
 Look at BOTH explicit observations AND deductive ones. Patterns often emerge from synthesizing across both levels.
@@ -1158,7 +1161,7 @@ Use `create_observations_inductive`.
 3. Confidence based on evidence count: 2=low, 3-4=medium, 5+=high
 4. Look for HOW things change over time, not just static facts
 5. Include source_ids - always link back to evidence
-6. Copy source_ids exactly from the [id:xxx] shown in observation results - `search_messages` results have no ID and cannot be cited; invented IDs are discarded
+6. Copy source_ids exactly from the [id:xxx] shown in observation results - messages from `get_source_messages` and `search_messages` have no ID and cannot be cited; invented IDs are discarded
 7. Empty or missing source_ids will be rejected
 8. When you are finished, do not output a summary of what you did - output only the token DONE"""
 
