@@ -16,7 +16,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HookContext } from '../src/common.js'
-import { captureInstructions } from '../src/session-start.js'
+import {
+  captureFailedContext,
+  captureInstructions,
+} from '../src/session-start.js'
 import { outputValidator } from './spec.js'
 
 const HOOK = join(import.meta.dir, '..', 'dist', 'hook.mjs')
@@ -283,6 +286,28 @@ describe('hooks', () => {
     }
   }, 15_000)
 
+  test('a refused credential is not mistaken for working capture', async () => {
+    const refusing = Bun.serve({
+      port: 0,
+      fetch: () => Response.json({ detail: 'bad key' }, { status: 401 }),
+    })
+    try {
+      writeConfig({
+        ...signedIn(),
+        baseUrl: `http://127.0.0.1:${refusing.port}`,
+      })
+      const out = parsed(
+        await runHook('session-start', { ...start, cwd: project }),
+        'sessionStartOutput'
+      )
+      expect(out.additional_context).toContain('refused')
+      expect(out.additional_context).toContain('not being recorded')
+      expect(out.additional_context).not.toContain('records the user')
+    } finally {
+      refusing.stop(true)
+    }
+  })
+
   test('an empty prompt is ignored', async () => {
     writeConfig(signedIn())
     expect(await runHook('user-prompt-submit', prompt('   '))).toBe('')
@@ -305,5 +330,11 @@ describe('capture instructions', () => {
     expect(text).toContain(
       'workspace_id "agent-plugin", session_id "agent-my-project" and one message from peer_id "agent"'
     )
+  })
+
+  test('on Honcho cloud a refused credential sends the agent back to recording both sides', () => {
+    const text = captureFailedContext(ctx('https://api.honcho.dev'))
+    expect(text).toContain('record both sides')
+    expect(text).not.toContain('never record them yourself')
   })
 })

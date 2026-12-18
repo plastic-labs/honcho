@@ -4,14 +4,20 @@
  * agent needs to record its own replies.
  */
 import {
+  ConnectionError,
+  RateLimitError,
+  ServerError,
+  TimeoutError,
+} from '@honcho-ai/sdk'
+import {
   emitContext,
   ensurePeers,
   type HookContext,
   isCloud,
   log,
   readInput,
+  settle,
   setup,
-  withTimeout,
 } from './common.js'
 
 const RECALL_BUDGET_MS = 4_000
@@ -27,6 +33,22 @@ export const SIGNED_OUT_CONTEXT = [
   "Honcho's automatic capture is signed out: its sign-in expired, so this conversation is not being recorded.",
   'Memory still works through the honcho MCP tools. Follow the honcho-memory skill and record both sides of each exchange yourself, and offer the user the honcho-setup skill to sign in again.',
 ].join('\n')
+
+/** Honcho refused the hooks' credential: say so, so prompts aren't silently lost. */
+export function captureFailedContext(ctx: HookContext): string {
+  const { baseUrl } = ctx.config
+  if (!isCloud(baseUrl))
+    return [
+      '[Honcho memory]',
+      `The self-hosted Honcho at ${baseUrl} refused this plugin's automatic capture, so this conversation is not being recorded.`,
+      'The honcho MCP server in this plugin reaches Honcho cloud, not that server, so do not record with it. Offer the user the honcho-setup skill to check the key.',
+    ].join('\n')
+  return [
+    '[Honcho memory]',
+    "Honcho refused this plugin's automatic capture, so this conversation's prompts are not being recorded.",
+    'Memory still works through the honcho MCP tools. Follow the honcho-memory skill and record both sides of each exchange yourself, and offer the user the honcho-setup skill to check the sign-in.',
+  ].join('\n')
+}
 
 export function captureInstructions(ctx: HookContext): string {
   const { workspace, baseUrl } = ctx.config
@@ -46,6 +68,13 @@ export function captureInstructions(ctx: HookContext): string {
     `As the last step before you answer, record your reply: one add_messages_to_session call on the honcho MCP server with workspace_id "${workspace}", session_id "${ctx.sessionId}" and one message from peer_id "${ctx.aiPeerId}" holding your reply as prose (drop code blocks longer than a dozen lines, replace secrets with [redacted]). If the honcho tools are unavailable or fail, skip it and carry on.`,
     'Use get_peer_context, search or chat on the honcho MCP server when more context would help, and create_conclusions when the user states a durable preference.',
   ].join('\n')
+}
+
+/** Honcho was out of reach, as opposed to refusing the request. */
+function unavailable(error: unknown): boolean {
+  return [TimeoutError, ConnectionError, ServerError, RateLimitError].some(
+    (kind) => error instanceof kind
+  )
 }
 
 /** Every network call of the recall, so one budget bounds them all. */
@@ -69,7 +98,12 @@ export async function sessionStart(): Promise<void> {
   if (s.kind === 'off') return
   const { ctx } = s
 
-  const recalled = await withTimeout(recall(ctx), RECALL_BUDGET_MS)
+  const outcome = await settle(recall(ctx), RECALL_BUDGET_MS)
+  if ('error' in outcome && !unavailable(outcome.error)) {
+    log('session-start', `Honcho refused: ${String(outcome.error)}`)
+    return emitContext(captureFailedContext(ctx))
+  }
+  const recalled = 'value' in outcome ? outcome.value : undefined
   const { context, summaries } = recalled ?? {}
 
   const parts = [captureInstructions(ctx)]

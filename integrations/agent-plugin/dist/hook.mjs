@@ -17200,6 +17200,18 @@ function hostSettings() {
   const block = effectiveBlock(readConfigFile(), HOST);
   return { promptContext: block.promptContext === true };
 }
+function settle(promise, ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve({ timedOut: true }), ms);
+    promise.then((value) => {
+      clearTimeout(timer);
+      resolve({ value });
+    }, (error) => {
+      clearTimeout(timer);
+      resolve({ error });
+    });
+  });
+}
 function withTimeout(promise, ms) {
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve(undefined), ms);
@@ -17286,6 +17298,7 @@ function emitContext(text) {
 }
 
 // src/session-start.ts
+var import_sdk2 = __toESM(require_dist(), 1);
 var RECALL_BUDGET_MS = 4000;
 var MAX_REPRESENTATION_CHARS = 3000;
 var MAX_SUMMARY_CHARS = 1500;
@@ -17298,6 +17311,22 @@ var SIGNED_OUT_CONTEXT = [
   "Memory still works through the honcho MCP tools. Follow the honcho-memory skill and record both sides of each exchange yourself, and offer the user the honcho-setup skill to sign in again."
 ].join(`
 `);
+function captureFailedContext(ctx) {
+  const { baseUrl } = ctx.config;
+  if (!isCloud(baseUrl))
+    return [
+      "[Honcho memory]",
+      `The self-hosted Honcho at ${baseUrl} refused this plugin's automatic capture, so this conversation is not being recorded.`,
+      "The honcho MCP server in this plugin reaches Honcho cloud, not that server, so do not record with it. Offer the user the honcho-setup skill to check the key."
+    ].join(`
+`);
+  return [
+    "[Honcho memory]",
+    "Honcho refused this plugin's automatic capture, so this conversation's prompts are not being recorded.",
+    "Memory still works through the honcho MCP tools. Follow the honcho-memory skill and record both sides of each exchange yourself, and offer the user the honcho-setup skill to check the sign-in."
+  ].join(`
+`);
+}
 function captureInstructions(ctx) {
   const { workspace, baseUrl } = ctx.config;
   const header = [
@@ -17317,6 +17346,9 @@ function captureInstructions(ctx) {
     "Use get_peer_context, search or chat on the honcho MCP server when more context would help, and create_conclusions when the user states a durable preference."
   ].join(`
 `);
+}
+function unavailable(error) {
+  return [import_sdk2.TimeoutError, import_sdk2.ConnectionError, import_sdk2.ServerError, import_sdk2.RateLimitError].some((kind) => error instanceof kind);
 }
 async function recall(ctx) {
   const [user, session] = await Promise.all([
@@ -17342,7 +17374,12 @@ async function sessionStart() {
   if (s.kind === "off")
     return;
   const { ctx } = s;
-  const recalled = await withTimeout(recall(ctx), RECALL_BUDGET_MS);
+  const outcome = await settle(recall(ctx), RECALL_BUDGET_MS);
+  if ("error" in outcome && !unavailable(outcome.error)) {
+    log("session-start", `Honcho refused: ${String(outcome.error)}`);
+    return emitContext(captureFailedContext(ctx));
+  }
+  const recalled = "value" in outcome ? outcome.value : undefined;
   const { context, summaries } = recalled ?? {};
   const parts = [captureInstructions(ctx)];
   const card = context?.peerCard?.filter(Boolean) ?? [];

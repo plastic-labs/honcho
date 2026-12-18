@@ -117,6 +117,26 @@ export function hostSettings(): { promptContext: boolean } {
   return { promptContext: block.promptContext === true }
 }
 
+/** Like withTimeout, but tells a rejection apart from running out of time. */
+export function settle<T>(
+  promise: Promise<T>,
+  ms: number
+): Promise<{ value: T } | { error: unknown } | { timedOut: true }> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve({ timedOut: true }), ms)
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve({ value })
+      },
+      (error) => {
+        clearTimeout(timer)
+        resolve({ error })
+      }
+    )
+  })
+}
+
 export function withTimeout<T>(
   promise: Promise<T>,
   ms: number
