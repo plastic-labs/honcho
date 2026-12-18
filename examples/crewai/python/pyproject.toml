@@ -6,10 +6,10 @@ readme = "README.md"
 requires-python = ">=3.10,<3.14"
 license = {text = "AGPL-3.0-or-later"}
 authors = [
-    {name = "Plastic Labs", email = "hello@plasticlabs.ai"}
+    {name = "Plastic Labs", email = "support@honcho.dev"}
 ]
 maintainers = [
-    {name = "Plastic Labs", email = "hello@plasticlabs.ai"}
+    {name = "Plastic Labs", email = "support@honcho.dev"}
 ]
 keywords = [
     "honcho",

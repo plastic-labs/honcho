@@ -125,7 +125,7 @@ ConclusionScopeAio = ConclusionsViewAio
 
 
 __author__ = "Plastic Labs"
-__email__ = "hello@plasticlabs.ai"
+__email__ = "support@honcho.dev"
 
 __all__ = [
     # Client

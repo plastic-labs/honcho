@@ -2,7 +2,7 @@
   "name": "@honcho-ai/sdk",
   "version": "2.12.0",
   "description": "Official DX Optimized TypeScript SDK for Honcho",
-  "author": "Plastic Labs <hello@plasticlabs.ai>",
+  "author": "Plastic Labs <support@honcho.dev>",
   "license": "Apache-2.0",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
