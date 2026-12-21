@@ -46,7 +46,10 @@ class DialecticMixin:
         return True
 
     def _auto_recall(self) -> bool:
-        """Whether the per-turn chat injection runs (``autoRecall``). Off, Honcho is reached through its tools only."""
+        """Whether the per-turn chat injection runs (``autoRecall``). Off, Honcho is reached through its tools only.
+        Never in a cron run: it is one turn long, so the billed answer would arrive after it ended."""
+        if getattr(self, "_cron_run", False):
+            return False
         return getattr(self._config, "auto_recall", True) is not False
 
     @property

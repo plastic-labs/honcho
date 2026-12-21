@@ -21,9 +21,18 @@ def _config(tmp_path, **block) -> HonchoClientConfig:
 
 def _saved(tmp_path, platform="cli", author=None, **block) -> list[tuple[str, str]]:
     """What one turn stores."""
-    provider, messages = HonchoMemoryProvider(), []
+    provider = HonchoMemoryProvider()
     provider._config = _config(tmp_path, **block)
     provider._platform = platform
+    messages = _store_into(provider)
+    provider.sync_turn(PROMPT[1], REPLY[1], turn_author=author)
+    provider._sync_thread.join(timeout=5)
+    return messages
+
+
+def _store_into(provider: HonchoMemoryProvider) -> list[tuple[str, str]]:
+    """Give ``provider`` a ready session; the returned list collects what it writes."""
+    messages: list[tuple[str, str]] = []
     provider._session_key = "chat"
     provider._session_initialized = True
     provider._manager = SimpleNamespace(
@@ -34,8 +43,6 @@ def _saved(tmp_path, platform="cli", author=None, **block) -> list[tuple[str, st
         assistant_peer_id=lambda: "hermes",
         save=lambda session: None,
     )
-    provider.sync_turn(PROMPT[1], REPLY[1], turn_author=author)
-    provider._sync_thread.join(timeout=5)
     return messages
 
 
@@ -84,8 +91,18 @@ def test_another_bots_one_shot_message_stays_under_that_bot(tmp_path, one_shot):
     assert _saved(tmp_path, author=bot, machineTurns="agent-only") == [PROMPT, REPLY]
 
 
+@pytest.mark.parametrize(
+    "context",
+    [
+        {"platform": "cron", "agent_context": "cron"},
+        {"platform": "telegram", "agent_context": "cron"},
+        {"platform": "cron", "agent_context": "primary"},
+    ],
+)
 @pytest.mark.parametrize("value, active", [("agent-only", True), ("full", False)])
-def test_cron_runs_join_honcho_only_when_opted_in(tmp_path, monkeypatch, value, active):
+def test_cron_runs_join_honcho_only_when_opted_in(
+    tmp_path, monkeypatch, value, active, context
+):
     config = _config(tmp_path, machineTurns=value)
     monkeypatch.setattr(
         HonchoClientConfig, "from_global_config", lambda *a, **k: config
@@ -97,10 +114,17 @@ def test_cron_runs_join_honcho_only_when_opted_in(tmp_path, monkeypatch, value, 
         lambda self, **kw: started.append(1),
     )
     provider = HonchoMemoryProvider()
-    provider.initialize("cron_1", platform="cron", agent_context="cron")
+    provider.initialize("cron_1", **context)
 
     assert bool(started) is active
     assert provider._writes_enabled() is active
+    assert provider._auto_recall() is False
+
+    messages = _store_into(provider)
+    provider.sync_turn(PROMPT[1], REPLY[1])
+    if active:
+        provider._sync_thread.join(timeout=5)
+    assert messages == ([REPLY] if active else [])
 
 
 def test_the_panel_offers_both_values():

@@ -5,17 +5,36 @@ from plugins.memory.config_schema import (
     KIND_BOOL,
     KIND_JSON,
     KIND_SECRET,
-    KIND_SELECT,
     KIND_TEXT,
     ProviderConfigSchema,
     ProviderField,
-    ProviderFieldOption,
 )
 
 # Older Hermes has no STORAGE_PROVIDER; newer Hermes has no STORAGE_HONCHO_HOST_BLOCK.
 _STORAGE = (
     getattr(_core_schema, "STORAGE_PROVIDER", None)
     or _core_schema.STORAGE_HONCHO_HOST_BLOCK
+)
+
+# A dropdown where this Hermes has one, else a text field: a missing name here would stop the whole plugin loading.
+_KIND_SELECT = getattr(_core_schema, "KIND_SELECT", None)
+_Option = getattr(_core_schema, "ProviderFieldOption", None)
+
+
+def _choice(*options: tuple[str, str, str]) -> tuple[str, dict]:
+    """The kind and extra arguments of a field with fixed values, each (value, label, description)."""
+    if _KIND_SELECT is None or _Option is None:
+        return KIND_TEXT, {}
+    return _KIND_SELECT, {"options": tuple(_Option(*o) for o in options)}
+
+
+_MACHINE_TURNS_KIND, _MACHINE_TURNS_OPTIONS = _choice(
+    ("full", "Whole turn", "Prompt and reply. Cron runs are skipped."),
+    (
+        "agent-only",
+        "Agent's reply only",
+        "The prompt is never saved as yours. Cron runs save their reply too.",
+    ),
 )
 
 
@@ -118,21 +137,12 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         _field(
             "machineTurns",
             "Automated runs",
-            KIND_SELECT,
+            _MACHINE_TURNS_KIND,
             "What to save from runs no person is typing in: one-shot chat -q runs, Kanban workers, cron jobs and "
-            "webhooks.",
+            "webhooks: full or agent-only.",
             default="full",
-            options=(
-                ProviderFieldOption(
-                    "full", "Whole turn", "Prompt and reply. Cron runs are skipped."
-                ),
-                ProviderFieldOption(
-                    "agent-only",
-                    "Agent's reply only",
-                    "The prompt is never saved as yours. Cron runs save their reply too.",
-                ),
-            ),
             group="Identity",
+            **_MACHINE_TURNS_OPTIONS,
         ),
         _field(
             "observeAi",

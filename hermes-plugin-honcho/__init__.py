@@ -325,6 +325,7 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             False  # cron, flush and sub-agent contexts disable the plugin entirely
         )
         self._skipped_context = "cron"
+        self._cron_run = False
         # Where Hermes runs this chat (``cli``, ``telegram``, ``a2a``, ``webhook``, ...).
         self._platform = "cli"
         # An API-server session waits for its first turn to learn who the user is (_adopt_api_author).
@@ -463,11 +464,11 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             # Hermes starts the provider for a sub-agent only to satisfy compression.checkpoint_required; its
             # turns are never synced, so a session for it would stay empty.
             subagent = "subagent" in (agent_context, platform)
-            cron = "cron" in (agent_context, platform)
+            self._cron_run = "cron" in (agent_context, platform)
             if (
                 subagent
                 or agent_context == "flush"
-                or (cron and not _cron_replies_saved())
+                or (self._cron_run and not _cron_replies_saved())
             ):
                 logger.debug(
                     "Honcho skipped: cron/flush/sub-agent context (agent_context=%s, platform=%s)",
@@ -1360,7 +1361,9 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         bot_author = bool(author.get("is_bot"))
         reason = _machine_written(user_content, bot_author=bot_author)
         if not reason and self._agent_only_machine_turns():
-            reason = _automated_run(self._platform, bot_author=bot_author)
+            reason = _automated_run(
+                "cron" if self._cron_run else self._platform, bot_author=bot_author
+            )
         if reason:
             logger.debug(
                 "Honcho sync keeps only the reply of a turn Hermes wrote (%s)", reason

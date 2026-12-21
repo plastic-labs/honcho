@@ -109,7 +109,7 @@ Turning `pinUserPeer` off later doesn't move memory: what was learned while pinn
 
 **Bot DMs.** When another bot or Hermes profile DMs the agent, the turn never reaches the human's session. With `a2aSessions` on, it is saved in a session of its own per sending bot; off, bot turns aren't saved. During a bot's turn, `honcho_conclude` and `honcho_profile` refuse writes, since conclusions and profiles describe the human. Peers on Hermes' A2A platform count as bots: each one becomes the peer `a2a-<name>`, and an alias for one is keyed `a2a:<name>`.
 
-**Automated runs.** A one-shot run (`hermes chat -q` outside a terminal, or `hermes -z`) carries no sign of who wrote its prompt, so by default the prompt is saved as yours, even when another agent launched it. With `machineTurns: "agent-only"`, one-shot runs, Kanban workers and webhook turns save only the agent's reply, and cron runs, otherwise skipped, use Honcho and save their reply. One-shot runs you launch yourself are treated the same way. `hermes chat -q` in a terminal opens a normal chat and is saved whole.
+**Automated runs.** A one-shot run (`hermes chat -q` outside a terminal, or `hermes -z`) carries no sign of who wrote its prompt, so by default the prompt is saved as yours, even when another agent launched it. With `machineTurns: "agent-only"`, one-shot runs, Kanban workers and webhook turns save only the agent's reply, and cron runs, otherwise skipped, use Honcho (without automatic recall) and save their reply. One-shot runs you launch yourself are treated the same way. `hermes chat -q` in a terminal opens a normal chat and is saved whole.
 
 ## Multiple profiles
 

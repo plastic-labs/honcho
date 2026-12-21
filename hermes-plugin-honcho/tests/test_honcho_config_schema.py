@@ -4,11 +4,16 @@ Asserts on this plugin's CONFIG_SCHEMA directly: Hermes' `get_provider_config_sc
 registry lookup resolves its bundled copy, not this one.
 """
 
+import importlib.util
+
+import plugins.memory.config_schema as core_schema
+from hermes_plugin_honcho import config_schema
 from hermes_plugin_honcho.config_schema import CONFIG_SCHEMA as provider
 from plugins.memory.config_schema import (
     KIND_BOOL,
     KIND_JSON,
     KIND_SECRET,
+    KIND_TEXT,
     STORAGE_PROVIDER,
 )
 
@@ -56,3 +61,15 @@ def test_api_key_is_a_secret_bound_to_env():
 def test_every_field_lives_in_the_host_block():
     # Schema 2: the plugin reads only hosts.<host>, so older Hermes' host-block storage must write there too.
     assert {f.key for f in provider.fields if f.scope != "host"} == set()
+
+
+def test_loads_on_a_hermes_without_select_fields(monkeypatch):
+    """The plugin imports this file at load, so a missing core name would turn memory off entirely."""
+    monkeypatch.delattr(core_schema, "KIND_SELECT")
+    monkeypatch.delattr(core_schema, "ProviderFieldOption")
+    spec = importlib.util.spec_from_file_location("old_core", config_schema.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    field = next(f for f in module.CONFIG_SCHEMA.fields if f.key == "machineTurns")
+    assert field.kind == KIND_TEXT
