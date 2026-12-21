@@ -42,6 +42,10 @@ interface Seen {
   headers: Record<string, string>
 }
 const seen: Seen[] = []
+/** Lets a test answer a request itself; undefined falls through to the mock. */
+let respond:
+  | ((method: string, path: string) => Response | undefined)
+  | undefined
 let server: ReturnType<typeof Bun.serve>
 let home: string
 let project: string
@@ -62,6 +66,8 @@ beforeAll(() => {
       })
       seen.push({ method: req.method, path: url.pathname, body, headers })
       const p = url.pathname
+      const answer = respond?.(req.method, p)
+      if (answer) return answer
       const ws = p.split('/')[3] ?? 'agent-plugin'
       const base = {
         workspace_id: ws,
@@ -115,6 +121,7 @@ afterAll(() => {
 
 beforeEach(() => {
   seen.length = 0
+  respond = undefined
   rmSync(join(home, '.honcho'), { recursive: true, force: true })
 })
 
@@ -328,6 +335,47 @@ describe('hooks', () => {
     } finally {
       refusing.stop(true)
     }
+  })
+
+  test.each([
+    ['peers', /\/sessions\/[^/]+\/peers$/],
+    ['context', /\/context$/],
+    ['summaries', /\/summaries$/],
+  ])('a credential refused on %s is not mistaken for working capture', async (_, route) => {
+    writeConfig(signedIn())
+    respond = (_method, path) =>
+      route.test(path)
+        ? Response.json({ detail: 'forbidden' }, { status: 403 })
+        : undefined
+    const out = parsed(
+      await runHook('session-start', { ...start, cwd: project }),
+      'sessionStartOutput'
+    )
+    expect(out.additional_context).toContain('refused')
+    expect(out.additional_context).not.toContain('records the user')
+  })
+
+  test('a write that may have landed is not sent again', async () => {
+    writeConfig(signedIn())
+    respond = (method, path) =>
+      method === 'POST' && path.endsWith('/messages')
+        ? Response.json({ detail: 'boom' }, { status: 500 })
+        : undefined
+    await runHook('user-prompt-submit', prompt('hello'))
+    expect(seen.filter((r) => r.path.endsWith('/messages'))).toHaveLength(1)
+  })
+
+  test('a write to a missing session adds the peers and retries once', async () => {
+    writeConfig(signedIn())
+    let writes = 0
+    respond = (method, path) =>
+      method === 'POST' && path.endsWith('/messages') && writes++ === 0
+        ? Response.json({ detail: 'not found' }, { status: 404 })
+        : undefined
+    await runHook('user-prompt-submit', prompt('hello'))
+    const paths = seen.map((r) => r.path)
+    expect(paths.filter((p) => p.endsWith('/messages'))).toHaveLength(2)
+    expect(paths.some((p) => /\/sessions\/[^/]+\/peers$/.test(p))).toBe(true)
   })
 
   test('an empty prompt is ignored', async () => {

@@ -4,7 +4,9 @@
  * agent needs to record its own replies.
  */
 import {
+  AuthenticationError,
   ConnectionError,
+  PermissionDeniedError,
   RateLimitError,
   ServerError,
   TimeoutError,
@@ -77,6 +79,19 @@ function unavailable(error: unknown): boolean {
   )
 }
 
+/** Skip a failed read, unless Honcho refused the credential. */
+function skipUnlessRefused(what: string) {
+  return (error: unknown): undefined => {
+    if (
+      error instanceof AuthenticationError ||
+      error instanceof PermissionDeniedError
+    )
+      throw error
+    log('session-start', `${what}: ${String(error)}`)
+    return undefined
+  }
+}
+
 /** Every network call of the recall, so one budget bounds them all. */
 async function recall(ctx: HookContext) {
   const [user, session] = await Promise.all([
@@ -84,9 +99,9 @@ async function recall(ctx: HookContext) {
     ctx.honcho.session(ctx.sessionId),
   ])
   const [, context, summaries] = await Promise.all([
-    ensurePeers(ctx).catch((e) => log('session-start', `peers: ${String(e)}`)),
-    user.context({ maxConclusions: 12 }).catch(() => undefined),
-    session.summaries().catch(() => undefined),
+    ensurePeers(ctx).catch(skipUnlessRefused('peers')),
+    user.context({ maxConclusions: 12 }).catch(skipUnlessRefused('context')),
+    session.summaries().catch(skipUnlessRefused('summaries')),
   ])
   return { context, summaries }
 }

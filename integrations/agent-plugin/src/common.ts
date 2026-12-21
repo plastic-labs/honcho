@@ -16,7 +16,7 @@ import {
   readConfigFile,
   telemetryHeaders,
 } from '@honcho-ai/harness-plugin-core'
-import { Honcho } from '@honcho-ai/sdk'
+import { Honcho, NotFoundError } from '@honcho-ai/sdk'
 import { signInExpired } from './credential.js'
 import {
   AI_PEER,
@@ -229,7 +229,7 @@ export async function ensurePeers(ctx: HookContext): Promise<void> {
   ])
 }
 
-/** Record one message; if the session or peers are missing, create them and retry once. */
+/** Record one message; if the session or a peer is missing, add the peers and retry once. */
 export async function record(
   ctx: HookContext,
   peerId: string,
@@ -242,10 +242,9 @@ export async function record(
   try {
     await session.addMessages([message])
   } catch (first) {
-    log(
-      'record',
-      `first attempt failed, adding peers and retrying: ${String(first)}`
-    )
+    // After a timeout or a server error the message may already be stored.
+    if (!(first instanceof NotFoundError)) throw first
+    log('record', `session or peer missing, retrying: ${String(first)}`)
     await ensurePeers(ctx)
     await session.addMessages([message])
   }

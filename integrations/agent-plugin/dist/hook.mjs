@@ -17294,7 +17294,9 @@ async function record(ctx, peerId, content, metadata) {
   try {
     await session.addMessages([message]);
   } catch (first) {
-    log("record", `first attempt failed, adding peers and retrying: ${String(first)}`);
+    if (!(first instanceof import_sdk.NotFoundError))
+      throw first;
+    log("record", `session or peer missing, retrying: ${String(first)}`);
     await ensurePeers(ctx);
     await session.addMessages([message]);
   }
@@ -17361,19 +17363,23 @@ function captureInstructions(ctx) {
 function unavailable(error) {
   return [import_sdk2.TimeoutError, import_sdk2.ConnectionError, import_sdk2.ServerError, import_sdk2.RateLimitError].some((kind) => error instanceof kind);
 }
+function skipUnlessRefused(what) {
+  return (error) => {
+    if (error instanceof import_sdk2.AuthenticationError || error instanceof import_sdk2.PermissionDeniedError)
+      throw error;
+    log("session-start", `${what}: ${String(error)}`);
+    return;
+  };
+}
 async function recall(ctx) {
   const [user, session] = await Promise.all([
     ctx.honcho.peer(ctx.userPeerId),
     ctx.honcho.session(ctx.sessionId)
   ]);
   const [, context, summaries] = await Promise.all([
-    ensurePeers(ctx).catch((e) => log("session-start", `peers: ${String(e)}`)),
-    user.context({ maxConclusions: 12 }).catch(() => {
-      return;
-    }),
-    session.summaries().catch(() => {
-      return;
-    })
+    ensurePeers(ctx).catch(skipUnlessRefused("peers")),
+    user.context({ maxConclusions: 12 }).catch(skipUnlessRefused("context")),
+    session.summaries().catch(skipUnlessRefused("summaries"))
   ]);
   return { context, summaries };
 }
