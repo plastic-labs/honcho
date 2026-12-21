@@ -29,14 +29,9 @@ _TOOL_COVERAGE: tuple[tuple[str, str], ...] = (
     ("get_recent_observations", "the newest conclusions, most recent first"),
     (
         "search_messages",
-        "raw conversation messages, ranked by meaning; results carry no ids",
+        "raw conversation messages, by meaning, by exact text or within a date "
+        + "range; results carry no ids",
     ),
-    ("grep_messages", "raw conversation messages, by exact text"),
-    (
-        "search_messages_temporal",
-        "raw conversation messages by meaning, within a date range",
-    ),
-    ("get_messages_by_date_range", "raw conversation messages within a date range"),
 )
 
 

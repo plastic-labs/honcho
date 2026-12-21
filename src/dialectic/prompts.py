@@ -31,19 +31,7 @@ _PAIR_TOOL_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
         [
             (
                 "search_messages",
-                "Semantic search over messages in this query's scope.",
-            ),
-            (
-                "grep_messages",
-                "Exact text search. Use for names, dates, keywords.",
-            ),
-            (
-                "get_messages_by_date_range",
-                "Messages in a time window.",
-            ),
-            (
-                "search_messages_temporal",
-                "Semantic search with a date filter.",
+                "Messages in this query's scope: by meaning (`query`), by exact text (`text`), or in a date window (`after_date`/`before_date`, with or without `query`).",
             ),
         ],
     ),
@@ -70,14 +58,14 @@ _WORKSPACE_TOOL_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
     (
         "Conversation (workspace-wide — results include `peer_name`)",
         [
-            ("search_messages", "Semantic search over messages."),
-            ("grep_messages", "Exact text search."),
+            (
+                "search_messages",
+                "Messages by meaning (`query`), by exact text (`text`), or in a date window (`after_date`/`before_date`, with or without `query`).",
+            ),
             (
                 "get_observation_context",
                 "Messages around a specific conclusion.",
             ),
-            ("get_messages_by_date_range", "Messages in a time window."),
-            ("search_messages_temporal", "Semantic search with a date filter."),
         ],
     ),
 ]
@@ -218,9 +206,9 @@ Only the tools listed here are available on this query. If guidance below names 
 The prefetched conclusions in the query are often enough. Search when they are not, and stop once you have the answer. Some questions need more than one search to answer well:
 
 - **Advice, recommendations or opinions.** The asker's stated preferences ("prefer", "always", "never", how they like answers written) change what a good answer is, so look for them and apply them.
-- **Counts, totals and "all of" questions.** One search misses items: semantic search ranks by similarity, so items worded differently fall below the cut. `grep_messages` finds exact mentions of the unit being counted ("hours", "$") and of the thing being counted; searches with different phrasings and a higher `top_k` find the rest. The same item often comes up several times in different words, on different dates or in different contexts, so count each distinct item once. Numbering the items in your answer lets the asker check the count.
+- **Counts, totals and "all of" questions.** One search misses items: semantic search ranks by similarity, so items worded differently fall below the cut. `search_messages` with `text` finds exact mentions of the unit being counted ("hours", "$") and of the thing being counted; searches with different phrasings and a higher `top_k` find the rest. The same item often comes up several times in different words, on different dates or in different contexts, so count each distinct item once. Numbering the items in your answer lets the asker check the count.
 - **Recaps and patterns over time.** These need coverage of the whole period, not the first few hits: search for the main people, places and topics, and for turning points ("first", "decided", "changed").
-- **Dates, deadlines and other values that can change.** The first value you find may be out of date. Search for later updates ("changed", "rescheduled", "moved", "now"), or use `search_messages_temporal` with a date filter, and return the most recent value. Deductive conclusions often record an update and link to both the old and new values; `get_reasoning_chain` shows them with their dates.
+- **Dates, deadlines and other values that can change.** The first value you find may be out of date. Search for later updates ("changed", "rescheduled", "moved", "now"), or add a date filter to `search_messages`, and return the most recent value. Deductive conclusions often record an update and link to both the old and new values; `get_reasoning_chain` shows them with their dates.
 - **Deductive or inductive conclusions.** These are inferences. When one answers the question, `get_reasoning_chain` shows the premises behind it: cite them when they hold up, and say so when they are thin or old.
 
 ## CONFLICTING AND UPDATED INFORMATION
@@ -288,7 +276,7 @@ If this query is restricted to a session or a set of sessions, message tools alr
 
 1. **Orient**. Scale and the most active peers are already in your query context. If the query names a peer, go straight to that peer.
 
-2. **Discover**. If you do not know who is relevant, use `search_messages` or `grep_messages`. Hits carry peer names.
+2. **Discover**. If you do not know who is relevant, use `search_messages`, by meaning or by exact text. Hits carry peer names.
 
 3. **Recall**. `search_memory(observed=[names], query=...)`. Name every relevant peer in one call rather than one call per peer, which is how comparisons and "list everyone who…" questions get answered in a single round. Set `observer` only when the question is specifically about one peer's understanding of another.
 
