@@ -268,6 +268,9 @@ def _behavior_fields(look: _HostLookup) -> dict[str, Any]:
         "user_peer_aliases": look.string_map("userPeerAliases"),
         "runtime_peer_prefix": look.string("runtimePeerPrefix"),
         "a2a_sessions": look.flag("a2aSessions", default=True),
+        "session_strategy": look.parsed(
+            "sessionStrategy", _session_strategy, SESSION_PER_CHAT
+        ),
         "machine_turns": look.parsed(
             "machineTurns", _machine_turns, MACHINE_TURNS_FULL
         ),
@@ -277,6 +280,22 @@ def _behavior_fields(look: _HostLookup) -> dict[str, Any]:
 
 
 MACHINE_TURNS_FULL, MACHINE_TURNS_AGENT_ONLY = "full", "agent-only"
+
+SESSION_PER_CHAT, SESSION_PER_REPO, SESSION_PER_DIRECTORY = (
+    "per-chat",
+    "per-repo",
+    "per-directory",
+)
+SESSION_STRATEGIES = (SESSION_PER_CHAT, SESSION_PER_REPO, SESSION_PER_DIRECTORY)
+
+
+def _session_strategy(value: Any) -> str:
+    text = str(value).strip().lower()
+    if text == "per-session":  # 1.x's name for one session per chat
+        return SESSION_PER_CHAT
+    if text not in SESSION_STRATEGIES:
+        raise ValueError(value)
+    return text
 
 
 def _machine_turns(value: Any) -> str:
@@ -354,6 +373,8 @@ class HonchoClientConfig:
     enabled: bool = False
     # Bot-authored DMs write into their own session per sender bot.
     a2a_sessions: bool = True
+    # Which chats share a Honcho session: each its own ("per-chat"), or all in one git repo or directory.
+    session_strategy: str = SESSION_PER_CHAT
     # What an automated run (one-shot, Kanban, cron, webhook) saves: "full", or "agent-only" for its reply alone.
     machine_turns: str = MACHINE_TURNS_FULL
     # Whether Honcho models the agent's own peer from its messages (observeAi). Off, only the user is modelled.
@@ -475,13 +496,29 @@ class HonchoClientConfig:
         )
 
     @classmethod
-    def resolve_session_name(cls, session_id: str | None = None) -> str | None:
-        """One Honcho session per Hermes chat, named by its Hermes session id on every surface (CLI, Desktop/TUI,
-        Telegram, Discord, ...): /new and /resume move it, compression keeps it. None without a session id."""
+    def resolve_session_name(
+        cls,
+        session_id: str | None = None,
+        *,
+        strategy: str = SESSION_PER_CHAT,
+        cwd: str | None = None,
+    ) -> str | None:
+        """By default one Honcho session per Hermes chat, named by its Hermes session id on every surface (CLI,
+        Desktop/TUI, Telegram, Discord, ...): /new and /resume move it, compression keeps it. ``per-repo`` and
+        ``per-directory`` name it after the chat's git repository or working directory instead, so every chat
+        there shares it; without a ``cwd`` (a messaging chat) they fall back to the chat's own session. None
+        without a name."""
         import re
 
         key = session_id or ""
+        if cwd and strategy == SESSION_PER_REPO:
+            key = _repo_name(cwd)
+        elif cwd and strategy == SESSION_PER_DIRECTORY:
+            key = Path(cwd).resolve().name
         slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", key).strip("-")
+        if not slug and key != (session_id or ""):
+            key = session_id or ""
+            slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", key).strip("-")
         return cls._enforce_session_id_limit(slug, key) if slug else None
 
 

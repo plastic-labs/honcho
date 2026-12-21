@@ -37,6 +37,20 @@ _MACHINE_TURNS_KIND, _MACHINE_TURNS_OPTIONS = _choice(
     ),
 )
 
+_SESSION_STRATEGY_KIND, _SESSION_STRATEGY_OPTIONS = _choice(
+    ("per-chat", "One per chat", "Every Hermes chat gets its own Honcho session."),
+    (
+        "per-repo",
+        "One per git repository",
+        "Chats in the same repository share one session. Messaging chats stay one per chat.",
+    ),
+    (
+        "per-directory",
+        "One per directory",
+        "Chats in the same working directory share one session. Messaging chats stay one per chat.",
+    ),
+)
+
 
 def _field(key, label, kind, description, *, group, **kw) -> ProviderField:
     return ProviderField(
@@ -133,6 +147,16 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             "Write DMs from other bots into their own Honcho session per sender. Off skips bot-authored turns.",
             default="true",
             group="Identity",
+        ),
+        _field(
+            "sessionStrategy",
+            "Sessions",
+            _SESSION_STRATEGY_KIND,
+            "Which chats share a Honcho session: each chat its own (per-chat), or every chat in the same git "
+            "repository (per-repo) or working directory (per-directory).",
+            default="per-chat",
+            group="Identity",
+            **_SESSION_STRATEGY_OPTIONS,
         ),
         _field(
             "machineTurns",

@@ -32,7 +32,7 @@ Setup then tests the connection. Check it any time with `hermes honcho status`.
 
 ## What it does
 
-- **Sessions:** each Hermes chat is one Honcho session. `/new`, `/resume` and `/branch` start a new one; compression continues the current one. This holds on Telegram, Discord and other gateways too.
+- **Sessions:** each Hermes chat is one Honcho session. `/new`, `/resume` and `/branch` start a new one; compression continues the current one. This holds on Telegram, Discord and other gateways too. To share one session across chats, set `sessionStrategy`.
 - **Scopes:** a new session joins two scopes: its git repository (every worktree of a repo shares one) and this machine. The agent can then ask about one project or one machine. Messaging chats join the machine scope only.
 - **Saving:** every user and assistant message, in the background. Long messages are split, never truncated. Cron runs are skipped. When Hermes wrote the user side itself (cron output delivered to Bot Chat, heartbeats, background-process and delegation notices, hosted-room rounds), only the agent's reply is saved. Set `machineTurns` to `agent-only` to do the same for every automated run.
 - **At session start:** the system prompt gets short memory directives and the user's profile card.
@@ -68,6 +68,7 @@ Each Hermes profile keeps its settings in its own file, `$HERMES_HOME/honcho.jso
 | `userPeerAliases` | `{}` | Map gateway user IDs to Honcho peers. |
 | `runtimePeerPrefix` | `""` | Prefix for gateway user IDs with no alias, e.g. `telegram_`. |
 | `a2aSessions` | `true` | Save DMs from other bots, and turns from peers on Hermes' A2A platform, in their own session per bot. |
+| `sessionStrategy` | `per-chat` | Which chats share a Honcho session. `per-repo` puts every chat in the same git repository (worktrees included) into one session named after the repository, `per-directory` every chat in the same working directory; outside a repository `per-repo` uses the directory. Telegram, Discord and other messaging chats stay one per chat. A 1.x `per-repo` or `per-directory` setting carries over. |
 | `machineTurns` | `full` | What to save from automated runs. `agent-only` keeps the agent's reply and never the prompt. See [Automated runs](#gateways-and-multiple-users). |
 | `observeAi` | `true` | Let Honcho model the agent's own peer from its messages. `false` models only the user. |
 | `autoRecall` | `true` | Add Honcho's answer about the user to each turn. |

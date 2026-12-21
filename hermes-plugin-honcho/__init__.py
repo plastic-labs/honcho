@@ -36,6 +36,7 @@ from .attribution import HONCHO_APP_URL, attribution_url
 from .cli import ConfigWriteRefused, clone_honcho_for_profile, migrate_profile_host
 from .client import (
     MACHINE_TURNS_AGENT_ONLY,
+    SESSION_PER_CHAT,
     HonchoClientConfig,
     _host_block,
     _HostLookup,
@@ -328,6 +329,8 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         self._cron_run = False
         # Where Hermes runs this chat (``cli``, ``telegram``, ``a2a``, ``webhook``, ...).
         self._platform = "cli"
+        # The chat's working directory, kept for naming a per-repo or per-directory session on /new and /resume.
+        self._chat_cwd: str | None = None
         # An API-server session waits for its first turn to learn who the user is (_adopt_api_author).
         self._api_author_pending = False
         # An API-server session files its callers as ``api:<id>`` (see _adopt_api_author), reads and writes alike.
@@ -513,23 +516,37 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             self._manager = None
 
     def _resolve_session_key(self, cfg, session_id: str, **kwargs) -> str:
-        """This chat's Honcho session (``HonchoClientConfig.resolve_session_name``), without touching the network."""
-        return cfg.resolve_session_name(session_id=session_id) or "hermes-default"
+        """This chat's Honcho session (``HonchoClientConfig.resolve_session_name``), without touching the network.
+        Under ``sessionStrategy`` per-repo or per-directory it is named after the chat's working directory."""
+        strategy = getattr(cfg, "session_strategy", SESSION_PER_CHAT)
+        if strategy != SESSION_PER_CHAT:
+            self._chat_cwd = self._resolve_chat_cwd(**kwargs)
+        return (
+            cfg.resolve_session_name(
+                session_id=session_id, strategy=strategy, cwd=self._chat_cwd
+            )
+            or "hermes-default"
+        )
 
     @staticmethod
-    def _resolve_scopes(**kwargs) -> list[str]:
-        """The scopes this chat's sessions join: its repository and this machine. A messaging chat's working
-        directory is wherever the gateway started, so it joins the machine scope only."""
+    def _resolve_chat_cwd(**kwargs) -> str | None:
+        """The chat's working directory, or None for a messaging chat, whose working directory is wherever the
+        gateway started."""
         gateway_key = kwargs.get("gateway_session_key") or ""
-        cwd = None
-        if not gateway_key or HonchoClientConfig.is_local_gateway_key(gateway_key):
-            from agent.runtime_cwd import resolve_agent_cwd
+        if gateway_key and not HonchoClientConfig.is_local_gateway_key(gateway_key):
+            return None
+        from agent.runtime_cwd import resolve_agent_cwd
 
-            try:
-                cwd = kwargs.get("cwd") or str(resolve_agent_cwd())
-            except OSError:  # the working directory was deleted (#1538)
-                cwd = None
-        return session_scopes(cwd)
+        try:
+            return kwargs.get("cwd") or str(resolve_agent_cwd())
+        except OSError:  # the working directory was deleted (#1538)
+            return None
+
+    @classmethod
+    def _resolve_scopes(cls, **kwargs) -> list[str]:
+        """The scopes this chat's sessions join: its repository and this machine. A messaging chat joins the
+        machine scope only."""
+        return session_scopes(cls._resolve_chat_cwd(**kwargs))
 
     def _can_start_init(self) -> bool:
         return (
@@ -1268,7 +1285,11 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         self._recall_generation = object()
         if rewound or kwargs.get("reason") == "compression" or not self._config:
             return
-        new_key = self._config.resolve_session_name(session_id=new_session_id)
+        new_key = self._config.resolve_session_name(
+            session_id=new_session_id,
+            strategy=getattr(self._config, "session_strategy", SESSION_PER_CHAT),
+            cwd=self._chat_cwd,
+        )
         if not new_key or new_key == self._session_key:
             return
         self._session_key = new_key

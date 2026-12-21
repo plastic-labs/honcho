@@ -22,7 +22,7 @@ Check it with `hermes honcho status`.
 
 ## What It Does
 
-- **Sessions:** one Honcho session per Hermes chat. `/new`, `/resume` and `/branch` start a new one; compression continues the current one. This holds on Telegram, Discord and other gateways too.
+- **Sessions:** one Honcho session per Hermes chat. `/new`, `/resume` and `/branch` start a new one; compression continues the current one. This holds on Telegram, Discord and other gateways too. `sessionStrategy` can put every chat in a git repository or directory into one shared session instead.
 - **Scopes:** a new session joins its git repository's scope and this machine's scope, so `honcho_chat` can answer from one project or one machine. Messaging chats join the machine scope only.
 - **Saving:** every user and assistant message, in the background. Cron runs are skipped. When Hermes wrote the user side itself (cron output delivered to Bot Chat, heartbeats, background-process and delegation notices, hosted-room rounds), only the agent's reply is saved. Set `machineTurns` to `agent-only` to do the same for every automated run.
 - **Memory files:** the first time Honcho runs in a profile, Hermes' `MEMORY.md`, `USER.md` and `SOUL.md` are uploaded once, for the profile's owner (`peerName`). The host block records it as `memoryFilesUploaded`.
@@ -53,6 +53,7 @@ Settings live in `$HERMES_HOME/honcho.json`, under `hosts.hermes` (or `hosts.her
 | `enabled` | on when a key or URL is set | Turn Honcho on or off for this profile |
 | `pinUserPeer`, `userPeerAliases`, `runtimePeerPrefix` | — | How gateway users (Telegram, Discord, ...) map to Honcho peers; see [Gateways and multiple users](https://docs.honcho.dev/v3/guides/integrations/hermes#gateways-and-multiple-users) |
 | `a2aSessions` | `true` | Save DMs from other bots, and turns from peers on Hermes' A2A platform, in their own session per bot |
+| `sessionStrategy` | `per-chat` | Which chats share a Honcho session: `per-chat`, `per-repo` (every chat in the same git repository, named after it) or `per-directory` (same working directory). Messaging-gateway chats stay one per chat |
 | `machineTurns` | `full` | What to save from automated runs (one-shot `chat -q` and `-z`, Kanban workers, cron, webhooks). `agent-only` saves the agent's reply and never the prompt, and saves cron replies too |
 | `observeAi` | `true` | Let Honcho model the agent's own peer from its messages. `false` models only the user |
 | `autoRecall` | `true` | Add Honcho's answer about the user to each turn. `false` leaves Honcho to its tools |
