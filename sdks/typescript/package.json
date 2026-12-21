@@ -2,7 +2,7 @@
   "name": "@honcho-ai/sdk",
   "version": "2.12.0",
   "description": "Official DX Optimized TypeScript SDK for Honcho",
-  "author": "Plastic Labs <hello@plasticlabs.ai>",
+  "author": "Plastic Labs <support@honcho.dev>",
   "license": "Apache-2.0",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -15,7 +15,7 @@
     "lint:fix": "biome check src/ --write",
     "format": "biome format src/ --write",
     "typecheck": "tsc --noEmit",
-    "test": "cd ../.. && uv run python scripts/run_ts_sdk_tests.py"
+    "test": "cd ../.. && uv run python -m scripts.run_ts_sdk_tests"
   },
   "dependencies": {
     "zod": "4.0.0"

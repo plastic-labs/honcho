@@ -5,7 +5,7 @@ description = "Official DX Optimized Python SDK for Honcho"
 dynamic = ["readme"]
 license = "Apache-2.0"
 authors = [
-{ name = "Plastic Labs", email = "hello@plasticlabs.ai" },
+{ name = "Plastic Labs", email = "support@honcho.dev" },
 ]
 dependencies = [
     "httpx>=0.28.0, <1",

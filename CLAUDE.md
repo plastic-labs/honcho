@@ -96,12 +96,16 @@ All API routes follow the pattern: `/v3/{resource}/{id}/{action}`. Most "list/se
 
 #### TypeScript SDK
 
-The TypeScript SDK tests run against a real Honcho server. `bun run test` (not bare `bun test`, which has no server to talk to) starts one for them: `scripts/run_ts_sdk_tests.py` creates a throwaway database on the Postgres named by `DB_CONNECTION_URI`, migrates it, starts the API and the mock LLM provider (`src/mock_provider`), runs `bun test`, and tears it all down. No provider key is needed. They are not part of `uv run pytest`.
+The TypeScript SDK tests run against a real Honcho server. `bun run test` (not bare `bun test`, which has no server to talk to) starts one for them: `scripts/run_ts_sdk_tests.py` uses `scripts/mock_stack.py` to create a throwaway database on the Postgres named by `DB_CONNECTION_URI`, migrate it, start the API and the mock LLM provider (`src/mock_provider`), run `bun test`, and tear it all down. No provider key is needed. They are not part of `uv run pytest`.
 
 ```bash
 cd sdks/typescript && bun run test             # whole suite
 cd sdks/typescript && bun run test peer.test   # bun test args pass through
 ```
+
+#### End-to-end tests (real deriver, mock LLM)
+
+`tests/e2e` drives a real API and deriver over HTTP, and skips under plain `uv run pytest`. `uv run python -m scripts.run_mock_e2e` (it needs `uv sync --dev --all-packages`, for the honcho CLI) starts the same stack plus the deriver, with `DERIVER_FLUSH_ENABLED` on, and runs them. Assert on what the pipeline reports (write receipts, ingest status, the queue), never on model text, which the mock makes up. A message containing `[mock:fail]` makes the mock fail every model call that reads it, with a 500, which is how a test makes one write's work fail.
 
 **To type-check the TypeScript SDK (this is fine to run directly):**
 

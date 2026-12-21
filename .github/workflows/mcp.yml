@@ -37,3 +37,33 @@ jobs:
 
       - name: Test
         run: bun test
+
+  # The official MCP conformance suite against both HTTP hosts: the hosted
+  # Cloudflare Worker (under `wrangler dev`) and src/http.ts. Needs no Honcho
+  # key; see mcp/conformance/run.ts.
+  conformance:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [worker, http]
+    defaults:
+      run:
+        working-directory: mcp
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install bun
+        uses: oven-sh/setup-bun@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Conformance (${{ matrix.host }})
+        run: bun conformance/run.ts ${{ matrix.host }}

@@ -21,7 +21,7 @@
   "bugs": {
     "url": "https://github.com/plastic-labs/honcho/issues"
   },
-  "author": "Plastic Labs <hello@plasticlabs.ai>",
+  "author": "Plastic Labs <support@honcho.dev>",
   "license": "MIT",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

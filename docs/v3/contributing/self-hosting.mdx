@@ -496,16 +496,29 @@ When `DB_POOL_CLASS=null`, SQLAlchemy uses `NullPool`; `DB_POOL_SIZE` and `DB_MA
 
 ## Deploying on Fly.io
 
-The API can be deployed on [Fly.io](https://fly.io). Follow the [Fly.io getting-started docs](https://fly.io/docs/getting-started/) to set up your account and install `flyctl`. A sample `fly.toml` is included in the repo for convenience.
+The API can be deployed on [Fly.io](https://fly.io). Follow the [Fly.io getting-started docs](https://fly.io/docs/getting-started/) to set up your account and install `flyctl`. `flyctl launch` builds from the repo's `Dockerfile` and writes a `fly.toml` for you to edit. Honcho needs two processes, the API (`fastapi run src/main.py`) and the deriver (`python -m src.deriver`), so define both under `[processes]` in that file and scope `[http_service]` to the API, since the deriver does not serve HTTP. The `release_command` applies database migrations, which `docker/entrypoint.sh` does in the Docker Compose setup:
+
+```toml
+[deploy]
+  release_command = 'python scripts/provision_db.py'  # runs migrations before each deploy
+
+[processes]
+  api = 'fastapi run src/main.py'
+  deriver = 'python -m src.deriver'
+
+[http_service]
+  internal_port = 8000
+  processes = ['api']
+```
 
 <Note>
-The included `fly.toml` does not provision a PostgreSQL database. Stand one up separately (Fly Postgres, Supabase, Neon, or another managed provider) and set `DB_CONNECTION_URI` to point at it.
+Fly does not provision a PostgreSQL database for Honcho. Stand one up separately (Fly Postgres, Supabase, Neon, or another managed provider) and set `DB_CONNECTION_URI` to point at it.
 </Note>
 
 Once `flyctl` is set up, from the repo root:
 
 ```bash
-flyctl launch --no-deploy           # follow the prompts and edit as you see fit
+flyctl launch --no-deploy           # follow the prompts, then edit fly.toml
 cat .env | flyctl secrets import    # load secrets from .env
 flyctl deploy                       # deploy
 ```

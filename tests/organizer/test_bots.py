@@ -2,21 +2,20 @@
 
 import datetime
 
-from src.organizer.bots import find_bots, noisy_sessions
+from src.organizer.bots import find_bots, noisy_sessions, people_in_other_sources
 from src.organizer.identity import Account, Post
 
 T0 = datetime.datetime(2026, 11, 1, 9, tzinfo=datetime.UTC)
 
 
-def _account(key: str, name: str, **kwargs: object) -> Account:
+def _account(key: str, name: str, source: str = "discord", **kwargs: object) -> Account:
     return Account(
         key=key,
-        source="discord",
+        source=source,
         instance="acme",
         names=(name,),
         handle=name.casefold().replace(" ", "_"),
-        peer=f"peer-{key}",
-        **kwargs,  # pyright: ignore[reportArgumentType]
+        **{"peer": f"peer-{key}", **kwargs},  # pyright: ignore[reportArgumentType]
     )
 
 
@@ -155,6 +154,52 @@ def test_an_account_that_is_unlinkable_is_never_a_bot_suggestion() -> None:
     posts = _posts("room", ALERTS)
 
     assert _run(accounts, posts) == {}
+
+
+def test_an_account_whose_person_is_in_another_source_is_never_a_bot() -> None:
+    # Issues filed from a tracker template open the same way; the person
+    # behind them also chats, so the account is theirs, not an integration's.
+    tracker = _account("tracker", "Alex R", "linear", peer="alex")
+    chat = _account("chat", "Alex R", peer="alex")
+    alone = _account("alone", "Kim Lee", "linear")
+    filed = [f"Opened ML-{n}: [Experiment] TEST RUN {n}" for n in range(4)]
+    posts = (
+        _posts("tracker", [*filed, "Comment on ML-3:\nDone, it ran."])
+        + _posts("chat", CHAT)
+        + _posts("alone", [*filed, "Comment on ML-3:\nDone, it ran."])
+    )
+
+    assert _run([tracker, chat, alone], posts) == {"alone": ("low", ["templated"])}
+    assert people_in_other_sources([tracker, chat, alone]) == {"tracker", "chat"}
+
+
+def test_an_account_named_for_an_integration_is_flagged_though_linked() -> None:
+    # Two integration accounts linked into one peer are no person: the name
+    # still flags them, and with their template they still count as bots.
+    slack = _account("slack", "Sentry", "slack", peer="sentry")
+    discord = _account("discord", "Sentry", peer="sentry")
+    posts = _posts("slack", ALERTS) + _posts("discord", ALERTS)
+
+    assert _run([slack, discord], posts) == {
+        "discord": ("high", ["bot_name", "templated"]),
+        "slack": ("high", ["bot_name", "templated"]),
+    }
+
+
+def test_people_in_other_sources_still_show_the_sources_framing() -> None:
+    # Three of the four reviewers also have a chat account; the "Comment on PR
+    # #N:" they share is still the source's framing, not the fourth's template.
+    people = [_account(f"p{i}", f"Person {i}", "github") for i in range(4)]
+    chats = [_account(f"c{i}", f"Person {i}", peer=f"peer-p{i}") for i in range(3)]
+    posts = [
+        post
+        for i, person in enumerate(people)
+        for post in _posts(
+            person.key, [f"Comment on PR #{n}:\n{CHAT[n % 6]} {i}" for n in range(6)]
+        )
+    ]
+
+    assert _run([*people, *chats], posts) == {}
 
 
 def test_a_session_mostly_from_bots_is_noisy() -> None:

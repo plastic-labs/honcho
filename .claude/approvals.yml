@@ -1,0 +1,12 @@
+version: 1
+rules:
+  - purpose: "Claude approves routine changes that pass its review. A failed review blocks. Anything else takes one person."
+    paths: ["**"]
+    verdict: { claude: comments, seats: [{ count: 1, from: [humans, "!pr/authors"] }] }
+    override:
+      - { if: "claude/code_review = fail", verdict: { claude: blocks } }
+      - { if: "claude/code_review = pass AND repo/needs_human = routine", verdict: { claude: approves, seats: 0 } }
+  - purpose: "A change to the review rules, code owners, shared actions, or a deploy or release workflow always takes one person who is not the author."
+    paths: ["**/.claude/**", "**/REVIEW.md", "**/.gitattributes", "**/.gitmodules", "**/CLAUDE.md", "**/AGENTS.md", "**/.github/CODEOWNERS", "**/.github/actions/**", "**/.github/workflows/push-gcp-registry-*.yml", "**/.github/workflows/*-release.yml", "**/.github/workflows/manual-trigger-gate.yml"]
+    nested: inherit
+    verdict: { claude: comments, seats: [{ count: 1, from: [humans, "!pr/authors"] }] }

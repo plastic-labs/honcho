@@ -217,7 +217,7 @@ app = FastAPI(
     contact={
         "name": "Plastic Labs",
         "url": "https://honcho.dev",
-        "email": "hello@plasticlabs.ai",
+        "email": "support@honcho.dev",
     },
     license_info={
         # The 3.1 License Object treats `identifier` and `url` as mutually

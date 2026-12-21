@@ -3,7 +3,7 @@ name = "honcho"
 version = "3.9.0"
 description = "Honcho Server"
 authors = [
-  {name = "Plastic Labs", email = "hello@plasticlabs.ai"},
+  {name = "Plastic Labs", email = "support@honcho.dev"},
 ]
 readme = "README.md"
 requires-python = ">=3.13"

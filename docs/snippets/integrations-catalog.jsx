@@ -60,7 +60,7 @@ export const IntegrationsCatalog = () => {
         { name: "Claude Code", icon: "https://cdn.jsdelivr.net/npm/simple-icons@16.33.0/icons/claudecode.svg", href: "/v3/guides/integrations/claude-code", desc: "Memory that survives context wipes, restarts, and project switches.", status: "official" },
         { name: "Pi", icon: "https://cdn.jsdelivr.net/npm/simple-icons@16.33.0/icons/pi.svg", href: "/v3/guides/integrations/pi", desc: "Peer card, session summary, and recall on every turn for the pi coding agent.", status: "official" },
         { name: "Codex", icon: "https://cdn.jsdelivr.net/npm/simple-icons@15.22.0/icons/openai.svg", href: "/v3/guides/integrations/codex", desc: "Lifecycle hooks capture Codex sessions and restore context on start.", status: "official" },
-        { name: "OpenCode", icon: "https://cdn.jsdelivr.net/npm/simple-icons@16.33.0/icons/opencode.svg", href: "/v3/guides/integrations/opencode", desc: "Per-directory, per-repo, or branch-scoped session memory.", status: "official" },
+        { name: "OpenCode", icon: "https://cdn.jsdelivr.net/npm/simple-icons@16.33.0/icons/opencode.svg", href: "/v3/guides/integrations/opencode", desc: "Per-chat, per-repo, or per-directory session memory, with per-project settings.", status: "official" },
         { name: "Kilo Code", icon: "https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.95.1/icons/kilocode.svg", href: "/v3/guides/integrations/kilo", desc: "Memory across the Kilo CLI, VS Code, and JetBrains from one install.", status: "official" },
         { name: "DeepSeek Harness", icon: "https://cdn.jsdelivr.net/npm/simple-icons@16.33.0/icons/deepseek.svg", href: "/v3/guides/integrations/deepseek-harness", desc: "Context injection, turn capture, and honcho_search for dsh.", status: "official" },
         { name: "Cline", icon: "https://cdn.jsdelivr.net/npm/simple-icons@16.33.0/icons/cline.svg", href: "/v3/guides/integrations/mcp#cline", desc: "Connect Cline to the Honcho MCP server.", status: "official", via: "MCP" },
@@ -88,7 +88,6 @@ export const IntegrationsCatalog = () => {
       blurb: "Memory for chat apps and workflow builders.",
       items: [
         { name: "n8n", icon: "https://cdn.jsdelivr.net/npm/simple-icons@16.33.0/icons/n8n.svg", href: "/v3/guides/integrations/n8n", desc: "Importable workflow for memory-aware n8n automations.", status: "official" },
-        { name: "Zo Computer", icon: "bolt", href: "/v3/guides/integrations/zo-computer", desc: "Persistent memory skill for Zo workflows.", status: "official" },
         { name: "SillyTavern", icon: "comments", href: "/v3/guides/integrations/sillytavern", desc: "Long-term memory for SillyTavern characters.", status: "unmaintained" },
       ],
     },

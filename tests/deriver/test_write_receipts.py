@@ -12,6 +12,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from nanoid import generate as generate_nanoid
@@ -1059,7 +1060,7 @@ async def test_the_cleanup_skips_a_receipt_a_completion_holds(
 
 def _receipt(
     client: TestClient, workspace: str, session: str, receipt_id: str
-) -> httpx.Response:
+) -> httpx2.Response:
     return client.get(
         f"/v3/workspaces/{workspace}/sessions/{session}/receipts/{receipt_id}"
     )

@@ -1,0 +1,21 @@
+version: 1
+description: "Does a person need to judge this change?"
+model: haiku
+prompt: |
+  Decide whether a person must judge this change before it merges.
+  Go by what the code does, not by the title or description.
+  needs_human: the change adds, removes or renames something that users rely on:
+    an API route, SDK method, CLI command, config setting, database migration or a new feature.
+    Also pick this when the change touches authentication, authorization, tenant isolation
+    or row-level security, such as src/security.py, require_auth flags, auth route allowlists
+    and the tenant validators, or any file under migrations/.
+    Also pick this when the change edits an agent prompt or a tool schema, even when titled
+    refactor or fix, such as src/deriver/prompts.py, src/dialectic/prompts.py,
+    src/dreamer/ and src/utils/agent_tools.py. Those changes need evals.
+    Also pick this when you cannot tell.
+  routine: anything else, such as bug fixes, refactors, tests, docs,
+    changelog and version updates, and dependency bumps.
+  Experimental features (behind an EXPERIMENTAL_<NAME>_ENABLED switch) are routine
+    unless they change a stable route, method or table, or add a migration.
+outputs:
+  result: { type: criteria, values: [routine, needs_human] }

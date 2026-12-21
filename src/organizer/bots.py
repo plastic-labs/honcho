@@ -8,7 +8,11 @@ A source's own bot flag already keeps a bot from being modeled. These rules
 look for the bots a source doesn't flag, such as a webhook or an integration
 posting through an ordinary account, and for sessions that are mostly bots.
 Every suggestion waits for a person: flagging a person as a bot costs more
-than missing a bot.
+than missing a bot. An account whose person also has an account in another
+source is never suggested on how it writes alone: issues filed from a shared
+template open the same way, but a person who also chats or meets isn't a
+bot. Its name still counts: an integration's accounts linked into one peer
+are still flagged, and accepting that is refused until they're unlinked.
 
 An account gets one signal from each family it shows:
 
@@ -248,6 +252,19 @@ def _schedule(posts: Sequence[Post]) -> Evidence | None:
     )
 
 
+def people_in_other_sources(accounts: Iterable[Account]) -> set[str]:
+    """Accounts on a person who also has an account in another source.
+
+    `find_bots` suggests them only when the name says they're automated.
+    """
+    sources: defaultdict[str, set[str]] = defaultdict(set)
+    accounts = list(accounts)
+    for account in accounts:
+        if account.peer is not None:
+            sources[account.peer].add(account.source)
+    return {a.key for a in accounts if a.peer is not None and len(sources[a.peer]) > 1}
+
+
 def find_bots(
     accounts: Iterable[Account],
     posts: Iterable[Post],
@@ -259,7 +276,8 @@ def find_bots(
     `posts` are all the records, for who addresses whom; `samples` are each
     account's latest messages with their full text. An account the source
     flags, an explicit or source peer, and an account whose person is already
-    excluded from modeling get no suggestion.
+    excluded from modeling get no suggestion, nor does an account whose person
+    has an account in another source unless its name says it's automated.
     """
     accounts = list(accounts)
     excluded = set(excluded_peers)
@@ -271,6 +289,7 @@ def find_bots(
         and a.kind in ("external", "provisional")
         and (a.peer is None or a.peer not in excluded)
     }
+    elsewhere = people_in_other_sources(accounts)
     written: Counter[str] = Counter()
     addressing: set[str] = set()
     addressed: Counter[str] = Counter()
@@ -313,6 +332,8 @@ def find_bots(
                 )
             )
         name = _name_evidence(account)
+        if name is None and key in elsewhere:
+            continue
         evidence = (*((name,) if name else ()), *behavior)
         if not evidence or [e.signal for e in evidence] == ["never_replies"]:
             continue
