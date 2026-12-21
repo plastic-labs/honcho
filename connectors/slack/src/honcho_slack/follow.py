@@ -22,6 +22,9 @@ Honcho, so a restart, on any machine, carries on from them.
   isn't seen, nor a message created and deleted while it was down. Edits and
   deletes are best effort: taken while connected, and they change stored
   records only during the dry run.
+* **Attached text files** are records of their own, sent with their message, and
+  a message counts as sent only once they are too. A delete names only the
+  message, so the files' records go with it only when this run sent them.
 
 Experimental, like the rest of ingest.
 """
@@ -41,6 +44,7 @@ from decimal import Decimal
 from typing import Any, Protocol
 
 import httpx
+from honcho_connector_common.files import SentFiles, read_files
 
 from honcho_slack.client import API_BASE, TOKEN_ERRORS, SlackClient, SlackError
 from honcho_slack.export import (
@@ -55,6 +59,8 @@ from honcho_slack.mapping import (
     clean_name,
     delete_record,
     obj,
+    shared_files,
+    source_id,
     to_record,
     ts_key,
     ts_time,
@@ -367,8 +373,9 @@ class SocketModeEvents:
 class _Cursor:
     at: Decimal = Decimal(0)
     """Every message up to this `ts` is settled; 0 before the first."""
-    pending: dict[Decimal, bool] = field(default_factory=dict)
-    """Messages handed to the sink since, and whether each is settled."""
+    pending: dict[Decimal, set[str]] = field(default_factory=dict)
+    """Messages handed to the sink since, and which of each one's records (its
+    own, and its files') aren't settled yet."""
     done: Decimal = Decimal(0)
     """The newest message taken off `pending` (settled, with all before it)."""
 
@@ -376,6 +383,7 @@ class _Cursor:
 @dataclass
 class FollowStats:
     records: int = 0
+    files: int = 0
     edits: int = 0
     deletes: int = 0
     skipped: Counter[str] = field(default_factory=Counter)
@@ -407,6 +415,8 @@ class Follower:
         self.cursors: dict[str, _Cursor] = {}
         self.directory: Directory = Directory(client)
         self._bot_user: str = ""
+        self._workspace_url: str | None = None
+        self._sent_files: SentFiles = SentFiles()
         self._where: dict[str, tuple[str, Decimal]] = {}
         # Channels whose cursor mustn't move until a catch-up has read them
         # again, with the overflow epoch that put them there.
@@ -442,6 +452,7 @@ class Follower:
             raise SystemExit(f"Couldn't read the workspace: {error}") from None
         self.team = str(who["team_id"])
         self._bot_user = str(who.get("user_id") or "")
+        self._workspace_url = who.get("url")
         position = self.sink.position(self.team) or {}
         for cid, ts in obj(position.get("channels")).items():
             try:
@@ -540,6 +551,7 @@ class Follower:
                 "%d public channels left out: the app isn't in them (/invite it)",
                 len(selection.not_joined),
             )
+        self.directory.channels.update(selection.names)
         for container in selection.channels:
             self._add(container, catch_up=False)
 
@@ -580,6 +592,7 @@ class Follower:
                     self.containers[cid].name,
                 )
                 self._unfollow(cid)
+        self.directory.channels.update(selection.names)
         for container in selection.channels:
             self._add(container, catch_up=False)
 
@@ -616,7 +629,7 @@ class Follower:
                     if record is not None:
                         self.sink.context(record)
                     continue
-                self._take(cid, key, record)
+                self._take(cid, key, record, message)
                 self._keep_up()
                 if self.sink.stop.is_set():
                     return
@@ -689,6 +702,8 @@ class Follower:
             channel = obj(event.get("channel"))
             cid = str(channel.get("id"))
             name = clean_name(channel.get("name"))
+            if cid in self.directory.channels and name:
+                self.directory.channels[cid] = name
             if cid in self.containers and name:
                 self.containers[cid] = replace(self.containers[cid], name=name)
 
@@ -706,9 +721,8 @@ class Follower:
                 self._hold_live(container.id, event)
                 return
             self.directory.prepare([event])
-            self._take(
-                container.id, ts_key(event["ts"]), self._record(event, container)
-            )
+            record = self._record(event, container)
+            self._take(container.id, ts_key(event["ts"]), record, event)
 
     def _hold_live(self, cid: str, event: Json) -> None:
         """Keep a live message until its channel's history is read."""
@@ -729,7 +743,7 @@ class Follower:
         self.directory.prepare(held)
         for event in held:
             key = ts_key(event["ts"])
-            self._take(container.id, key, self._record(event, container))
+            self._take(container.id, key, self._record(event, container), event)
 
     def _edited(self, container: Container, event: Json) -> None:
         message = obj(event.get("message"))
@@ -758,13 +772,22 @@ class Follower:
         self.sink.record(record)
         self._handed += 1
         self.stats.edits += 1
+        kept = {file.source_id for file in shared_files(message, container.id)}
+        for record_id in self._sent_files.drop(record["source_id"], keep=kept):
+            self._delete(record_id)
+        self._take_files(record, container.id, message)
 
     def _deleted(self, container: Container, ts: Any) -> None:
         if ts is None:
             return
-        self.sink.record(delete_record(self.team, container.id, ts))
-        self._handed += 1
+        message_id = source_id(container.id, ts)
+        for record_id in (message_id, *self._sent_files.drop(message_id)):
+            self._delete(record_id)
         self.stats.deletes += 1
+
+    def _delete(self, record_id: str) -> None:
+        self.sink.record(delete_record(self.team, record_id))
+        self._handed += 1
 
     def _joined(self, event: Json) -> None:
         """The app was added to a channel: follow it, if it's one it should."""
@@ -790,6 +813,7 @@ class Follower:
         """Follow a channel; one not followed before is queued for a catch-up."""
         known = container.id in self.containers
         self.containers[container.id] = container
+        self.directory.channels[container.id] = container.name
         if known:
             return
         if catch_up:
@@ -816,6 +840,8 @@ class Follower:
                 self.team,
                 self.directory.users,
                 self.directory.bots,
+                channels=self.directory.channels,
+                workspace_url=self._workspace_url,
             )
         except (KeyError, TypeError, ValueError) as error:
             logger.warning(
@@ -823,35 +849,54 @@ class Follower:
             )
             return None
 
-    def _take(self, cid: str, key: Decimal, record: dict[str, Any] | None) -> None:
-        """Hand a new message's record to the sink, and track it for the cursor."""
+    def _take(
+        self, cid: str, key: Decimal, record: dict[str, Any] | None, message: Json
+    ) -> None:
+        """Hand a new message's records to the sink, and track them for the cursor."""
         if record is None:
             self.stats.skipped["notice_or_empty"] += 1
-            self._track(cid, key, None, settled=True)
+            self._track(cid, key, [])
             return
         self.sink.container(f"#{self.containers[cid].name}")
         self.sink.record(record)
         self._handed += 1
         self.stats.records += 1
-        self._track(cid, key, str(record["source_id"]))
+        files = self._take_files(record, cid, message)
+        self._track(cid, key, [str(record["source_id"]), *files])
+
+    def _take_files(self, record: dict[str, Any], cid: str, message: Json) -> list[str]:
+        """Hand over the records of a message's text files that weren't yet;
+        their source IDs."""
+        message_id = str(record["source_id"])
+        new = self._sent_files.unsent(message_id, shared_files(message, cid))
+        files = read_files(record, new, self.client.file)
+        self._sent_files.add(message_id, files)
+        records = [r for found in files.values() for r in found]
+        for file_record in records:
+            self.sink.record(file_record)
+        self._handed += len(records)
+        self.stats.files += len(files)
+        return [str(r["source_id"]) for r in records]
 
     def _cursor(self, cid: str) -> _Cursor:
         return self.cursors.setdefault(cid, _Cursor())
 
-    def _track(
-        self, cid: str, key: Decimal, source_id: str | None, *, settled: bool = False
-    ) -> None:
+    def _track(self, cid: str, key: Decimal, source_ids: Collection[str]) -> None:
+        """Wait for a message's records to settle; one without any already is."""
         cursor = self._cursor(cid)
         if key <= cursor.at:
             return  # sent again: ingest takes it as a duplicate
-        cursor.pending[key] = settled or cursor.pending.get(key, False)
-        if source_id is not None:
-            self._where[source_id] = (cid, key)
+        waiting = cursor.pending.get(key)
+        if waiting is not None and not waiting:
+            return  # settled already
+        cursor.pending[key] = {*(waiting or ()), *source_ids}
+        for record_id in source_ids:
+            self._where[record_id] = (cid, key)
 
     def _advance(self, cid: str) -> None:
         cursor = self._cursor(cid)
         for key in sorted(cursor.pending):
-            if not cursor.pending[key]:
+            if cursor.pending[key]:
                 break
             del cursor.pending[key]
             cursor.done = max(cursor.done, key)
@@ -887,14 +932,14 @@ class Follower:
         """Send what's pending and move the cursors; False when Honcho failed."""
         flushed = self.sink.flush(live=not self._catching_up)
         touched: set[str] = set()
-        for source_id in flushed.settled - flushed.held:
-            where = self._where.pop(source_id, None)
+        for record_id in flushed.settled - flushed.held:
+            where = self._where.pop(record_id, None)
             if where is None:
                 continue
             cid, key = where
             cursor = self.cursors.get(cid)
-            if cursor is not None and key in cursor.pending:
-                cursor.pending[key] = True
+            if cursor is not None and (waiting := cursor.pending.get(key)):
+                waiting.discard(record_id)
                 touched.add(cid)
         for cid in touched:
             self._advance(cid)

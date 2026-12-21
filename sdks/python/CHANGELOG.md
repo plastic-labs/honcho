@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Changed
 
+- `filter_bot_records` keeps or holds back a bot's attached file with its message: a record whose `metadata.attachment_of` names another record's `source_id` is no longer judged by itself. Experimental, like the rest of ingest
 - `ingest_people()` is `ingest_peers()` (sync and async), and `IngestPerson` is `IngestPeer`, calling `GET /ingest/peers`. `IngestStatus.people`, `people_held` and `people_not_modeled` are `peers`, `peers_held` and `peers_not_modeled`. Rename the calls when upgrading; ingest is experimental (#1759)
 - The ingest suggestion and decision kind `same_person` is `same_peer` (`IngestSuggestion.kind`, `IngestDecision.kind`, the `kind` filter of `ingest_suggestions()` and `ingest_accept()`). Needs a server with migration `5ab7c3e19d42` (#1765)
 

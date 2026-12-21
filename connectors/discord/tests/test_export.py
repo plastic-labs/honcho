@@ -17,7 +17,7 @@ from honcho_discord.export import (
     export,
 )
 
-from .fakes import GUILD, JESS, FakeDiscord
+from .fakes import GUILD, JESS, FakeDiscord, attach
 from .fakes import client_for as _client
 from .fakes import message as _msg
 from .fakes import user as _user
@@ -745,3 +745,46 @@ def test_unreadable_token_and_channels_files_are_errors_not_crashes(
                 missing,
             ]
         )
+
+
+def test_text_files_follow_their_message_and_the_rest_stay_names(
+    tmp_path: Path,
+) -> None:
+    fake = FakeDiscord()
+    big = attach(fake, "72", "big.md", b"x", size=2 * 1024 * 1024)
+    gone = attach(fake, "73", "gone.md", b"x")
+    del fake.files[gone["url"]]
+    fake.messages["210"] = [
+        _msg(
+            31,
+            "210",
+            JESS,
+            "The plan for <#200>, <@&50>",
+            attachments=[
+                attach(fake, "70", "plan.md", b"# Plan\nShip SSO"),
+                attach(fake, "71", "shot.png", b"\x89PNG", content_type="image/png"),
+                big,
+                gone,
+            ],
+        ),
+        _msg(32, "210", JESS, "after"),
+    ]
+    with _client(fake) as client:
+        stats, _ = export(
+            client, GUILD, lambda: JsonlSink(tmp_path), channel_ids={"210"}
+        )
+
+    message, file, after = _read(tmp_path / "records.jsonl")
+    assert message["content"] == (
+        "The plan for #dev, @backend\n[attachment: plan.md]\n[attachment: shot.png]"
+        "\n[attachment: big.md]\n[attachment: gone.md]"
+    )
+    assert file["source_id"] == "31:attachment:70"
+    assert file["content"] == "[attachment: plan.md]\n# Plan\nShip SSO"
+    assert file["metadata"]["attachment_of"] == "31"
+    assert file["metadata"]["url"] == "https://discord.com/channels/77/210/31"
+    assert after["source_id"] == "32"
+    assert stats.records == 3
+    # Only the readable text files were asked for, never with the bot's token.
+    assert len(fake.file_requests) == 2
+    assert not any("Authorization" in r.headers for r in fake.file_requests)

@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, final
 
+from honcho_connector_common.files import read_files
+
 from honcho_slack.client import SlackClient, SlackError
 from honcho_slack.mapping import (
     Container,
@@ -28,6 +30,7 @@ from honcho_slack.mapping import (
     account,
     is_bot_message,
     mentioned,
+    shared_files,
     to_record,
     ts_key,
 )
@@ -61,6 +64,9 @@ class Selection:
 
     channels: list[Container]
     not_joined: list[Container] = field(default_factory=list)
+    # Names for channel mentions, by ID: every public channel's, and those of the
+    # private ones selected.
+    names: dict[str, str] = field(default_factory=dict)
 
 
 def select(client: SlackClient, channel_ids: Collection[str] | None) -> Selection:
@@ -77,12 +83,14 @@ def select(client: SlackClient, channel_ids: Collection[str] | None) -> Selectio
     if channel_ids is not None and not channel_ids:
         raise SelectionError("No channels selected")
     listed = {str(c["id"]): c for c in client.channels() if c.get("id")}
+    public = [c for c in listed.values() if not c.get("is_private")]
+    names = {c.id: c.name for c in _ordered(public)}
     if channel_ids is None:
-        public = [c for c in listed.values() if not c.get("is_private")]
         joined = [c for c in public if c.get("is_member")]
         return Selection(
             channels=_ordered(joined),
             not_joined=_ordered([c for c in public if not c.get("is_member")]),
+            names=names,
         )
     unknown = sorted(set(channel_ids) - set(listed))
     if unknown:
@@ -96,7 +104,8 @@ def select(client: SlackClient, channel_ids: Collection[str] | None) -> Selectio
         raise SelectionError(
             f"The app isn't in {names}: add it to the channel (/invite) first"
         )
-    return Selection(channels=_ordered(wanted))
+    channels = _ordered(wanted)
+    return Selection(channels=channels, names=names | {c.id: c.name for c in channels})
 
 
 def _ordered(channels: Iterable[Json]) -> list[Container]:
@@ -106,16 +115,19 @@ def _ordered(channels: Iterable[Json]) -> list[Container]:
 
 @final
 class Directory:
-    """The workspace's accounts and integrations, by ID, for naming authors.
+    """The workspace's accounts, integrations and channels, by ID, for naming them.
 
     Starts from `users.list`; an account it doesn't have (one from another
-    workspace in a shared channel) is looked up once, when first seen.
+    workspace in a shared channel) is looked up once, when first seen. Channels
+    are the public ones and those selected, so a private channel nobody selected
+    isn't named.
     """
 
     def __init__(self, client: SlackClient) -> None:
         self._client = client
         self.users: dict[str, Json] = {}
         self.bots: dict[str, Json] = {}
+        self.channels: dict[str, str] = {}
         self._missing: set[str] = set()
 
     def load(self) -> None:
@@ -224,6 +236,7 @@ def read_channel(
 @dataclass
 class Stats:
     records: int = 0
+    """Messages and the text files attached to them."""
     skipped: Counter[str] = field(default_factory=Counter)
     containers: int = 0
     unreadable: list[str] = field(default_factory=list)
@@ -262,6 +275,7 @@ def export(
     stats = Stats()
     directory = Directory(client)
     directory.load()
+    directory.channels.update(selection.names)
 
     accounts: dict[str, dict[str, Any]] = {}
     for container in selection.channels:
@@ -276,9 +290,16 @@ def export(
             progress(f"#{container.name}: unreadable")
             continue
         directory.prepare(messages)
+        before = stats.records
         for message in messages:
             record = to_record(
-                message, container, team_id, directory.users, directory.bots
+                message,
+                container,
+                team_id,
+                directory.users,
+                directory.bots,
+                channels=directory.channels,
+                workspace_url=team.get("url"),
             )
             if record is None:
                 stats.skipped["notice_or_empty"] += 1
@@ -291,10 +312,14 @@ def export(
             )
             sink.record(record)
             stats.records += 1
+            files = read_files(record, shared_files(message, container.id), client.file)
+            for file_record in (r for found in files.values() for r in found):
+                sink.record(file_record)
+                stats.records += 1
             count += 1
             if limit_per_container is not None and count >= limit_per_container:
                 break
-        progress(f"#{container.name}: {count} records")
+        progress(f"#{container.name}: {stats.records - before} records")
 
     summary = {
         "source": "slack",

@@ -738,3 +738,47 @@ def test_socket_mode_stops_for_good_on_an_app_token_missing_its_scope() -> None:
     )
     events._run()  # pyright: ignore[reportPrivateUsage]
     assert "refused the app-level token" in (events.failure() or "")
+
+
+def test_a_message_is_settled_only_once_its_files_are() -> None:
+    fake, sink = FakeSlack(), FakeSink()
+    ts = "1010.000100"
+    live = msg(ts, "U2MAYA", "the plan", files=[fake.share("F1", "plan.md", b"# P")])
+    file_id = f"{sid('C1DEV', ts)}:file:F1"
+    sink.held = {file_id}
+    follow(fake, sink, [HELLO, posted("C1DEV", live)])
+
+    assert sid("C1DEV", ts) in sink.ids()
+    # A restart from here reads the message, and so its file, again.
+    assert Decimal(sink.cursors()["C1DEV"]) < Decimal(ts)
+
+    sink.held, sink.stop = set(), threading.Event()
+    fake.history["C1DEV"].append(live)
+    follower, _ = follow(fake, sink, [HELLO])
+    assert file_id in sink.ids()
+    assert sink.cursors()["C1DEV"] == ts
+    assert follower.stats.files == 1
+
+
+def test_a_deleted_or_edited_message_takes_its_files_with_it() -> None:
+    fake, sink = FakeSlack(), FakeSink()
+    ts = "1010.000100"
+    files = [fake.share(fid, f"{fid}.md", b"text") for fid in ("F1", "F2")]
+    live = msg(ts, "U2MAYA", "two files", files=files)
+    edited = {**live, "files": files[1:], "edited": {"ts": "1011.000000"}}
+    follow(
+        fake,
+        sink,
+        [
+            HELLO,
+            posted("C1DEV", live),
+            ev("message", channel="C1DEV", subtype="message_changed", message=edited),
+            ev("message", channel="C1DEV", subtype="message_deleted", deleted_ts=ts),
+        ],
+    )
+
+    parent = sid("C1DEV", ts)
+    deleted = [r["source_id"] for r in sink.sent if r.get("op") == "delete"]
+    assert deleted == [f"{parent}:file:F1", parent, f"{parent}:file:F2"]
+    # The file still there wasn't downloaded again.
+    assert len(fake.file_requests) == 2

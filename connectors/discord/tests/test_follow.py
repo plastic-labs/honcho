@@ -17,7 +17,7 @@ from honcho_discord.follow import (
 )
 from honcho_discord.source import SOURCE
 
-from .fakes import BOT, GUILD, JESS, MAYA, FakeDiscord, client_for
+from .fakes import BOT, GUILD, JESS, MAYA, FakeDiscord, attach, client_for
 from .fakes import message as msg
 
 
@@ -844,3 +844,64 @@ def test_snowflakes_tell_time() -> None:
         2016, 4, 30, 10, 18, 25, 796000, tzinfo=datetime.UTC
     )
     assert snowflake_before(5, datetime.timedelta(hours=1)) == 0
+
+
+def test_a_message_is_settled_only_once_its_files_are() -> None:
+    fake, sink = FakeDiscord(), FakeSink()
+    file = attach(fake, "70", "plan.md", b"# Plan")
+    live = msg(9, "200", MAYA, "the plan", attachments=[file])
+    sink.held = {"9:attachment:70"}
+    follower, _ = follow(fake, sink, [READY, created(live)], channel_ids={"200"})
+
+    assert "9" in sink.ids()
+    # A restart from here reads the message, and so its file, again.
+    assert sink.cursors()["200"] == "8"
+
+    sink.held, sink.stop = set(), threading.Event()
+    fake.messages["200"].append(live)
+    follower, _ = follow(fake, sink, [READY], channel_ids={"200"})
+    assert "9:attachment:70" in sink.ids()
+    assert sink.cursors()["200"] == "9"
+    assert follower.stats.files == 1
+
+
+def test_a_deleted_or_edited_message_takes_its_files_with_it() -> None:
+    fake, sink = FakeDiscord(), FakeSink()
+    files = [attach(fake, aid, f"{aid}.md", b"text") for aid in ("70", "71")]
+    live = msg(9, "200", MAYA, "two files", attachments=files)
+    edited = {**live, "attachments": files[1:], "edited_timestamp": "2026-11-05"}
+    fake.messages["200"].append(edited)
+    follow(
+        fake,
+        sink,
+        [
+            READY,
+            lambda: fake.messages["200"].remove(edited),
+            created(live),
+            lambda: fake.messages["200"].append(edited),
+            ev("MESSAGE_UPDATE", **edited),
+            ev("MESSAGE_DELETE", id="9", channel_id="200"),
+        ],
+        channel_ids={"200"},
+    )
+
+    deleted = [r["source_id"] for r in sink.sent if r.get("op") == "delete"]
+    assert deleted == ["9:attachment:70", "9", "9:attachment:71"]
+    # The file still there wasn't downloaded again.
+    assert len(fake.file_requests) == 2
+
+
+def test_a_role_made_while_following_is_named() -> None:
+    fake, sink = FakeDiscord(), FakeSink()
+    follow(
+        fake,
+        sink,
+        [
+            READY,
+            ev("GUILD_ROLE_CREATE", role={"id": "51", "name": "design"}),
+            created(msg(9, "200", MAYA, "<@&50> <@&51> see <#300>")),
+        ],
+        channel_ids={"200"},
+    )
+
+    assert sink.sent[-1]["content"] == "@backend @design see #sso"

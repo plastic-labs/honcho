@@ -133,7 +133,8 @@ def _follow(
             start_after=after,
         ).run()
     print(
-        f"followed: {stats.records} new records, {stats.edits} edits,"
+        f"followed: {stats.records} new records, {stats.files} attached files,"
+        + f" {stats.edits} edits,"
         + f" {stats.deletes} deletes; {stats.catch_ups} catch-ups",
         file=sys.stderr,
     )

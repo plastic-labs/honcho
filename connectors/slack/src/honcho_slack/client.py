@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator
 from typing import Any, final
 
 import httpx
+from honcho_connector_common.files import FileUnavailable, download
 
 from honcho_slack.mapping import Json, items, obj
 
@@ -180,7 +181,8 @@ class SlackClient:
                 return
 
     def team(self) -> Json:
-        """Who the token is: `team_id`, `team`, `user_id` and `bot_id`."""
+        """Who the token is: `team_id`, `team`, `user_id` and `bot_id`, and the
+        workspace's `url`."""
         return self.call("auth.test")
 
     def channels(self) -> Iterator[Json]:
@@ -214,6 +216,28 @@ class SlackClient:
             if error.code == "channel_not_found":
                 return None
             raise
+
+    def file(self, url: str) -> bytes:
+        """A shared file's bytes, from its `url_private`. Needs `files:read`.
+
+        Raises:
+            FileUnavailable: it couldn't be downloaded, or isn't kept by Slack: a
+                file shared from elsewhere has a link there, and the token is
+                never sent to another host.
+        """
+        try:
+            parsed = httpx.URL(url)
+        except httpx.InvalidURL:
+            raise FileUnavailable("its download link isn't a URL") from None
+        if parsed.scheme != "https" or not parsed.host.endswith(".slack.com"):
+            raise FileUnavailable("it isn't stored in Slack")
+        response = download(self._http, url, sleep=self._sleep)
+        if response.headers["Content-Type"].startswith("text/html"):
+            # What Slack answers, with a 200, to a token that can't read files.
+            raise FileUnavailable(
+                "Slack sent a sign-in page instead; does the app have files:read?"
+            )
+        return response.content
 
     def users(self) -> Iterator[Json]:
         """Every account in the workspace, deactivated ones too."""
