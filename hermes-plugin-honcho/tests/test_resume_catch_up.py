@@ -106,6 +106,7 @@ def test_first_turn_does_not_wait_for_its_dialectic_and_the_next_turn_injects_it
 
 def test_prefetch_without_on_turn_start_does_not_wait_either():
     provider = _provider(prewarm_latency=0.0, prewarm_answer="")
+    _land(provider)  # a prewarm still running would be reused
     provider._turn_count = 1
 
     started = time.monotonic()
@@ -144,6 +145,7 @@ def test_late_prewarm_does_not_replace_the_resumed_dialectic():
 def test_trivial_first_turn_leaves_the_dialectic_to_the_next_turn():
     # The prewarm comes back empty, so no dialectic has landed when the first real question arrives.
     provider = _provider(prewarm_latency=0.0, prewarm_answer="")
+    _land(provider)  # a prewarm still running would be reused
     memory = _memory(provider)
 
     memory.on_turn_start(1, "hi")
