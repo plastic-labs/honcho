@@ -4,6 +4,6 @@
 # safe to roll back to.
 
 # Alembic head this floor was declared against.
-alembic_revision = "10852279f897"
+alembic_revision = "5ab7c3e19d42"
 # Oldest released Honcho version whose image can still run against alembic_revision.
-compat_floor = "3.9.0"
+compat_floor = "3.10.0"

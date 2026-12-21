@@ -157,7 +157,7 @@ export const OrganizerConfigSchema = z
      */
     modelEnabled: z.boolean().nullable().optional(),
     /**
-     * Whether the organizer links the `high` same-person suggestions on its
+     * Whether the organizer links the `high` same-peer suggestions on its
      * own during the dry run (each one can be undone). Unset means `true`;
      * `false` leaves every suggestion for a person.
      */

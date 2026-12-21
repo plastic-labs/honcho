@@ -666,6 +666,9 @@ def test_release_and_discard_held_people(client: TestClient) -> None:
     spam = {**github, "source_id": "github-9", "author": {"id": "g9", "name": "Spam"}}
     held = sdk.ingest([github, spam], derive="auto").records
     assert [r.derivation for r in held] == ["held", "held"]
+    listed = list(sdk.ingest_peers(held=True))
+    assert {p.peer_id for p in listed} == {r.peer_id for r in held}
+    assert all(p.held == 1 and p.held_since is not None for p in listed)
 
     released = sdk.ingest_release([held[0].peer_id or ""])
     discarded = sdk.ingest_discard([held[1].peer_id or ""])

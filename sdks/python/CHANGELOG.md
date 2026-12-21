@@ -9,12 +9,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
+- `held` on `Honcho.ingest_peers()` (sync and async) lists only the peers with records held for review, and `IngestPeer.held_since` says when each was held. `include_linked` on `ingest_suggestions()` also lists open same-peer suggestions whose accounts are already one peer, which a server with this change leaves out by default. (#1773)
 - `since` and `until` on `Honcho.ingest_peers()` (sync and async): each peer's `messages` counts only the records whose message is from that window, and the peers are ranked by that count. A time without a timezone is UTC. Needs a server with the window on `GET /ingest/peers` (#1759)
 - `derived` and `failed` on `IngestRecordCounts` (`Honcho.ingest_status().records`): released records whose derivation finished, and those some of whose work failed; `queued` counts only those still in flight on a server that reports them. 0 from an older server (#1762)
 
 ### Changed
 
 - `ingest_people()` is `ingest_peers()` (sync and async), and `IngestPerson` is `IngestPeer`, calling `GET /ingest/peers`. `IngestStatus.people`, `people_held` and `people_not_modeled` are `peers`, `peers_held` and `peers_not_modeled`. Rename the calls when upgrading; ingest is experimental (#1759)
+- The ingest suggestion and decision kind `same_person` is `same_peer` (`IngestSuggestion.kind`, `IngestDecision.kind`, the `kind` filter of `ingest_suggestions()` and `ingest_accept()`). Needs a server with migration `5ab7c3e19d42` (#1765)
 
 ## [2.12.0] - 2026-12-14
 

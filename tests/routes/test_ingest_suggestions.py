@@ -317,7 +317,7 @@ async def test_a_participant_only_account_is_matched_on_its_email(
 ) -> None:
     workspace = _workspace(client)
     records = [
-        # Meeting notes name an attendee by email; Slack has the same person.
+        # Meeting notes name an attendee by email; Slack has the same peer.
         {
             **_record(1, {"id": "notes", "name": "Notes"}, "Sync notes", "granola"),
             "participants": [
@@ -1672,7 +1672,7 @@ async def test_an_applied_link_whose_accounts_start_talking_is_dropped(
     _ingest(client, workspace, reply)
     await _refresh(client, workspace)
 
-    [dropped] = _suggestions(client, workspace, kind="same_person")
+    [dropped] = _suggestions(client, workspace, kind="same_peer")
     assert dropped["id"] == applied["id"]
     assert (dropped["status"], dropped["confidence"]) == ("open", "low")
     assert dropped["evidence"][-1]["detail"] == "the two accounts talk to each other"
@@ -1691,7 +1691,7 @@ async def test_an_applied_link_whose_accounts_start_talking_is_dropped(
     # It stays a suggestion for a person: later refreshes neither apply it
     # again nor log it again.
     await _refresh(client, workspace)
-    [again] = _suggestions(client, workspace, kind="same_person")
+    [again] = _suggestions(client, workspace, kind="same_peer")
     assert (again["status"], again["confidence"]) == ("open", "low")
     assert len(_decisions(client, workspace)) == 2
 
@@ -1932,7 +1932,7 @@ async def test_an_applied_link_a_later_link_built_on_is_left_for_a_person(
     # Once Casey is unlinked, nothing stands on it: the next refresh drops it.
     assert _unlink(client, workspace, kept, "discord", "u9").status_code == 200
     await _refresh(client, workspace)
-    [dropped] = _suggestions(client, workspace, kind="same_person")
+    [dropped] = _suggestions(client, workspace, kind="same_peer")
     assert (dropped["id"], dropped["status"]) == (applied["id"], "open")
 
 
@@ -2046,3 +2046,40 @@ async def test_a_drop_refused_for_a_link_dropped_later_in_the_round_is_retried(
 
     assert dropped == 2
     assert calls == ["older", "newer", "older"]
+
+
+@pytest.mark.asyncio
+async def test_a_pair_already_on_one_peer_needs_no_review(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client)
+    _import(client, workspace)
+    await _refresh(client, workspace)
+    [high] = _suggestions(client, workspace, confidence="high")
+    status_url = f"/v3/workspaces/{workspace}/ingest/status"
+    assert client.get(status_url).json()["suggestions"]["rules"]["high"] == 1
+    alex, alexdev = (a["peer_id"] for a in high["accounts"])
+
+    # Linked some other way (here by hand), the pair is already one peer.
+    linked = client.post(
+        f"/v3/workspaces/{workspace}/ingest/link", json={"peers": [alex, alexdev]}
+    )
+    assert linked.status_code == 200, linked.text
+    kept = linked.json()["peer_id"]
+
+    assert client.get(status_url).json()["suggestions"]["rules"]["high"] == 0
+    assert _suggestions(client, workspace, confidence="high") == []
+    [shown] = _suggestions(client, workspace, confidence="high", include_linked="true")
+    assert (shown["id"], shown["status"], shown["linked"]) == (
+        high["id"],
+        "open",
+        True,
+    )
+
+    # Split again, it's a question again.
+    moved = next(a for a in high["accounts"] if a["peer_id"] != kept)
+    unlinked = _unlink(client, workspace, kept, moved["source"], moved["id"])
+    assert unlinked.status_code == 200, unlinked.text
+    assert client.get(status_url).json()["suggestions"]["rules"]["high"] == 1
+    [again] = _suggestions(client, workspace, confidence="high")
+    assert (again["id"], again["linked"]) == (high["id"], False)

@@ -79,7 +79,7 @@ class OrganizerConfiguration(BaseModel):
     peer. ``False`` leaves it to the rules. Unset follows the server's
     setting, on by default."""
     apply: bool | None = None
-    """Whether the organizer links the ``high`` same-person suggestions on its
+    """Whether the organizer links the ``high`` same-peer suggestions on its
     own during the dry run (each one can be undone). Unset means ``true``;
     ``false`` leaves every suggestion for a person."""
     hold_new_accounts: bool | None = None
@@ -992,6 +992,8 @@ class IngestPeer(BaseModel):
     """Records its accounts wrote."""
     held: int = 0
     """Records its accounts wrote that are held for review, not written yet."""
+    held_since: datetime.datetime | None = None
+    """When its first held account was held; None when nothing is held."""
     modeled: bool
     """False when ``observe_me`` is off: nothing is derived about it."""
 
@@ -1069,7 +1071,7 @@ class IngestSuggestionSession(BaseModel):
 class IngestSuggestion(BaseModel):
     """Something the organizer noticed about an import, and why.
 
-    During the dry run the organizer applies a ``high`` ``same_person``
+    During the dry run the organizer applies a ``high`` ``same_peer``
     suggestion on its own (``applied``) unless the workspace's
     ``organizer.apply`` is false; anything else waits for a person.
 
@@ -1077,8 +1079,8 @@ class IngestSuggestion(BaseModel):
     """
 
     id: str
-    kind: Literal["same_person", "bot", "noisy_session"]
-    """``same_person``: two accounts that look like one person. ``bot``: an
+    kind: Literal["same_peer", "bot", "noisy_session"]
+    """``same_peer``: two accounts that look like one person. ``bot``: an
     account that looks like a bot its source didn't flag. ``noisy_session``: a
     session whose records come mostly from bots."""
     stage: Literal["rules", "model"]
@@ -1094,17 +1096,17 @@ class IngestSuggestion(BaseModel):
     ``accepted``: a person did. ``dismissed``: a person said no, and the
     organizer won't apply it."""
     linked: bool
-    """For ``same_person``: the two accounts map to one person now, however it
+    """For ``same_peer``: the two accounts map to one person now, however it
     happened."""
     excluded: bool = False
     """For ``bot``: the account's peer isn't modeled now. For
     ``noisy_session``: the session isn't reasoned about now."""
     keeps: str | None = None
-    """For ``same_person``: the person accepting it keeps, whose name and
+    """For ``same_peer``: the person accepting it keeps, whose name and
     configuration stay (unless ``keep`` names the other). ``None`` when
     accepting links nothing."""
     accounts: list[IngestSuggestionAccount]
-    """The two accounts of ``same_person``, or the one account of ``bot``."""
+    """The two accounts of ``same_peer``, or the one account of ``bot``."""
     session: IngestSuggestionSession | None = None
     """The session of ``noisy_session``."""
     evidence: list[IngestSuggestionEvidence]
@@ -1138,7 +1140,7 @@ class IngestDecision(BaseModel):
     id: str
     suggestion_id: str | None = None
     """The suggestion decided, or None for a direct link or unlink."""
-    kind: Literal["same_person", "bot", "noisy_session"]
+    kind: Literal["same_peer", "bot", "noisy_session"]
     action: Literal[
         "applied",
         "accepted",

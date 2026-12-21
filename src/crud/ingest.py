@@ -32,6 +32,7 @@ enqueuer), so this transaction never touches a queue table.
 
 import datetime
 import hashlib
+import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -465,6 +466,84 @@ async def in_dry_run_now(db: AsyncSession, workspace_name: str) -> bool:
     )
 
 
+UNWRITTEN_INITIAL_BATCHES = "ingest_unwritten_initial_batches"
+"""The workspace `internal_metadata` key naming batches that ended its dry run
+and then failed to write: their retries are still the initial import."""
+_KEPT_UNWRITTEN_BATCHES = 20
+
+
+def batch_fingerprint(batch: schemas.IngestBatch) -> str:
+    """A batch's records as sent, hashed: a client's retry has the same one."""
+    payload = json.dumps(
+        [record.model_dump(mode="json") for record in batch.records],
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+async def remember_unwritten_initial_batch(
+    db: AsyncSession, workspace_name: str, fingerprint: str
+) -> None:
+    """Note a batch that may have ended the dry run and then failed; commits.
+
+    A batch that derives now ends the dry run in a transaction of its own
+    before it writes, so a failed write leaves the dry run ended with nothing
+    of the batch stored, and its retry would arrive after the dry run, its
+    accounts held as new ones. A batch with a noted fingerprint still counts
+    as the one that ended it. Only a workspace whose dry run has ended is
+    noted, and only the latest few fingerprints are kept; a stale one matches
+    nothing but that same batch, which after a successful retry is all
+    duplicates.
+    """
+    workspace = models.Workspace
+    row = (
+        await db.execute(
+            select(workspace.id, workspace.internal_metadata)
+            .where(
+                workspace.tenant_id == models.scoped_tenant_id(),
+                workspace.name == workspace_name,
+                workspace.auto_enabled_at.is_not(None),
+                workspace.ingest_derived_at.is_not(None),
+            )
+            .with_for_update()
+        )
+    ).one_or_none()
+    if row is None:
+        await db.commit()
+        return
+    metadata: dict[str, Any] = row.internal_metadata or {}
+    noted = cast(list[Any], metadata.get(UNWRITTEN_INITIAL_BATCHES) or [])
+    kept: list[str] = [f for f in noted if isinstance(f, str) and f != fingerprint]
+    kept = [*kept, fingerprint][-_KEPT_UNWRITTEN_BATCHES:]
+    await db.execute(
+        update(workspace)
+        .where(workspace.tenant_id == models.scoped_tenant_id(), workspace.id == row.id)
+        .values(
+            internal_metadata=func.jsonb_set(
+                func.coalesce(workspace.internal_metadata, literal({}, JSONB)),
+                [UNWRITTEN_INITIAL_BATCHES],
+                literal(kept, JSONB),
+            )
+        )
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+
+
+async def _is_unwritten_initial_batch(
+    db: AsyncSession, workspace_name: str, batch: schemas.IngestBatch
+) -> bool:
+    """Whether this batch is the retry of one that ended the dry run and failed."""
+    noted = await db.scalar(
+        select(models.Workspace.internal_metadata[UNWRITTEN_INITIAL_BATCHES]).where(
+            models.Workspace.tenant_id == models.scoped_tenant_id(),
+            models.Workspace.name == workspace_name,
+        )
+    )
+    return isinstance(noted, list) and batch_fingerprint(batch) in noted
+
+
 async def ingest_batch(
     db: AsyncSession,
     workspace_name: str,
@@ -514,7 +593,9 @@ async def ingest_batch(
     # import.
     if began_in_dry_run is None:
         began_in_dry_run = await in_dry_run_now(db, workspace_name)
-    ends_dry_run = derives_now and began_in_dry_run
+    ends_dry_run = derives_now and (
+        began_in_dry_run or await _is_unwritten_initial_batch(db, workspace_name, batch)
+    )
     if derives_now:
         await end_dry_run(db, workspace_name)
     results: dict[int, schemas.IngestRecordResult] = {}

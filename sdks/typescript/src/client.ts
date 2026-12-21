@@ -1986,14 +1986,17 @@ export class Honcho {
    * What the organizer noticed about the imports, strongest first, with the
    * evidence.
    *
-   * Each suggestion's `kind` says what it is: `same_person` (two accounts that
+   * Each suggestion's `kind` says what it is: `same_peer` (two accounts that
    * look like one person), `bot` (an account that looks like a bot its source
    * didn't flag) or `noisy_session` (a session whose records come mostly from
-   * bots). During the dry run the organizer applies `high` `same_person`
+   * bots). During the dry run the organizer applies `high` `same_peer`
    * suggestions on its own (`applied`) unless the workspace's
    * `organizer.apply` is false; the rest wait for `ingestAcceptSuggestion`.
    * `status: null` lists every state; `kind`, `stage`
    * and `confidence` narrow it, such as `{ stage: 'model', confidence: 'high' }`.
+   * An open `same_peer` suggestion whose accounts are already one peer,
+   * through other links, leaves nothing to decide and is left out unless
+   * `includeLinked` is true.
    *
    * @experimental Ingest may change or stop working without notice.
    */
@@ -2002,6 +2005,7 @@ export class Honcho {
     confidence?: 'high' | 'low'
     stage?: 'rules' | 'model'
     kind?: IngestSuggestionKind
+    includeLinked?: boolean
     page?: number
     size?: number
   }): Promise<Page<IngestSuggestion, IngestSuggestionResponse>> {
@@ -2020,6 +2024,7 @@ export class Honcho {
             ...(options?.confidence ? { confidence: options.confidence } : {}),
             ...(options?.stage ? { stage: options.stage } : {}),
             ...(options?.kind ? { kind: options.kind } : {}),
+            ...(options?.includeLinked ? { include_linked: 'true' } : {}),
           },
         }
       )
@@ -2033,13 +2038,13 @@ export class Honcho {
   /**
    * Accept a suggestion.
    *
-   * For `same_person` it is `ingestLink` for the suggestion's two peers,
+   * For `same_peer` it is `ingestLink` for the suggestion's two peers,
    * keeping the one in its `keeps` (or `keep`): during the dry run their stored
    * records move, and after it it is refused as a link is. Accepting an
    * `applied` suggestion confirms it. For `bot` it
    * turns `observeMe` off for the account's peer (refused when that peer
    * holds other accounts too); for `noisy_session` it turns reasoning off for
-   * the session. `keep` applies to `same_person` only.
+   * the session. `keep` applies to `same_peer` only.
    *
    * @experimental Ingest may change or stop working without notice.
    */
@@ -2079,7 +2084,7 @@ export class Honcho {
   }
 
   /**
-   * Take back the link an applied or accepted `same_person` suggestion made.
+   * Take back the link an applied or accepted `same_peer` suggestion made.
    *
    * Only during the dry run (`ConflictError` after it). Every account the link
    * moved goes back to the peer it was on before, with its stored records,
@@ -2156,6 +2161,8 @@ export class Honcho {
    *   on (inclusive), by the message's own time, and rank by that count
    * @param options.until - Count only records whose message is from before
    *   this time. Peers with no records in the window are listed with 0
+   * @param options.held - Only the peers with records held for review, each
+   *   with `heldSince`
    *
    * @experimental Ingest may change or stop working without notice.
    */
@@ -2164,12 +2171,14 @@ export class Honcho {
     size?: number
     since?: Date | string
     until?: Date | string
+    held?: boolean
   }): Promise<Page<IngestPeer, IngestPeerResponse>> {
     const iso = (value: Date | string): string =>
       value instanceof Date ? value.toISOString() : value
     const window = {
       ...(options?.since !== undefined ? { since: iso(options.since) } : {}),
       ...(options?.until !== undefined ? { until: iso(options.until) } : {}),
+      ...(options?.held ? { held: 'true' } : {}),
     }
     const fetchPage = (
       page?: number,
@@ -2195,6 +2204,7 @@ export class Honcho {
         accounts: p.accounts.map(ingestAccountFromApi),
         messages: p.messages,
         held: p.held ?? 0,
+        heldSince: p.held_since ? new Date(p.held_since) : undefined,
         modeled: p.modeled,
       }),
       fetchPage,

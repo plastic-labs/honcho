@@ -12,7 +12,7 @@ It then runs the bot rules over a sample of each account's latest messages and
 writes the suggestions in one short transaction (`crud.ingest_suggestions`).
 Last, during the dry run, it takes back each link it applied whose two
 accounts now talk to each other (`drop_contradicted`), then applies every open
-`high` `same_person` suggestion, each in a transaction of its own, unless the
+`high` `same_peer` suggestion, each in a transaction of its own, unless the
 workspace sets `organizer.apply` to false (`apply_confident`); after the dry
 run, only the ones linking people held for review into someone. Then, after the
 dry run, it releases each held person no suggestion names once its hold window
@@ -27,7 +27,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, cast
 
-from sqlalchemy import DateTime, func, select
+from sqlalchemy import DateTime, func, not_, select
 from sqlalchemy.exc import DBAPIError
 
 from src import models
@@ -44,6 +44,7 @@ from src.crud.ingest_refresh import set_hold_due
 from src.crud.ingest_status import session_summaries, sessions_query
 from src.crud.ingest_suggestions import (
     accept_suggestion,
+    already_linked,
     applied_pairs,
     current_peers,
     decided_bots,
@@ -107,7 +108,7 @@ def organizer_applies(configuration: dict[str, Any] | None) -> bool:
 
 
 async def apply_confident(workspace_name: str) -> int:
-    """Apply the workspace's open `high` `same_person` suggestions; how many applied.
+    """Apply the workspace's open `high` `same_peer` suggestions; how many applied.
 
     Strongest first, each in a transaction of its own, so one the link refuses
     (or that an earlier one made moot) stays open for a person and the rest
@@ -123,7 +124,7 @@ async def apply_confident(workspace_name: str) -> int:
                 .where(
                     table.tenant_id == models.scoped_tenant_id(),
                     table.workspace_name == workspace_name,
-                    table.kind == "same_person",
+                    table.kind == "same_peer",
                     table.status == "open",
                     table.confidence == "high",
                 )
@@ -171,8 +172,9 @@ async def settle_held(
 ) -> int:
     """Release the held people no suggestion names, once their window has passed.
 
-    A person held for review whose accounts no open `same_person` suggestion
-    names (one nobody can apply to it names no one), and who has waited the
+    A person held for review whose accounts no open `same_peer` suggestion
+    names (one nobody can apply to it names no one, nor one whose accounts are
+    already one peer), and who has waited the
     workspace's hold window, matches no one: it's released as a new person, each
     in a transaction of its own,
     and logged as the organizer's. Only when this refresh's `assessed` the
@@ -200,14 +202,16 @@ async def settle_held(
         held = await held_accounts(db, workspace_name)
         # An applied suggestion names nobody: its link released what it could,
         # and two people it left held (both new) still wait out their window.
-        # Neither does an open one no one can apply to a held person.
+        # Neither does an open one no one can apply to a held person, nor one
+        # whose accounts are already one peer: it has nothing left to decide.
         open_rows = (
             await db.scalars(
                 select(suggestion).where(
                     suggestion.tenant_id == models.scoped_tenant_id(),
                     suggestion.workspace_name == workspace_name,
-                    suggestion.kind == "same_person",
+                    suggestion.kind == "same_peer",
                     suggestion.status == "open",
+                    not_(already_linked()),
                 )
             )
         ).all()

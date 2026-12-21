@@ -4,7 +4,7 @@ The organizer (`src/organizer/run.py`) reads a workspace's imported accounts
 and records here, runs the rules (`src/organizer/identity.py` for accounts
 that are one person, `src/organizer/bots.py` for bots and noisy sessions)
 with no session held, and stores the result here. A person then lists the
-suggestions and accepts one or dismisses it. Accepting a `same_person`
+suggestions and accepts one or dismisses it. Accepting a `same_peer`
 suggestion links the two accounts' people through
 `crud.ingest_link.link_peers`, exactly as `POST /ingest/link` does; a `bot`
 one stops modeling the account's person (`observe_me` off) and a
@@ -41,6 +41,7 @@ from sqlalchemy import (
     delete,
     func,
     literal,
+    not_,
     or_,
     select,
     update,
@@ -531,7 +532,7 @@ async def save_suggestions(
     rows = [
         {
             "workspace_name": workspace_name,
-            "kind": "same_person",
+            "kind": "same_peer",
             "subject_key": subject_key(s.accounts),
             "accounts": [snapshots[k] for k in s.accounts],
             "confidence": s.confidence,
@@ -561,7 +562,7 @@ async def save_suggestions(
         return 0
     rows.sort(key=lambda r: (r["kind"], r["subject_key"]))
     table = models.IngestSuggestion
-    # Each open same-person suggestion's confidence before this refresh, to log
+    # Each open same-peer suggestion's confidence before this refresh, to log
     # the ones it promotes or drops.
     before: dict[str, str] = {
         key: confidence
@@ -570,7 +571,7 @@ async def save_suggestions(
                 select(table.subject_key, table.confidence).where(
                     table.tenant_id == models.scoped_tenant_id(),
                     table.workspace_name == workspace_name,
-                    table.kind == "same_person",
+                    table.kind == "same_peer",
                     table.status == "open",
                 )
             )
@@ -586,7 +587,7 @@ async def save_suggestions(
             .where(
                 table.tenant_id == models.scoped_tenant_id(),
                 table.workspace_name == workspace_name,
-                table.kind == "same_person",
+                table.kind == "same_peer",
                 table.status == "open",
                 table.subject_key.in_(gone),
             )
@@ -620,7 +621,7 @@ async def save_suggestions(
             .where(
                 table.tenant_id == models.scoped_tenant_id(),
                 table.workspace_name == workspace_name,
-                table.kind == "same_person",
+                table.kind == "same_peer",
                 table.subject_key == subject_key(pair),
                 table.status == "open",
                 table.confidence == "high",
@@ -678,7 +679,7 @@ async def save_suggestions(
             await db.execute(statement)
         ).tuples():
             written += 1
-            if kind == "same_person":
+            if kind == "same_peer":
                 after[key] = (suggestion_id, confidence)
     await _log_rescoring(db, workspace_name, before, after, withdrawn_rows)
     return written
@@ -691,7 +692,7 @@ async def _log_rescoring(
     after: Mapping[str, tuple[str, str]],
     withdrawn: Sequence[models.IngestSuggestion],
 ) -> None:
-    """Log what a refresh did to open same-person suggestions: `promoted` for
+    """Log what a refresh did to open same-peer suggestions: `promoted` for
     one that rose from `low` to `high`, `dropped` for one that fell from `high`
     to `low` or was withdrawn while `high`. A new suggestion isn't logged, nor
     a `low` one withdrawn: neither ever placed a record."""
@@ -743,7 +744,7 @@ async def open_high_pairs(
 ) -> list[tuple[str, str]]:
     """The account pairs of the workspace's open `high` suggestions."""
     table = models.IngestSuggestion
-    return await _same_person_pairs(
+    return await _same_peer_pairs(
         db, workspace_name, table.status == "open", table.confidence == "high"
     )
 
@@ -751,7 +752,7 @@ async def open_high_pairs(
 async def open_pairs(db: AsyncSession, workspace_name: str) -> list[tuple[str, str]]:
     """The account pairs of the workspace's open suggestions."""
     table = models.IngestSuggestion
-    return await _same_person_pairs(db, workspace_name, table.status == "open")
+    return await _same_peer_pairs(db, workspace_name, table.status == "open")
 
 
 async def applied_pairs(
@@ -764,7 +765,7 @@ async def applied_pairs(
         select(table.subject_key, table.id).where(
             table.tenant_id == models.scoped_tenant_id(),
             table.workspace_name == workspace_name,
-            table.kind == "same_person",
+            table.kind == "same_peer",
             table.status == "applied",
         )
     )
@@ -781,7 +782,7 @@ async def open_model_pairs(
 ) -> list[tuple[str, str]]:
     """The account pairs of the workspace's open suggestions a model made."""
     table = models.IngestSuggestion
-    return await _same_person_pairs(
+    return await _same_peer_pairs(
         db, workspace_name, table.status == "open", table.stage == "model"
     )
 
@@ -790,12 +791,12 @@ async def dismissed_pairs(
     db: AsyncSession, workspace_name: str
 ) -> list[tuple[str, str]]:
     """The account pairs a person dismissed in the workspace."""
-    return await _same_person_pairs(
+    return await _same_peer_pairs(
         db, workspace_name, models.IngestSuggestion.status == "dismissed"
     )
 
 
-async def _same_person_pairs(
+async def _same_peer_pairs(
     db: AsyncSession, workspace_name: str, *where: ColumnElement[bool]
 ) -> list[tuple[str, str]]:
     table = models.IngestSuggestion
@@ -803,7 +804,7 @@ async def _same_person_pairs(
         select(table.subject_key).where(
             table.tenant_id == models.scoped_tenant_id(),
             table.workspace_name == workspace_name,
-            table.kind == "same_person",
+            table.kind == "same_peer",
             *where,
         )
     )
@@ -820,6 +821,45 @@ async def _same_person_pairs(
 # ---------------------------------------------------------------------------
 
 
+def already_linked() -> ColumnElement[bool]:
+    """Whether an open `same_peer` suggestion's accounts are already one peer.
+
+    Several accounts of one person are linked through a pair at a time, so the
+    other pairs among them stay open with nothing left to decide. They're
+    judged by the accounts' bindings now: one an unlink splits again is a
+    question again.
+    """
+    table = models.IngestSuggestion
+    binding = models.IngestPeerBinding
+    account = func.jsonb_array_elements(table.accounts).table_valued("value")
+    subject = account.c.value.op("->>")("subject")
+    peer = func.coalesce(
+        binding.peer_name,
+        case(
+            (subject.startswith(EXPLICIT), func.substr(subject, len(EXPLICIT) + 1)),
+            else_=None,
+        ),
+    )
+    one_peer = (
+        select(
+            and_(
+                func.count(peer.distinct()) == 1,
+                func.count().filter(peer.is_(None)) == 0,
+            )
+        )
+        .select_from(account)
+        .outerjoin(
+            binding,
+            (binding.tenant_id == models.scoped_tenant_id())
+            & (binding.workspace_name == table.workspace_name)
+            & (binding.id == subject),
+        )
+        .correlate(table)
+        .scalar_subquery()
+    )
+    return and_(table.kind == "same_peer", table.status == "open", one_peer)
+
+
 def suggestions_query(
     workspace_name: str,
     *,
@@ -827,13 +867,20 @@ def suggestions_query(
     confidence: str | None,
     stage: str | None = None,
     kind: str | None = None,
+    include_linked: bool = True,
 ) -> Select[tuple[models.IngestSuggestion]]:
-    """A workspace's suggestions, best first."""
+    """A workspace's suggestions, best first.
+
+    Without `include_linked`, open same-peer suggestions whose accounts are
+    already one peer (`already_linked`) are left out.
+    """
     table = models.IngestSuggestion
     query = select(table).where(
         table.tenant_id == models.scoped_tenant_id(),
         table.workspace_name == workspace_name,
     )
+    if not include_linked:
+        query = query.where(not_(already_linked()))
     if status is not None:
         query = query.where(table.status == status)
     if confidence is not None:
@@ -876,7 +923,7 @@ def to_schema(
     `peers` maps each account to the person it maps to now (`current_peers`).
     `excluded` names the subjects of bot and noisy-session suggestions that
     aren't modeled now (`excluded_subjects`). `keeps` is the person accepting
-    a same-person suggestion keeps (`kept_peers`).
+    a same-peer suggestion keeps (`kept_peers`).
     """
     accounts: list[schemas.IngestSuggestionAccount] = []
     session: schemas.IngestSuggestionSession | None = None
@@ -909,9 +956,9 @@ def to_schema(
         confidence=row.confidence,  # pyright: ignore[reportArgumentType]
         score=row.score,
         status=row.status,  # pyright: ignore[reportArgumentType]
-        linked=row.kind == "same_person" and None not in now and len(set(now)) == 1,
-        excluded=row.kind != "same_person" and row.subject_key in excluded,
-        keeps=keeps if row.kind == "same_person" else None,
+        linked=row.kind == "same_peer" and None not in now and len(set(now)) == 1,
+        excluded=row.kind != "same_peer" and row.subject_key in excluded,
+        keeps=keeps if row.kind == "same_peer" else None,
         accounts=accounts,
         session=session,
         evidence=[schemas.IngestSuggestionEvidence(**e) for e in row.evidence],
@@ -988,7 +1035,7 @@ async def _lock_suggestion_memberships(
             table.id == suggestion_id,
         )
     )
-    if row is None or row.kind != "same_person":
+    if row is None or row.kind != "same_peer":
         return
     peers = await current_peers(
         db, workspace_name, [a["subject"] for a in row.accounts]
@@ -1142,7 +1189,7 @@ async def unlinkable_held(
     workspace_name: str,
     rows: Sequence[models.IngestSuggestion],
 ) -> set[str]:
-    """The IDs of the same-person suggestions nobody can apply to a held person.
+    """The IDs of the same-peer suggestions nobody can apply to a held person.
 
     A held account an import matched by name only (no ID in its source) can't be
     merged away, so it ranks first, and a link that keeps it would merge away a
@@ -1150,7 +1197,7 @@ async def unlinkable_held(
     accept. Such a suggestion can never place the held person, so it doesn't
     keep it waiting out its hold window.
     """
-    pending = [row for row in rows if row.kind == "same_person"]
+    pending = [row for row in rows if row.kind == "same_peer"]
     peers = await current_peers(
         db, workspace_name, {a["subject"] for row in pending for a in row.accounts}
     )
@@ -1183,13 +1230,13 @@ async def kept_peers(
 ) -> dict[str, str]:
     """The person accepting each suggestion would keep, by suggestion ID.
 
-    Only for a same-person suggestion that accepting would link: not
+    Only for a same-peer suggestion that accepting would link: not
     dismissed, both accounts still there and not one person yet.
     """
     pending = [
         row
         for row in rows
-        if row.kind == "same_person"
+        if row.kind == "same_peer"
         and row.status != "dismissed"
         and all(a["subject"] in peers for a in row.accounts)
         and len({peers[a["subject"]] for a in row.accounts}) > 1
@@ -1291,7 +1338,7 @@ async def accept_suggestion(
 ) -> tuple[models.IngestSuggestion, schemas.IngestLinkResult | None]:
     """Act on a suggestion, and mark it decided; log the decision.
 
-    A `same_person` suggestion links its two accounts into one person (a pair
+    A `same_peer` suggestion links its two accounts into one person (a pair
     already on one person has nothing to link); a `bot` one turns `observe_me`
     off for the account's person; a `noisy_session` one turns reasoning off
     for the session. Takes the exclusive workspace fence before any row lock,
@@ -1299,7 +1346,7 @@ async def accept_suggestion(
 
     A person's accept marks it `accepted`, which also confirms one the
     organizer applied. The organizer (`actor="organizer"`) acts only on an
-    open, `high`, `same_person` suggestion, and marks it `applied`: during the
+    open, `high`, `same_peer` suggestion, and marks it `applied`: during the
     dry run, or after it when everyone it would merge away is held for review
     (the held records are released onto the kept person, and what that wrote
     is appended to `released`). Anything else is refused, and the suggestion
@@ -1318,7 +1365,7 @@ async def accept_suggestion(
     row = await _locked(db, workspace_name, suggestion_id)
     if row.status == "dismissed":
         instead = {
-            "same_person": "link the people with POST /ingest/link instead.",
+            "same_peer": "link the people with POST /ingest/link instead.",
             "bot": "turn observe_me off for the person instead.",
             "noisy_session": "turn reasoning off for the session instead.",
         }
@@ -1326,16 +1373,16 @@ async def accept_suggestion(
             f"Suggestion {suggestion_id} was dismissed; {instead[row.kind]}"
         )
     refused = ConflictException(
-        "The organizer applies only open, high, same_person suggestions, during"
+        "The organizer applies only open, high, same_peer suggestions, during"
         + " the dry run or for people held for review; "
         + f"{suggestion_id} is left for a person"
     )
     if actor == "organizer" and (
-        row.status != "open" or row.kind != "same_person" or row.confidence != "high"
+        row.status != "open" or row.kind != "same_peer" or row.confidence != "high"
     ):
         raise refused
-    if keep is not None and row.kind != "same_person":
-        raise ValidationException("keep applies only to a same_person suggestion")
+    if keep is not None and row.kind != "same_peer":
+        raise ValidationException("keep applies only to a same_peer suggestion")
     subjects = [a["subject"] for a in row.accounts]
     peers = await current_peers(db, workspace_name, subjects)
     result: schemas.IngestLinkResult | None = None
@@ -1413,7 +1460,7 @@ async def dismiss_suggestion(
         )
     if row.status == "accepted":
         undo = {
-            "same_person": "take an account back out with POST /ingest/unlink.",
+            "same_peer": "take an account back out with POST /ingest/unlink.",
             "bot": "turn observe_me back on for the person to model them again.",
             "noisy_session": "turn reasoning back on for the session instead.",
         }
@@ -1446,7 +1493,7 @@ async def dismiss_suggestion(
 async def undo_suggestion(
     db: AsyncSession, workspace_name: str, suggestion_id: str
 ) -> tuple[models.IngestSuggestion, list[schemas.IngestUnlinkResult]]:
-    """Take back the link an applied or accepted `same_person` suggestion made.
+    """Take back the link an applied or accepted `same_peer` suggestion made.
 
     Only during the dry run, when the link moved stored records: every account
     binding the link moved goes back to the person it mapped to before, with
@@ -1457,7 +1504,7 @@ async def undo_suggestion(
 
     Raises:
         ResourceNotFoundException: no such suggestion.
-        ConflictException: it isn't an applied or accepted `same_person`
+        ConflictException: it isn't an applied or accepted `same_peer`
             suggestion, the dry run has ended, the kept person has since been
             linked into another, an account can't go back, or no decision
             recorded an account it moved.
@@ -1479,8 +1526,8 @@ async def drop_suggestion(
 
     Raises:
         ResourceNotFoundException: no such suggestion.
-        ConflictException: it isn't an applied `same_person` suggestion, the
-            dry run has ended, a later link into the same person still stands
+        ConflictException: it isn't an applied `same_peer` suggestion, the
+            dry run has ended, a later link into the same peer still stands
             on it (`_refuse_if_built_on`), an account can't go back, or no
             decision recorded an account it moved.
     """
@@ -1524,10 +1571,10 @@ async def _take_back(
             binding_ids=[m["subject"] for m in moved],
         )
     row = await _locked(db, workspace_name, suggestion_id)
-    if row.kind != "same_person" or row.status not in statuses:
+    if row.kind != "same_peer" or row.status not in statuses:
         wanted = " or ".join(statuses)
         raise ConflictException(
-            f"Only an {wanted} same_person suggestion can be"
+            f"Only an {wanted} same_peer suggestion can be"
             + (" undone" if reason is None else " dropped")
             + f"; {suggestion_id} is a {row.status} {row.kind} suggestion"
         )
@@ -1662,7 +1709,11 @@ async def _refuse_if_built_on(
 async def suggestion_counts(
     db: AsyncSession, workspace_name: str
 ) -> dict[tuple[str, str, str], int]:
-    """Open suggestions by (kind, stage, confidence)."""
+    """Open suggestions by (kind, stage, confidence).
+
+    Same-peer ones whose accounts are already one peer (`already_linked`)
+    aren't counted: there's nothing left to decide.
+    """
     table = models.IngestSuggestion
     counts: defaultdict[tuple[str, str, str], int] = defaultdict(int)
     rows = await db.execute(
@@ -1671,6 +1722,7 @@ async def suggestion_counts(
             table.tenant_id == models.scoped_tenant_id(),
             table.workspace_name == workspace_name,
             table.status == "open",
+            not_(already_linked()),
         )
         .group_by(table.kind, table.stage, table.confidence)
     )
