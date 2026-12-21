@@ -1285,15 +1285,18 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         self._recall_generation = object()
         if rewound or kwargs.get("reason") == "compression" or not self._config:
             return
+        strategy = getattr(self._config, "session_strategy", SESSION_PER_CHAT)
         new_key = self._config.resolve_session_name(
-            session_id=new_session_id,
-            strategy=getattr(self._config, "session_strategy", SESSION_PER_CHAT),
-            cwd=self._chat_cwd,
+            session_id=new_session_id, strategy=strategy, cwd=self._chat_cwd
         )
-        if not new_key or new_key == self._session_key:
+        # Per chat, the same key is the same chat. Shared per repository or directory, it can be a new one.
+        if not new_key or (
+            new_key == self._session_key and strategy == SESSION_PER_CHAT
+        ):
             return
         self._session_key = new_key
-        # The new chat starts its recall from scratch: turn 1 waits again, and the first dialectic is cold.
+        # The new chat starts its recall from scratch: its turns count from 1 again, so a kept turn number would
+        # hold recall back until they passed it.
         with self._prefetch_lock:
             (
                 self._prefetch_result,

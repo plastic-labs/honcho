@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from unittest.mock import MagicMock
 
 import pytest
 from hermes_plugin_honcho import HonchoMemoryProvider
@@ -107,6 +108,28 @@ def test_new_chat_in_the_same_repository_keeps_the_shared_session(tmp_path, repo
     )
     provider.on_session_switch("chat-2")
     assert provider._session_key == "ledger"
+
+
+def test_new_chat_in_a_shared_session_recalls_from_its_first_turn(tmp_path, repo):
+    """Its turns count from 1 again, so the last chat's turn number must not hold recall back."""
+    provider = HonchoMemoryProvider()
+    provider._config = _config(tmp_path, sessionStrategy="per-repo")
+    provider._session_key = provider._resolve_session_key(
+        provider._config, "chat-1", cwd=str(repo)
+    )
+    provider._manager = MagicMock()
+    provider._manager.dialectic_query.return_value = "Prefers tabs."
+    provider._session_initialized = True
+    provider._last_dialectic_turn, provider._turn_count = 39, 40
+    provider._first_turn_seen, provider._first_recall_done = 1, True
+
+    provider.on_session_switch("chat-2")
+    provider.on_turn_start(1, "Which formatter should I use?")
+
+    assert provider._prefetch_thread is not None
+    provider._prefetch_thread.join(timeout=5)
+    provider.on_turn_start(2, "And for tests?")
+    assert "Prefers tabs." in provider.prefetch("And for tests?")
 
 
 def test_new_chat_per_chat_moves_to_a_new_session(tmp_path):
