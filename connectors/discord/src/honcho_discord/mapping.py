@@ -8,7 +8,7 @@ it. A text file attached to it is a record of its own (`shared_files`).
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -92,20 +92,87 @@ class Container:
         return {"id": self.id, "name": self.name, "parent_id": self.parent_id}
 
 
-@dataclass(frozen=True)
-class Names:
-    """What a server calls its roles, and its channels and threads, by ID."""
+# https://discord.com/developers/docs/topics/permissions
+_ADMINISTRATOR = 1 << 3
+_VIEW_CHANNEL = 1 << 10
 
-    roles: dict[str, str] = field(default_factory=dict)
-    channels: dict[str, str] = field(default_factory=dict)
+
+@dataclass
+class Names:
+    """What a server calls its roles, channels and threads, by ID.
+
+    Discord lists every channel, private ones included, whoever asks. A private
+    channel's name must not reach the text of a channel others can read, so
+    `channel` names only what everyone in the server can see, and what is read.
+    """
+
+    guild_id: str
+    channel_ids: Collection[str] | None = None
+    """The channels chosen to be read; None for every one the bot can view."""
+    roles: dict[str, Json] = field(default_factory=dict)
+    channels: dict[str, Json] = field(default_factory=dict)
+    bot: Json | None = None
+    """The bot's own membership; None when it couldn't be read."""
 
     def add_role(self, role: Json) -> None:
-        if name := clean_name(role.get("name")):
-            self.roles[str(role["id"])] = name
+        self.roles[str(role["id"])] = role
 
     def add_channel(self, channel: Json) -> None:
-        if name := clean_name(channel.get("name")):
-            self.channels[str(channel["id"])] = name
+        self.channels[str(channel["id"])] = channel
+
+    def role(self, role_id: str) -> str | None:
+        """A role's name, or None if it isn't known."""
+        return clean_name(self.roles.get(role_id, {}).get("name"))
+
+    def channel(self, channel_id: str) -> str | None:
+        """A channel's or thread's name, or None if it isn't known or is private."""
+        found = self.channels.get(channel_id)
+        if found is None:
+            return None
+        home = found
+        if found.get("type") in THREAD_TYPES:
+            # A thread has no permissions of its own: its channel's apply.
+            parent = self.channels.get(str(found.get("parent_id")))
+            if parent is None:
+                return None
+            home = parent
+        public = found.get("type") != PRIVATE_THREAD and self._can_view(home, None)
+        return clean_name(found.get("name")) if public or self._read(home) else None
+
+    def _read(self, channel: Json) -> bool:
+        """Whether the channel is one being read."""
+        if self.channel_ids is not None:
+            return str(channel["id"]) in self.channel_ids
+        return (
+            channel.get("type") in EXPORTABLE_TYPES
+            and self.bot is not None
+            and self._can_view(channel, self.bot)
+        )
+
+    def _can_view(self, channel: Json, member: Json | None) -> bool:
+        """Whether a member, or with None everyone in the server, sees the channel.
+
+        A role that isn't known grants nothing.
+        """
+        held = {str(role) for role in (member or {}).get("roles") or ()}
+        allowed = 0
+        # The @everyone role has the server's own ID.
+        for role_id in {self.guild_id, *held}:
+            allowed |= int(self.roles.get(role_id, {}).get("permissions") or 0)
+        if allowed & _ADMINISTRATOR:
+            return True
+        overwrites = {
+            str(o["id"]): o for o in items(channel.get("permission_overwrites"))
+        }
+        member_id = str(obj((member or {}).get("user")).get("id"))
+        # Discord applies @everyone's, then the roles' together, then the member's.
+        for ids in ({self.guild_id}, held, {member_id}):
+            applied = [overwrites[i] for i in ids if i in overwrites]
+            for overwrite in applied:
+                allowed &= ~int(overwrite.get("deny") or 0)
+            for overwrite in applied:
+                allowed |= int(overwrite.get("allow") or 0)
+        return bool(allowed & _VIEW_CHANNEL)
 
 
 def clean_name(value: Any) -> str | None:
@@ -246,16 +313,17 @@ def _with_names(
 ) -> str:
     """The text with its mentions of people, roles and channels as names.
 
-    A person nothing here knows is `@user-<id>`; a role or channel stays as sent.
+    A person nothing here knows is `@user-<id>`; a role or channel `names` doesn't
+    name stays as sent.
     """
 
     def name(mention: re.Match[str]) -> str | None:
         kind, found_id = mention.groups()
         if kind == "#":
-            channel = names.channels.get(found_id)
+            channel = names.channel(found_id)
             return f"#{channel}" if channel else None
         if kind == "@&":
-            role = names.roles.get(found_id)
+            role = names.role(found_id)
             return f"@{role.removeprefix('@')}" if role else None
         person = people.get(found_id)
         if person is None and (member := members.get(found_id)) is not None:
@@ -325,7 +393,7 @@ def to_record(
 
     # The names in the text are the participants' own, so the two always match.
     people = {p["id"]: p["name"] for p in (author_person, *participants)}
-    text = _with_names(text, people, members, names or Names())
+    text = _with_names(text, people, members, names or Names(guild_id))
     if len(text) > MAX_CONTENT:
         text = text[:MAX_CONTENT]
         metadata["truncated"] = True

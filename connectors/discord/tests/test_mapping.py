@@ -69,7 +69,10 @@ def test_a_thread_names_its_channel_as_parent() -> None:
 
 
 def test_mentions_are_written_as_the_names_the_server_shows() -> None:
-    names = Names(roles={"50": "backend"}, channels={"210": "random"})
+    names = Names("77")
+    names.add_role({"id": "77", "name": "@everyone", "permissions": "1024"})
+    names.add_role({"id": "50", "name": "backend"})
+    names.add_channel({"id": "210", "type": 0, "name": "random"})
     members = {
         "2": {"nick": "Aakash K", "user": {"id": "2"}},
         "4": {"nick": None, "user": user("4", "omar")},

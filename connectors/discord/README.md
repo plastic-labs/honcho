@@ -101,8 +101,18 @@ error.
 | `container` | the channel or thread. `parent_id` is a thread's channel, or a channel's category |
 | `author` | the account ID, the name the server shows (nickname, global name, username), and `bot: true` for bots and webhooks |
 | `participants` | the accounts it mentions, and the author of the message it replies to, bots marked the same way |
-| `content` | the text, with mentions as the names the server shows: `@JessD`, `@role`, `#channel`. Someone who left is `@user-<id>`, and an unknown role or channel stays as sent. A message without text keeps a short note of its embeds, attachments, stickers or poll |
+| `content` | the text, with mentions as the names the server shows: `@JessD`, `@role`, `#channel`. Someone who left is `@user-<id>`, and an unknown role stays as sent. So does a private channel that isn't being read (see [Private channels](#private-channels)). A message without text keeps a short note of its embeds, attachments, stickers or poll |
 | `metadata` | `url`, the link to the message; `discord_message_id`; the message type, the replied-to message ID, attachment names |
+
+### Private channels
+
+Discord lists every channel's name to a bot, private ones too. A `#channel`
+mention is written as a name only when everyone in the server can view the
+channel, or when it's one being read: one named with `--channel` or
+`--channels-file`, or, with neither, one the bot itself can view. Any other stays
+`<#id>`, so a private channel's name doesn't show up in another channel's text.
+A thread goes by its channel; a private thread is named only when its channel is
+being read.
 
 **Attached text files.** Markdown and plain text files up to 1 MB are downloaded
 and sent as records of their own, right after their message: see

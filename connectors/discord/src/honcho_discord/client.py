@@ -148,6 +148,11 @@ class DiscordClient:
     def roles(self, guild_id: str) -> list[Json]:
         return cast(list[Json], self.get(f"/guilds/{guild_id}/roles"))
 
+    def own_member(self, guild_id: str) -> Json:
+        """The bot's own membership of the server: its ID and its roles."""
+        me = cast(Json, self.get("/users/@me"))
+        return cast(Json, self.get(f"/guilds/{guild_id}/members/{me['id']}"))
+
     def file(self, url: str) -> bytes:
         """An attachment's bytes, from the link its message has now (it expires).
 

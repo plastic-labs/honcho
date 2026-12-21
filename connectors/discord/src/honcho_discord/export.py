@@ -64,11 +64,10 @@ class Selection:
 
     channels: list[Container]
     threads: dict[str, list[Container]]
+    names: Names
     categories: dict[str, str]
     # Channels whose threads couldn't all be listed, with why.
     incomplete: dict[str, str] = field(default_factory=dict)
-    # Every channel's and thread's name, selected or not; roles are read apart.
-    names: Names = field(default_factory=Names)
 
     def containers(self) -> list[Container]:
         """Each channel followed by its threads, threads oldest first."""
@@ -98,9 +97,6 @@ def select(
     if channel_ids is not None and not channel_ids:
         raise SelectionError("No channels selected")
     all_channels = client.channels(guild_id)
-    names = Names()
-    for channel in all_channels:
-        names.add_channel(channel)
     categories = {
         str(c["id"]): str(c.get("name") or c["id"])
         for c in all_channels
@@ -124,6 +120,9 @@ def select(
         and (channel_ids is None or str(c["id"]) in channel_ids)
     ]
     wanted_ids = {c.id for c in wanted}
+    names = _read_names(client, guild_id, channel_ids)
+    for channel in all_channels:
+        names.add_channel(channel)
     threads: dict[str, list[Container]] = {}
     seen: set[str] = set()
     incomplete: dict[str, str] = {}
@@ -163,13 +162,34 @@ def select(
     )
 
 
-def read_roles(client: DiscordClient, guild_id: str, names: Names) -> None:
-    """Learn the server's role names; without them role mentions stay `<@&id>`."""
+def _read_names(
+    client: DiscordClient, guild_id: str, channel_ids: Collection[str] | None
+) -> Names:
+    """The server's roles, and what says which channels may be named.
+
+    What can't be read leaves mentions as sent: roles, and the channels only
+    they (or the bot's own membership) show may be named.
+    """
+    names = Names(guild_id, channel_ids)
     try:
         for role in client.roles(guild_id):
             names.add_role(role)
     except DiscordError as error:
-        logger.warning("Couldn't list roles (%s); mentions of them keep IDs", error)
+        logger.warning(
+            "Couldn't list roles (%s); mentions of roles and of channels not"
+            + " selected keep IDs",
+            error,
+        )
+    if channel_ids is None:
+        try:
+            names.bot = client.own_member(guild_id)
+        except DiscordError as error:
+            logger.warning(
+                "Couldn't read the bot's roles (%s); mentions of private channels"
+                + " keep IDs",
+                error,
+            )
+    return names
 
 
 @dataclass
@@ -215,7 +235,6 @@ def export(
     except DiscordError as error:
         # Without the members intent, names fall back to global display names.
         logger.warning("Couldn't list members (%s); nicknames won't be used", error)
-    read_roles(client, guild_id, selection.names)
 
     accounts: dict[str, dict[str, Any]] = {}
     for container in selection.containers():

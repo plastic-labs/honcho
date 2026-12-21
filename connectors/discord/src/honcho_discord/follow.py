@@ -45,7 +45,7 @@ from typing import Any, Protocol
 from honcho_connector_common.files import SentFiles, read_files
 
 from honcho_discord.client import DiscordClient, DiscordError
-from honcho_discord.export import Selection, SelectionError, read_roles, select
+from honcho_discord.export import Selection, SelectionError, select
 from honcho_discord.mapping import (
     EXPORTABLE_TYPES,
     MESSAGE_CHANNEL_TYPES,
@@ -350,7 +350,7 @@ class Follower:
         self._ignored: set[str] = set()
         self._members: dict[str, Json] = {}
         self._members_read: bool = False
-        self._names: Names = Names()
+        self._names: Names = Names(guild_id, channel_ids)
         self._sent_files: SentFiles = SentFiles()
         # The message each record handed over belongs to: its container and ID.
         self._where: dict[str, tuple[str, int]] = {}
@@ -458,7 +458,6 @@ class Follower:
                 return
             if not self._members_read:
                 self._read_members()
-            read_roles(self.client, self.guild, self._names)
             order = [c.id for c in selection.containers()]
             order += [cid for cid in self.containers if cid not in order]
             self._new.clear()
@@ -529,7 +528,11 @@ class Follower:
     def _take_selection(self, selection: Selection) -> None:
         """Follow what a listing found; list again later if it was incomplete."""
         self._incomplete = dict(selection.incomplete)
+        # A live channel or role this listing doesn't have keeps its name.
         self._names.channels.update(selection.names.channels)
+        self._names.roles.update(selection.names.roles)
+        self._names.channel_ids = selection.names.channel_ids
+        self._names.bot = selection.names.bot or self._names.bot
         if self._incomplete:
             self._rediscover_at = self.clock() + RETRY_SECONDS
         for channel in selection.channels:

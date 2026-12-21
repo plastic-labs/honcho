@@ -17,7 +17,7 @@ from honcho_discord.follow import (
 )
 from honcho_discord.source import SOURCE
 
-from .fakes import BOT, GUILD, JESS, MAYA, FakeDiscord, attach, client_for
+from .fakes import BOT, GUILD, JESS, MAYA, FakeDiscord, add_private, attach, client_for
 from .fakes import message as msg
 
 
@@ -905,3 +905,36 @@ def test_a_role_made_while_following_is_named() -> None:
     )
 
     assert sink.sent[-1]["content"] == "@backend @design see #sso"
+
+
+def test_a_private_channel_is_not_named_while_following() -> None:
+    fake, sink = FakeDiscord(), FakeSink()
+    add_private(fake)
+    hidden = [{"id": GUILD, "type": 0, "allow": "0", "deny": "1024"}]
+    ask = "<#210> <#240> <#250>"
+    follow(
+        fake,
+        sink,
+        [
+            READY,
+            ev("CHANNEL_CREATE", id="250", type=0, name="open"),
+            created(msg(9, "200", MAYA, ask)),
+            # Made private since: its name is no longer everyone's to see.
+            ev(
+                "CHANNEL_UPDATE",
+                id="250",
+                type=0,
+                name="secret",
+                permission_overwrites=hidden,
+            ),
+            # A message in a channel that isn't followed looks it up.
+            created(msg(10, "240", MAYA, "psst")),
+            created(msg(11, "200", MAYA, ask)),
+        ],
+        channel_ids={"200"},
+    )
+
+    assert [r["content"] for r in sink.sent[-2:]] == [
+        "#random <#240> #open",
+        "#random <#240> <#250>",
+    ]

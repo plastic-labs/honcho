@@ -17,7 +17,7 @@ from honcho_discord.export import (
     export,
 )
 
-from .fakes import GUILD, JESS, FakeDiscord, attach
+from .fakes import GUILD, JESS, MAYA, FakeDiscord, add_private, attach
 from .fakes import client_for as _client
 from .fakes import message as _msg
 from .fakes import user as _user
@@ -788,3 +788,43 @@ def test_text_files_follow_their_message_and_the_rest_stay_names(
     # Only the readable text files were asked for, never with the bot's token.
     assert len(fake.file_requests) == 2
     assert not any("Authorization" in r.headers for r in fake.file_requests)
+
+
+@pytest.mark.parametrize(
+    ("channel_ids", "own_roles", "text"),
+    [
+        # Chosen channels: a private one nobody chose keeps its ID, as do a
+        # thread in it and a private thread; public ones are named.
+        ({"200"}, ["60"], "#dev #random #sso <#240> <#340> <#341> <#241>"),
+        ({"200", "240"}, [], "#dev #random #sso #layoffs #who <#341> <#241>"),
+        # Every channel: the private ones the bot itself can view are read too.
+        (None, [], "#dev #random #sso <#240> <#340> #hush <#241>"),
+        (None, ["60"], "#dev #random #sso #layoffs #who #hush <#241>"),
+    ],
+)
+def test_a_private_channel_that_isnt_read_is_never_named(
+    tmp_path: Path, channel_ids: set[str] | None, own_roles: list[str], text: str
+) -> None:
+    fake = FakeDiscord()
+    add_private(fake)
+    fake.own_roles = own_roles
+    mentions = "<#200> <#210> <#300> <#240> <#340> <#341> <#241>"
+    fake.messages["200"] = [_msg(9, "200", MAYA, mentions)]
+    with _client(fake) as client:
+        export(client, GUILD, lambda: JsonlSink(tmp_path), channel_ids=channel_ids)
+
+    records = _read(tmp_path / "records.jsonl")
+    assert [r["content"] for r in records if r["source_id"] == "9"] == [text]
+
+
+def test_without_the_servers_roles_only_chosen_channels_are_named(
+    tmp_path: Path,
+) -> None:
+    fake = FakeDiscord()
+    fake.failures[f"/guilds/{GUILD}/roles"] = 100
+    fake.messages["200"] = [_msg(9, "200", MAYA, "<#200> <#210> <@&50>")]
+    with _client(fake) as client:
+        export(client, GUILD, lambda: JsonlSink(tmp_path), channel_ids={"200"})
+
+    (record,) = [r for r in _read(tmp_path / "records.jsonl") if r["source_id"] == "9"]
+    assert record["content"] == "#dev <#210> <@&50>"
