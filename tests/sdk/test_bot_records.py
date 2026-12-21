@@ -427,3 +427,18 @@ def test_a_bots_file_goes_with_its_message() -> None:
         "mention",
     ]
     assert held_back == 2
+
+
+def test_an_edited_bot_messages_file_is_kept_with_either_version() -> None:
+    file = _record("answer:file", 1, RABBIT)
+    file["metadata"]["attachment_of"] = "answer"
+    records = [
+        _record("ask", 0, ALEX, participants=[RABBIT], content="@coderabbitai report"),
+        _record("answer", 1, RABBIT, content="first"),
+        _record("answer", 1, RABBIT, content="edited"),
+        file,
+    ]
+
+    kept, _ = filter_bot_records(records)
+
+    assert "answer:file" in _ids(kept)

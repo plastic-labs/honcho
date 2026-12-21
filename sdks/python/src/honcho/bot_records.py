@@ -167,7 +167,11 @@ def _filter_upserts(items: list[Any], keep: BotRecords) -> tuple[list[Any], int]
 
     # A bot's file isn't judged by itself: it would take its message's place as
     # the bot's last record before a mention.
-    by_id = {(*s.instance, s.source_id): i for i, s in enumerate(seen) if s.source_id}
+    # A message can be here more than once, as posted and as edited.
+    by_id: dict[tuple[str, ...], list[int]] = defaultdict(list)
+    for i, s in enumerate(seen):
+        if s.source_id:
+            by_id[(*s.instance, s.source_id)].append(i)
     message_of = {
         i: by_id[(*s.instance, s.attachment_of)]
         for i, s in enumerate(seen)
@@ -246,8 +250,8 @@ def _filter_upserts(items: list[Any], keep: BotRecords) -> tuple[list[Any], int]
                 if after < len(timeline):
                     keep_index.add(timeline[after][1])
 
-    for i, message in message_of.items():
-        if message in keep_index:
+    for i, versions in message_of.items():
+        if not keep_index.isdisjoint(versions):
             keep_index.add(i)
         else:
             keep_index.discard(i)
