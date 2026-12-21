@@ -16,7 +16,7 @@ rules:
 
   - purpose: "Migrations, auth and tenant isolation, agent prompts and tool schemas, and deploy files always take one person who is not the author."
     paths:
-      - "migrations/versions/**"
+      - "migrations/**"
       - "src/security.py"
       - "src/startup/**"
       - "src/routers/tenants.py"

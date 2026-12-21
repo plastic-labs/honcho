@@ -1,5 +1,5 @@
-# Migrations, auth files, prompts, tool schemas and deploy files are now path rules in
-# approvals.yml, so this classifier only judges what paths can't see.
+# Migrations, the main auth files, the main agent prompts and tool schemas, and deploy
+# files are path rules in approvals.yml. This classifier judges what paths can't see.
 version: 1
 description: "Does a person need to judge this change?"
 model: sonnet
@@ -17,6 +17,9 @@ prompt: |
     3. It changes who can read or write what: authentication, require_auth flags,
        scope or tenant checks, RLS predicates, or use of service_db.
     4. It deletes or erases user data (purges, erasure, cascades), or changes how.
+    5. It edits text that is sent to a model as a prompt or instructions, or a tool
+       schema a model calls, in any file, such as summarizer prompts, organizer
+       instructions or the dreamer's notes prompt. Those changes need evals.
   routine: everything else, including new features, experimental features, bug fixes,
     refactors, performance work, tests, CI, docs, changelogs, version bumps
     and dependency bumps.
