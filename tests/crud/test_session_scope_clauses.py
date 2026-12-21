@@ -245,8 +245,19 @@ async def test_get_messages_by_date_range_scopes_in_sql() -> None:
         observer="observer-peer",
     )
 
+    # This read crosses the workspace, so the scope is an array filter whose
+    # subquery reads session_peers alone and does not refer to the message.
     assert len(db.statements) == 1
-    _assert_scoped_in_sql(db.statements[0], "messages")
+    sql, params = _compile(db.statements[0])
+    assert (
+        "public.messages.session_name = ANY (array("
+        "(SELECT public.session_peers.session_name \nFROM public.session_peers \nWHERE"
+    ) in sql
+    assert "session_peers.session_name = public.messages.session_name" not in sql
+    assert "observer-peer" in params.values()
+    # The scope admits only live sessions, so the messages get no session
+    # check of their own: the planner can run one as a scan per message.
+    assert sql.count("FROM public.sessions") == 1
 
 
 @pytest.mark.asyncio
