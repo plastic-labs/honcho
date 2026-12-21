@@ -15,6 +15,7 @@ from .deriver import (
     get_queue_status,
 )
 from .document import (
+    ConclusionSourceMessages,
     CreateDocumentsResult,
     DocumentLevelSummary,
     create_documents,
@@ -25,6 +26,7 @@ from .document import (
     fetch_documents_by_ids,
     get_all_documents,
     get_child_observations,
+    get_conclusion_source_messages,
     get_documents_by_ids,
     get_documents_with_filters,
     get_explicit_sessions,
@@ -153,12 +155,14 @@ __all__ = [
     "get_deriver_status",
     "get_queue_status",
     # Document
+    "ConclusionSourceMessages",
     "CreateDocumentsResult",
     "create_documents",
     "create_observations",
     "fetch_documents_by_ids",
     "get_all_documents",
     "get_child_observations",
+    "get_conclusion_source_messages",
     "get_documents_by_ids",
     "get_documents_with_filters",
     "get_explicit_sessions",
