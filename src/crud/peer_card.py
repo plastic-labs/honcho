@@ -49,10 +49,26 @@ async def get_peer_card(
         ResourceNotFoundException: If the peer does not exist.
     """
     peer = await get_peer(db, workspace_name, observer)
+    return peer_card_from_peer(peer, observed=observed)
+
+
+def peer_card_from_peer(
+    observer_peer: models.Peer, *, observed: str
+) -> list[str] | None:
+    """
+    Read a peer card from an observer peer row that is already loaded.
+
+    Args:
+        observer_peer: The observer's peer row
+        observed: Peer name of the peer described in the peer card
+
+    Returns:
+        The peer's card text if present, otherwise None.
+    """
     return cast(
         list[str] | None,
-        peer.internal_metadata.get(
-            construct_peer_card_label(observer=observer, observed=observed)
+        observer_peer.internal_metadata.get(
+            construct_peer_card_label(observer=observer_peer.name, observed=observed)
         ),
     )
 

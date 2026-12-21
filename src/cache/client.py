@@ -513,14 +513,6 @@ async def init_cache() -> None:
             await _setup_fleet_cache(redis=True)
 
 
-_TRANSIENT_CACHE_ERRORS = (
-    redis_exc.TimeoutError,
-    redis_exc.ConnectionError,
-    asyncio.TimeoutError,
-    TimeoutError,
-)
-
-
 async def safe_cache_get(key: str, *, timeout: float | None = None) -> Any:
     """Best-effort cache read: returns None on a miss, an error, or after `timeout` seconds."""
     try:

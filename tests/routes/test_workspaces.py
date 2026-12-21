@@ -326,7 +326,7 @@ async def test_workspace_configuration_replacement(
     assert updated.json()["configuration"] == expected_config
     assert updated.json()["metadata"] == body.get("metadata", metadata)
 
-    # Repeated reads exercise invalidation and the newly populated cache.
+    # Repeated reads return the updated row.
     for _ in range(2):
         fetched = client.post("/v3/workspaces", json={"name": name})
         assert fetched.status_code == 200

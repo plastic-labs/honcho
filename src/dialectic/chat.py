@@ -107,12 +107,13 @@ async def agentic_chat(
         observer_peer_card = None
         observed_peer_card = None
         if configuration.peer_card.use:
-            observer_peer_card = await crud.get_peer_card(
-                db, workspace_name, observer=observer, observed=observer
+            # Both cards are fields of the observer row read above.
+            observer_peer_card = crud.peer_card_from_peer(
+                observer_peer, observed=observer
             )
             if observer != observed:
-                observed_peer_card = await crud.get_peer_card(
-                    db, workspace_name, observer=observer, observed=observed
+                observed_peer_card = crud.peer_card_from_peer(
+                    observer_peer, observed=observed
                 )
     # DB session closed — agent runs without holding a connection
 
@@ -195,12 +196,13 @@ async def agentic_chat_stream(
         observer_peer_card = None
         observed_peer_card = None
         if configuration.peer_card.use:
-            observer_peer_card = await crud.get_peer_card(
-                db, workspace_name, observer=observer, observed=observer
+            # Both cards are fields of the observer row read above.
+            observer_peer_card = crud.peer_card_from_peer(
+                observer_peer, observed=observer
             )
             if observer != observed:
-                observed_peer_card = await crud.get_peer_card(
-                    db, workspace_name, observer=observer, observed=observed
+                observed_peer_card = crud.peer_card_from_peer(
+                    observer_peer, observed=observed
                 )
     # DB session closed — agent streams without holding a connection
 

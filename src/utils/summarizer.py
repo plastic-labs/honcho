@@ -42,7 +42,6 @@ from src.utils.formatting import custom_instructions_section, utc_now_iso
 from src.utils.retryable_errors import is_retryable_error
 from src.utils.sanitization import strip_nul
 from src.utils.tokens import estimate_tokens, tokenizer, track_deriver_input_tokens
-from src.utils.types import PostCommit
 
 from .. import crud, models
 
@@ -996,7 +995,7 @@ async def _summarize_window(
 
         # Save summary to database with new transaction
         async with tracked_db("summary.save") as db:
-            summary_write = await _save_summary(
+            await _save_summary(
                 db,
                 new_summary,
                 workspace_name,
@@ -1011,7 +1010,6 @@ async def _summarize_window(
                     summary_label=summary_type.value,
                 )
             await db.commit()
-            await summary_write.post_commit()
 
     accumulate_metric(
         metric_key,
@@ -1208,24 +1206,20 @@ async def _save_summary(
     summary: Summary,
     workspace_name: str,
     session_name: str,
-) -> PostCommit:
+) -> None:
     """
     Save a summary as metadata on a session, in the caller's transaction.
 
     NUL is stripped from the content because jsonb rejects it. Deciding whether
     the content is worth saving (empty, fallback, degenerate) is the caller's job.
-    Does not commit: the caller commits. The returned ``PostCommit`` defers
-    nothing.
+    Does not commit: the caller commits. Writes nothing when the session no
+    longer exists.
 
     Args:
         db: Database session
         summary: The summary to save
         workspace_name: Workspace name
         session_name: Session name
-
-    Returns:
-        The cache work to run after the caller commits. Empty when the session
-        no longer exists and nothing was written.
     """
     from src.exceptions import ResourceNotFoundException
 
@@ -1239,7 +1233,7 @@ async def _save_summary(
         logger.warning(
             f"Cannot save summary: session {session_name} not found in workspace {workspace_name}"
         )
-        return PostCommit()
+        return
 
     sanitized: Summary = {**summary, "content": strip_nul(summary["content"])}
 
@@ -1265,8 +1259,6 @@ async def _save_summary(
     )
 
     await db.execute(stmt)
-
-    return PostCommit()
 
 
 async def get_summarized_history(

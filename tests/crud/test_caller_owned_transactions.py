@@ -154,11 +154,10 @@ async def test_save_summary_waits_for_the_caller_commit(
                 )
             )
 
-    write = await _save_summary(db_session, summary, workspace.name, session.name)
+    await _save_summary(db_session, summary, workspace.name, session.name)
     assert await committed_summaries() is None
 
     await db_session.commit()
-    await write.post_commit()
     stored = await committed_summaries()
     assert stored[SummaryType.SHORT.value]["content"] == "they talked about tea"
 

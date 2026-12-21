@@ -152,7 +152,7 @@ async def _save(
     content: str,
 ) -> None:
     """Save and commit a summary, as the summarizer's own save does."""
-    write = await _save_summary(
+    await _save_summary(
         db,
         Summary(
             content=content,
@@ -166,7 +166,6 @@ async def _save(
         session.name,
     )
     await db.commit()
-    await write.post_commit()
 
 
 @pytest.mark.asyncio
