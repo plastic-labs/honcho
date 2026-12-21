@@ -10,6 +10,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
 from hermes_plugin_honcho import HonchoMemoryProvider
 from hermes_plugin_honcho.client import HonchoClientConfig
 from hermes_plugin_honcho.session import HonchoSessionManager
@@ -203,3 +204,72 @@ class TestConfigFlag:
 
     def test_defaults_on(self, tmp_path, monkeypatch):
         assert self._config(tmp_path, monkeypatch, {}).a2a_sessions is True
+
+
+class TestNativeA2aPlatform:
+    """Hermes' A2A adapter builds its turns without ``is_bot``, so ``a2aSessions: false`` let them through and
+    pinUserPeer filed them under the human (#1399)."""
+
+    PEER = {"id": "governor", "name": "governor", "is_bot": False}
+
+    def _provider(self, **block) -> tuple[HonchoMemoryProvider, dict]:
+        """A provider on the A2A platform over a real manager; also returns what each session stored."""
+        config = HonchoClientConfig(
+            api_key="k", peer_name="alice", ai_peer="hermes", **block
+        )
+        manager = HonchoSessionManager(
+            honcho=MagicMock(), config=config, runtime_user_peer_name="governor"
+        )
+        manager._get_or_create_peer = MagicMock()
+        manager._get_or_create_honcho_session = MagicMock()
+        stored: dict = {}
+        manager.save = lambda session: stored.setdefault(session.key, session)
+        provider = HonchoMemoryProvider()
+        provider._platform = "a2a"
+        provider._config, provider._manager = config, manager
+        provider._session_key = "a2a-chat"
+        provider._session_initialized = True
+        return provider, stored
+
+    def test_nothing_is_saved_with_a2a_sessions_off(self):
+        provider, stored = self._provider(a2a_sessions=False, pin_peer_name=True)
+        _sync(provider, turn_author=self.PEER)
+        assert stored == {}
+
+    @pytest.mark.parametrize("pin", [True, False])
+    @pytest.mark.parametrize("is_bot", [True, False])
+    def test_the_turn_lands_in_the_senders_a2a_session(self, pin, is_bot):
+        provider, stored = self._provider(pin_peer_name=pin)
+        _sync(provider, turn_author={**self.PEER, "is_bot": is_bot})
+
+        (key,) = stored
+        assert key.startswith("a2a-chat:a2a:hermes:a2a-governor-")
+        assert stored[key].user_peer_id == "a2a-governor"
+        assert [m.get("author_peer_id") for m in stored[key].messages] == [None, None]
+
+    def test_a_peer_cannot_take_the_owners_or_an_aliased_name(self):
+        provider, stored = self._provider(user_peer_aliases={"governor": "alice"})
+        for name in ("governor", "alice"):
+            _sync(provider, turn_author={**self.PEER, "id": name})
+        assert {s.user_peer_id for s in stored.values()} == {
+            "a2a-governor",
+            "a2a-alice",
+        }
+
+    def test_the_turn_start_author_is_used_and_refuses_writes_about_the_human(self):
+        provider, stored = self._provider(a2a_sessions=False)
+        provider._first_recall_done = True
+        provider.on_turn_start(
+            2, "hi", author_id="governor", author_name="governor", author_is_bot=False
+        )
+        assert "error" in json.loads(
+            provider._tool_conclude({"conclusion": "likes tea"})
+        )
+        _sync(provider)
+        assert stored == {}
+
+    def test_other_platforms_are_unchanged(self):
+        provider, stored = self._provider()
+        provider._platform = "telegram"
+        _sync(provider, turn_author=self.PEER)
+        assert list(stored) == ["a2a-chat"]

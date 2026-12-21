@@ -5,9 +5,11 @@ from plugins.memory.config_schema import (
     KIND_BOOL,
     KIND_JSON,
     KIND_SECRET,
+    KIND_SELECT,
     KIND_TEXT,
     ProviderConfigSchema,
     ProviderField,
+    ProviderFieldOption,
 )
 
 # Older Hermes has no STORAGE_PROVIDER; newer Hermes has no STORAGE_HONCHO_HOST_BLOCK.
@@ -111,6 +113,25 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             KIND_BOOL,
             "Write DMs from other bots into their own Honcho session per sender. Off skips bot-authored turns.",
             default="true",
+            group="Identity",
+        ),
+        _field(
+            "machineTurns",
+            "Automated runs",
+            KIND_SELECT,
+            "What to save from runs no person is typing in: one-shot chat -q runs, Kanban workers, cron jobs and "
+            "webhooks.",
+            default="full",
+            options=(
+                ProviderFieldOption(
+                    "full", "Whole turn", "Prompt and reply. Cron runs are skipped."
+                ),
+                ProviderFieldOption(
+                    "agent-only",
+                    "Agent's reply only",
+                    "The prompt is never saved as yours. Cron runs save their reply too.",
+                ),
+            ),
             group="Identity",
         ),
         _field(

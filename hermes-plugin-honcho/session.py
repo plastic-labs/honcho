@@ -6,11 +6,12 @@ import logging
 import queue
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from .client import get_honcho_client, spawn_context_thread
+from .client import get_honcho_client, spawn_context_thread, without_retries
 from .session_auth import (  # noqa: F401 — re-exported
     HonchoAuthError,
     HonchoCreditsError,
@@ -36,6 +37,21 @@ _SESSION_SWEEP_INTERVAL_SECONDS = 300
 # and _joined_author_peers drops its oldest session so its authors rejoin on their next write.
 _SESSION_CACHE_MAX_SIZE = 128
 _PEERS_CACHE_MAX_SIZE = 512
+# Message metadata naming the request that carried it, so a write whose reply was lost can be looked up.
+_WRITE_ID_KEY = "hermes_write_id"
+
+
+def _definitely_not_stored(exc: BaseException) -> bool:
+    """Whether a failed message write certainly stored nothing: Honcho refused it (4xx), or no connection was
+    ever made. A timeout, a dropped connection or a 5xx can follow a write Honcho committed (#1294)."""
+    status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
+    if isinstance(status, int) and status:
+        return 400 <= status < 500
+    import httpx
+
+    return isinstance(
+        exc.__cause__, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+    )
 
 
 @dataclass
@@ -444,13 +460,55 @@ class HonchoSessionManager(
             session._flush_lock.release()
         return True
 
+    def _settle_unknown_write(self, session: HonchoSession) -> bool:
+        """Find out whether the last write, whose reply never came, was stored, and mark its messages synced if
+        so. A request stores all of its messages or none, so one match answers for the batch. False when Honcho
+        can't be asked: the batch then waits for the next flush rather than risk a second copy."""
+        pending = [
+            m for m in session.messages if m.get("_write_id") and not m.get("_synced")
+        ]
+        if not pending:
+            return True
+        write_id = pending[0]["_write_id"]
+
+        def _stored() -> bool:
+            page = self._sdk_session(session.honcho_session_id).messages(
+                filters={"metadata": {_WRITE_ID_KEY: write_id}}, size=1
+            )
+            return bool(list(page.items))
+
+        try:
+            stored = self._authed_call("message write check", _stored)
+        except Exception as e:
+            logger.warning(
+                "Honcho could not confirm an earlier write for %s, so it is not resent yet: %s",
+                session.key,
+                e,
+            )
+            return False
+        for m in pending:
+            m.pop("_write_id")
+            m["_synced"] = stored
+        if stored:
+            logger.info(
+                "Honcho had stored a write for %s whose reply was lost; not resending it",
+                session.key,
+            )
+        return True
+
     def _flush_session_locked(self, session: HonchoSession) -> bool:
+        if not self._settle_unknown_write(session):
+            return False
         new_messages = [m for m in session.messages if not m.get("_synced")]
         if not new_messages:
             return True
+        write_id = uuid.uuid4().hex
+        metadata: dict[str, object] = {_WRITE_ID_KEY: write_id}
+        outcome_unknown = False
 
         # Resolved inside the operation so a retry after a client rebuild gets fresh objects.
         def _sync_messages() -> int:
+            nonlocal outcome_unknown
             user_peer = self._get_or_create_peer(session.user_peer_id)
             assistant_peer = self._get_or_create_peer(session.assistant_peer_id)
             honcho_session = self._sessions_cache.get(session.honcho_session_id)
@@ -461,7 +519,9 @@ class HonchoSessionManager(
             honcho_messages = []
             for m in new_messages:
                 if m["role"] != "user":
-                    honcho_messages.append(assistant_peer.message(m["content"]))
+                    honcho_messages.append(
+                        assistant_peer.message(m["content"], metadata=metadata)
+                    )
                     continue
                 author_peer_id = m.get("author_peer_id")
                 peer = (
@@ -471,8 +531,12 @@ class HonchoSessionManager(
                     if author_peer_id
                     else user_peer
                 )
-                honcho_messages.append(peer.message(m["content"]))
-            honcho_session.add_messages(honcho_messages)
+                honcho_messages.append(peer.message(m["content"], metadata=metadata))
+            try:
+                without_retries(honcho_session).add_messages(honcho_messages)
+            except Exception as e:
+                outcome_unknown = not _definitely_not_stored(e)
+                raise
             return len(honcho_messages)
 
         try:
@@ -487,6 +551,8 @@ class HonchoSessionManager(
             ok = False
         for msg in new_messages:
             msg["_synced"] = ok
+            if outcome_unknown and not ok:
+                msg["_write_id"] = write_id
         if ok:
             # Under the cache lock so the eviction check never iterates a list being trimmed.
             with self._cache_lock:

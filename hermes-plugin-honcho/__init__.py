@@ -35,6 +35,7 @@ from tools.registry import tool_error
 from .attribution import HONCHO_APP_URL, attribution_url
 from .cli import ConfigWriteRefused, clone_honcho_for_profile, migrate_profile_host
 from .client import (
+    MACHINE_TURNS_AGENT_ONLY,
     HonchoClientConfig,
     _host_block,
     _HostLookup,
@@ -46,7 +47,12 @@ from .client import (
 )
 from .config_panel import read_fields, write_fields
 from .dialectic import DialecticMixin
-from .session_peers import assistant_peer_id_for, sanitize_peer_id
+from .session_peers import (
+    A2A_AUTHOR_PREFIX,
+    BOT_AUTHOR_PREFIX,
+    assistant_peer_id_for,
+    sanitize_peer_id,
+)
 from .tool_schemas import ALL_TOOL_SCHEMAS
 
 logger = logging.getLogger(__name__)
@@ -105,6 +111,49 @@ def _machine_written(user_content: str, *, bot_author: bool = False) -> str | No
     if not bot_author and os.environ.get("HERMES_KANBAN_TASK"):
         return "kanban worker"
     return "notice" if _is_internal_gateway_turn(user_content) else None
+
+
+_WEBHOOK_PLATFORMS = frozenset({"webhook", "msgraph_webhook"})
+
+
+def _automated_run(platform: str, *, bot_author: bool = False) -> str | None:
+    """The automated run this turn belongs to, or None. Read only under ``machineTurns: agent-only``. Another
+    bot's one-shot message is already filed under that bot, so only a run with no bot author counts there."""
+    if platform == "cron" or platform in _WEBHOOK_PLATFORMS:
+        return platform
+    if os.environ.get("HERMES_KANBAN_TASK") or _hermes_session_source() == "kanban":
+        return "kanban worker"
+    return "one-shot run" if not bot_author and _is_one_shot_turn() else None
+
+
+def _hermes_session_source() -> str:
+    """The label Hermes created this session with (``cli``, ``oneshot``, ``kanban``, ...), or ""."""
+    try:
+        from hermes_cli.plugin_session import session_source
+
+        return session_source() or os.environ.get("HERMES_SESSION_SOURCE", "")
+    except Exception:
+        return os.environ.get("HERMES_SESSION_SOURCE", "")
+
+
+def _is_one_shot_turn() -> bool:
+    """Whether this is a ``chat -q``/``-z`` run that ends with its turn. ``-q`` in a terminal opens a chat a
+    person continues, which doesn't count. Asked per turn: either kind of session can be resumed as the other."""
+    try:
+        from gateway.session_finite import is_finite_turn
+
+        return is_finite_turn()
+    except Exception:
+        return os.environ.get("HERMES_SINGLE_QUERY_SESSION") == "1"
+
+
+def _cron_replies_saved() -> bool:
+    """Whether ``machineTurns: agent-only`` opted cron runs in: their reply is saved, never their prompt."""
+    try:
+        config = HonchoClientConfig.from_global_config()
+        return config.machine_turns == MACHINE_TURNS_AGENT_ONLY
+    except Exception:
+        return False
 
 
 def _cfg_usable(cfg) -> bool:
@@ -273,8 +322,11 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         self._init_peer_platform: str = "cli"
         self._init_peer_notice_emitted = False
         self._cron_skipped = (
-            False  # cron and flush contexts disable the plugin entirely
+            False  # cron, flush and sub-agent contexts disable the plugin entirely
         )
+        self._skipped_context = "cron"
+        # Where Hermes runs this chat (``cli``, ``telegram``, ``a2a``, ``webhook``, ...).
+        self._platform = "cli"
         # An API-server session waits for its first turn to learn who the user is (_adopt_api_author).
         self._api_author_pending = False
         # An API-server session files its callers as ``api:<id>`` (see _adopt_api_author), reads and writes alike.
@@ -407,13 +459,23 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
                 kwargs.get("agent_context", ""),
                 kwargs.get("platform", "cli"),
             )
-            if agent_context in {"cron", "flush"} or platform == "cron":
+            self._platform = platform
+            # Hermes starts the provider for a sub-agent only to satisfy compression.checkpoint_required; its
+            # turns are never synced, so a session for it would stay empty.
+            subagent = "subagent" in (agent_context, platform)
+            cron = "cron" in (agent_context, platform)
+            if (
+                subagent
+                or agent_context == "flush"
+                or (cron and not _cron_replies_saved())
+            ):
                 logger.debug(
-                    "Honcho skipped: cron/flush context (agent_context=%s, platform=%s)",
+                    "Honcho skipped: cron/flush/sub-agent context (agent_context=%s, platform=%s)",
                     agent_context,
                     platform,
                 )
                 self._cron_skipped = True
+                self._skipped_context = "sub-agent" if subagent else "cron"
                 return
 
             from .client import (  # noqa: F401 — ImportError probe
@@ -691,7 +753,7 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         )
 
     def _writes_enabled(self) -> bool:
-        """Every message is saved, except in cron and flush runs: the user didn't write those."""
+        """Every message is saved, except in cron, flush and sub-agent runs: the user didn't write those."""
         return not self._cron_skipped
 
     def _ready_or_kick_init(self) -> bool:
@@ -789,9 +851,9 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             base if request_timeout is None else min(base, max(0.0, request_timeout)),
         )
 
-    def _first_turn_dialectic_wait(self, query: str) -> None:
-        """Turn 1 only: reuse an in-flight prewarm or start one dialectic, then wait briefly.
-        Unfinished work stays async and surfaces on a later turn."""
+    def _start_first_turn_dialectic(self, query: str) -> None:
+        """Turn 1 only: reuse an in-flight prewarm or start one dialectic. Never waits for it: an answer takes
+        several seconds, so it surfaces on a later turn (#1781)."""
         if self._hermes_resumed:
             return
         with self._prefetch_lock:
@@ -801,20 +863,12 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         if self._last_dialectic_turn != -999 or not query:
             return
 
-        dia_wait = self._first_turn_wait(self._FIRST_TURN_DIALECTIC_CAP)
         if not self._thread_is_live():
             self._spawn_dialectic(
                 query,
                 thread_name="honcho-prefetch-first",
                 fired_at=self._turn_count,
                 log_label="first-turn dialectic",
-            )
-        if (live := self._prefetch_thread) is not None:
-            live.join(timeout=dia_wait)
-        if self._prefetch_thread and self._prefetch_thread.is_alive():
-            logger.debug(
-                "Honcho first-turn dialectic still running after %.1fs — will surface on next turn",
-                dia_wait,
             )
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
@@ -864,8 +918,8 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
                 "injected" if parts else "auto-recall-off", "\n\n".join(parts)
             )
         if not waited:
-            self._first_turn_dialectic_wait(query)
-        # Consume only results that are already ready; later turns never wait.
+            self._start_first_turn_dialectic(query)
+        # Consume only a result that is already ready; no turn waits for one.
         parts.append(self._consume_pending_dialectic())
         parts = [p for p in parts if p and p.strip()]
         if not parts:
@@ -873,12 +927,13 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         return self._log_injection("injected", "\n\n".join(parts))
 
     def _wait_for_first_recall(self, message: str, *, resumed: bool) -> bool:
-        """Wait for this process's first recall: session init within 3s, then one dialectic within 2s. False
-        when it could not run yet (no session, or nothing to recall on), so a later turn tries again.
+        """Start this process's first recall: wait up to 3s for session init, then fire one dialectic without
+        waiting for its answer, which a later turn injects. False when it could not run yet (no session, or
+        nothing to recall on), so a later turn tries again.
 
         A process that resumes a session at turn N fires the refresh that turn N-1 would have queued in a
-        long-lived process. Both run here rather than in prefetch(), which the memory manager abandons after
-        a few seconds."""
+        long-lived process. The init wait runs here rather than in prefetch(), which the memory manager
+        abandons after a few seconds."""
         fired_at = self._turn_count - 1 if resumed else self._turn_count
         base_deadline = time.monotonic() + self._first_turn_wait(
             self._FIRST_TURN_BASE_TIMEOUT
@@ -898,24 +953,18 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         if not query or self._is_trivial_prompt(query):
             return False
         if not resumed:
-            self._first_turn_dialectic_wait(query)
+            self._start_first_turn_dialectic(query)
             return True
         # Same cadence gate as the refresh this replaces. The process-start prewarm ran a generic
         # query; a newer dialectic supersedes it, and its landed result stays if this one comes back empty.
         if fired_at - self._last_dialectic_turn < self._effective_cadence():
             return True
-        dia_wait = self._first_turn_wait(self._FIRST_TURN_DIALECTIC_CAP)
-        thread = self._spawn_dialectic(
+        self._spawn_dialectic(
             query,
             thread_name="honcho-resume-dialectic",
             fired_at=fired_at,
             log_label="resumed-session dialectic",
         )
-        thread.join(timeout=dia_wait)
-        if thread.is_alive():
-            logger.debug(
-                "Honcho resumed-session dialectic still running after %.1fs", dia_wait
-            )
         return True
 
     # Every status notice repeats each turn while it holds: a model asked once may not relay it, and the turn it
@@ -1076,11 +1125,13 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         several participants, and the peer resolved at session init only names whoever opened it."""
         self._recall_generation = object()
         self._turn_count = turn_number
-        self._turn_author = {
-            "id": kwargs.get("author_id") or None,
-            "name": kwargs.get("author_name") or None,
-            "is_bot": bool(kwargs.get("author_is_bot")),
-        }
+        self._turn_author = self._transport_author(
+            {
+                "id": kwargs.get("author_id") or None,
+                "name": kwargs.get("author_name") or None,
+                "is_bot": bool(kwargs.get("author_is_bot")),
+            }
+        )
         if self._api_author_pending:
             self._adopt_api_author()
         if self._first_turn_seen is None:
@@ -1236,6 +1287,20 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
 
     # ----- Writes -----
 
+    def _transport_author(self, author: dict[str, Any]) -> dict[str, Any]:
+        """The turn's author, with a peer on Hermes' A2A platform named as the bot it is, ``a2a:<peer>``. Hermes'
+        A2A adapter doesn't flag it as one, and its turn would be filed under the human (#1399). The prefix
+        keeps a peer's name from matching the owner or a userPeerAliases key."""
+        if self._platform != "a2a":
+            return author
+        peer = str(author.get("id") or "").strip()
+        if peer and not peer.startswith((A2A_AUTHOR_PREFIX, BOT_AUTHOR_PREFIX)):
+            peer = f"{A2A_AUTHOR_PREFIX}{peer}"
+        return {**author, "id": peer or None, "is_bot": True}
+
+    def _agent_only_machine_turns(self) -> bool:
+        return getattr(self._config, "machine_turns", None) == MACHINE_TURNS_AGENT_ONLY
+
     @staticmethod
     def _chunk_message(content: str, limit: int) -> list[str]:
         """Split content to fit the Honcho message limit, cutting at paragraph, then
@@ -1289,10 +1354,14 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         is written into that bot's own a2a session, never the human's."""
         if not self._writes_enabled():
             return
-        author = turn_author if isinstance(turn_author, dict) else self._turn_author
-        if reason := _machine_written(
-            user_content, bot_author=bool(author.get("is_bot"))
-        ):
+        author = self._transport_author(
+            turn_author if isinstance(turn_author, dict) else self._turn_author
+        )
+        bot_author = bool(author.get("is_bot"))
+        reason = _machine_written(user_content, bot_author=bot_author)
+        if not reason and self._agent_only_machine_turns():
+            reason = _automated_run(self._platform, bot_author=bot_author)
+        if reason:
             logger.debug(
                 "Honcho sync keeps only the reply of a turn Hermes wrote (%s)", reason
             )
@@ -1618,7 +1687,9 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         from .session import HonchoAuthError, HonchoCreditsError
 
         if self._cron_skipped:
-            return tool_error("Honcho is not active (cron context).")
+            return tool_error(
+                f"Honcho is not active ({self._skipped_context} context)."
+            )
         if not self._session_initialized:
             if self._init_thread and self._init_thread.is_alive():
                 return tool_error(

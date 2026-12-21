@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import copy
 import hashlib
 import json
 import logging
@@ -267,9 +268,22 @@ def _behavior_fields(look: _HostLookup) -> dict[str, Any]:
         "user_peer_aliases": look.string_map("userPeerAliases"),
         "runtime_peer_prefix": look.string("runtimePeerPrefix"),
         "a2a_sessions": look.flag("a2aSessions", default=True),
+        "machine_turns": look.parsed(
+            "machineTurns", _machine_turns, MACHINE_TURNS_FULL
+        ),
         "observe_ai": _setting_on(look, "observeAi"),
         **recall_fields(look),
     }
+
+
+MACHINE_TURNS_FULL, MACHINE_TURNS_AGENT_ONLY = "full", "agent-only"
+
+
+def _machine_turns(value: Any) -> str:
+    text = str(value).strip().lower()
+    if text not in (MACHINE_TURNS_FULL, MACHINE_TURNS_AGENT_ONLY):
+        raise ValueError(value)
+    return text
 
 
 def _setting_on(look: _HostLookup, key: str) -> bool:
@@ -340,6 +354,8 @@ class HonchoClientConfig:
     enabled: bool = False
     # Bot-authored DMs write into their own session per sender bot.
     a2a_sessions: bool = True
+    # What an automated run (one-shot, Kanban, cron, webhook) saves: "full", or "agent-only" for its reply alone.
+    machine_turns: str = MACHINE_TURNS_FULL
     # Whether Honcho models the agent's own peer from its messages (observeAi). Off, only the user is modelled.
     observe_ai: bool = True
     # The automatic per-turn chat injection: off leaves Honcho to its tools; its level and every how many turns.
@@ -757,6 +773,26 @@ def _build_client(config: HonchoClientConfig) -> Honcho:
         kwargs["base_url"] = re.sub(r"/v\d+/*$", "", base_url).rstrip("/")
     _register_exit_close()
     return Honcho(**kwargs)
+
+
+def without_retries(session: Any) -> Any:
+    """The SDK session over a transport that sends each request once, sharing the client's connections and
+    headers. Creating messages is not idempotent, so the SDK's own retry of a timed-out one can store it again;
+    reads keep the client's retries."""
+    try:
+        from honcho import Session
+
+        if not isinstance(session, Session):
+            return session
+        client = copy.copy(session._honcho)
+        client._http = copy.copy(client._http)
+        client._http.max_retries = 0
+        once = copy.copy(session)
+        once._honcho = client
+        return once
+    except Exception:
+        logger.warning("Honcho write retries could not be turned off", exc_info=True)
+        return session
 
 
 def reset_honcho_client() -> None:

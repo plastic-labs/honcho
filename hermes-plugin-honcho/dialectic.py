@@ -24,8 +24,8 @@ class DialecticMixin:
     # A pending result fired more than cadence × multiplier turns ago is discarded on read,
     # so a stale conversational pivot isn't injected after trivial-prompt turns.
     _STALE_RESULT_MULTIPLIER = 2
-    # Turn-1 budgets: session init gets the first; the first dialectic gets the second.
-    _FIRST_TURN_BASE_TIMEOUT, _FIRST_TURN_DIALECTIC_CAP = 3.0, 2.0
+    # How long turn 1 waits for session init. Its dialectic is never waited for (#1781).
+    _FIRST_TURN_BASE_TIMEOUT = 3.0
     # Identifies the newest dialectic thread; only it may publish a result.
     _dialectic_token: object | None = None
 
