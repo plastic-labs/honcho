@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterator
 from typing import Any, cast, final
 
 import httpx
+from honcho_connector_common.files import download
 
 from honcho_discord.mapping import Json
 
@@ -69,10 +70,16 @@ class DiscordClient:
             transport=transport,
             timeout=30,
         )
+        # Attachments are on Discord's CDN, behind signed links: the bot's token
+        # is never sent there.
+        self._files = httpx.Client(
+            headers={"User-Agent": USER_AGENT}, transport=transport, timeout=30
+        )
         self._sleep = sleep
 
     def close(self) -> None:
         self._http.close()
+        self._files.close()
 
     def __enter__(self) -> "DiscordClient":
         return self
@@ -137,6 +144,22 @@ class DiscordClient:
 
     def channels(self, guild_id: str) -> list[Json]:
         return cast(list[Json], self.get(f"/guilds/{guild_id}/channels"))
+
+    def roles(self, guild_id: str) -> list[Json]:
+        return cast(list[Json], self.get(f"/guilds/{guild_id}/roles"))
+
+    def own_member(self, guild_id: str) -> Json:
+        """The bot's own membership of the server: its ID and its roles."""
+        me = cast(Json, self.get("/users/@me"))
+        return cast(Json, self.get(f"/guilds/{guild_id}/members/{me['id']}"))
+
+    def file(self, url: str) -> bytes:
+        """An attachment's bytes, from the link its message has now (it expires).
+
+        Raises:
+            FileUnavailable: it couldn't be downloaded.
+        """
+        return download(self._files, url, sleep=self._sleep).content
 
     def active_threads(self, guild_id: str) -> list[Json]:
         body = cast(dict[str, Any], self.get(f"/guilds/{guild_id}/threads/active"))

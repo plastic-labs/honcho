@@ -144,6 +144,12 @@ _RECORD_CONTENT = func.coalesce(models.Message.content, _HELD["content"].astext)
 _RECORD_URL = func.coalesce(
     models.Message.h_metadata["url"].astext, _HELD["metadata"]["url"].astext
 )
+# Set on a connector's record of a file attached to a message. Its author shared
+# the file; who wrote it isn't known.
+_ATTACHMENT_OF = func.coalesce(
+    models.Message.h_metadata["attachment_of"].astext,
+    _HELD["metadata"]["attachment_of"].astext,
+)
 
 
 def _participant_key(
@@ -330,10 +336,15 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
         }
 
     # Posts: every record, with its text only when the rules could use it: a
-    # link, or a source's name (a self-reference names the other source).
+    # link, or a source's name (a self-reference names the other source). A file's
+    # text is left out: it isn't its sharer's own words.
     sources = sorted({b.source for b in bindings})
     pattern = r"https?://" + "".join(f"|\\m{s}\\M" for s in sources)
-    text = case((_RECORD_CONTENT.op("~*")(pattern), _RECORD_CONTENT), else_="")
+    text = case(
+        (_ATTACHMENT_OF.is_not(None), ""),
+        (_RECORD_CONTENT.op("~*")(pattern), _RECORD_CONTENT),
+        else_="",
+    )
     post_rows = await db.execute(
         _record_rows(workspace_name).add_columns(
             record.author_binding_id,
@@ -371,7 +382,8 @@ async def sample_posts(
     """Each account's latest `per_account` messages, with their full text.
 
     `load_inputs` keeps only the text the rules use; the per-pair judge reads
-    ordinary messages too, for the accounts it judges.
+    ordinary messages too, for the accounts it judges. Attached files are left
+    out, as there.
     """
     record, message = models.IngestRecord, models.Message
     wanted = set(keys)
@@ -399,13 +411,14 @@ async def sample_posts(
             .label("n"),
         )
         .where(
+            _ATTACHMENT_OF.is_(None),
             or_(
                 record.author_binding_id.in_(bound),
                 and_(
                     record.author_binding_id.is_(None),
                     message.peer_name.in_(explicit),
                 ),
-            )
+            ),
         )
         .subquery()
     )

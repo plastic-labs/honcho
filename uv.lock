@@ -20,6 +20,7 @@ members = [
     "honcho",
     "honcho-ai",
     "honcho-cli",
+    "honcho-connector-common",
     "honcho-discord-connector",
     "honcho-github-connector",
     "honcho-granola-connector",
@@ -1456,11 +1457,32 @@ requires-dist = [
 provides-extras = ["dev"]
 
 [[package]]
+name = "honcho-connector-common"
+version = "0.1.0"
+source = { editable = "connectors/common" }
+dependencies = [
+    { name = "httpx" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx", specifier = ">=0.27.0" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
+]
+provides-extras = ["dev"]
+
+[[package]]
 name = "honcho-discord-connector"
 version = "0.1.0"
 source = { editable = "connectors/discord" }
 dependencies = [
     { name = "discord-py" },
+    { name = "honcho-connector-common" },
     { name = "httpx" },
 ]
 
@@ -1472,6 +1494,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "discord-py", specifier = ">=2.6,<3" },
+    { name = "honcho-connector-common", editable = "connectors/common" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
 ]
@@ -1548,6 +1571,7 @@ name = "honcho-slack-connector"
 version = "0.1.0"
 source = { editable = "connectors/slack" }
 dependencies = [
+    { name = "honcho-connector-common" },
     { name = "httpx" },
     { name = "websockets" },
 ]
@@ -1559,6 +1583,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "honcho-connector-common", editable = "connectors/common" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
     { name = "websockets", specifier = ">=13.0" },

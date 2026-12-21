@@ -6,7 +6,9 @@ from honcho_slack.mapping import (
     MAX_CONTENT,
     Container,
     delete_record,
+    permalink,
     person,
+    shared_files,
     to_record,
     ts_time,
 )
@@ -30,7 +32,26 @@ def test_a_message_keeps_its_text_time_channel_and_author() -> None:
     assert record["revised_at"] is None
     assert record["container"] == {"id": "C1DEV", "name": "dev"}
     assert record["content"] == "Morning"
-    assert record["metadata"] == {}
+    # Without the workspace's address there's no link, but its parts are kept.
+    assert record["metadata"] == {
+        "slack_channel_id": "C1DEV",
+        "slack_ts": "1700000000.000100",
+    }
+
+
+def test_a_message_links_back_to_itself_and_a_reply_to_its_thread() -> None:
+    url = "https://acme.slack.com/"
+    posted = message("1700000000.000100", "U1JESS", "Morning")
+    record = to_record(posted, DEV, TEAM, USERS, workspace_url=url)
+
+    assert record is not None
+    link = "https://acme.slack.com/archives/C1DEV/p1700000000000100"
+    assert record["metadata"]["url"] == link
+    # A thread's parent names its own thread; only a reply's link needs to.
+    assert permalink(url, "C1DEV", "1700000000.000100", "1700000000.000100") == link
+    assert permalink(url, "C1DEV", "1700000000.000100", "1690000000.000200") == (
+        f"{link}?thread_ts=1690000000.000200&cid=C1DEV"
+    )
 
 
 def test_an_author_carries_their_email_handle_and_other_names() -> None:
@@ -46,14 +67,53 @@ def test_an_author_carries_their_email_handle_and_other_names() -> None:
     assert person(CI)["bot"] is True
 
 
-def test_mentions_are_participants_and_the_text_is_kept_as_written() -> None:
+def test_people_mentioned_are_participants_and_named_in_the_text() -> None:
     text = "Thanks <@U2MAYA>, and <@U9CI|ci-bot> again <@U2MAYA>"
     record = to_record(message("1.000001", "U1JESS", text), DEV, TEAM, USERS)
 
     assert record is not None
-    assert record["content"] == text
+    assert record["content"] == "Thanks @Maya Ortiz, and @CI again @Maya Ortiz"
     assert [p["id"] for p in record["participants"]] == ["U2MAYA", "U9CI"]
     assert record["participants"][1]["bot"] is True
+
+
+def test_channels_groups_and_unknown_people_are_named_when_something_names_them() -> (
+    None
+):
+    text = (
+        "<#C2RANDOM> <#C2RANDOM|> <#C8OLD|old> <#G9SECRET> "
+        "<!subteam^S1|@eng> <!subteam^S2> <@U8ELSE> <@U8ELSE|sam> <!here>"
+    )
+    record = to_record(
+        message("1.000001", "U1JESS", text),
+        DEV,
+        TEAM,
+        USERS,
+        channels={"C2RANDOM": "random"},
+    )
+
+    assert record is not None
+    assert record["content"] == (
+        "#random #random #old <#G9SECRET> @eng <!subteam^S2> @user-U8ELSE @sam <!here>"
+    )
+    assert [p["id"] for p in record["participants"]] == ["U8ELSE"]
+
+
+def test_a_messages_files_are_listed_without_deleted_ones() -> None:
+    link = "https://files.slack.com/files-pri/T0-F1/plan.md"
+    posted = message(
+        "1.000001",
+        "U1JESS",
+        "",
+        files=[
+            {"id": "F1", "name": "plan.md", "url_private": link, "size": 5},
+            {"id": "F2", "mode": "tombstone"},
+        ],
+    )
+    [file] = shared_files(posted, "C1DEV")
+
+    assert file.source_id == "C1DEV:1.000001:file:F1"
+    assert (file.name, file.url, file.size) == ("plan.md", link, 5)
 
 
 def test_a_reply_stays_in_its_channel_linked_to_the_thread_parent() -> None:
@@ -77,7 +137,8 @@ def test_a_thread_parent_stays_in_the_channels_conversation() -> None:
     record = to_record(parent, DEV, TEAM, USERS)
 
     assert record is not None
-    assert record["metadata"] == {}
+    assert "reply_to" not in record["metadata"]
+    assert "thread" not in record["metadata"]
 
 
 def test_an_integrations_message_is_by_a_bot_named_for_it() -> None:
@@ -158,7 +219,7 @@ def test_long_text_is_cut_to_the_ingest_limit() -> None:
 
 
 def test_a_deleted_message_is_a_delete_record_with_the_same_id() -> None:
-    assert delete_record(TEAM, "C1DEV", "1.000001") == {
+    assert delete_record(TEAM, "C1DEV:1.000001") == {
         "op": "delete",
         "source": "slack",
         "source_instance": TEAM,
@@ -205,7 +266,7 @@ def test_a_message_written_only_in_rich_text_blocks_keeps_its_text_and_mentions(
 
     assert record is not None
     assert record["content"] == (
-        "Review please <@U2MAYA>:eyes:\n- parser\n- https://example.com/pr/1"
+        "Review please @Maya Ortiz:eyes:\n- parser\n- https://example.com/pr/1"
     )
     assert [p["id"] for p in record["participants"]] == ["U2MAYA"]
 
@@ -246,7 +307,7 @@ def test_an_attachment_with_only_blocks_keeps_their_text() -> None:
     record = to_record(posted, DEV, TEAM, USERS)
 
     assert record is not None
-    assert record["content"] == "Review <@U1JESS>"
+    assert record["content"] == "Review @jess"
     assert [p["id"] for p in record["participants"]] == ["U1JESS"]
 
 

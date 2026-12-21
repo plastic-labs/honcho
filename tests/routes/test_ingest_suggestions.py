@@ -582,6 +582,32 @@ async def test_an_account_that_is_unlinkable_is_modeled_and_never_linked(
 
 
 @pytest.mark.asyncio
+async def test_a_files_text_is_not_its_sharers_own_words(client: TestClient) -> None:
+    # Sam shares a file someone else wrote: "I'm alexdev" in it isn't Sam's claim.
+    file = _record(1, SAM, "[attachment: intro.md]\nI'm alexdev on GitHub.")
+    file["metadata"] = {"attachment_of": "discord-0"}
+    pull = _record(3, ALEX_GITHUB, "PR: fix the onboarding link", "github")
+    workspace = _workspace(client)
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={"derive": "later", "records": [file, pull]},
+    )
+    assert response.status_code == 200, response.text
+    await _refresh(client, workspace)
+    assert _suggestions(client, workspace, status="all") == []
+
+    # The same words in a message of their own are.
+    own = _record(4, SAM, "I'm alexdev on GitHub.")
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={"derive": "later", "records": [own]},
+    )
+    assert response.status_code == 200, response.text
+    await _refresh(client, workspace)
+    assert len(_suggestions(client, workspace, status="all")) == 1
+
+
+@pytest.mark.asyncio
 async def test_marking_an_account_unlinkable_withdraws_its_open_suggestions(
     client: TestClient,
 ) -> None:

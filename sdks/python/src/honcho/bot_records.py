@@ -4,8 +4,10 @@ Bots post a lot that nobody answers: review walkthroughs, alerts, stats. Nothing
 is derived about a bot, but its text is still read as context when the people
 around it are derived and summarized, so unanswered bot text costs tokens and
 adds noise. This keeps a bot's record when a person interacted with it, and
-holds back the rest. The records themselves are unchanged, so a full export can
-be kept and the decision made again later.
+holds back the rest. A file attached to a message is a record of its own that
+goes with the message (`metadata.attachment_of` holds the message's
+`source_id`): kept when it is, held back when it is. The records themselves are
+unchanged, so a full export can be kept and the decision made again later.
 
 A person interacted with a bot record when:
 
@@ -48,6 +50,7 @@ class _Seen:
     instance: tuple[str, str]
     source_id: str | None
     reply_to: str | None
+    attachment_of: str | None
     conversation: tuple[str | None, ...]
     at: datetime.datetime
     author: IngestParticipant | None
@@ -97,6 +100,7 @@ def _seen(record: IngestRecord | Mapping[str, Any], index: int) -> _Seen:
         instance=instance,
         source_id=model.source_id,
         reply_to=_hint(model.metadata, "reply_to"),
+        attachment_of=_hint(model.metadata, "attachment_of"),
         conversation=(*instance, *session, _hint(model.metadata, "thread")),
         at=at,
         author=model.author,
@@ -161,6 +165,19 @@ def _filter_upserts(items: list[Any], keep: BotRecords) -> tuple[list[Any], int]
     if not any(s.bot for s in seen):
         return items, 0
 
+    # A bot's file isn't judged by itself: it would take its message's place as
+    # the bot's last record before a mention.
+    # A message can be here more than once, as posted and as edited.
+    by_id: dict[tuple[str, ...], list[int]] = defaultdict(list)
+    for i, s in enumerate(seen):
+        if s.source_id:
+            by_id[(*s.instance, s.source_id)].append(i)
+    message_of = {
+        i: by_id[(*s.instance, s.attachment_of)]
+        for i, s in enumerate(seen)
+        if s.bot and s.attachment_of and (*s.instance, s.attachment_of) in by_id
+    }
+
     # Reply chains as connected groups. Each record is joined to the ID it
     # replies to, whether or not that record is in the list (a thread's first
     # comment may have been dropped as empty), so a chain of any length, a
@@ -199,7 +216,7 @@ def _filter_upserts(items: list[Any], keep: BotRecords) -> tuple[list[Any], int]
     )
     keys_by_name: dict[tuple[Any, ...], set[str]] = defaultdict(set)
     for i, s in enumerate(seen):
-        if s.bot and s.author is not None:
+        if s.bot and s.author is not None and i not in message_of:
             key = bot_key(s.author)
             timelines[(s.conversation, key)].append((s.at, i))
             keys_by_name[(s.conversation, _bot_name(s.author.name))].add(key)
@@ -232,6 +249,12 @@ def _filter_upserts(items: list[Any], keep: BotRecords) -> tuple[list[Any], int]
                     keep_index.add(timeline[after - 1][1])
                 if after < len(timeline):
                     keep_index.add(timeline[after][1])
+
+    for i, versions in message_of.items():
+        if not keep_index.isdisjoint(versions):
+            keep_index.add(i)
+        else:
+            keep_index.discard(i)
 
     kept = [r for i, r in enumerate(items) if not seen[i].bot or i in keep_index]
     return kept, len(items) - len(kept)

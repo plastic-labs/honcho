@@ -1,15 +1,19 @@
 """Discord REST objects to Honcho ingest records.
 
 Pure functions over the JSON Discord's REST API returns, so they can be tested
-without a server. A record keeps what the source sent: the message text as
-written (mentions stay `<@id>`), its timestamps, the channel or thread it was
-posted in, its author and the people it names. Interpreting any of that
-(resolving mentions, quoting replies) is left to Honcho.
+without a server. A record keeps what the source sent: the message text, with
+mentions written as the names the server shows, its timestamps, the channel or
+thread it was posted in, its author and the people it names, and a link back to
+it. A text file attached to it is a record of its own (`shared_files`).
 """
 
-from collections.abc import Mapping
-from dataclasses import dataclass
+import re
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass, field
 from typing import Any, cast
+
+from honcho_connector_common.files import SharedFile
+from honcho_connector_common.mentions import write_names
 
 SOURCE = "discord"
 
@@ -45,6 +49,9 @@ MESSAGE_TYPES: Mapping[int, str] = {
     20: "chat_input_command",
     23: "context_menu_command",
 }
+
+# https://discord.com/developers/docs/reference#message-formatting-formats
+_MENTION = re.compile(r"<(@!?|@&|#)(\d+)>")
 
 Json = Mapping[str, Any]
 
@@ -83,6 +90,89 @@ class Container:
 
     def as_record(self) -> dict[str, Any]:
         return {"id": self.id, "name": self.name, "parent_id": self.parent_id}
+
+
+# https://discord.com/developers/docs/topics/permissions
+_ADMINISTRATOR = 1 << 3
+_VIEW_CHANNEL = 1 << 10
+
+
+@dataclass
+class Names:
+    """What a server calls its roles, channels and threads, by ID.
+
+    Discord lists every channel, private ones included, whoever asks. A private
+    channel's name must not reach the text of a channel others can read, so
+    `channel` names only what everyone in the server can see, and what is read.
+    """
+
+    guild_id: str
+    channel_ids: Collection[str] | None = None
+    """The channels chosen to be read; None for every one the bot can view."""
+    roles: dict[str, Json] = field(default_factory=dict)
+    channels: dict[str, Json] = field(default_factory=dict)
+    bot: Json | None = None
+    """The bot's own membership; None when it couldn't be read."""
+
+    def add_role(self, role: Json) -> None:
+        self.roles[str(role["id"])] = role
+
+    def add_channel(self, channel: Json) -> None:
+        self.channels[str(channel["id"])] = channel
+
+    def role(self, role_id: str) -> str | None:
+        """A role's name, or None if it isn't known."""
+        return clean_name(self.roles.get(role_id, {}).get("name"))
+
+    def channel(self, channel_id: str) -> str | None:
+        """A channel's or thread's name, or None if it isn't known or is private."""
+        found = self.channels.get(channel_id)
+        if found is None:
+            return None
+        home = found
+        if found.get("type") in THREAD_TYPES:
+            # A thread has no permissions of its own: its channel's apply.
+            parent = self.channels.get(str(found.get("parent_id")))
+            if parent is None:
+                return None
+            home = parent
+        public = found.get("type") != PRIVATE_THREAD and self._can_view(home, None)
+        return clean_name(found.get("name")) if public or self._read(home) else None
+
+    def _read(self, channel: Json) -> bool:
+        """Whether the channel is one being read."""
+        if self.channel_ids is not None:
+            return str(channel["id"]) in self.channel_ids
+        return (
+            channel.get("type") in EXPORTABLE_TYPES
+            and self.bot is not None
+            and self._can_view(channel, self.bot)
+        )
+
+    def _can_view(self, channel: Json, member: Json | None) -> bool:
+        """Whether a member, or with None everyone in the server, sees the channel.
+
+        A role that isn't known grants nothing.
+        """
+        held = {str(role) for role in (member or {}).get("roles") or ()}
+        allowed = 0
+        # The @everyone role has the server's own ID.
+        for role_id in {self.guild_id, *held}:
+            allowed |= int(self.roles.get(role_id, {}).get("permissions") or 0)
+        if allowed & _ADMINISTRATOR:
+            return True
+        overwrites = {
+            str(o["id"]): o for o in items(channel.get("permission_overwrites"))
+        }
+        member_id = str(obj((member or {}).get("user")).get("id"))
+        # Discord applies @everyone's, then the roles' together, then the member's.
+        for ids in ({self.guild_id}, held, {member_id}):
+            applied = [overwrites[i] for i in ids if i in overwrites]
+            for overwrite in applied:
+                allowed &= ~int(overwrite.get("deny") or 0)
+            for overwrite in applied:
+                allowed |= int(overwrite.get("allow") or 0)
+        return bool(allowed & _VIEW_CHANNEL)
 
 
 def clean_name(value: Any) -> str | None:
@@ -197,11 +287,58 @@ def _snapshots(message: Json) -> list[Json]:
     return [obj(s.get("message")) for s in items(message.get("message_snapshots"))]
 
 
+def message_url(guild_id: str, channel_id: str, message_id: str) -> str:
+    """The link to a message; a thread's messages are in the thread's own ID."""
+    return f"https://discord.com/channels/{guild_id}/{channel_id}/{message_id}"
+
+
+def shared_files(message: Json) -> list[SharedFile]:
+    """The files attached to a message, not those of a message it forwards:
+    Discord doesn't say whose they are."""
+    return [
+        SharedFile(
+            source_id=f"{message['id']}:attachment:{attachment['id']}",
+            name=clean_name(attachment.get("filename")) or "file",
+            url=str(attachment["url"]) if attachment.get("url") else None,
+            size=size if isinstance(size := attachment.get("size"), int) else None,
+            content_type=attachment.get("content_type"),
+        )
+        for attachment in items(message.get("attachments"))
+        if attachment.get("id")
+    ]
+
+
+def _with_names(
+    text: str, people: Mapping[str, str], members: Mapping[str, Json], names: Names
+) -> str:
+    """The text with its mentions of people, roles and channels as names.
+
+    A person nothing here knows is `@user-<id>`; a role or channel `names` doesn't
+    name stays as sent.
+    """
+
+    def name(mention: re.Match[str]) -> str | None:
+        kind, found_id = mention.groups()
+        if kind == "#":
+            channel = names.channel(found_id)
+            return f"#{channel}" if channel else None
+        if kind == "@&":
+            role = names.role(found_id)
+            return f"@{role.removeprefix('@')}" if role else None
+        person = people.get(found_id)
+        if person is None and (member := members.get(found_id)) is not None:
+            person = display_name(obj(member.get("user")) or {"id": found_id}, member)
+        return f"@{person or f'user-{found_id}'}"
+
+    return write_names(text, _MENTION, name)
+
+
 def to_record(
     message: Json,
     container: Container,
     guild_id: str,
     members: Mapping[str, Json],
+    names: Names | None = None,
 ) -> dict[str, Any] | None:
     """One Discord message as an ingest record, or None if it isn't one.
 
@@ -222,10 +359,12 @@ def to_record(
     if not text:
         return None
 
-    metadata: dict[str, Any] = {"discord_message_type": MESSAGE_TYPES[message_type]}
-    if len(text) > MAX_CONTENT:
-        text = text[:MAX_CONTENT]
-        metadata["truncated"] = True
+    message_id = str(message["id"])
+    metadata: dict[str, Any] = {
+        "url": message_url(guild_id, container.id, message_id),
+        "discord_message_id": message_id,
+        "discord_message_type": MESSAGE_TYPES[message_type],
+    }
 
     # A webhook's author is a bot too, though its user object doesn't say so.
     author_person = _person(obj(message["author"]), members, bot=is_bot(message))
@@ -251,6 +390,13 @@ def to_record(
         if person.get("bot"):
             kept["bot"] = True
     participants = list(by_id.values())
+
+    # The names in the text are the participants' own, so the two always match.
+    people = {p["id"]: p["name"] for p in (author_person, *participants)}
+    text = _with_names(text, people, members, names or Names(guild_id))
+    if len(text) > MAX_CONTENT:
+        text = text[:MAX_CONTENT]
+        metadata["truncated"] = True
     if len(participants) > MAX_PARTICIPANTS:
         metadata["participants_dropped"] = len(participants) - MAX_PARTICIPANTS
         participants = participants[:MAX_PARTICIPANTS]
@@ -273,7 +419,7 @@ def to_record(
     return {
         "source": SOURCE,
         "source_instance": guild_id,
-        "source_id": str(message["id"]),
+        "source_id": message_id,
         "created_at": message["timestamp"],
         "revised_at": message.get("edited_timestamp"),
         "container": container.as_record(),

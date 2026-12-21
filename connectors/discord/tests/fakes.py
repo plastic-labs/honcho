@@ -92,6 +92,15 @@ class FakeDiscord:
             {"user": JESS, "nick": "JessD"},
             {"user": MAYA, "nick": None},
         ]
+        # The @everyone role has the server's ID; 1024 is View Channel.
+        self.roles: list[dict[str, Any]] = [
+            {"id": GUILD, "name": "@everyone", "permissions": "1024"},
+            {"id": "50", "name": "backend", "permissions": "0"},
+        ]
+        self.own_roles: list[str] = []
+        # Attached files' bytes, by URL, and the requests made for them.
+        self.files: dict[str, bytes] = {}
+        self.file_requests: list[httpx.Request] = []
         # Called with the channel ID whenever a page of its history is read.
         self.on_history: Callable[[str], None] | None = None
         # Threads found by ID but in no listing (a private archived thread).
@@ -104,6 +113,12 @@ class FakeDiscord:
         return [*self.channels, *self.active, *archived, *self.unlisted]
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host == "cdn.discordapp.com":
+            self.file_requests.append(request)
+            found_file = self.files.get(str(request.url))
+            if found_file is None:
+                return httpx.Response(404)
+            return httpx.Response(200, content=found_file)
         path = request.url.path.removeprefix("/api/v10")
         parts = path.split("/")
         key = path
@@ -135,6 +150,13 @@ class FakeDiscord:
             return httpx.Response(429, json={"retry_after": 0.01})
         if path == f"/guilds/{GUILD}/channels":
             return httpx.Response(200, json=self.channels)
+        if path == "/users/@me":
+            return httpx.Response(200, json={"id": "999", "username": "honcho"})
+        if path == f"/guilds/{GUILD}/members/999":
+            member = {"user": {"id": "999"}, "roles": self.own_roles}
+            return httpx.Response(200, json=member)
+        if path == f"/guilds/{GUILD}/roles":
+            return httpx.Response(200, json=self.roles)
         if path == f"/guilds/{GUILD}/threads/active":
             return httpx.Response(200, json={"threads": self.active})
         if path.endswith("/threads/archived/public"):
@@ -152,6 +174,50 @@ class FakeDiscord:
             page = sorted(newer, key=lambda m: int(m["id"]))[: self.page]
             return httpx.Response(200, json=list(reversed(page)))
         return httpx.Response(404, json={"message": "Unknown"})
+
+
+def add_private(fake: FakeDiscord) -> None:
+    """Channels only role 60 sees: 240 with a thread, and 241 it's then denied."""
+    hidden = {"id": GUILD, "type": 0, "allow": "0", "deny": "1024"}
+    shown = {"id": "60", "type": 0, "allow": "1024", "deny": "0"}
+    fake.roles.append({"id": "60", "name": "staff", "permissions": "0"})
+    for cid, name, extra in (
+        ("240", "layoffs", []),
+        (
+            "241",
+            "acquisition",
+            [{"id": "999", "type": 1, "allow": "0", "deny": "1024"}],
+        ),
+    ):
+        fake.channels.append(
+            {
+                "id": cid,
+                "type": 0,
+                "name": name,
+                "position": 9,
+                "permission_overwrites": [hidden, shown, *extra],
+            }
+        )
+    fake.active += [
+        {"id": "340", "type": 11, "name": "who", "parent_id": "240"},
+        {"id": "341", "type": 12, "name": "hush", "parent_id": "210"},
+    ]
+
+
+def attach(
+    fake: FakeDiscord, aid: str, filename: str, body: bytes, **extra: Any
+) -> dict[str, Any]:
+    """An attachment the fake server serves."""
+    url = f"https://cdn.discordapp.com/attachments/{aid}/{filename}?ex=1&hm=sig"
+    fake.files[url] = body
+    return {
+        "id": aid,
+        "filename": filename,
+        "url": url,
+        "size": len(body),
+        "content_type": "text/markdown; charset=utf-8",
+        **extra,
+    }
 
 
 def client_for(fake: FakeDiscord) -> DiscordClient:

@@ -91,6 +91,7 @@ exclude-newer-package = { certifi = "2026-10-21T00:00:00Z", turbopuffer = "2026-
 members = [
     "sdks/python",
     "honcho-cli",
+    "connectors/common",
     "connectors/discord",
     "connectors/github",
     "connectors/granola",
@@ -101,6 +102,7 @@ members = [
 [tool.uv.sources]
 honcho-ai = { workspace = true }
 honcho-cli = { workspace = true }
+honcho-connector-common = { workspace = true }
 
 [tool.ruff]
 # The root requires-python (3.13) is ruff's default target. Packages that ship

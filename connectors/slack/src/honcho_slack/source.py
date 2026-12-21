@@ -30,8 +30,8 @@ from honcho_slack.options import (
 )
 
 SCOPES = (
-    "channels:read, channels:history, users:read and users:read.email; for private"
-    + " channels, groups:read and groups:history"
+    "channels:read, channels:history, users:read, users:read.email and files:read; for"
+    + " private channels, groups:read and groups:history"
 )
 
 
@@ -161,7 +161,8 @@ class SlackSource:
                 client, sink, SocketModeEvents(app_token), channel_ids=selected
             ).run()
         print(
-            f"followed: {stats.records} new records, {stats.edits} edits,"
+            f"followed: {stats.records} new records, {stats.files} attached files,"
+            + f" {stats.edits} edits,"
             + f" {stats.deletes} deletes; {stats.catch_ups} catch-ups",
             file=sys.stderr,
         )
