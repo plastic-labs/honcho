@@ -42,7 +42,26 @@ Collect evidence that belongs in the PR, not in the commit:
 
 If `/verify` ran, the proofs *are* that session's output. Do not invent green runs.
 
-## 3. Write the body
+## 3. Remove private references
+
+This repo is public, and GitHub keeps the edit history of PR descriptions, so check before you push or post. Keep these out of the code, comments, commit messages, PR title and body, and review comments:
+
+- Linear issue IDs and links
+- Sentry issue IDs and links
+- Claude session, project or artifact links, including a `Claude-Session:` commit trailer or a PR footer link that a tool adds by default
+- internal dashboards, staging hosts, private repos, Slack links, and customer names or data, including in pasted logs and screenshots
+
+Read the added lines and commit messages for them:
+
+```bash
+git diff main...HEAD
+git log main..HEAD --format=%B
+```
+
+Describe the problem in words instead, or link a public GitHub issue. If an unpushed commit message has one, reword it. If it is already pushed, tell the author rather than rewriting shared history.
+
+## 4. Write the body
 
 Fill the description and proofs portion of the pull request description template.
 If there is a related GitHub issue, link it with `Fixes #<N>`.
+Check the title and body against section 3 before handing them over.
