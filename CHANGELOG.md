@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Fixed
 
+- The chat agent's date-range message tool no longer runs until the statement timeout in a large workspace. Called for a peer with no session named, its query could check that peer's session memberships, and each message's session, with a scan of the workspace's sessions for every message. The peer's sessions are now read once per statement
 - The ingest organizer no longer suggests as a bot, on how it writes alone, an account whose peer also has an account in another source, and a refresh removes such an account's open `bot` suggestion; one whose name says it's automated is still suggested. Issues filed from a shared tracker template open the same way, so a person's issue-tracker account could be flagged as templated, though accepting it was refused because the peer held other accounts. Experimental, like the rest of ingest
 - An ingest batch sent with `derive: "now"` that ended an auto workspace's dry run and then failed to write made its retry a batch after the dry run, so the retry's new accounts were held for review. The failed batch is noted on the workspace, and resending the same batch still counts as the one that ended the dry run. (#1773)
 - Surprisal's `random` and `all` sampling strategies no longer return deleted conclusions (#1783)

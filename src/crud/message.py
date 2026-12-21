@@ -5,13 +5,26 @@ from logging import getLogger
 from typing import Any
 
 from nanoid import generate as generate_nanoid
-from sqlalchemy import ColumnElement, Select, TextClause, and_, or_, select, text
+from sqlalchemy import (
+    TEXT,
+    ColumnElement,
+    Select,
+    TextClause,
+    and_,
+    any_,
+    func,
+    or_,
+    select,
+    text,
+)
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
 from src import models, schemas
 from src.config import settings
 from src.crud.lifecycle import (
+    live_message_in_live_sessions,
     live_message_in_session,
     live_message_row,
     live_session_peer_row,
@@ -192,33 +205,53 @@ def observer_scope_clause(
     workspace_name: str,
     observer: str,
     session_column: InstrumentedAttribute[str],
+    *,
+    as_array: bool = False,
 ) -> ColumnElement[bool]:
-    """Correlated EXISTS restricting ``session_column`` to the observer's sessions.
+    """Restrict ``session_column`` to the observer's live sessions, in SQL.
 
     The in-database equivalent of filtering on :func:`get_peer_session_names`.
     Prefer it whenever the scope feeds a single SQL statement: a peer's
-    membership count is unbounded, and materializing the names turns each one
-    into its own bind parameter. The PostgreSQL wire protocol caps parameters
-    at 65535 per statement, so a peer in enough sessions produces a query the
-    driver cannot serialize at all — and the resulting error carries every
-    parameter in its text.
+    membership count is unbounded, and fetching the names and binding them
+    turns each one into its own bind parameter. The PostgreSQL wire protocol
+    caps parameters at 65535 per statement, so a peer in enough sessions
+    produces a query the driver cannot serialize at all — and the resulting
+    error carries every parameter in its text.
+
+    By default the clause is a correlated EXISTS, which Postgres can answer
+    with one probe of the membership key for each outer row.
+
+    With ``as_array`` it is ``session_column = ANY(ARRAY(<the session
+    names>))``. The subquery does not refer to the outer row, so Postgres can
+    evaluate it once for each place it appears, and it builds the whole list
+    even when few rows are read. Use it for a read of many rows across a
+    workspace, where the planner can otherwise run the EXISTS, with a scan of
+    the workspace's sessions, once per row.
 
     Ordinary peers retain historical membership visibility. The reserved scope
     namespace requires active membership, including for message tools invoked
     during scoped recall. A removed session must stop granting message access.
     """
     session_peers = models.session_peers_table
+    membership = [
+        live_session_peer_row(),
+        session_peers.c.tenant_id == models.scoped_tenant_id(),
+        session_peers.c.workspace_name == workspace_name,
+        session_peers.c.peer_name == observer,
+    ]
+    active = [session_peers.c.left_at.is_(None)] if is_scope_peer_name(observer) else []
+    if as_array:
+        names = select(session_peers.c.session_name).where(*membership, *active)
+        return session_column == any_(
+            func.array(names.scalar_subquery(), type_=ARRAY(TEXT))
+        )
     stmt = (
         select(1)
         .select_from(session_peers)
-        .where(live_session_peer_row())
-        .where(session_peers.c.tenant_id == models.scoped_tenant_id())
-        .where(session_peers.c.workspace_name == workspace_name)
-        .where(session_peers.c.peer_name == observer)
+        .where(*membership)
         .where(session_peers.c.session_name == session_column)
+        .where(*active)
     )
-    if is_scope_peer_name(observer):
-        stmt = stmt.where(session_peers.c.left_at.is_(None))
     return stmt.correlate_except(session_peers).exists()
 
 
@@ -228,6 +261,8 @@ def resolve_session_scope_clauses(
     session_allowlist: list[str] | None,
     observer: str | None,
     session_column: InstrumentedAttribute[str],
+    *,
+    observer_as_array: bool = False,
 ) -> tuple[list[ColumnElement[bool]], bool]:
     """SQL-side counterpart to :func:`resolve_session_scope`.
 
@@ -235,7 +270,8 @@ def resolve_session_scope_clauses(
     statement and ``deny=True`` means return an empty result without querying.
     Unlike :func:`resolve_session_scope` this touches no database and grows no
     bind parameters with the observer's session count — the observer half
-    becomes a correlated EXISTS instead of an ``IN`` over fetched names.
+    becomes, by default, a correlated EXISTS instead of an ``IN`` over fetched
+    names.
 
     Scoping matches :func:`resolve_session_scope` case for case, with one
     deliberate difference: where that function returns ``deny=True`` because an
@@ -256,6 +292,8 @@ def resolve_session_scope_clauses(
         observer: When set, scope is limited to this peer's sessions
         session_column: The session-name column to scope, e.g.
             ``models.Message.session_name``
+        observer_as_array: Build the observer half as an array filter; see
+            :func:`observer_scope_clause`
     """
     if session_name:
         # Fail closed when the allowlist forbids the pinned session, matching
@@ -269,7 +307,11 @@ def resolve_session_scope_clauses(
     clauses: list[ColumnElement[bool]] = []
 
     if observer is not None:
-        clauses.append(observer_scope_clause(workspace_name, observer, session_column))
+        clauses.append(
+            observer_scope_clause(
+                workspace_name, observer, session_column, as_array=observer_as_array
+            )
+        )
 
     if session_allowlist is not None:
         if not session_allowlist:
@@ -1328,18 +1370,26 @@ async def get_messages_by_date_range(
     Returns:
         List of messages within the date range
     """
+    # An observer with no pinned session reads across the workspace. Its scope
+    # clause is then always present and admits only live sessions, so the
+    # messages need no session check of their own.
+    across_observer_sessions = observer is not None and not session_name
     scope_clauses, deny = resolve_session_scope_clauses(
         workspace_name,
         session_name,
         session_allowlist,
         observer,
         models.Message.session_name,
+        observer_as_array=across_observer_sessions,
     )
     if deny:
         return []
 
     stmt = select(models.Message).where(
-        models.Message.workspace_name == workspace_name, live_message_row()
+        models.Message.workspace_name == workspace_name,
+        live_message_in_live_sessions(workspace_name)
+        if across_observer_sessions
+        else live_message_row(),
     )
 
     if session_name:

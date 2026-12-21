@@ -300,6 +300,34 @@ def live_message_in_session(
     )
 
 
+def live_message_in_live_sessions(workspace_name: str) -> ColumnElement[bool]:
+    """Messages of one workspace, for a read that already admits only live sessions.
+
+    The caller's own session filter must admit only live sessions of a live
+    workspace, as `crud.message.observer_scope_clause` does. The workspace and
+    session checks of `live_message_row` then add nothing, and the planner can
+    run the session check as a scan of the workspace's sessions for each
+    message. Only the message and its author peer are checked here, the peer
+    as a per-row subplan (OFFSET 0), as in `live_message_in_session`.
+    """
+    tenant_id = models.scoped_tenant_id()
+    peer = aliased(models.Peer)
+    return and_(
+        models.Message.tenant_id == tenant_id,
+        models.Message.workspace_name == workspace_name,
+        models.Message.deleted_at.is_(None),
+        select(peer.id)
+        .where(
+            peer.tenant_id == tenant_id,
+            peer.workspace_name == workspace_name,
+            peer.name == models.Message.peer_name,
+            peer.deleted_at.is_(None),
+        )
+        .offset(literal_column("0"))
+        .exists(),
+    )
+
+
 def live_session_peer_row(
     session_peer: type[models.SessionPeer]
     | AliasedClass[models.SessionPeer] = models.SessionPeer,

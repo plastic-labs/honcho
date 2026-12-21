@@ -54,6 +54,11 @@ async def _seed(db: AsyncSession) -> Graph:
         + [models.Session(name="session", workspace_name=workspace)]
     )
     await db.flush()
+    db.add(
+        models.SessionPeer(
+            workspace_name=workspace, session_name="session", peer_name="bystander"
+        )
+    )
     authored = models.Message(
         workspace_name=workspace,
         session_name="session",
@@ -177,6 +182,10 @@ async def test_message_reads_hide_tombstones(db_session: AsyncSession, target: T
     assert {m.public_id for m in by_date} == expected
     by_date_ws = await crud.get_messages_by_date_range(db_session, ws, None)
     assert {m.public_id for m in by_date_ws} == expected
+    by_date_observer = await crud.get_messages_by_date_range(
+        db_session, ws, None, observer="bystander"
+    )
+    assert {m.public_id for m in by_date_observer} == expected
 
     matched, context = _snippet_ids(await crud.grep_messages(ws, None, "needle"))
     assert matched == expected

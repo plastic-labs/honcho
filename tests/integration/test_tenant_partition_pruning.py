@@ -317,6 +317,11 @@ async def _message_grep(db: AsyncSession, _source_id: str) -> list[Any]:
     return sorted(m.content for matched, _ in snippets for m in matched)
 
 
+async def _observer_messages_by_date(db: AsyncSession, _source_id: str) -> list[Any]:
+    rows = await crud.get_messages_by_date_range(db, "w", None, observer="p")
+    return sorted(m.content for m in rows)
+
+
 async def _message_fulltext_search(db: AsyncSession, _source_id: str) -> list[Any]:
     stmt = select(models.Message).where(models.Message.workspace_name == "w")
     rows = await _fulltext_search(db, "message", stmt, limit=5, workspace_name="w")
@@ -477,6 +482,7 @@ _CASES: dict[str, _Case] = {
     "conclusion source messages read": _conclusion_source_messages,
     "message_embeddings search": _semantic_message_search,
     "message grep": _message_grep,
+    "observer messages by date": _observer_messages_by_date,
     "message full-text search": _message_fulltext_search,
     "message ingest write": _message_ingest,
     "ingest API write": _ingest_write,
