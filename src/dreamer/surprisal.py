@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src import models
 from src.config import settings
 from src.crud.document import get_all_documents
+from src.crud.lifecycle import live_document_row
 from src.dependencies import tracked_db
 from src.dreamer.trees import SurprisalTree, create_tree
 
@@ -294,8 +295,7 @@ async def _fetch_random_observations(
         List of Document objects in random order
     """
     stmt = select(models.Document).where(
-        models.Document.tenant_id == models.scoped_tenant_id(),
-        models.Document.workspace_name == workspace_name,
+        live_document_row(workspace_name),
         models.Document.observer == observer,
         models.Document.observed == observed,
     )
@@ -337,8 +337,7 @@ async def _fetch_all_observations(
     stmt = (
         select(models.Document)
         .where(
-            models.Document.tenant_id == models.scoped_tenant_id(),
-            models.Document.workspace_name == workspace_name,
+            live_document_row(workspace_name),
             models.Document.observer == observer,
             models.Document.observed == observed,
         )
