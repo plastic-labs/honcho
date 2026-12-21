@@ -1645,13 +1645,24 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         return json.dumps({"result": result or "No result from Honcho."})
 
     def _tool_conclude(self, args: dict) -> str:
-        delete_id = (args.get("delete_id") or "").strip()
+        # `delete_id` (one string) is the pre-1.4 name; still accepted.
+        raw_ids = args.get("delete_ids")
+        if isinstance(raw_ids, str):
+            raw_ids = [raw_ids]
+        if not isinstance(raw_ids, list):
+            raw_ids = []
+        raw_ids = [*raw_ids, args.get("delete_id") or ""]
+        delete_ids = list(
+            dict.fromkeys(
+                i.strip() for i in raw_ids if isinstance(i, str) and i.strip()
+            )
+        )
         conclusion = args.get("conclusion", "").strip()
         list_mode = bool(args.get("list"))
         peer = args.get("peer", "user")
-        if sum([bool(delete_id), bool(conclusion), list_mode]) != 1:
+        if sum([bool(delete_ids), bool(conclusion), list_mode]) != 1:
             return tool_error(
-                "Exactly one of conclusion, delete_id, or list must be provided."
+                "Exactly one of conclusion, delete_ids, or list must be provided."
             )
         query = (args.get("query") or "").strip()
         if query and not list_mode:
@@ -1670,10 +1681,24 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
             )
         if refusal := self._bot_turn_write_refusal():
             return refusal
-        if delete_id:
-            if self._manager.delete_conclusion(self._session_key, delete_id, peer=peer):
-                return json.dumps({"result": f"Conclusion {delete_id} deleted."})
-            return tool_error(f"Failed to delete conclusion {delete_id}.")
+        if delete_ids:
+            deleted = [
+                i
+                for i in delete_ids
+                if self._manager.delete_conclusion(self._session_key, i, peer=peer)
+            ]
+            failed = [i for i in delete_ids if i not in deleted]
+            if not deleted:
+                return tool_error(
+                    f"Failed to delete conclusion(s): {', '.join(failed)}."
+                )
+            result: dict[str, Any] = {
+                "result": f"Deleted {len(deleted)} conclusion(s).",
+                "deleted": deleted,
+            }
+            if failed:
+                result["failed"] = failed
+            return json.dumps(result)
         if self._manager.create_conclusion(self._session_key, conclusion, peer=peer):
             return json.dumps({"result": f"Conclusion saved for {peer}: {conclusion}"})
         return tool_error("Failed to save conclusion.")
