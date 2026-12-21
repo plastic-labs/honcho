@@ -2919,6 +2919,21 @@ class TestObservationLockRegistry:
 
         assert lock_a is not lock_b
 
+    async def test_tenants_with_the_same_names_get_different_locks(self):
+        """Two tenants that use the same names do not share a lock."""
+        from src.db import tenant_context
+        from src.utils.agent_tools import get_observation_lock
+
+        locks: list[asyncio.Lock] = []
+        for tenant in ("tenant_a", "tenant_b"):
+            token = tenant_context.set(tenant)
+            try:
+                locks.append(await get_observation_lock("ws", "obs", "peer"))
+            finally:
+                tenant_context.reset(token)
+
+        assert locks[0] is not locks[1]
+
     async def test_lock_evicted_after_all_references_dropped(self):
         """Lock is removed from registry once no strong references remain."""
         import gc
@@ -2930,13 +2945,13 @@ class TestObservationLockRegistry:
 
         key = ("ws_evict", "obs_evict", "peer_evict")
         lock = await get_observation_lock(*key)
-        assert key in _observation_locks
+        assert (*key, None) in _observation_locks
 
         # Drop the only strong reference and force GC
         del lock
         gc.collect()
 
-        assert key not in _observation_locks
+        assert (*key, None) not in _observation_locks
 
     async def test_lock_recreated_after_eviction(self):
         """A new lock is created for a key whose previous lock was evicted."""
@@ -2977,12 +2992,12 @@ class TestObservationLockRegistry:
         # Drop one reference — lock should survive via the other
         del ref_a
         gc.collect()
-        assert key in _observation_locks
+        assert (*key, None) in _observation_locks
 
         # Drop the last reference — now it should be evicted
         del ref_b
         gc.collect()
-        assert key not in _observation_locks
+        assert (*key, None) not in _observation_locks
 
     async def test_concurrent_executors_share_lock_for_mutual_exclusion(self):
         """Two coroutines using the same key are serialized by the shared lock."""

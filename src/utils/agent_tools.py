@@ -15,6 +15,7 @@ from src import crud, models, schemas
 from src.config import settings
 from src.crud.dream_history import DreamHistoryTarget
 from src.crud.lifecycle import live_message_row
+from src.db import tenant_context
 from src.dependencies import tracked_db
 from src.embedding_client import EmbeddingTokenLimitError, embedding_client
 from src.exceptions import ResourceNotFoundException
@@ -272,9 +273,9 @@ def _bounded_int(value: Any, default: int, *, lo: int = 1, hi: int) -> int:
 # ToolContext holds a reference to the lock (i.e., all executors for that
 # key have finished and been garbage collected). This prevents unbounded
 # growth over the lifetime of a long-running deriver process.
-_observation_locks: weakref.WeakValueDictionary[tuple[str, str, str], asyncio.Lock] = (
-    weakref.WeakValueDictionary()
-)
+_observation_locks: weakref.WeakValueDictionary[
+    tuple[str, str, str, str | None], asyncio.Lock
+] = weakref.WeakValueDictionary()
 _registry_lock = asyncio.Lock()
 
 
@@ -300,7 +301,9 @@ async def get_observation_lock(
     Returns:
         An asyncio.Lock shared by all executors for this combination
     """
-    key = (workspace_name, observer, observed)
+    # The names recur across tenants, so the bound tenant is part of the key:
+    # without it one tenant's writes wait on another's in a shared process.
+    key = (workspace_name, observer, observed, tenant_context.get())
     async with _registry_lock:
         lock = _observation_locks.get(key)
         if lock is None:

@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Fixed
 
+- Under `MULTI_TENANT`, the in-process lock that serializes conclusion writes for an observer and observed pair is keyed by tenant as well. Two tenants using the same workspace and peer names in one deriver process no longer wait on each other's writes. No data crossed tenants: the lock only ordered the writes
 - The ingest organizer no longer suggests as a bot, on how it writes alone, an account whose peer also has an account in another source, and a refresh removes such an account's open `bot` suggestion; one whose name says it's automated is still suggested. Issues filed from a shared tracker template open the same way, so a person's issue-tracker account could be flagged as templated, though accepting it was refused because the peer held other accounts. Experimental, like the rest of ingest
 - An ingest batch sent with `derive: "now"` that ended an auto workspace's dry run and then failed to write made its retry a batch after the dry run, so the retry's new accounts were held for review. The failed batch is noted on the workspace, and resending the same batch still counts as the one that ended the dry run. (#1773)
 - Surprisal's `random` and `all` sampling strategies no longer return deleted conclusions (#1783)
