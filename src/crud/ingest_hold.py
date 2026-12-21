@@ -17,15 +17,12 @@ from sqlalchemy import DateTime, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models, schemas
-from src.cache.client import safe_cache_delete
 from src.config import settings
 from src.crud.ingest_decisions import Actor, log_decision
 from src.crud.ingest_fence import take_workspace_fence
 from src.crud.message import add_pending_embeddings, insert_messages_locked
-from src.crud.peer import peer_cache_key
 from src.crud.session import (
     lock_session_memberships,
-    session_cache_key,
     upsert_session_peers,
 )
 from src.exceptions import ConflictException
@@ -593,7 +590,7 @@ def announce_messages(
 async def after_release(
     db: AsyncSession, workspace_name: str, outcomes: Sequence[HoldOutcome]
 ) -> None:
-    """After a release commits: caches, events, queueing, and the authors' dreams.
+    """After a release commits: events, queueing, and the authors' dreams.
 
     `db` must have no transaction in progress. Queueing failures leave records
     `pending` for the reconciler's sweep.
@@ -602,10 +599,6 @@ async def after_release(
     from src.dreamer.dream_scheduler import get_dream_scheduler
 
     for outcome in outcomes:
-        for name in outcome.peers:
-            await safe_cache_delete(peer_cache_key(workspace_name, name))
-        for name in sorted(outcome.sessions):
-            await safe_cache_delete(session_cache_key(workspace_name, name))
         announce_messages(
             workspace_name, outcome.created_messages, outcome.created_token_counts
         )

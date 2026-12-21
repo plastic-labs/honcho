@@ -634,13 +634,6 @@ async def process_scope_removal(
             db, workspace_name, scope_peer, session_name
         )
         await db.commit()
-    await crud.invalidate_scope_peer_cache(workspace_name, scope_peer)
-    # Only the collections that lost documents. The notes reset leaves every
-    # other cached row stale in its notes alone, which is safe: notes are read
-    # only from the database (`get_collection_internal_metadata_value`) and
-    # written only by server-side merges, never from a cached row.
-    for observed in removed_by_observed:
-        await crud.invalidate_collection_cache(workspace_name, scope_peer, observed)
 
     # Delete the vectors eagerly so recall can't surface removed memory while
     # waiting for the reconciler sweep (which remains the backstop on failure).
@@ -715,7 +708,6 @@ async def _write_backfill_status(
                 docs_copied=docs_copied,
             )
             await db.commit()
-        await crud.invalidate_scope_peer_cache(workspace_name, scope_peer)
     except Exception:
         # Never mask the underlying failure (or fail a completed backfill)
         # over a status bookkeeping write.

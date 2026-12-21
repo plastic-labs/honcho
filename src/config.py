@@ -1524,14 +1524,6 @@ class CacheSettings(HonchoSettings):
     # Redis connections per process (per node with CLUSTER). cashews defaults to 10.
     MAX_CONNECTIONS: Annotated[int, Field(default=50, gt=0, le=10_000)] = 50
     NAMESPACE: str | None = None
-    DEFAULT_TTL_SECONDS: Annotated[int, Field(default=300, ge=1, le=86_400)] = (
-        300  # how long to keep items in cache
-    )
-
-    DEFAULT_LOCK_TTL_SECONDS: Annotated[int, Field(default=5, ge=1, le=86_400)] = (
-        5  # how long to hold a lock on a resource when fetching DB after cache miss
-    )
-
     # Serve offset-paginated list requests (`?page=N`) with a keyset seek from
     # a cached position where possible; see src/utils/pagination.py.
     PAGINATION_OFFSET_SHIM: bool = True
@@ -1546,12 +1538,6 @@ class CacheSettings(HonchoSettings):
     PAGINATION_ESTIMATE_REFRESH_SECONDS: Annotated[
         int, Field(default=600, ge=1, le=86_400)
     ] = 600
-
-    # Polling interval while waiting for another worker's fetch lock. cashews
-    # defaults to 0, which busy-spins the event loop for the whole wait.
-    LOCK_WAIT_CHECK_INTERVAL_SECONDS: Annotated[
-        float, Field(default=0.1, gt=0, le=5)
-    ] = 0.1
 
 
 class SurprisalSettings(BaseModel):

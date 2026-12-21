@@ -5,21 +5,12 @@ from collections.abc import Collection, Iterable
 from logging import getLogger
 from typing import Any, Literal, TypeVar
 
-from cashews import NOT_NONE
 from sqlalchemy import ColumnElement, Select, and_, exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import InstrumentedAttribute, make_transient_to_detached
+from sqlalchemy.orm import InstrumentedAttribute
 
 from src import models, schemas
-from src.cache.client import (
-    cache,
-    cache_key_namespace,
-    cache_prefix_namespace,
-    fallback_on_cache_error,
-    safe_cache_delete,
-)
-from src.config import settings
 from src.crud.lifecycle import live_peer_row, live_session_peer_row, live_session_row
 from src.crud.workspace import get_or_create_workspace
 from src.exceptions import (
@@ -39,21 +30,6 @@ logger = getLogger(__name__)
 
 # Matches the peers.name CHECK constraint and PeerCreate's max_length.
 PEER_NAME_MAX_LENGTH = 512
-
-PEER_CACHE_KEY_TEMPLATE = "v2:workspace:{workspace_name}:peer:{peer_name}"
-PEER_LOCK_PREFIX = f"{cache_prefix_namespace()}:lock:v2"
-
-
-def peer_cache_key(workspace_name: str, peer_name: str) -> str:
-    """Generate cache key for peer."""
-    return (
-        cache_key_namespace()
-        + ":"
-        + PEER_CACHE_KEY_TEMPLATE.format(
-            workspace_name=workspace_name,
-            peer_name=peer_name,
-        )
-    )
 
 
 def _reject_impossible_peer_names(names: Collection[str]) -> None:
@@ -295,7 +271,6 @@ async def get_or_create_peers(
     *,
     workspace_ensured: bool = False,
     _retry: bool = False,
-    _pending_invalidation: list[str] | None = None,
 ) -> GetOrCreateResult[list[models.Peer]]:
     """
     Get an existing list of peers or create new peers if they don't exist.
@@ -306,12 +281,8 @@ async def get_or_create_peers(
         workspace_name: Name of the workspace
         peers: List of peer creation schemas
         workspace_ensured: The caller's transaction already got or created the
-            workspace. Skips a second lookup, which would read a workspace this
-            transaction created through the cache and cache the uncommitted
-            row, so a rollback would leave a cached workspace that doesn't exist
+            workspace. Skips a second lookup
         _retry: Whether to retry the operation
-        _pending_invalidation: Names of peers already mutated by a prior attempt,
-            whose cache keys must still be purged. See the retry branch below.
 
     Returns:
         GetOrCreateResult containing the list of peers and whether any were created
@@ -346,13 +317,9 @@ async def get_or_create_peers(
     # Create a mapping of peer names to peer schemas for easy lookup
     peer_schema_map = {p.name: p for p in peers}
 
-    # Track which peers actually changed
-    changed_peers: list[Peer] = []
-
     # Update existing peers with metadata and configuration if provided
     for existing_peer in existing_peers:
         peer_schema = peer_schema_map[existing_peer.name]
-        changed = False
 
         # Update with metadata if provided AND different
         if (
@@ -360,7 +327,6 @@ async def get_or_create_peers(
             and existing_peer.h_metadata != peer_schema.metadata
         ):
             existing_peer.h_metadata = peer_schema.metadata
-            changed = True
 
         # Update with configuration if provided AND different
         if (
@@ -368,10 +334,6 @@ async def get_or_create_peers(
             and existing_peer.configuration != peer_schema.configuration
         ):
             existing_peer.configuration = peer_schema.configuration
-            changed = True
-
-        if changed:
-            changed_peers.append(existing_peer)
 
     # Find which peers need to be created
     existing_names = {p.name for p in existing_peers}
@@ -414,36 +376,19 @@ async def get_or_create_peers(
             raise ConflictException(
                 f"Unable to create or get peers: {peer_names}"
             ) from None
-        # `begin_nested()` autoflushes the mutations above *before* opening the
-        # savepoint, so they are already committed-in-transaction and the rollback
-        # doesn't undo them — nor does it expire the now-clean ORM state. The retry
-        # would therefore compare already-updated values, find no change, and skip
-        # the purge. Carry the names forward so the invalidation can't be lost.
         return await get_or_create_peers(
             db,
             workspace_name,
             peers,
             workspace_ensured=True,
             _retry=True,
-            _pending_invalidation=(_pending_invalidation or [])
-            + [p.name for p in changed_peers],
         )
-
-    # Capture peer names eagerly so the closure holds plain strings, not ORM objects
-    _cache_keys_to_invalidate = [
-        peer_cache_key(workspace_name, name)
-        for name in dict.fromkeys(
-            (_pending_invalidation or []) + [p.name for p in changed_peers + new_peers]
-        )
-    ]
 
     new_peer_names = [p.name for p in new_peers]
 
     async def _after_commit():
         if ws_result is not None:
             await ws_result.post_commit()
-        for cache_key in _cache_keys_to_invalidate:
-            await safe_cache_delete(cache_key)
         for name in new_peer_names:
             emit(PeerCreatedEvent(workspace_name=workspace_name, peer_name=name))
 
@@ -456,43 +401,18 @@ async def get_or_create_peers(
     )
 
 
-@fallback_on_cache_error
-@cache(
-    key=PEER_CACHE_KEY_TEMPLATE,
-    ttl=f"{settings.CACHE.DEFAULT_TTL_SECONDS}s",
-    prefix=cache_prefix_namespace(),
-    condition=NOT_NONE,
-    protected=False,  # in-flight task keys omit the tenant prefix the backend middleware adds
-)
-@cache.locked(
-    key=PEER_CACHE_KEY_TEMPLATE,
-    ttl=f"{settings.CACHE.DEFAULT_LOCK_TTL_SECONDS}s",
-    prefix=PEER_LOCK_PREFIX,
-    check_interval=settings.CACHE.LOCK_WAIT_CHECK_INTERVAL_SECONDS,
-)
 async def _fetch_peer(
     db: AsyncSession,
     workspace_name: str,
     peer_name: str,
-) -> dict[str, Any] | None:
-    """Fetch a peer from the database and return as a plain dict for safe caching."""
-    obj = await db.scalar(
+) -> models.Peer | None:
+    """Read a live peer by name."""
+    return await db.scalar(
         select(models.Peer)
         .where(models.Peer.workspace_name == workspace_name)
         .where(models.Peer.name == peer_name)
         .where(live_peer_row())
     )
-    if obj is None:
-        return None
-    return {
-        "id": obj.id,
-        "name": obj.name,
-        "workspace_name": obj.workspace_name,
-        "h_metadata": obj.h_metadata,
-        "internal_metadata": obj.internal_metadata,
-        "configuration": obj.configuration,
-        "created_at": obj.created_at,
-    }
 
 
 async def get_peer(
@@ -519,18 +439,12 @@ async def get_peer(
     Raises:
         ResourceNotFoundException: If the peer does not exist
     """
-    data = await _fetch_peer(db, workspace_name, peer_name)
-    if data is None:
+    peer = await _fetch_peer(db, workspace_name, peer_name)
+    if peer is None:
         raise ResourceNotFoundException(
             f"Peer {peer_name} not found in workspace {workspace_name}"
         )
-
-    # Reconstruct ORM object from cached dict and merge into session
-    obj = models.Peer(**models.with_cached_tenant(data))
-    make_transient_to_detached(obj)
-    existing_peer = await db.merge(obj, load=False)
-
-    return existing_peer
+    return peer
 
 
 async def get_peers(
@@ -642,9 +556,6 @@ async def update_peer(
 
     await db.commit()
     await peers_result.post_commit()
-
-    cache_key = peer_cache_key(workspace_name, honcho_peer.name)
-    await safe_cache_delete(cache_key)
 
     logger.debug("Peer %s updated successfully", peer_name)
     return honcho_peer

@@ -31,7 +31,6 @@ from sqlalchemy import DateTime, func, select
 from sqlalchemy.exc import DBAPIError
 
 from src import models
-from src.cache.client import safe_cache_delete
 from src.config import ConfiguredModelSettings, resolve_model_config, settings
 from src.crud.ingest_hold import (
     HoldOutcome,
@@ -45,7 +44,6 @@ from src.crud.ingest_status import session_summaries, sessions_query
 from src.crud.ingest_suggestions import (
     accept_suggestion,
     applied_pairs,
-    current_peers,
     decided_bots,
     dismissed_pairs,
     drop_suggestion,
@@ -59,8 +57,6 @@ from src.crud.ingest_suggestions import (
     save_suggestions,
     unlinkable_held,
 )
-from src.crud.peer import peer_cache_key
-from src.crud.session import session_cache_key
 from src.dependencies import tracked_db
 from src.exceptions import HonchoException
 from src.llm.credentials import default_transport_api_key, resolve_credentials
@@ -135,7 +131,7 @@ async def apply_confident(workspace_name: str) -> int:
         released: list[HoldOutcome] = []
         try:
             async with tracked_db("organize_apply") as db:
-                _, result = await accept_suggestion(
+                await accept_suggestion(
                     db,
                     workspace_name,
                     suggestion_id,
@@ -154,11 +150,6 @@ async def apply_confident(workspace_name: str) -> int:
             )
             continue
         applied += 1
-        if result is not None:
-            for name in (result.peer_id, *result.merged):
-                await safe_cache_delete(peer_cache_key(workspace_name, name))
-            for name in result.sessions:
-                await safe_cache_delete(session_cache_key(workspace_name, name))
     return applied
 
 
@@ -304,21 +295,12 @@ async def drop_contradicted(workspace_name: str, dropping: dict[str, str]) -> in
         for suggestion_id, reason in waiting.items():
             try:
                 async with tracked_db("organize_drop") as db:
-                    row, unlinked = await drop_suggestion(
-                        db, workspace_name, suggestion_id, reason
-                    )
-                    peers = await current_peers(
-                        db, workspace_name, [a["subject"] for a in row.accounts]
-                    )
+                    await drop_suggestion(db, workspace_name, suggestion_id, reason)
                     await db.commit()
             except (HonchoException, DBAPIError) as e:
                 refused[suggestion_id] = e
                 continue
             dropped += 1
-            for name in {*peers.values(), *(u.peer_id for u in unlinked)}:
-                await safe_cache_delete(peer_cache_key(workspace_name, name))
-            for name in {n for u in unlinked for n in u.sessions}:
-                await safe_cache_delete(session_cache_key(workspace_name, name))
         if len(refused) == len(waiting):
             break
         waiting = {s: waiting[s] for s in refused}

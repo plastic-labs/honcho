@@ -49,10 +49,6 @@ async def test_dream_and_scope_enqueue_use_tenant_session(
                 "src.deriver.enqueue.crud.update_scope_backfill_status",
                 new_callable=AsyncMock,
             ),
-            patch(
-                "src.deriver.enqueue.crud.invalidate_scope_peer_cache",
-                new_callable=AsyncMock,
-            ),
         ):
             await enqueue_dream(
                 "ws",

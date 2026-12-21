@@ -54,15 +54,14 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models, schemas
-from src.cache.client import safe_cache_delete
 from src.crud.ingest_dry_run import end_dry_run
 from src.crud.ingest_estimate import session_in, source_sessions
 from src.crud.ingest_fence import take_session_fences, take_workspace_fence
 from src.crud.ingest_hold import holds_new_accounts
 from src.crud.ingest_refresh import mark_refresh_due
 from src.crud.message import add_pending_embeddings, insert_messages_locked
-from src.crud.peer import peer_cache_key, reject_scope_observed
-from src.crud.session import session_cache_key, upsert_session_peers
+from src.crud.peer import reject_scope_observed
+from src.crud.session import upsert_session_peers
 from src.exceptions import (
     ConflictException,
     ObserverException,
@@ -2073,16 +2072,14 @@ async def _write_group(
 
 
 async def after_commit(workspace_name: str, outcome: IngestResult) -> None:
-    """Cache invalidation and creation events, once the batch has committed."""
+    """Creation events, once the batch has committed."""
     for session_name in outcome.created_sessions:
-        await safe_cache_delete(session_cache_key(workspace_name, session_name))
         emit(
             SessionCreatedEvent(
                 workspace_name=workspace_name, session_name=session_name
             )
         )
     for peer_name in dict.fromkeys(outcome.created_peers):
-        await safe_cache_delete(peer_cache_key(workspace_name, peer_name))
         emit(PeerCreatedEvent(workspace_name=workspace_name, peer_name=peer_name))
 
 

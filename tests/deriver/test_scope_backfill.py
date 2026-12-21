@@ -1368,7 +1368,6 @@ async def test_removal_clears_dream_notes_but_keeps_the_cursor(
 async def test_removal_statements_do_not_grow_with_the_scopes_collections(
     db_session: AsyncSession,
     sample_data: tuple[models.Workspace, models.Peer],
-    monkeypatch: pytest.MonkeyPatch,
 ):
     """A removal runs a fixed number of statements however many collections the
     scope holds. It soft-deletes the session's explicit documents and their
@@ -1435,9 +1434,9 @@ async def test_removal_statements_do_not_grow_with_the_scopes_collections(
     )
     kept_id, global_id = kept.id, global_doc.id
 
-    # An untouched collection holds notes from before the removal, and its
-    # cached row (warmed here) keeps them, since only touched collections'
-    # caches are dropped. The note reader must still see the reset.
+    # An untouched collection holds notes from before the removal, and its row
+    # already loaded in this session (warmed here) keeps them. The note reader
+    # must still see the reset.
     untouched = other_names[1]
     await db_session.execute(
         update(models.Collection)
@@ -1470,12 +1469,6 @@ async def test_removal_statements_do_not_grow_with_the_scopes_collections(
     assert warmed.internal_metadata[NOTES_KEY]["entries"]
     assert await load_map_entries(workspace_name, observer=observer, observed=untouched)
 
-    invalidated: list[str] = []
-
-    async def record_invalidation(_ws: str, _observer: str, observed: str) -> None:
-        invalidated.append(observed)
-
-    monkeypatch.setattr(crud, "invalidate_collection_cache", record_invalidation)
     statements: list[str] = []
 
     def count(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
@@ -1514,7 +1507,6 @@ async def test_removal_statements_do_not_grow_with_the_scopes_collections(
         epochs.add(notes[EPOCH_KEY])
     assert len(epochs) == 1
 
-    assert sorted(invalidated) == touched
     assert (
         await load_map_entries(workspace_name, observer=observer, observed=untouched)
         == []

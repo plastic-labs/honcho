@@ -61,8 +61,7 @@ def is_scope_peer(name: str, internal_metadata: dict[str, Any] | None) -> bool:
     """Authoritative scope test: reserved name AND the internal kind flag.
 
     Takes ``(name, internal_metadata)`` rather than a ``Peer`` so it is callable
-    from an ORM instance, the cached plain dict built by ``crud.peer._fetch_peer``,
-    or a raw row.
+    from an ORM instance or a raw row.
     """
     return (
         is_scope_peer_name(name)

@@ -130,8 +130,7 @@ async def stage_enqueue(
 
     Also inserts the write receipt that tracks their work (crud.write_receipt),
     before the queue rows. Does not commit. A caller whose transaction created
-    the session passes it as ``session``: looking it up would cache the
-    uncommitted row, and the cached copy would outlive a rollback.
+    the session passes it as ``session``, which saves looking it up.
 
     Returns:
         The receipt id, or None for an empty payload.
@@ -299,10 +298,8 @@ async def handle_session(
     if session is None:
         session = await crud.get_session(db_session, session_name, workspace_name)
 
-    # Fetch workspace for configuration resolution. Read from the database: the
-    # caller's transaction may have created it, and a cached copy of an
-    # uncommitted row would outlive a rollback.
-    workspace = await crud.get_workspace_uncached(db_session, workspace_name)
+    # Fetch workspace for configuration resolution.
+    workspace = await crud.get_workspace(db_session, workspace_name)
 
     # Resolve summary configuration with hierarchical fallback
     session_level_configuration = get_configuration(None, session, workspace)
@@ -883,8 +880,7 @@ async def insert_scope_task(
     a job exists that was never enqueued (or vice versa).
 
     Does not commit. A caller that commits this with the membership change it
-    reconciles can never end up with one and not the other. After committing a
-    backfill task, the caller invalidates the scope peer cache.
+    reconciles can never end up with one and not the other.
 
     Returns:
         Whether a task was inserted
@@ -961,7 +957,6 @@ async def _enqueue_scope_task(
             if not inserted:
                 return
             await db_session.commit()
-            await crud.invalidate_scope_peer_cache(workspace_name, scope_peer)
 
             logger.info(
                 "Enqueued %s task for %s/%s/%s",

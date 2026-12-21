@@ -8,7 +8,6 @@ from logging import getLogger
 from typing import Any
 from typing import cast as typing_cast
 
-from cashews import NOT_NONE
 from nanoid import generate as generate_nanoid
 from sqlalchemy import (
     Select,
@@ -28,18 +27,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import make_transient_to_detached
 from sqlalchemy.types import BigInteger, Boolean
 
 from src import models, schemas
-from src.cache.client import (
-    cache,
-    cache_key_namespace,
-    cache_prefix_namespace,
-    fallback_on_cache_error,
-    safe_cache_delete,
-    safe_cache_set,
-)
 from src.config import settings
 from src.crud.deriver import (
     active_queue_session_match,
@@ -93,60 +83,18 @@ class SessionDeletionResult:
     conclusions_deleted: int
 
 
-SESSION_CACHE_KEY_TEMPLATE = "v2:workspace:{workspace_name}:session:{session_name}"
-SESSION_LOCK_PREFIX = f"{cache_prefix_namespace()}:lock:v2"
-
-
-def session_cache_key(workspace_name: str, session_name: str) -> str:
-    """Generate cache key for session."""
-    return (
-        cache_key_namespace()
-        + ":"
-        + SESSION_CACHE_KEY_TEMPLATE.format(
-            workspace_name=workspace_name,
-            session_name=session_name,
-        )
-    )
-
-
-@fallback_on_cache_error
-@cache(
-    key=SESSION_CACHE_KEY_TEMPLATE,
-    ttl=f"{settings.CACHE.DEFAULT_TTL_SECONDS}s",
-    prefix=cache_prefix_namespace(),
-    condition=NOT_NONE,
-    protected=False,  # in-flight task keys omit the tenant prefix the backend middleware adds
-)
-@cache.locked(
-    key=SESSION_CACHE_KEY_TEMPLATE,
-    ttl=f"{settings.CACHE.DEFAULT_LOCK_TTL_SECONDS}s",
-    prefix=SESSION_LOCK_PREFIX,
-    check_interval=settings.CACHE.LOCK_WAIT_CHECK_INTERVAL_SECONDS,
-)
 async def _fetch_session(
     db: AsyncSession,
     workspace_name: str,
     session_name: str,
-) -> dict[str, Any] | None:
-    """Fetch a session from the database and return as a plain dict for safe caching."""
-    obj = await db.scalar(
+) -> models.Session | None:
+    """Read a live session by name."""
+    return await db.scalar(
         select(models.Session)
         .where(models.Session.workspace_name == workspace_name)
         .where(models.Session.name == session_name)
         .where(live_session_row())
     )
-    if obj is None:
-        return None
-    return {
-        "id": obj.id,
-        "name": obj.name,
-        "workspace_name": obj.workspace_name,
-        "is_active": obj.is_active,
-        "h_metadata": obj.h_metadata,
-        "internal_metadata": obj.internal_metadata,
-        "configuration": obj.configuration,
-        "created_at": obj.created_at,
-    }
 
 
 def _reject_resolved_scope_peers(peers: list[models.Peer]) -> None:
@@ -248,7 +196,7 @@ async def get_or_create_session(
     as needed before the session is created.
 
     Changes are staged in the caller's transaction. The caller commits, then
-    calls ``post_commit()`` on the result to update caches, emit the creation
+    calls ``post_commit()`` on the result to emit the creation
     event and enqueue any scope backfill.
 
     Args:
@@ -282,23 +230,14 @@ async def get_or_create_session(
     if not session.name:
         raise ValueError("Session name must be provided")
 
-    session_data = await _fetch_session(db, workspace_name, session.name)
+    honcho_session = await _fetch_session(db, workspace_name, session.name)
 
-    # Reconstruct and merge cached dict into session if it exists
-    honcho_session: models.Session | None = None
-    if session_data is not None:
-        obj = models.Session(**models.with_cached_tenant(session_data))
-        make_transient_to_detached(obj)
-        honcho_session = await db.merge(obj, load=False)
+    # Reject operations on inactive sessions (marked for deletion)
+    if honcho_session is not None and not honcho_session.is_active:
+        raise ResourceNotFoundException(
+            f"Session {session.name} not found in workspace {workspace_name}"
+        )
 
-        # Reject operations on inactive sessions (marked for deletion)
-        if not honcho_session.is_active:
-            raise ResourceNotFoundException(
-                f"Session {session.name} not found in workspace {workspace_name}"
-            )
-
-    # Track if we need to update cache and if session was created
-    needs_cache_update = False
     created = False
     ws_result = None
     peers_result = None
@@ -329,7 +268,6 @@ async def get_or_create_session(
         try:
             async with db.begin_nested():
                 db.add(honcho_session)
-            needs_cache_update = True
             created = True
 
         except IntegrityError:
@@ -399,7 +337,6 @@ async def get_or_create_session(
             and honcho_session.h_metadata != session.metadata
         ):
             honcho_session.h_metadata = session.metadata
-            needs_cache_update = True
         if session.configuration is not None:
             # Merge configuration instead of replacing to preserve existing keys
             existing_config = (honcho_session.configuration or {}).copy()
@@ -407,7 +344,6 @@ async def get_or_create_session(
             merged_config = {**existing_config, **incoming_config}
             if honcho_session.configuration != merged_config:
                 honcho_session.configuration = merged_config
-                needs_cache_update = True
 
     # Add all peers to session
     if session.peer_names:
@@ -459,12 +395,10 @@ async def get_or_create_session(
     async def on_commit() -> None:
         await _after_session_commit(
             db,
-            honcho_session,
             workspace_name=workspace_name,
             session_name=session_name,
             scopes=scopes,
             created=created,
-            needs_cache_update=needs_cache_update,
             deferred=[ws_result, peers_result, scopes_result],
         )
 
@@ -473,17 +407,15 @@ async def get_or_create_session(
 
 async def _after_session_commit(
     db: AsyncSession,
-    honcho_session: models.Session,
     *,
     workspace_name: str,
     session_name: str,
     scopes: list[str],
     created: bool,
-    needs_cache_update: bool,
     deferred: list[GetOrCreateResult[Any] | None],
 ) -> None:
     """Run what ``get_or_create_session`` defers until its caller has committed."""
-    # Run deferred cache operations from workspace/peer/scope creation
+    # Run what workspace/peer/scope creation deferred
     for result in deferred:
         if result is not None:
             await result.post_commit()
@@ -520,27 +452,6 @@ async def _after_session_commit(
                     session_name=session_name,
                 )
 
-    # Only update cache if session data changed or was newly created
-    if needs_cache_update:
-        cache_key = session_cache_key(workspace_name, session_name)
-        await safe_cache_set(
-            cache_key,
-            {
-                "id": honcho_session.id,
-                "name": honcho_session.name,
-                "workspace_name": honcho_session.workspace_name,
-                "is_active": honcho_session.is_active,
-                "h_metadata": honcho_session.h_metadata,
-                "internal_metadata": honcho_session.internal_metadata,
-                "configuration": honcho_session.configuration,
-                "created_at": honcho_session.created_at,
-            },
-            expire=settings.CACHE.DEFAULT_TTL_SECONDS,
-        )
-        logger.debug(
-            "Session %s cache updated in workspace %s", session_name, workspace_name
-        )
-
 
 async def get_session(
     db: AsyncSession,
@@ -565,24 +476,13 @@ async def get_session(
     Raises:
         ResourceNotFoundException: If the session does not exist or is inactive
     """
-    data = await _fetch_session(db, workspace_name, session_name)
+    session = await _fetch_session(db, workspace_name, session_name)
 
-    if data is None:
+    # Inactive sessions are hidden unless include_inactive is True
+    if session is None or (not include_inactive and not session.is_active):
         raise ResourceNotFoundException(
             f"Session {session_name} not found in workspace {workspace_name}"
         )
-
-    # Check if session is active (unless include_inactive is True)
-    # Check on the dict before constructing the ORM object
-    if not include_inactive and not data["is_active"]:
-        raise ResourceNotFoundException(
-            f"Session {session_name} not found in workspace {workspace_name}"
-        )
-
-    # Reconstruct ORM object from cached dict and merge into session
-    obj = models.Session(**models.with_cached_tenant(data))
-    make_transient_to_detached(obj)
-    session = await db.merge(obj, load=False)
 
     return session
 
@@ -650,10 +550,6 @@ async def update_session(
         return honcho_session
 
     await db.commit()
-
-    # Only invalidate if we actually updated
-    cache_key = session_cache_key(workspace_name, session_name)
-    await safe_cache_delete(cache_key)
 
     logger.debug("Session %s updated successfully", session_name)
     return honcho_session
@@ -899,9 +795,6 @@ async def delete_session(
         # Finally, delete the session itself
         await db.delete(honcho_session)
         await db.commit()
-
-        # Invalidate session cache
-        await safe_cache_delete(session_cache_key(workspace_name, session_name))
 
         logger.debug("Session %s and all associated data deleted", session_name)
     except Exception as e:
@@ -1172,10 +1065,10 @@ async def _require_active_session(
     db: AsyncSession, workspace_name: str, session_name: str
 ) -> None:
     """Raise unless the session exists, isn't marked for deletion, and neither it
-    nor its workspace is tombstoned (what ``get_session`` checks, uncached).
+    nor its workspace is tombstoned (what ``get_session`` checks).
 
-    Called by a replace or remove right after it takes the membership lock. It
-    reads the database rather than the cache, so a write that waited on the lock
+    Called by a replace or remove right after it takes the membership lock, so
+    a write that waited on the lock
     sees a deletion committed meanwhile and writes nothing. Waiting is also why
     these writes end memberships at ``statement_timestamp()`` rather than
     ``now()``: ``now()`` is when the transaction began, which can be before a

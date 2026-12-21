@@ -1,7 +1,7 @@
 """Auto workspaces: `auto` is chosen when a workspace is created and never changes."""
 
 import datetime
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,8 +10,6 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models
-from src.cache.client import cache
-from src.crud import workspace as workspace_crud
 
 
 def _name() -> str:
@@ -100,59 +98,11 @@ def test_listed_workspaces_show_auto(client: TestClient) -> None:
     assert {w["id"]: w["auto"] for w in listed} == {auto: True, plain: False}
 
 
-# The workspace cache entry's fields in the previous release, which builds
-# models.Workspace(**entry) from it and has no auto_enabled_at.
-_PREVIOUS_RELEASE_ENTRY = {
-    "id",
-    "name",
-    "h_metadata",
-    "internal_metadata",
-    "configuration",
-    "created_at",
-}
-
-
-@pytest.mark.asyncio
-async def test_the_workspace_cache_entry_keeps_the_previous_release_format(
-    client: TestClient,
-) -> None:
-    """A replica of the previous release must still rebuild an entry this one wrote."""
-    workspace = _workspace(client, auto=True)
-    assert client.post("/v3/workspaces", json={"id": workspace}).json()["auto"]
-
-    entry = await cache.get(workspace_crud.workspace_cache_key(workspace))
-    assert isinstance(entry, dict)
-    assert set(cast(dict[str, Any], entry)) == _PREVIOUS_RELEASE_ENTRY
-
-
-@pytest.mark.asyncio
-async def test_auto_reads_right_from_an_entry_the_previous_release_wrote(
-    client: TestClient, db_session: AsyncSession
-) -> None:
-    workspace = _workspace(client, auto=True)
-    row = await db_session.scalar(
-        select(models.Workspace).where(models.Workspace.name == workspace)
-    )
-    assert row is not None
-    previous_release_entry = {
-        field: getattr(row, field) for field in _PREVIOUS_RELEASE_ENTRY
-    }
-    await cache.set(
-        workspace_crud.workspace_cache_key(workspace), previous_release_entry
-    )
-
-    assert client.post("/v3/workspaces", json={"id": workspace}).json()["auto"]
-
-
 @pytest.mark.asyncio
 async def test_a_reused_name_never_reads_the_old_workspaces_flag(
     client: TestClient, db_session: AsyncSession
 ) -> None:
-    """A flag cached for a deleted workspace doesn't answer for a new one.
-
-    The race: a read fills the flag's entry after deletion cleared the cache.
-    Simulated by deleting the row and only the main entry, leaving the flag's.
-    """
+    """A new workspace that reuses a deleted one's name doesn't inherit its flag."""
     name = _workspace(client, auto=True)
     assert client.post("/v3/workspaces", json={"id": name}).json()["auto"] is True
 
@@ -160,7 +110,6 @@ async def test_a_reused_name_never_reads_the_old_workspaces_flag(
         delete(models.Workspace).where(models.Workspace.name == name)
     )
     await db_session.commit()
-    await cache.delete(workspace_crud.workspace_cache_key(name))
 
     recreated = client.post("/v3/workspaces", json={"id": name})
     assert recreated.status_code == 201, recreated.text

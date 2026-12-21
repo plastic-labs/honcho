@@ -32,7 +32,6 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models, schemas
-from src.cache.client import safe_cache_delete
 from src.config import settings
 from src.crud.ingest import (
     IngestRaced,
@@ -78,8 +77,6 @@ from src.crud.ingest_sync import (
     list_sync_states,
     save_sync_state,
 )
-from src.crud.peer import peer_cache_key
-from src.crud.session import session_cache_key
 from src.dependencies import db, read_db
 from src.deriver.ingest_enqueue import enqueue_session
 from src.dreamer.dream_scheduler import get_dream_scheduler
@@ -384,7 +381,7 @@ async def estimate(
         raise ValidationException("source_instance needs source")
     workspace = await require_auto_workspace(db, workspace_id)
     as_of = await db.scalar(select(func.statement_timestamp()))
-    assert as_of is not None
+    assert as_of is not None  # nosec B101
     first = await first_import(
         db, workspace, as_of=as_of, source=source, source_instance=source_instance
     )
@@ -571,10 +568,6 @@ async def link(
 
     result = await _with_retries(db, workspace_id, attempt)
     await db.commit()
-    for name in body.peers:
-        await safe_cache_delete(peer_cache_key(workspace_id, name))
-    for name in result.sessions:
-        await safe_cache_delete(session_cache_key(workspace_id, name))
     await after_release(db, workspace_id, released)
     return result
 
@@ -607,10 +600,6 @@ async def unlink(
         lambda: unlink_account(db, workspace_id, body.peer, body.account),
     )
     await db.commit()
-    for name in (body.peer, result.peer_id):
-        await safe_cache_delete(peer_cache_key(workspace_id, name))
-    for name in result.sessions:
-        await safe_cache_delete(session_cache_key(workspace_id, name))
     return result
 
 
@@ -684,8 +673,6 @@ async def discard(
         db, workspace_id, lambda: discard_people(db, workspace_id, body.peers)
     )
     await db.commit()
-    for name in outcome.peers:
-        await safe_cache_delete(peer_cache_key(workspace_id, name))
     return schemas.IngestHoldResult(peers=outcome.peers, records=outcome.records)
 
 
@@ -716,8 +703,6 @@ async def reset(
         db, workspace_id, lambda: reset_import(db, workspace_id)
     )
     await db.commit()
-    for name in sessions:
-        await safe_cache_delete(session_cache_key(workspace_id, name))
     return schemas.IngestResetResponse(sessions=sessions)
 
 
@@ -1054,18 +1039,6 @@ async def accept(
     peers = await current_peers(db, workspace_id, [a["subject"] for a in row.accounts])
     accepted = to_schema(row, peers, await excluded_subjects(db, workspace, [row]))
     await db.commit()
-    if row.kind == "noisy_session":
-        await safe_cache_delete(session_cache_key(workspace_id, row.subject_key))
-    else:
-        touched = {*peers.values()}
-        if row.kind == "same_person":
-            touched.update(a["subject"] for a in row.accounts)
-        if link_result is not None:
-            touched.update((link_result.peer_id, *link_result.merged))
-            for name in link_result.sessions:
-                await safe_cache_delete(session_cache_key(workspace_id, name))
-        for name in touched:
-            await safe_cache_delete(peer_cache_key(workspace_id, name))
     await after_release(db, workspace_id, released)
     return schemas.IngestSuggestionAccepted(suggestion=accepted, link=link_result)
 
@@ -1132,10 +1105,6 @@ async def undo(
     peers = await current_peers(db, workspace_id, [a["subject"] for a in row.accounts])
     undone = to_schema(row, peers, await excluded_subjects(db, workspace, [row]))
     await db.commit()
-    for name in {*peers.values(), *(u.peer_id for u in unlinked)}:
-        await safe_cache_delete(peer_cache_key(workspace_id, name))
-    for name in {s for u in unlinked for s in u.sessions}:
-        await safe_cache_delete(session_cache_key(workspace_id, name))
     return schemas.IngestSuggestionUndone(suggestion=undone, unlinked=unlinked)
 
 

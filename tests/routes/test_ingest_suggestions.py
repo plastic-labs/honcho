@@ -2022,8 +2022,6 @@ async def test_a_confirmation_that_moved_nothing_still_holds_a_link_in_place(
 async def test_a_drop_refused_for_a_link_dropped_later_in_the_round_is_retried(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from unittest.mock import AsyncMock
-
     from src.exceptions import ConflictException
     from src.organizer import run
 
@@ -2040,7 +2038,6 @@ async def test_a_drop_refused_for_a_link_dropped_later_in_the_round_is_retried(
         return row, []
 
     monkeypatch.setattr(run, "drop_suggestion", drop)
-    monkeypatch.setattr(run, "current_peers", AsyncMock(return_value={}))
 
     dropped = await run.drop_contradicted("ws", {"older": run.TALK, "newer": run.TALK})
 

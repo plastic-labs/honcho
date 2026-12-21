@@ -8,7 +8,6 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import exceptions, models, schemas
-from src.cache.client import safe_cache_delete
 from src.crud.dream_history import (
     DreamHistoryTarget,
     erase_peer_card_history,
@@ -17,7 +16,6 @@ from src.crud.dream_history import (
 from src.crud.peer import (
     get_or_create_peers,
     get_peer,
-    peer_cache_key,
     reject_scope_observed,
 )
 from src.utils.sanitization import strip_nul
@@ -74,7 +72,7 @@ async def set_peer_card(
 
     If observer_name is provided, the peer card is set for the observer/observed relationship.
     Does not commit: the caller commits, then runs ``post_commit()`` on the
-    result to invalidate the peer cache.
+    result.
 
     Args:
         db: Database session
@@ -153,8 +151,6 @@ async def set_peer_card(
 
     async def on_commit() -> None:
         await peers_result.post_commit()
-        # Invalidate cache - read-through pattern
-        await safe_cache_delete(peer_cache_key(workspace_name, observer))
 
     return PostCommit(on_commit)
 
@@ -171,7 +167,7 @@ async def get_peer_card_for_update(
 
     For a read-modify-write of the card: the caller computes the new card and
     writes it with ``set_peer_card`` in the same transaction, so no concurrent
-    write can land in between. Reads the row, not the peer cache.
+    write can land in between.
 
     Args:
         db: Database session (a write session; the lock is held until commit)

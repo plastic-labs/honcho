@@ -678,8 +678,6 @@ Redis caching is optional. Honcho works without it but benefits from caching in 
 CACHE_ENABLED=false
 CACHE_URL=redis://localhost:6379/0?suppress=true
 CACHE_NAMESPACE=honcho
-CACHE_DEFAULT_TTL_SECONDS=300
-CACHE_DEFAULT_LOCK_TTL_SECONDS=5  # Cache stampede prevention
 ```
 
 With the cache enabled, offset-paginated list requests (`?page=N`) are also served faster: after each page, Honcho remembers where it ended, so the next page seeks straight to it instead of scanning past every earlier row. Responses are unchanged, except that `total` on pages after the first may be up to `CACHE_PAGINATION_COUNT_TTL_SECONDS` old.
@@ -878,7 +876,6 @@ USE_AUTH = false
 [cache]
 ENABLED = false
 URL = "redis://localhost:6379/0?suppress=true"
-DEFAULT_TTL_SECONDS = 300
 
 [deriver]
 ENABLED = true

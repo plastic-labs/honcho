@@ -6,21 +6,11 @@ from datetime import UTC, datetime, timedelta
 from logging import getLogger
 from typing import Any
 
-from cashews import NOT_NONE
 from sqlalchemy import Select, delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import make_transient_to_detached
 
 from src import models, schemas
-from src.cache.client import (
-    cache,
-    cache_key_namespace,
-    cache_prefix_namespace,
-    fallback_on_cache_error,
-    safe_cache_delete,
-    safe_cache_set,
-)
 from src.config import settings
 from src.crud.deriver import (
     active_queue_session_match,
@@ -60,133 +50,26 @@ class WorkspaceDeletionResult:
     conclusions_deleted: int
 
 
-# region ai
-# Keep v2 (and the same on the session/peer/collection templates, which share
-# this prefix so delete_workspace's delete_match still sweeps them): the cached
-# dicts deliberately match the previous release's, without tenant_id, which
-# models.with_cached_tenant restores on read. A version bump would split the
-# cache between releases during a rolling deploy, so neither would clear the
-# other's entries on write.
-# endregion
-WORKSPACE_CACHE_KEY_TEMPLATE = "v2:workspace:{workspace_name}"
-WORKSPACE_LOCK_PREFIX = f"{cache_prefix_namespace()}:lock:v2"
-
-
-# auto_enabled_at has its own entry, under the workspace key so delete_workspace's
-# delete_match clears it too. Putting it in the workspace entry would change that
-# entry's format: a release whose model has no auto_enabled_at couldn't rebuild
-# it, and an entry that release wrote would read as auto off. The entry is keyed
-# by the workspace's immutable id as well as its name: the flag never changes
-# within one workspace's life, so an entry needs no invalidation, and one a
-# read filled for a deleted workspace can't answer for a new workspace that
-# reuses the name.
-WORKSPACE_AUTO_CACHE_KEY_TEMPLATE = (
-    WORKSPACE_CACHE_KEY_TEMPLATE + ":auto:{workspace_id}"
-)
-
-
-def _cached_row(workspace: models.Workspace) -> dict[str, Any]:
-    """A workspace as the dict the workspace cache stores."""
-    return {
-        "id": workspace.id,
-        "name": workspace.name,
-        "h_metadata": workspace.h_metadata,
-        "internal_metadata": workspace.internal_metadata,
-        "configuration": workspace.configuration,
-        "created_at": workspace.created_at,
-    }
-
-
-@fallback_on_cache_error
-@cache(
-    key=WORKSPACE_AUTO_CACHE_KEY_TEMPLATE,
-    ttl=f"{settings.CACHE.DEFAULT_TTL_SECONDS}s",
-    prefix=cache_prefix_namespace(),
-    condition=NOT_NONE,
-    protected=False,  # in-flight task keys omit the tenant prefix the backend middleware adds
-)
-async def _fetch_auto_enabled_at(
-    db: AsyncSession, workspace_name: str, workspace_id: str
-) -> dict[str, Any] | None:
-    """`{"auto_enabled_at": ...}` for the workspace, or None if there's none."""
-    row = (
-        await db.execute(
-            select(models.Workspace.auto_enabled_at).where(
-                models.Workspace.tenant_id == models.scoped_tenant_id(),
-                models.Workspace.name == workspace_name,
-                models.Workspace.id == workspace_id,
-                live_workspace_row(),
-            )
-        )
-    ).first()
-    return None if row is None else {"auto_enabled_at": row[0]}
-
-
-async def _from_cached_row(db: AsyncSession, data: dict[str, Any]) -> models.Workspace:
-    """Rebuild a workspace from its cached dict, detached, ready to merge."""
-    auto = await _fetch_auto_enabled_at(db, data["name"], data["id"])
-    obj = models.Workspace(
-        **models.with_cached_tenant(data),
-        auto_enabled_at=auto["auto_enabled_at"] if auto else None,
-    )
-    make_transient_to_detached(obj)
-    return obj
-
-
-def workspace_cache_key(workspace_name: str) -> str:
-    """Generate cache key for workspace."""
-    return (
-        cache_key_namespace()
-        + ":"
-        + WORKSPACE_CACHE_KEY_TEMPLATE.format(workspace_name=workspace_name)
-    )
-
-
-@fallback_on_cache_error
-@cache(
-    key=WORKSPACE_CACHE_KEY_TEMPLATE,
-    ttl=f"{settings.CACHE.DEFAULT_TTL_SECONDS}s",
-    prefix=cache_prefix_namespace(),
-    condition=NOT_NONE,
-    protected=False,  # in-flight task keys omit the tenant prefix the backend middleware adds
-)
-@cache.locked(
-    key=WORKSPACE_CACHE_KEY_TEMPLATE,
-    ttl=f"{settings.CACHE.DEFAULT_LOCK_TTL_SECONDS}s",
-    prefix=WORKSPACE_LOCK_PREFIX,
-    check_interval=settings.CACHE.LOCK_WAIT_CHECK_INTERVAL_SECONDS,
-)
 async def _fetch_workspace(
     db: AsyncSession, workspace_name: str
-) -> dict[str, Any] | None:
-    """Fetch a workspace as a plain dict, served from cache when present."""
-    return await _select_workspace(db, workspace_name)
-
-
-async def _select_workspace(
-    db: AsyncSession, workspace_name: str
-) -> dict[str, Any] | None:
-    """Read a workspace straight from the database, bypassing the cache."""
-    obj = await db.scalar(
+) -> models.Workspace | None:
+    """Read a live workspace by name."""
+    return await db.scalar(
         select(models.Workspace).where(
             models.Workspace.name == workspace_name, live_workspace_row()
         )
     )
-    if obj is None:
-        return None
-    return _cached_row(obj)
 
 
-async def _existing_workspace_result(
-    db: AsyncSession, data: dict[str, Any], *, auto: bool = False
+def _existing_workspace_result(
+    existing_workspace: models.Workspace, *, auto: bool = False
 ) -> GetOrCreateResult[models.Workspace]:
-    """Reconstruct a workspace from its fetched dict and merge it into the session.
+    """The get-or-create result for a workspace that already exists.
 
     Raises:
         ConflictException: `auto` was asked for and the workspace isn't auto. A
             workspace is auto only if it was created that way.
     """
-    existing_workspace = await db.merge(await _from_cached_row(db, data), load=False)
     if auto and existing_workspace.auto_enabled_at is None:
         raise ConflictException(
             f"Workspace {existing_workspace.name} exists and isn't an auto"
@@ -220,10 +103,10 @@ async def get_or_create_workspace(
     if not workspace.name:
         raise ValueError("Workspace name must be provided")
     # Check if workspace already exists
-    data = await _fetch_workspace(db, workspace.name)
-    if data is not None:
+    existing = await _fetch_workspace(db, workspace.name)
+    if existing is not None:
         logger.debug("Found existing workspace: %s", workspace.name)
-        return await _existing_workspace_result(db, data, auto=workspace.auto)
+        return _existing_workspace_result(existing, auto=workspace.auto)
 
     # Workspace doesn't exist, create a new one. Only creating one auto is
     # refused when the setting is off: SDK clients made with `auto=True` send it
@@ -245,32 +128,20 @@ async def get_or_create_workspace(
             db.add(honcho_workspace)
         logger.debug("Workspace created successfully: %s", workspace.name)
 
-        # Capture cache data eagerly so the closure holds a plain dict, not the ORM object
-        _cache_key = workspace_cache_key(workspace.name)
-        _cache_data = _cached_row(honcho_workspace)
-
         async def _after_commit():
-            await safe_cache_set(
-                _cache_key,
-                _cache_data,
-                expire=settings.CACHE.DEFAULT_TTL_SECONDS,
-            )
             emit(WorkspaceCreatedEvent(workspace_name=workspace.name))
 
         return GetOrCreateResult(
             honcho_workspace, created=True, on_commit=_after_commit
         )
     except IntegrityError:
-        # The unique violation means another transaction created the row, so
-        # read it straight from the database. The cached `_fetch_workspace` can
-        # answer None here without querying, which used to turn the lost race
-        # into a 409.
-        data = await _select_workspace(db, workspace.name)
-        if data is None:
+        # The unique violation means another transaction created the row.
+        existing = await _fetch_workspace(db, workspace.name)
+        if existing is None:
             raise ConflictException(
                 f"Unable to create or get workspace: {workspace.name}"
             ) from None
-        return await _existing_workspace_result(db, data, auto=workspace.auto)
+        return _existing_workspace_result(existing, auto=workspace.auto)
 
 
 async def get_all_workspaces(
@@ -297,27 +168,6 @@ async def get_all_workspaces(
     return stmt
 
 
-async def get_workspace_uncached(
-    db: AsyncSession, workspace_name: str
-) -> models.Workspace:
-    """Get an existing workspace straight from the database, never the cache.
-
-    For a transaction that may have created the workspace: a cached copy of an
-    uncommitted row would outlive a rollback.
-
-    Raises:
-        ResourceNotFoundException: If the workspace does not exist
-    """
-    workspace = await db.scalar(
-        select(models.Workspace).where(
-            models.Workspace.name == workspace_name, live_workspace_row()
-        )
-    )
-    if workspace is None:
-        raise ResourceNotFoundException(f"Workspace {workspace_name} not found")
-    return workspace
-
-
 async def get_workspace(
     db: AsyncSession,
     workspace_name: str,
@@ -335,15 +185,10 @@ async def get_workspace(
     Raises:
         ResourceNotFoundException: If the workspace does not exist
     """
-    data = await _fetch_workspace(db, workspace_name)
-
-    if data is None:
+    workspace = await _fetch_workspace(db, workspace_name)
+    if workspace is None:
         raise ResourceNotFoundException(f"Workspace {workspace_name} not found")
-
-    # Reconstruct ORM object from cached dict and merge into session
-    existing_workspace = await db.merge(await _from_cached_row(db, data), load=False)
-
-    return existing_workspace
+    return workspace
 
 
 async def update_workspace(
@@ -404,10 +249,6 @@ async def update_workspace(
 
     await db.commit()
     await ws_result.post_commit()
-
-    # Only invalidate if we actually updated
-    cache_key = workspace_cache_key(workspace_name)
-    await safe_cache_delete(cache_key)
 
     logger.debug("Workspace with id %s updated successfully", honcho_workspace.id)
     return honcho_workspace
@@ -697,10 +538,6 @@ async def delete_workspace(
                         doc_namespace,
                         e,
                     )
-
-        cache_key = workspace_cache_key(workspace_name)
-        workspace_pattern = f"{cache_key}*"
-        await cache.delete_match(workspace_pattern)
 
         logger.debug("Workspace %s deleted", workspace_name)
     except Exception:

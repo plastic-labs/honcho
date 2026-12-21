@@ -199,7 +199,7 @@ def _statement_digest(stmt: Select[Any]) -> str:
 
 
 async def _cache_set_once(key: str, value: Any, expire: int) -> None:
-    # ai: one attempt under the shim's budget rather than safe_cache_set's retries: the request is waiting, and a lost write only costs a later miss
+    # ai: one attempt under the shim's budget, with no retries: the request is waiting, and a lost write only costs a later miss
     try:
         async with asyncio.timeout(_CACHE_TIMEOUT_SECONDS):
             await cache.set(key, value, expire=expire)

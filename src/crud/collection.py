@@ -3,86 +3,17 @@ from datetime import datetime
 from logging import getLogger
 from typing import Any, cast
 
-from cashews import NOT_NONE
 from sqlalchemy import ColumnElement, func, literal, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import make_transient_to_detached
 
 from src import models
-from src.cache.client import (
-    cache,
-    cache_key_namespace,
-    cache_prefix_namespace,
-    fallback_on_cache_error,
-    safe_cache_delete,
-    safe_cache_set,
-)
-from src.config import settings
 from src.exceptions import ConflictException, ResourceNotFoundException
 from src.utils.types import GetOrCreateResult
 
 logger = getLogger(__name__)
-
-COLLECTION_CACHE_KEY_TEMPLATE = (
-    "v2:workspace:{workspace_name}:collection:{observer}:{observed}"
-)
-COLLECTION_LOCK_PREFIX = f"{cache_prefix_namespace()}:lock:v2"
-
-
-def collection_cache_key(workspace_name: str, observer: str, observed: str) -> str:
-    """Generate cache key for collection."""
-    return (
-        cache_key_namespace()
-        + ":"
-        + COLLECTION_CACHE_KEY_TEMPLATE.format(
-            workspace_name=workspace_name,
-            observer=observer,
-            observed=observed,
-        )
-    )
-
-
-@fallback_on_cache_error
-@cache(
-    key=COLLECTION_CACHE_KEY_TEMPLATE,
-    ttl=f"{settings.CACHE.DEFAULT_TTL_SECONDS}s",
-    prefix=cache_prefix_namespace(),
-    condition=NOT_NONE,
-    protected=False,  # in-flight task keys omit the tenant prefix the backend middleware adds
-)
-@cache.locked(
-    key=COLLECTION_CACHE_KEY_TEMPLATE,
-    ttl=f"{settings.CACHE.DEFAULT_LOCK_TTL_SECONDS}s",
-    prefix=COLLECTION_LOCK_PREFIX,
-    check_interval=settings.CACHE.LOCK_WAIT_CHECK_INTERVAL_SECONDS,
-)
-async def _fetch_collection(
-    db: AsyncSession,
-    workspace_name: str,
-    observer: str,
-    observed: str,
-) -> dict[str, Any] | None:
-    """Fetch a collection from the database and return as a plain dict for safe caching."""
-    obj = await db.scalar(
-        select(models.Collection)
-        .where(models.Collection.workspace_name == workspace_name)
-        .where(models.Collection.observer == observer)
-        .where(models.Collection.observed == observed)
-    )
-    if obj is None:
-        return None
-    return {
-        "id": obj.id,
-        "observer": obj.observer,
-        "observed": obj.observed,
-        "workspace_name": obj.workspace_name,
-        "h_metadata": obj.h_metadata,
-        "internal_metadata": obj.internal_metadata,
-        "created_at": obj.created_at,
-    }
 
 
 async def get_collection(
@@ -102,10 +33,9 @@ async def get_collection(
         observer: Name of the observing peer (owns the collection)
         observed: Name of the observed peer
         with_for_update: If True, acquire a row-level lock (SELECT ... FOR UPDATE)
-            on the collection. Bypasses the cache so the lock is actually held
-            by the current transaction. Callers using this flag must wrap the
-            read and subsequent write in the same transaction (the lock is
-            released on commit/rollback).
+            on the collection. Callers using this flag must wrap the read and
+            subsequent write in the same transaction (the lock is released on
+            commit/rollback).
 
     Returns:
         The collection if found
@@ -113,29 +43,17 @@ async def get_collection(
     Raises:
         ResourceNotFoundException: If the collection does not exist
     """
+    stmt = (
+        select(models.Collection)
+        .where(models.Collection.workspace_name == workspace_name)
+        .where(models.Collection.observer == observer)
+        .where(models.Collection.observed == observed)
+    )
     if with_for_update:
-        # Row-lock path: go direct to DB (skip cache) so the FOR UPDATE lock
-        # is actually acquired on the row in the current transaction. The
-        # cached dict path would return without issuing SELECT ... FOR UPDATE.
-        stmt = (
-            select(models.Collection)
-            .where(models.Collection.workspace_name == workspace_name)
-            .where(models.Collection.observer == observer)
-            .where(models.Collection.observed == observed)
-            .with_for_update()
-        )
-        collection = await db.scalar(stmt)
-        if collection is None:
-            raise ResourceNotFoundException("Collection not found")
-        return collection
-
-    data = await _fetch_collection(db, workspace_name, observer, observed)
-    if data is None:
+        stmt = stmt.with_for_update()
+    collection = await db.scalar(stmt)
+    if collection is None:
         raise ResourceNotFoundException("Collection not found")
-    # Reconstruct ORM object from cached dict and merge into session
-    obj = models.Collection(**models.with_cached_tenant(data))
-    make_transient_to_detached(obj)
-    collection = await db.merge(obj, load=False)
     return collection
 
 
@@ -149,8 +67,7 @@ async def get_or_create_collection(
 ) -> GetOrCreateResult[models.Collection]:
     """Get a collection, or create it in the caller's transaction.
 
-    Does not commit: the caller commits, then runs ``post_commit()`` on the
-    result to cache a newly created collection. The insert runs in a savepoint,
+    Does not commit: the caller commits. The insert runs in a savepoint,
     so losing a create race to a concurrent writer rolls back only the insert,
     never the caller's earlier work, and the existing row is returned instead.
     """
@@ -179,24 +96,7 @@ async def get_or_create_collection(
             db, workspace_name, observer=observer, observed=observed, _retry=True
         )
 
-    cached = {
-        "id": honcho_collection.id,
-        "observer": honcho_collection.observer,
-        "observed": honcho_collection.observed,
-        "workspace_name": honcho_collection.workspace_name,
-        "h_metadata": honcho_collection.h_metadata,
-        "internal_metadata": honcho_collection.internal_metadata,
-        "created_at": honcho_collection.created_at,
-    }
-
-    async def on_commit() -> None:
-        await safe_cache_set(
-            collection_cache_key(workspace_name, observer, observed),
-            cached,
-            expire=settings.CACHE.DEFAULT_TTL_SECONDS,
-        )
-
-    return GetOrCreateResult(honcho_collection, created=True, on_commit=on_commit)
+    return GetOrCreateResult(honcho_collection, created=True)
 
 
 async def update_collection_internal_metadata(
@@ -206,7 +106,7 @@ async def update_collection_internal_metadata(
     observed: str,
     update_data: dict[str, Any],
 ) -> None:
-    """Merge a patch into a collection's internal_metadata (JSONB ||) and invalidate cache."""
+    """Merge a patch into a collection's internal_metadata (JSONB ||)."""
     stmt = (
         update(models.Collection)
         .where(
@@ -221,8 +121,6 @@ async def update_collection_internal_metadata(
     await db.execute(stmt)
     await db.commit()
 
-    await safe_cache_delete(collection_cache_key(workspace_name, observer, observed))
-
 
 async def get_collection_internal_metadata_value(
     db: AsyncSession,
@@ -231,11 +129,12 @@ async def get_collection_internal_metadata_value(
     observed: str,
     key: str,
 ) -> Any | None:
-    """Read one top-level internal_metadata value straight from the database.
+    """Read one top-level internal_metadata value.
 
-    Skips the collection cache, which can lag writes made by
-    `merge_collection_internal_metadata_value`. Returns None when the
-    collection or the key is missing.
+    Selects the value itself, so it reflects server-side merges made by
+    `merge_collection_internal_metadata_value` that a collection already loaded
+    in this session would not. Returns None when the collection or the key is
+    missing.
     """
     return await db.scalar(
         select(models.Collection.internal_metadata[key]).where(
@@ -264,8 +163,7 @@ async def merge_collection_internal_metadata_value(
     other. This merges one level deeper (`value || patch`) in a single UPDATE,
     so it needs no row lock: writers of different sub-keys never collide.
 
-    With `commit=False` the update joins the caller's transaction, and the
-    caller calls `invalidate_collection_cache` once that commits.
+    With `commit=False` the update joins the caller's transaction.
 
     With `if_unchanged=(subkey, value)`, the write happens only while the
     string stored under `subkey` still equals `value` (None: absent), so a
@@ -299,7 +197,6 @@ async def merge_collection_internal_metadata_value(
     written = result.rowcount > 0
     if commit:
         await db.commit()
-        await invalidate_collection_cache(workspace_name, observer, observed)
     return written
 
 
@@ -320,8 +217,7 @@ async def merge_observer_collections_internal_metadata_value(
     in. The lock is `FOR NO KEY UPDATE`, what the UPDATE itself takes, so a
     concurrent document insert's foreign-key check on these rows doesn't wait.
 
-    Joins the caller's transaction. The caller commits, and invalidates the
-    cache of any collection whose cached row it needs refreshed.
+    Joins the caller's transaction. The caller commits.
 
     Returns:
         The number of collections written.
@@ -357,13 +253,6 @@ async def merge_observer_collections_internal_metadata_value(
         ),
     )
     return result.rowcount
-
-
-async def invalidate_collection_cache(
-    workspace_name: str, observer: str, observed: str
-) -> None:
-    """Drop a collection's cached row after a write to it commits."""
-    await safe_cache_delete(collection_cache_key(workspace_name, observer, observed))
 
 
 async def record_explicit_documents(

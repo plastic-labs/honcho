@@ -2,7 +2,6 @@ from .collection import (
     get_collection,
     get_collection_internal_metadata_value,
     get_or_create_collection,
-    invalidate_collection_cache,
     merge_collection_internal_metadata_value,
     merge_observer_collections_internal_metadata_value,
     record_explicit_documents,
@@ -82,7 +81,6 @@ from .scope import (
     get_scope_sessions,
     get_scopes,
     get_session_scopes,
-    invalidate_scope_peer_cache,
     remove_session_from_scope,
     remove_sessions_from_scope,
     resolve_scope_peers,
@@ -122,7 +120,6 @@ from .workspace import (
     get_or_create_workspace,
     get_workspace,
     get_workspace_stats,
-    get_workspace_uncached,
     update_workspace,
 )
 from .write_receipt import get_receipt
@@ -145,7 +142,6 @@ __all__ = [
     "update_collection_internal_metadata",
     "record_explicit_documents",
     "get_collection_internal_metadata_value",
-    "invalidate_collection_cache",
     "merge_collection_internal_metadata_value",
     "merge_observer_collections_internal_metadata_value",
     "soft_delete_session_explicit_documents",
@@ -212,7 +208,6 @@ __all__ = [
     "get_scope_sessions",
     "get_scopes",
     "get_session_scopes",
-    "invalidate_scope_peer_cache",
     "remove_session_from_scope",
     "remove_sessions_from_scope",
     "resolve_scope_peers",
@@ -245,7 +240,6 @@ __all__ = [
     "delete_workspace",
     "get_or_create_workspace",
     "get_workspace",
-    "get_workspace_uncached",
     "get_all_workspaces",
     "update_workspace",
 ]

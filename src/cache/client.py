@@ -1,19 +1,16 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import logging
 import socket
-from collections.abc import Awaitable, Callable, Iterable
-from functools import wraps
-from typing import Any, ParamSpec, TypeVar, cast
+from collections.abc import Iterable
+from typing import Any, cast
 from urllib.parse import urlparse, urlunparse
 
 import sentry_sdk
 from cashews import Cache, cache
 from cashews.backends.redis.client import SafeRedisCluster
 from cashews.commands import PATTERN_CMDS, Command
-from cashews.exceptions import CacheBackendInteractionError
 from cashews.picklers import PicklerType
 from redis import exceptions as redis_exc
 from redis.asyncio import RedisCluster
@@ -23,7 +20,6 @@ from redis.backoff import ExponentialBackoff
 from tenacity import (
     AsyncRetrying,
     retry_if_exception_type,
-    stop_after_attempt,
     stop_after_delay,
     wait_exponential_jitter,
 )
@@ -80,7 +76,7 @@ async def _safe_cluster_initialize(
         # node (and no nodes at all if none answered), so its next command
         # raises IndexError or AttributeError, which nothing catches.
         # ConnectionError is what init_cache() retries and falls back on, and
-        # what the safe client and fallback_on_cache_error handle.
+        # what the safe client handles.
         logger.error("redis: can not initialize cache", exc_info=True)
         raise redis_exc.ConnectionError("Redis Cluster initialization failed") from exc
 
@@ -250,21 +246,9 @@ def get_cache_namespace() -> str:
 # writes on a single slot, and therefore a single shard, so its client holds
 # connections to one node rather than to all of them. Namespaces still hash
 # independently of one another, so keys stay spread across the cluster.
-#
-# Two spellings, because the two ways a key gets built treat the string
-# differently: cashews runs `prefix=` through format substitution, so braces
-# have to be doubled to survive as literals, while direct construction does no
-# substitution and needs them single. Both render to the same bytes, which
-# tests/cache/test_cache_namespace_hash_tag.py asserts -- a mismatch would send
-# writes and deletes to different keys with nothing raised.
 def cache_key_namespace() -> str:
     """Tagged namespace for keys built by string concatenation."""
     return "{" + get_cache_namespace() + "}"
-
-
-def cache_prefix_namespace() -> str:
-    """Tagged namespace for cashews `prefix=`, which format-substitutes."""
-    return "{{" + get_cache_namespace() + "}}"
 
 
 def _tenant_scope_middleware() -> Any:
@@ -547,74 +531,6 @@ async def safe_cache_get(key: str, *, timeout: float | None = None) -> Any:
         return None
 
 
-async def safe_cache_set(key: str, value: Any, expire: int | float) -> None:
-    """Best-effort cache set with retries on transient errors. Failures are logged but never propagate."""
-    try:
-        async for attempt in AsyncRetrying(
-            stop=stop_after_attempt(3),
-            wait=wait_exponential_jitter(initial=0.1, max=0.5),
-            retry=retry_if_exception_type(_TRANSIENT_CACHE_ERRORS),
-            reraise=True,
-        ):
-            with attempt:
-                await cache.set(key, value, expire=expire)
-    except Exception:
-        logger.warning("Cache set failed for key %s", key, exc_info=True)
-
-
-async def safe_cache_delete(key: str) -> None:
-    """Best-effort cache delete with retries on transient errors. Failures are logged but never propagate."""
-    try:
-        async for attempt in AsyncRetrying(
-            stop=stop_after_attempt(3),
-            wait=wait_exponential_jitter(initial=0.1, max=0.5),
-            retry=retry_if_exception_type(_TRANSIENT_CACHE_ERRORS),
-            reraise=True,
-        ):
-            with attempt:
-                await cache.delete(key)
-    except Exception:
-        logger.warning("Cache delete failed for key %s", key, exc_info=True)
-
-
-_P = ParamSpec("_P")
-_R = TypeVar("_R")
-
-# Errors that only the cache layer raises. A fetcher's own DB code never raises
-# these, so catching them cannot hide a DB error.
-_CACHE_FAILURES = (
-    redis_exc.RedisError,
-    redis_exc.RedisClusterException,
-    CacheBackendInteractionError,
-)
-
-
-def fallback_on_cache_error(
-    cached: Callable[_P, Awaitable[_R]],
-) -> Callable[_P, Awaitable[_R]]:
-    """Run a @cache / @cache.locked fetcher without the cache if the cache fails.
-
-    Put it above the cashews decorators. cashews' suppress mode does not catch
-    every Redis error (for example RedisClusterException, which is not a
-    RedisError), and an error that gets through would fail the request.
-    """
-    uncached = inspect.unwrap(cached)
-
-    @wraps(uncached)
-    async def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
-        try:
-            return await cached(*args, **kwargs)
-        except _CACHE_FAILURES as e:
-            logger.warning(
-                "Cache failed for %s, running it without the cache: %r",
-                uncached.__qualname__,
-                e,
-            )
-            return await uncached(*args, **kwargs)
-
-    return wrapper
-
-
 async def close_cache() -> None:
     await cache.close()
     await fleet_cache.close()
@@ -625,11 +541,7 @@ __all__ = [
     "close_cache",
     "cache",
     "cache_key_namespace",
-    "cache_prefix_namespace",
     "fleet_cache",
     "fleet_key",
-    "fallback_on_cache_error",
-    "safe_cache_delete",
     "safe_cache_get",
-    "safe_cache_set",
 ]

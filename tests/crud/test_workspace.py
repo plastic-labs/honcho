@@ -916,15 +916,32 @@ class TestDeleteWorkspaceVectorNamespaceScoping:
         assert namespace_if_tenant_b not in recording_store.deleted_namespaces
 
 
+def _miss_first_lookup():
+    """A `_fetch_workspace` whose first lookup in each get-or-create misses."""
+    from src.crud import workspace as workspace_crud
+
+    original = workspace_crud._fetch_workspace  # pyright: ignore[reportPrivateUsage]
+    calls = 0
+
+    async def fetch(db: AsyncSession, workspace_name: str):
+        nonlocal calls
+        calls += 1
+        # Odd calls are a get-or-create's first lookup; even ones its re-read
+        # after the unique violation.
+        return None if calls % 2 else await original(db, workspace_name)
+
+    return fetch
+
+
 class TestWorkspaceCreateRace:
     @pytest.mark.asyncio
-    async def test_lost_create_race_reads_row_past_the_cache(
+    async def test_lost_create_race_returns_the_winners_row(
         self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ):
-        """After a unique violation the row is read from the DB, not the cache.
+        """The loser of a create race gets the existing row back, not a 409.
 
-        The cached lookup can report a miss for a row that exists; the loser of
-        a create race must still get that row back instead of a 409.
+        The race is simulated by making the first lookup of each call miss a
+        row that exists, so the insert hits the unique violation.
         """
         from src.crud import workspace as workspace_crud
 
@@ -934,10 +951,7 @@ class TestWorkspaceCreateRace:
         )
         await db_session.commit()
 
-        async def always_miss(_db: AsyncSession, _workspace_name: str):
-            return None
-
-        monkeypatch.setattr(workspace_crud, "_fetch_workspace", always_miss)
+        monkeypatch.setattr(workspace_crud, "_fetch_workspace", _miss_first_lookup())
 
         result = await crud.get_or_create_workspace(
             db_session, schemas.WorkspaceCreate(name=name)
@@ -962,10 +976,7 @@ class TestWorkspaceCreateRace:
         )
         await db_session.commit()
 
-        async def always_miss(_db: AsyncSession, _workspace_name: str):
-            return None
-
-        monkeypatch.setattr(workspace_crud, "_fetch_workspace", always_miss)
+        monkeypatch.setattr(workspace_crud, "_fetch_workspace", _miss_first_lookup())
 
         with pytest.raises(ConflictException):
             await crud.get_or_create_workspace(

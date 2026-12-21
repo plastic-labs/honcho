@@ -14,11 +14,9 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import schemas
-from src.cache.client import cache as cache_client
 from src.config import ConfiguredModelSettings, settings
 from src.crud.lifecycle import live_session_row
 from src.crud.message import observer_scope_clause
-from src.crud.session import session_cache_key
 from src.crud.write_receipt import SUMMARY_LONG, SUMMARY_SHORT, apply_summary_entry
 from src.dependencies import tracked_db
 from src.exceptions import EmptySummaryError, ResourceNotFoundException
@@ -1216,8 +1214,8 @@ async def _save_summary(
 
     NUL is stripped from the content because jsonb rejects it. Deciding whether
     the content is worth saving (empty, fallback, degenerate) is the caller's job.
-    Does not commit: the caller commits, then runs ``post_commit()`` on the
-    result to invalidate the session cache.
+    Does not commit: the caller commits. The returned ``PostCommit`` defers
+    nothing.
 
     Args:
         db: Database session
@@ -1268,10 +1266,7 @@ async def _save_summary(
 
     await db.execute(stmt)
 
-    async def on_commit() -> None:
-        await cache_client.delete(session_cache_key(workspace_name, session_name))
-
-    return PostCommit(on_commit)
+    return PostCommit()
 
 
 async def get_summarized_history(

@@ -29,7 +29,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.functions import func
 
 from src import models, schemas
-from src.cache.client import safe_cache_delete
 from src.crud.lifecycle import live_peer_row, live_session_peer_row, live_session_row
 from src.exceptions import (
     ConflictException,
@@ -48,7 +47,7 @@ from src.utils.scopes import (
 )
 from src.utils.types import GetOrCreateResult
 
-from .peer import peer_cache_key, scope_peer_clause
+from .peer import scope_peer_clause
 from .workspace import get_or_create_workspace
 
 logger = getLogger(__name__)
@@ -92,7 +91,6 @@ async def get_or_create_scopes(
     *,
     workspace_ensured: bool = False,
     _retry: bool = False,
-    _pending_invalidation: list[str] | None = None,
 ) -> GetOrCreateResult[list[models.Peer]]:
     """
     Get existing scopes or create new ones if they don't exist.
@@ -121,12 +119,8 @@ async def get_or_create_scopes(
         workspace_name: Name of the workspace
         scopes: List of scope creation schemas (unprefixed names)
         workspace_ensured: The caller's transaction already got or created the
-            workspace. Skips a second lookup, which would read a workspace this
-            transaction created through the cache and cache the uncommitted
-            row, so a rollback would leave a cached workspace that doesn't exist
+            workspace. Skips a second lookup
         _retry: Whether this is the retry attempt
-        _pending_invalidation: Names of scope peers already mutated by a prior
-            attempt, whose cache keys must still be purged. See the retry branch.
 
     Returns:
         GetOrCreateResult containing the backing peers and whether any were
@@ -156,7 +150,6 @@ async def get_or_create_scopes(
     result = await db.execute(stmt)
     existing_peers: list[models.Peer] = list(result.scalars().all())
 
-    changed_peers: list[models.Peer] = []
     for existing_peer in existing_peers:
         if not is_scope_peer(existing_peer.name, existing_peer.internal_metadata):
             raise ConflictException(
@@ -170,7 +163,6 @@ async def get_or_create_scopes(
             and existing_peer.h_metadata != scope_schema.metadata
         ):
             existing_peer.h_metadata = scope_schema.metadata
-            changed_peers.append(existing_peer)
 
     existing_names = {p.name for p in existing_peers}
     new_peers = [
@@ -198,34 +190,19 @@ async def get_or_create_scopes(
             raise ConflictException(
                 f"Unable to create or get scopes: {sorted(peer_names)}"
             ) from None
-        # `begin_nested()` autoflushes the mutations above *before* opening the
-        # savepoint, so they survive the rollback and leave the ORM state clean —
-        # the retry would compare already-updated values, find no change, and skip
-        # the purge. Carry the names forward so the invalidation can't be lost.
         return await get_or_create_scopes(
             db,
             workspace_name,
             scopes,
             workspace_ensured=True,
             _retry=True,
-            _pending_invalidation=(_pending_invalidation or [])
-            + [p.name for p in changed_peers],
         )
-
-    _cache_keys_to_invalidate = [
-        peer_cache_key(workspace_name, name)
-        for name in dict.fromkeys(
-            (_pending_invalidation or []) + [p.name for p in changed_peers + new_peers]
-        )
-    ]
 
     new_scope_names = [peer_names[p.name].name for p in new_peers]
 
     async def _after_commit():
         if ws_result is not None:
             await ws_result.post_commit()
-        for cache_key in _cache_keys_to_invalidate:
-            await safe_cache_delete(cache_key)
         for name in new_scope_names:
             emit(ScopeCreatedEvent(workspace_name=workspace_name, scope_name=name))
 
@@ -842,8 +819,7 @@ async def update_scope_backfill_status(
         internal_metadata || {"backfill_status":
             coalesce(internal_metadata->'backfill_status', '{}') || {<session>: <entry>}}
 
-    Does not commit; the caller owns the transaction. Callers should
-    invalidate the peer cache after committing (``peer_cache_key``).
+    Does not commit; the caller owns the transaction.
     """
     entry: dict[str, Any] = {
         "state": state,
@@ -908,11 +884,6 @@ async def clear_scope_backfill_status(
         )
     )
     await db.execute(stmt)
-
-
-async def invalidate_scope_peer_cache(workspace_name: str, scope_peer: str) -> None:
-    """Invalidate the cached peer row after a status write commits."""
-    await safe_cache_delete(peer_cache_key(workspace_name, scope_peer))
 
 
 async def get_scope_backfill_status(
