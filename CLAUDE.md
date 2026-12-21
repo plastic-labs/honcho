@@ -4,6 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Before opening a PR or filing an issue**, read [If you're an agent](CONTRIBUTING.md#if-youre-an-agent) in `CONTRIBUTING.md`. Pull requests are limited to maintainers (write access); everyone else files an issue. Issues follow [Filing an issue](CONTRIBUTING.md#filing-an-issue).
 
+**This repo is public.** Never put private references (Linear or Sentry IDs and links, Claude session links, internal dashboards, staging hosts, customer details) in code, comments, commits, PRs or issues, even when a tool adds them by default. See the [`pre-pr` skill](skills/pre-pr/SKILL.md#3-remove-private-references).
+
 # Honcho Overview
 
 ## What is Honcho?
