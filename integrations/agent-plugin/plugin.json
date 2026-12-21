@@ -1,0 +1,25 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "honcho",
+  "displayName": "Honcho",
+  "version": "0.1.0",
+  "description": "Persistent memory for your coding agent, powered by Honcho. Remembers who you are, what you prefer, and what you were working on across sessions, projects, and agents.",
+  "author": {
+    "name": "Plastic Labs",
+    "email": "hello@plasticlabs.ai",
+    "url": "https://plasticlabs.ai"
+  },
+  "homepage": "https://github.com/plastic-labs/honcho/tree/main/integrations/agent-plugin",
+  "repository": "https://github.com/plastic-labs/honcho",
+  "license": "MIT",
+  "privacyPolicyUrl": "https://app.honcho.dev/privacy",
+  "termsOfServiceUrl": "https://app.honcho.dev/tos",
+  "keywords": [
+    "honcho",
+    "memory",
+    "persistent-memory",
+    "context",
+    "personalization",
+    "mcp"
+  ]
+}

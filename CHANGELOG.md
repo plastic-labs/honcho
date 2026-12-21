@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Added
 
 - `GET /workspaces/{workspace_id}/ingest/peers` takes `held=true` to list only the peers with records held for review, and each peer carries `held_since`: when its first held account was held. (#1773)
+- Dream deduction and induction can read the messages a conclusion was drawn from (`get_source_messages`): they pass conclusion ids and get the cited messages with the one before and after each. A deductive or inductive conclusion is followed through its sources, and a conclusion with no recorded citations uses the messages of the deriver batch that produced it. The tool reads only sessions the dream's message search can read (#1775)
 - `GET /workspaces/{workspace_id}/ingest/peers` takes `since` (inclusive) and `until` (exclusive). With either, each peer's `messages` counts only the records whose message is from that window, by the message's own time, and the list is ranked by that count; peers with none in the window are listed with 0. A time without an offset is UTC, and a window whose `since` is not before its `until` is a 422. Without them the list is unchanged. Experimental, like the rest of ingest (#1759)
 - `--since YYYY-MM-DD` on the Discord connector (`honcho ingest from discord` and `honcho-discord export`), as the GitHub, Linear and Granola connectors have: only messages sent since that date (UTC) are read. Without it a server's whole history is read. With `--follow` it bounds each channel's first read; after that the saved position is used (#1761)
 
@@ -27,6 +28,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 - The ingest organizer no longer suggests as a bot, on how it writes alone, an account whose peer also has an account in another source, and a refresh removes such an account's open `bot` suggestion; one whose name says it's automated is still suggested. Issues filed from a shared tracker template open the same way, so a person's issue-tracker account could be flagged as templated, though accepting it was refused because the peer held other accounts. Experimental, like the rest of ingest
 - An ingest batch sent with `derive: "now"` that ended an auto workspace's dry run and then failed to write made its retry a batch after the dry run, so the retry's new accounts were held for review. The failed batch is noted on the workspace, and resending the same batch still counts as the one that ended the dry run. (#1773)
+- Surprisal's `random` and `all` sampling strategies no longer return deleted conclusions (#1783)
 - The queue cleanup erases the write receipts of deleted sessions that the deletion's own erasure left. That erasure is best effort, and when it failed the entries stayed as written in storage, `pending` ones included, until retention deleted their receipt; reads already reported such a receipt as `erased`. The cleanup skips a receipt another transaction holds and takes it on a later run (#1740)
 
 ### Changed
