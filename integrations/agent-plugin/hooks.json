@@ -1,0 +1,17 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/hooks.schema.json",
+  "hooks": {
+    "SessionStart": [
+      {
+        "command": "node",
+        "args": ["${PLUGIN_ROOT}/dist/hook.mjs", "session-start"]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "command": "node",
+        "args": ["${PLUGIN_ROOT}/dist/hook.mjs", "user-prompt-submit"]
+      }
+    ]
+  }
+}

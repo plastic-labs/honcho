@@ -15,6 +15,7 @@
       "**/*.cjs",
       "!**/node_modules",
       "!**/dist",
+      "!integrations/agent-plugin/skills/honcho-setup/scripts",
       "!**/build",
       "!**/out",
       "!**/.next",

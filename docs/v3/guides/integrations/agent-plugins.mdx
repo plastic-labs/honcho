@@ -1,0 +1,84 @@
+---
+title: "Agent Plugins"
+icon: "https://cdn.jsdelivr.net/npm/lucide-static@1.50.0/icons/puzzle.svg"
+description: "Add AI-native memory to any agent that loads Agent Plugins"
+sidebarTitle: 'Agent Plugins'
+---
+
+[Agent Plugins](https://agent-plugins.org) is a portable plugin format: one plugin directory with an MCP server, skills and hooks that several coding agents can install. The Honcho plugin in this format connects your agent to the hosted Honcho MCP server and ships the skills that make it recall what it knows about you before working and record each exchange afterwards. In clients that run portable hooks, it also loads memory at the start of each session and records your prompts on its own.
+
+The plugin uses version 1.1 of the format, the first with portable hooks.
+
+## Client Support
+
+Checked on December 18, 2026:
+
+| Client | Result |
+| --- | --- |
+| GitHub Copilot CLI 1.0.128 | Loads the MCP server, both skills and both hooks |
+| Codex CLI 0.179.0 | Does not install it yet: Codex accepts only the 1.0 manifest so far. Use the [Codex plugin](/v3/guides/integrations/codex) |
+
+Other clients that support Agent Plugins 1.1 should load it the same way. A client that loads only MCP servers and skills still gets the full memory loop from the skills. Clients with a first-party Honcho plugin, such as [Claude Code](/v3/guides/integrations/claude-code) and [Cursor](/v3/guides/integrations/cursor), are better served by that plugin.
+
+## Quick Start
+
+<Steps>
+  <Step title="Install the plugin">
+    In GitHub Copilot CLI:
+
+    ```bash
+    copilot plugin marketplace add plastic-labs/honcho
+    copilot plugin install honcho@honcho
+    ```
+
+    In another client, install the [`integrations/agent-plugin`](https://github.com/plastic-labs/honcho/tree/main/integrations/agent-plugin) directory the way that client installs Agent Plugins.
+  </Step>
+  <Step title="Sign in">
+    When your client asks, sign in to the **honcho** MCP server. A browser window signs you in to Honcho with OAuth. If you do not have an account yet, create one at [app.honcho.dev](https://app.honcho.dev) first.
+  </Step>
+  <Step title="Run setup once">
+    Start a session and say "Set up Honcho." The agent runs the `honcho-setup` skill: it asks whether to keep this agent's memory on its own or share it with another Honcho tool, and what Honcho should call you. It stores both answers in Honcho, so you are never asked again. Where your client runs hooks, it also offers to turn on automatic capture.
+  </Step>
+</Steps>
+
+<Tip>
+Already using Honcho with Claude Code or another tool? Choose that tool's workspace and the same handle during setup, and this agent shares the same memory of you. See [Unified Memory Setup](/v3/guides/recipes/unified-memory-setup).
+</Tip>
+
+## What You Get
+
+- **Recall on every conversation.** The agent reads Honcho's picture of you (`get_peer_context`) before it starts working, and searches past sessions or asks Honcho a reasoned question (`chat`) when context would help.
+- **Record after every exchange.** Your messages and the agent's replies go to Honcho, which reasons over them in the background. Common secret formats (API keys, tokens, passwords, private keys) are replaced with `[redacted]`, and raw tool output is never recorded. Redaction matches patterns, so a secret in an unusual format can still get through.
+- **One session per project.** Each project maps to one Honcho session, named from its git remote so two clones share it and two projects with the same folder name do not.
+- **Automatic capture**, where your client runs hooks: `SessionStart` adds your peer card, representation and the project's last session summary to the agent's context, and `UserPromptSubmit` records each prompt.
+
+## How Memory Is Organized
+
+| Honcho concept | Value |
+| --- | --- |
+| Workspace | `agent-plugin`, or the shared workspace you picked during setup |
+| User peer | the handle you chose, stored as workspace metadata |
+| Agent peer | `agent`, the same peer for every client |
+| Session | `agent-<owner>-<repo>` from the project's git remote, or `agent-<folder>` without one |
+
+## Automatic Capture
+
+A hook is a separate process and cannot use the OAuth token your client holds for the MCP server, so the hooks sign in on their own. The `honcho-setup` skill does this with a small bundled helper: it prints a link and a code, you approve them in the browser, and the sign-in is saved in `~/.honcho/config.json` under `hosts.agent-plugin`. Without it, the hooks do nothing and the skills keep working through the MCP tools. The hooks need Node.js 18 or newer.
+
+For a self-hosted Honcho, the skill points the hooks at your server and has you enter an API key in your own terminal instead. The plugin's MCP server reaches Honcho cloud only, so on a self-hosted server your prompts are recorded and memory is loaded at session start, but the agent's replies are not recorded.
+
+The portable format does not show a hook the agent's reply, so the hooks record only your prompts. When capture is on, the context added at session start tells the agent to record its own reply through the MCP server, and not your prompt, so nothing is recorded twice.
+
+To also add the conclusions that match each prompt to the agent's context, ask the agent to turn on prompt context, or run `node scripts/honcho.mjs use --prompt-context on` from the `honcho-setup` skill's folder. It adds a request to every prompt, so it is off by default.
+
+## Troubleshooting
+
+**The agent says it needs to sign in.** Sign in to the honcho MCP server again from your client's MCP or plugin settings.
+
+**The session-start context says capture is signed out.** The hooks' sign-in expired. Say "Set up Honcho" and approve the new sign-in.
+
+**Memory seems empty.** Say "Check Honcho's status." Honcho reasons asynchronously, so a conversation recorded a moment ago shows up in the next one, not the current one. The [`honcho` CLI](/v3/documentation/reference/cli) can show exactly which messages and conclusions have landed.
+
+## Source
+
+The plugin lives in the Honcho monorepo under [`integrations/agent-plugin/`](https://github.com/plastic-labs/honcho/tree/main/integrations/agent-plugin). Issues and pull requests go to [plastic-labs/honcho](https://github.com/plastic-labs/honcho).
