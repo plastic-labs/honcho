@@ -1,4 +1,4 @@
-"""Workspace commands: list, inspect, create, delete, search, chat, queue-status, replay."""
+"""Workspace commands: list, inspect, outline, create, delete, search, chat, queue-status, replay."""
 
 from __future__ import annotations
 
@@ -219,6 +219,46 @@ def inspect(
         print_result(result)
     except Exception as e:
         _handle_error(e, "workspace", wid)
+
+
+@app.command()
+def outline(
+    full: bool = typer.Option(
+        False,
+        "--full",
+        help="List every peer, scope and session, with every participant and exact times.",
+    ),
+    workspace: str | None = typer.Option(
+        None, "--workspace", "-w", help="Override workspace ID"
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
+) -> None:
+    """Show a short map of the workspace: its recent peers, scopes and sessions."""
+
+    handle_cmd_flags(json_output=json_output, workspace=workspace)
+
+    wid = _get_workspace_id(None)
+    client, _ = get_client()
+
+    try:
+        result = client.outline(full=full)
+    except NotFoundError:
+        # The SDK creates a missing workspace first, so it's the route that is
+        # missing.
+        print_error(
+            "UNSUPPORTED_SERVER",
+            "This Honcho server doesn't have workspace outlines. Upgrade it to use this command.",
+            {"workspace": wid},
+        )
+        raise typer.Exit(1) from None
+    except Exception as e:
+        _handle_error(e, "workspace", wid)
+
+    if use_json():
+        print_json(result)
+    else:
+        # Not through rich, which would read [brackets] in an ID as markup.
+        print(result.content)
 
 
 @app.command()

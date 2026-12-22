@@ -16,7 +16,14 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
-from honcho import Message, SessionContext, SessionSummaries, Summary
+from honcho import (
+    Message,
+    NotFoundError,
+    SessionContext,
+    SessionSummaries,
+    Summary,
+    WorkspaceOutline,
+)
 from honcho.api_types import (
     PeerResponse,
     QueueStatusResponse,
@@ -1316,6 +1323,54 @@ class TestJsonContract:
             "sessions": {"sess1": {"session_id": "sess1", **counts}},
         }
 
+    @pytest.mark.parametrize("flags", [[], ["--full"]])
+    def test_workspace_outline(
+        self, cfg, runner, monkeypatch: pytest.MonkeyPatch, flags: list[str]
+    ):
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
+        data: dict[str, Any] = {
+            "content": 'Workspace "ws1"\n\nPeers (recent)\n- "[bold]al" | 2 sessions',
+            "totals": {"peers": 1, "sessions": 0, "scopes": 0},
+            "peers": [{"id": "[bold]al", "session_count": 2, "last_message_at": None}],
+            "scopes": [],
+            "sessions": [],
+        }
+        client = MagicMock()
+        client.outline.return_value = WorkspaceOutline.model_validate(data)
+        config = MagicMock(workspace_id="ws1")
+        with patch(
+            "honcho_cli.commands.workspace.get_client", return_value=(client, config)
+        ):
+            command = ["workspace", "outline", "-w", "ws1", *flags]
+            piped = runner.invoke(app, command)
+            monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+            terminal = runner.invoke(app, command)
+            as_json = runner.invoke(app, [*command, "--json"])
+
+        assert terminal.exit_code == 0, terminal.stderr
+        assert terminal.stdout == data["content"] + "\n"
+        assert json.loads(piped.stdout) == json.loads(as_json.stdout) == data
+        for call in client.outline.call_args_list:
+            assert call.kwargs == {"full": bool(flags)}
+
+    def test_workspace_outline_on_an_older_server(self, cfg, runner):
+        cfg.write_text(
+            json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
+        )
+        client = MagicMock()
+        client.outline.side_effect = NotFoundError("Not Found")
+        with patch(
+            "honcho_cli.commands.workspace.get_client",
+            return_value=(client, MagicMock(workspace_id="ws1")),
+        ):
+            result = runner.invoke(app, ["workspace", "outline", "-w", "ws1"])
+        assert result.exit_code == 1
+        error = json.loads(result.stderr)["error"]
+        assert error["code"] == "UNSUPPORTED_SERVER"
+        assert "Upgrade" in error["message"]
+
 
 # --------------------------------------------------------------------------- #
 # 4. Exit codes on error
@@ -1333,8 +1388,6 @@ class TestExitCodes:
 
     def test_not_found_exits_nonzero_with_code(self, cfg, runner):
         """SDK NotFoundError → structured error, exit 1."""
-        from honcho import NotFoundError
-
         cfg.write_text(
             json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
         )
@@ -1432,8 +1485,6 @@ class TestExitCodes:
         assert "env -u HONCHO_SESSION_ID" in err["message"]
 
     def test_workspace_chat_bad_scope_keeps_server_message(self, cfg, runner):
-        from honcho import NotFoundError
-
         cfg.write_text(
             json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
         )

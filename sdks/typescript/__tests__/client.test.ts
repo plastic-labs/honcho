@@ -9,6 +9,7 @@
  * - PUT /v3/workspaces/:workspaceId (update workspace)
  * - DELETE /v3/workspaces/:workspaceId (delete workspace)
  * - POST /v3/workspaces/:workspaceId/search (search messages)
+ * - GET /v3/workspaces/:workspaceId/outline (workspace outline)
  * - GET /v3/workspaces/:workspaceId/queue/status (queue status)
  */
 
@@ -343,6 +344,59 @@ describe('Honcho Client', () => {
         ['auto_workspaces', true],
       ])
       expect(typeof features[0].description).toBe('string')
+    })
+  })
+
+  // ===========================================================================
+  // Workspace Outline
+  // ===========================================================================
+
+  describe('GET /workspaces/:id/outline', () => {
+    test('outline returns text and the same rows as data', async () => {
+      const { client: honcho, cleanup } = await createTestClient('outline')
+      const session = await honcho.session('launch')
+      const names = ['ana', 'ben', 'cleo', 'dev']
+      const peers = await Promise.all(names.map((name) => honcho.peer(name)))
+      await session.addPeers(peers)
+      await session.addMessages([
+        peers[0].message('hello', { createdAt: '2026-01-02T03:04:05Z' }),
+        peers[1].message('hi', { createdAt: '2026-01-02T03:05:00Z' }),
+      ])
+      const scope = await honcho.scope('team')
+      await scope.addSessions(['launch'])
+
+      const outline = await honcho.outline()
+      expect(outline.totals).toEqual({ peers: 4, sessions: 1, scopes: 1 })
+      expect(outline.peers[0]).toEqual({
+        id: 'ben',
+        sessionCount: 1,
+        lastMessageAt: new Date('2026-01-02T03:05:00Z'),
+      })
+      // has sent nothing
+      expect(outline.peers[3]).toEqual({ id: 'dev', sessionCount: 1 })
+      expect(outline.scopes).toEqual([
+        {
+          id: 'team',
+          sessionCount: 1,
+          lastMessageAt: new Date('2026-01-02T03:05:00Z'),
+        },
+      ])
+      expect(outline.sessions[0].peerIds).toHaveLength(3)
+      expect(outline.sessions[0]).toMatchObject({
+        id: 'launch',
+        peerCount: 4,
+        messageCount: 2,
+        lastMessageAt: new Date('2026-01-02T03:05:00Z'),
+      })
+      expect(outline.content).toContain('Peers (recent)\n- ben | 1 session | ')
+      expect(outline.content).toContain(', +1 | 2 msgs | ')
+
+      const full = await honcho.outline({ full: true })
+      expect(full.sessions[0].peerIds.toSorted()).toEqual(names)
+      expect(full.content).toContain(
+        'Peers\n- ben | 1 session | last active 2026-01-02 03:05:00 UTC'
+      )
+      await cleanup()
     })
   })
 

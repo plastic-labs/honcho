@@ -1,8 +1,12 @@
 import type {
+  OutlineMemberResponse,
+  OutlinePeer,
   QueueStatus,
   QueueStatusResponse,
   SessionQueueStatus,
   SessionQueueStatusResponse,
+  WorkspaceOutline,
+  WorkspaceOutlineResponse,
   WriteReceipt,
   WriteReceiptResponse,
 } from './types/api'
@@ -58,6 +62,40 @@ export function transformQueueStatus(status: QueueStatusResponse): QueueStatus {
     inProgressWorkUnits: status.in_progress_work_units,
     pendingWorkUnits: status.pending_work_units,
     sessions,
+  }
+}
+
+/** `lastMessageAt` as a `Date`, or nothing when there is no message. */
+function lastMessage(at: string | null): { lastMessageAt?: Date } {
+  return at === null ? {} : { lastMessageAt: new Date(at) }
+}
+
+function transformOutlineMember(member: OutlineMemberResponse): OutlinePeer {
+  return {
+    id: member.id,
+    sessionCount: member.session_count,
+    ...lastMessage(member.last_message_at),
+  }
+}
+
+/**
+ * Transform a WorkspaceOutlineResponse to WorkspaceOutline (snake_case to camelCase).
+ */
+export function transformWorkspaceOutline(
+  outline: WorkspaceOutlineResponse
+): WorkspaceOutline {
+  return {
+    content: outline.content,
+    totals: outline.totals,
+    peers: outline.peers.map(transformOutlineMember),
+    scopes: outline.scopes.map(transformOutlineMember),
+    sessions: outline.sessions.map((session) => ({
+      id: session.id,
+      peerIds: session.peer_ids,
+      peerCount: session.peer_count,
+      messageCount: session.message_count,
+      ...lastMessage(session.last_message_at),
+    })),
   }
 }
 

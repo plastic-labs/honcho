@@ -60,9 +60,15 @@ import type {
   SessionResponse,
   WorkspaceChatParams,
   WorkspaceChatResponse,
+  WorkspaceOutline,
+  WorkspaceOutlineResponse,
   WorkspaceResponse,
 } from './types/api'
-import { resolveId, transformQueueStatus } from './utils'
+import {
+  resolveId,
+  transformQueueStatus,
+  transformWorkspaceOutline,
+} from './utils'
 import {
   AsOfSchema,
   FilterSchema,
@@ -1512,6 +1518,41 @@ export class Honcho {
    */
   async experimentalFeatures(): Promise<ExperimentalFeature[]> {
     return this._http.get<ExperimentalFeature[]>(`/${API_VERSION}/experimental`)
+  }
+
+  /**
+   * Get an outline of this workspace: a short text map of who and what is in it.
+   *
+   * `content` is ready to put in an agent's prompt, so the agent starts out
+   * knowing what it can look up. It lists the most recently active peers, scopes
+   * and sessions in about 500 tokens, and counts the rest. The same rows are
+   * returned as data. An outline holds IDs, counts and times, never message
+   * content, and is made without an LLM call.
+   *
+   * It names everyone in the workspace, so it needs a workspace or admin key, and
+   * an agent that talks to your end users shouldn't be given it.
+   *
+   * @param options.full - Return every peer, scope and session, with every
+   *                       participant and exact times. This is for a person or a
+   *                       script: it can be far too long for a prompt.
+   * @returns The outline as text, the rows it shows, and totals for the workspace
+   * @throws {NotFoundError} If the server is too old to have outlines
+   * @throws {UnprocessableEntityError} If `full` is set and the workspace has more
+   *         than 100,000 peers, sessions and scopes in total
+   *
+   * @example
+   * ```typescript
+   * const { content } = await honcho.outline()
+   * const system = `${instructions}\n\n${content}`
+   * ```
+   */
+  async outline(options?: { full?: boolean }): Promise<WorkspaceOutline> {
+    await this._ensureWorkspace()
+    const outline = await this._http.get<WorkspaceOutlineResponse>(
+      `/${API_VERSION}/workspaces/${this.workspaceId}/outline`,
+      { query: options?.full ? { full: true } : undefined }
+    )
+    return transformWorkspaceOutline(outline)
   }
 
   /**

@@ -34,7 +34,7 @@ Set `X-Honcho-Plugin` on the connection to name whatever configured it: `<name>/
 
 ## Available Tools
 
-**Workspace:** `list_workspaces` (id, metadata, created_at), `create_workspace` (get-or-create with optional metadata), `inspect_workspace` (aggregates metadata, configuration, and peer/session IDs), `search` (semantic search scoped by optional peer/session/scope params), `workspace_chat` (reasoned answer across all peers; optional session / scope recall bounds), `get_metadata`, `set_metadata`
+**Workspace:** `list_workspaces` (id, metadata, created_at), `create_workspace` (get-or-create with optional metadata), `inspect_workspace` (aggregates metadata, configuration, and peer/session IDs), `get_workspace_outline` (short text map of the recently active peers, scopes and sessions; workspace or admin key), `search` (semantic search scoped by optional peer/session/scope params), `workspace_chat` (reasoned answer across all peers; optional session / scope recall bounds), `get_metadata`, `set_metadata`
 
 **Peers:** `create_peer`, `list_peers`, `chat` (reasoned answer about one peer; optional session / scope / sessions recall bounds), `get_peer_card`, `set_peer_card`, `get_peer_context`, `get_representation` (optional session / scope / sessions recall bounds)
 
@@ -57,7 +57,7 @@ src/
   config.ts             # HonchoConfig, parseConfig(), Honcho clients + X-Honcho-* headers
   types.ts              # ToolContext, result helpers
   tools/
-    workspace.ts        # inspect, list, search, workspace_chat, metadata
+    workspace.ts        # inspect, outline, list, search, workspace_chat, metadata
     peers.ts            # CRUD, chat (session / scope / sessions recall bounds), card, context, representation
     scopes.ts           # list/create scopes, scope membership, backfill status
     sessions.ts         # CRUD, peers, messages, inspect, context, clone

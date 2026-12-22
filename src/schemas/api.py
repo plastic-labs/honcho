@@ -2559,3 +2559,65 @@ class DreamRunDetail(DreamRun):
     created: list[DreamCreatedConclusion]
     removed: list[DreamRemovedConclusion]
     peer_card: DreamPeerCardChange | None = None
+
+
+# ---------------------------------------------------------------------------
+# Workspace outline
+# ---------------------------------------------------------------------------
+
+
+class OutlineTotals(BaseModel):
+    """How many peers, sessions and scopes the whole workspace has."""
+
+    peers: int
+    sessions: int
+    scopes: int
+
+
+class OutlinePeer(BaseModel):
+    id: str
+    session_count: int = Field(description="Number of sessions this peer is in")
+    last_message_at: datetime.datetime | None = Field(
+        default=None,
+        description="When this peer last sent a message. Null if it never has.",
+    )
+
+
+class OutlineScope(BaseModel):
+    id: str
+    session_count: int = Field(description="Number of sessions in this scope")
+    last_message_at: datetime.datetime | None = Field(
+        default=None,
+        description=(
+            "Time of the latest message in this scope's sessions. Null if they "
+            "have none."
+        ),
+    )
+
+
+class OutlineSession(BaseModel):
+    id: str
+    peer_ids: list[str] = Field(
+        description=(
+            "The participants the text names: a few by default, all of them with `full`"
+        )
+    )
+    peer_count: int = Field(description="Number of participants in the session")
+    message_count: int = Field(description="Number of messages in the session")
+    last_message_at: datetime.datetime | None = Field(
+        default=None,
+        description="Time of the session's latest message. Null if it has none.",
+    )
+
+
+class WorkspaceOutline(BaseModel):
+    """Who and what is in a workspace, as text for a prompt and as data.
+
+    The lists hold the same rows as the text, most recently active first.
+    """
+
+    content: str = Field(description="The outline as text, ready to put in a prompt")
+    totals: OutlineTotals
+    peers: list[OutlinePeer]
+    scopes: list[OutlineScope]
+    sessions: list[OutlineSession]

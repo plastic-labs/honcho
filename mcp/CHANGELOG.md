@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 This package versions independently of the Honcho API, `@honcho-ai/sdk`, and host plugins.
 
+## [Unreleased]
+
+### Added
+
+- `get_workspace_outline` returns a short text map of a workspace: its recently
+  active peers, scopes and sessions, with counts and times and no message
+  content. It takes about 500 tokens, so an agent can read it first to learn
+  which IDs to ask about. Needs a workspace or admin key and a Honcho server
+  with workspace outlines; on an older one the tool says to upgrade
+
 ## [3.5.0] - 2026-12-14
 
 ### Added
