@@ -2579,7 +2579,10 @@ class OutlinePeer(BaseModel):
     session_count: int = Field(description="Number of sessions this peer is in")
     last_message_at: datetime.datetime | None = Field(
         default=None,
-        description="When this peer last sent a message. Null if it never has.",
+        description=(
+            "When this peer last sent a message. Null if it never has. Messages dated "
+            "in the future don't count."
+        ),
     )
 
 
@@ -2590,7 +2593,7 @@ class OutlineScope(BaseModel):
         default=None,
         description=(
             "Time of the latest message in this scope's sessions. Null if they "
-            "have none."
+            "have none. Messages dated in the future don't count."
         ),
     )
 
@@ -2606,7 +2609,10 @@ class OutlineSession(BaseModel):
     message_count: int = Field(description="Number of messages in the session")
     last_message_at: datetime.datetime | None = Field(
         default=None,
-        description="Time of the session's latest message. Null if it has none.",
+        description=(
+            "Time of the session's latest message. Null if it has none. Messages dated "
+            "in the future don't count."
+        ),
     )
 
 

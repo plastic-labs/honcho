@@ -18,7 +18,7 @@ read once instead, and checked with ``NOT IN``.
 
 from collections import defaultdict
 from collections.abc import Collection
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import ColumnElement, ScalarSelect, Select, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,6 +42,11 @@ DEFAULT_OUTLINE_ROWS = 40
 
 # How many participants the default outline names per session.
 DEFAULT_OUTLINE_PARTICIPANTS = 3
+
+# Callers set message times, from clocks that can run a little ahead of this server's.
+# A time up to this far ahead is read as now. A message dated later than that is no
+# sign of activity, and would keep its peer or session at the top until its date.
+CLOCK_ALLOWANCE = timedelta(minutes=5)
 
 
 def outline_too_large(entries: int) -> ValidationException:
@@ -143,6 +148,11 @@ def _listed_membership(workspace_name: str) -> ColumnElement[bool]:
     )
 
 
+def _not_after(now: datetime) -> ColumnElement[bool]:
+    """Messages whose time can be when they were sent, as of `now`."""
+    return models.Message.created_at <= now + CLOCK_ALLOWANCE
+
+
 # ---------------------------------------------------------------------------
 # Reads
 # ---------------------------------------------------------------------------
@@ -165,7 +175,7 @@ async def _get_totals(db: AsyncSession, workspace_name: str) -> schemas.OutlineT
 
 
 def _latest_in_session(
-    workspace_name: str, session_name: InstrumentedAttribute[str]
+    workspace_name: str, session_name: InstrumentedAttribute[str], now: datetime
 ) -> ScalarSelect[datetime]:
     """The time of a session's last message.
 
@@ -176,6 +186,7 @@ def _latest_in_session(
         select(models.Message.created_at)
         .where(
             _listed_message(workspace_name),
+            _not_after(now),
             models.Message.session_name == session_name,
         )
         .order_by(models.Message.seq_in_session.desc())
@@ -186,10 +197,10 @@ def _latest_in_session(
 
 
 async def _get_recent_sessions(
-    db: AsyncSession, workspace_name: str, limit: int | None
+    db: AsyncSession, workspace_name: str, limit: int | None, now: datetime
 ) -> list[tuple[str, datetime | None]]:
     """Sessions with the time of their last message."""
-    last = _latest_in_session(workspace_name, models.Session.name).label("last")
+    last = _latest_in_session(workspace_name, models.Session.name, now).label("last")
     rows = await db.execute(
         _sessions(workspace_name)
         .add_columns(last)
@@ -200,13 +211,14 @@ async def _get_recent_sessions(
 
 
 async def _get_recent_peers(
-    db: AsyncSession, workspace_name: str, limit: int | None
+    db: AsyncSession, workspace_name: str, limit: int | None, now: datetime
 ) -> list[tuple[str, datetime | None]]:
     """Peers with the time of the newest message each one sent."""
     last = (
         select(models.Message.created_at)
         .where(
             _listed_message(workspace_name),
+            _not_after(now),
             models.Message.peer_name == models.Peer.name,
             models.Message.session_name.not_in(_unlisted_sessions(workspace_name)),
         )
@@ -226,10 +238,10 @@ async def _get_recent_peers(
 
 
 async def _get_recent_scopes(
-    db: AsyncSession, workspace_name: str, limit: int | None
+    db: AsyncSession, workspace_name: str, limit: int | None, now: datetime
 ) -> list[tuple[str, datetime | None, int]]:
     """Scopes with the time of the last message in their sessions, and a count."""
-    last = _latest_in_session(workspace_name, models.SessionPeer.session_name)
+    last = _latest_in_session(workspace_name, models.SessionPeer.session_name, now)
     rows = await db.execute(
         select(models.SessionPeer.peer_name, func.max(last), func.count())
         .where(
@@ -352,8 +364,8 @@ async def get_outline_rows(
     Args:
         db: Database session. Only reads, so a read-only session is enough.
         workspace_name: Name of the workspace
-        now: The time the outline is made at. Callers set message times, and one
-            that is still to come is read as this.
+        now: The time the outline is made at. Messages dated later than this don't
+            count as activity, past a small allowance for clock differences.
         full: Read every peer, scope, session and participant. By default, read
             only the most recently active rows, and a few participants per session.
 
@@ -372,9 +384,9 @@ async def get_outline_rows(
         raise outline_too_large(entries)
 
     limit = None if full else DEFAULT_OUTLINE_ROWS
-    peers = await _get_recent_peers(db, workspace_name, limit)
-    scopes = await _get_recent_scopes(db, workspace_name, limit)
-    sessions = await _get_recent_sessions(db, workspace_name, limit)
+    peers = await _get_recent_peers(db, workspace_name, limit, now)
+    scopes = await _get_recent_scopes(db, workspace_name, limit, now)
+    sessions = await _get_recent_sessions(db, workspace_name, limit, now)
 
     peer_names = None if full else [name for name, _ in peers]
     session_names = None if full else [name for name, _ in sessions]

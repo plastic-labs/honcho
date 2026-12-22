@@ -100,8 +100,8 @@ async def workspace(db_session: AsyncSession) -> str:
     )
     # eve left, and left the message behind
     seed.member("retro", "eve", left_at=NOW)
-    # an imported message with a time still to come
-    seed.session("planned", ("dev",), (("dev", _hours_ago(-24)),))
+    # a client whose clock is a little ahead
+    seed.session("planned", ("dev",), (("dev", _hours_ago(-1 / 60)),))
     seed.session("empty")
     # being deleted, and more recent than everything else
     seed.session(
@@ -194,9 +194,55 @@ def test_lists_the_workspace_most_recent_first(
     assert _time(outline["scopes"][0]["last_message_at"]) == _hours_ago(2)
     # its only message is in a session being deleted
     assert _row(outline["peers"], "quiet")["last_message_at"] is None
-    # a time still to come counts as now
+    # a clock that is a little ahead counts as now
     planned = _time(_row(outline["sessions"], "planned")["last_message_at"])
     assert planned <= datetime.datetime.now(datetime.UTC)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full", [False, True])
+async def test_a_message_dated_in_the_future_is_not_activity(
+    client: TestClient, db_session: AsyncSession, full: bool
+):
+    """An import can date a message years ahead; that must not keep it on top."""
+    db_session.add(models.Workspace(name="future"))
+    await db_session.flush()
+    years_ahead = _hours_ago(-24 * 365 * 4)
+    seed = _Seed("future")
+    for peer in ("ana", "ben", "zoe"):
+        seed.peer(peer)
+    for scope in ("a-old", "b-recent"):
+        seed.scope(scope)
+    seed.session(
+        "a-old",
+        ("ana", scope_peer_name("a-old")),
+        (("ana", _hours_ago(30)), ("ana", years_ahead)),
+    )
+    seed.session(
+        "b-recent", ("ben", scope_peer_name("b-recent")), (("ben", _hours_ago(1)),)
+    )
+    seed.session("c-only-future", ("zoe",), (("zoe", years_ahead),))
+    await seed.flush(db_session)
+
+    outline = _get(client, "future", full=full)
+    times = {
+        kind: [
+            (row["id"], row["last_message_at"] and _time(row["last_message_at"]))
+            for row in outline[kind]
+        ]
+        for kind in ("peers", "scopes", "sessions")
+    }
+    assert times == {
+        "peers": [("ben", _hours_ago(1)), ("ana", _hours_ago(30)), ("zoe", None)],
+        "scopes": [("b-recent", _hours_ago(1)), ("a-old", _hours_ago(30))],
+        "sessions": [
+            ("b-recent", _hours_ago(1)),
+            ("a-old", _hours_ago(30)),
+            ("c-only-future", None),
+        ],
+    }
+    # it is still a message
+    assert _row(outline["sessions"], "a-old")["message_count"] == 2
 
 
 @pytest.mark.parametrize("full", [False, True])
