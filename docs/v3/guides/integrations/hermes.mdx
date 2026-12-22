@@ -32,11 +32,11 @@ Setup then tests the connection. Check it any time with `hermes honcho status`.
 
 ## What it does
 
-- **Sessions:** each Hermes chat is one Honcho session. `/new`, `/resume` and `/branch` start a new one; compression continues the current one. This holds on Telegram, Discord and other gateways too.
+- **Sessions:** each Hermes chat is one Honcho session. `/new`, `/resume` and `/branch` start a new one; compression continues the current one. This holds on Telegram, Discord and other gateways too. To share one session across chats, set `sessionStrategy`.
 - **Scopes:** a new session joins two scopes: its git repository (every worktree of a repo shares one) and this machine. The agent can then ask about one project or one machine. Messaging chats join the machine scope only.
-- **Saving:** every user and assistant message, in the background. Long messages are split, never truncated. Cron runs are skipped. When Hermes wrote the user side itself (cron output delivered to Bot Chat, heartbeats, background-process and delegation notices, hosted-room rounds), only the agent's reply is saved.
+- **Saving:** every user and assistant message, in the background. Long messages are split, never truncated. Cron runs are skipped. When Hermes wrote the user side itself (cron output delivered to Bot Chat, heartbeats, background-process and delegation notices, hosted-room rounds), only the agent's reply is saved. Set `machineTurns` to `agent-only` to do the same for every automated run.
 - **At session start:** the system prompt gets short memory directives and the user's profile card.
-- **Each turn:** Honcho's answer about the user is added to the turn, at `dialecticReasoningLevel` every `dialecticCadence` turns. Set `autoRecall` to `false` to leave Honcho to its tools.
+- **Each turn:** Honcho's answer about the user is added to the turn, at `dialecticReasoningLevel` every `dialecticCadence` turns. The first turn asks in the background and never waits, so the first answer arrives on the second turn. Set `autoRecall` to `false` to leave Honcho to its tools.
 - **Memory files:** the first time Honcho runs in a profile, Hermes' `MEMORY.md`, `USER.md` and `SOUL.md` are uploaded once, for the profile's owner.
 - **Perspective:** the user and the agent are both peers, and each observes only itself. Reads use the user's own view of themselves. Set `observeAi` to `false` and Honcho stops modelling the agent: only the user's messages are reasoned about.
 - **When memory is paused:** if the Honcho account is out of credits, the credential is rejected or Honcho can't be reached, saving and recall pause. For credits or a rejected credential, the agent is reminded each turn until it has told the user, and Honcho tools return an error that names the cause. In every case the classic CLI prints a line when memory pauses and when it resumes, and other surfaces show a Hermes notice (Hermes v1.0.5 and later).
@@ -67,7 +67,9 @@ Each Hermes profile keeps its settings in its own file, `$HERMES_HOME/honcho.jso
 | `pinUserPeer` | `false` | Map every gateway user to `peerName`. See [Gateways and multiple users](#gateways-and-multiple-users). |
 | `userPeerAliases` | `{}` | Map gateway user IDs to Honcho peers. |
 | `runtimePeerPrefix` | `""` | Prefix for gateway user IDs with no alias, e.g. `telegram_`. |
-| `a2aSessions` | `true` | Save DMs from other bots in their own session per bot. |
+| `a2aSessions` | `true` | Save DMs from other bots, and turns from peers on Hermes' A2A platform, in their own session per bot. |
+| `sessionStrategy` | `per-chat` | Which chats share a Honcho session. `per-repo` puts every chat in the same git repository (worktrees included) into one session named after the repository, `per-directory` every chat in the same working directory; outside a repository `per-repo` uses the directory. Telegram, Discord and other messaging chats stay one per chat. A 1.x `per-repo` or `per-directory` setting carries over. |
+| `machineTurns` | `full` | What to save from automated runs. `agent-only` keeps the agent's reply and never the prompt. See [Automated runs](#gateways-and-multiple-users). |
 | `observeAi` | `true` | Let Honcho model the agent's own peer from its messages. `false` models only the user. |
 | `autoRecall` | `true` | Add Honcho's answer about the user to each turn. |
 | `dialecticReasoningLevel` | `medium` | Reasoning level of that per-turn answer: `minimal`, `low`, `medium`, `high` or `max`. Tool calls pick their own. |
@@ -106,7 +108,9 @@ Turning `pinUserPeer` off later doesn't move memory: what was learned while pinn
 
 **API server.** Hermes opens every API-server session (`/v1/runs`, `/v1/chat/completions`) as user `api`. The first turn's author decides instead: a run that names a human `author` gets a peer of its own, `api:<author id>` (sanitized). The id is the caller's word, so it never matches an alias or the owner; to put an API caller on a known peer, alias its `api:<id>` in `userPeerAliases`. With no author, the session keeps the `api` peer, so callers who name no author share one memory.
 
-**Bot DMs.** When another bot or Hermes profile DMs the agent, the turn never reaches the human's session. With `a2aSessions` on, it is saved in a session of its own per sending bot; off, bot turns aren't saved. During a bot's turn, `honcho_conclude` and `honcho_profile` refuse writes, since conclusions and profiles describe the human.
+**Bot DMs.** When another bot or Hermes profile DMs the agent, the turn never reaches the human's session. With `a2aSessions` on, it is saved in a session of its own per sending bot; off, bot turns aren't saved. During a bot's turn, `honcho_conclude` and `honcho_profile` refuse writes, since conclusions and profiles describe the human. Peers on Hermes' A2A platform count as bots: each one becomes the peer `a2a-<name>`, and an alias for one is keyed `a2a:<name>`.
+
+**Automated runs.** A one-shot run (`hermes chat -q` outside a terminal, or `hermes -z`) carries no sign of who wrote its prompt, so by default the prompt is saved as yours, even when another agent launched it. With `machineTurns: "agent-only"`, one-shot runs, Kanban workers and webhook turns save only the agent's reply, and cron runs, otherwise skipped, use Honcho (without automatic recall) and save their reply. One-shot runs you launch yourself are treated the same way. `hermes chat -q` in a terminal opens a normal chat and is saved whole.
 
 ## Multiple profiles
 

@@ -1,5 +1,6 @@
 """Tests for plugins/memory/honcho/session.py — HonchoSession and helpers."""
 
+import json
 import threading
 import time
 from datetime import datetime
@@ -229,7 +230,7 @@ class TestConcludeToolDispatch:
         params = CONCLUDE_SCHEMA["parameters"]
         assert params["type"] == "object"
         assert "conclusion" in params["properties"]
-        assert "delete_id" in params["properties"]
+        assert params["properties"]["delete_ids"]["type"] == "array"
         assert "list" in params["properties"]
         assert "query" in params["properties"]
         assert "anyOf" not in params
@@ -254,6 +255,80 @@ class TestConcludeToolDispatch:
             "User prefers dark mode",
             peer="user",
         )
+
+    def test_conclude_schema_does_not_limit_deletion_to_pii(self):
+        """Models refused to delete wrong conclusions the user asked to remove."""
+        from hermes_plugin_honcho.tool_schemas import CONCLUDE_SCHEMA
+
+        text = json.dumps(CONCLUDE_SCHEMA)
+        assert "PII" not in text
+        assert "wrong" in CONCLUDE_SCHEMA["description"]
+
+    def _deleting_provider(self, ok: set[str]) -> HonchoMemoryProvider:
+        provider = HonchoMemoryProvider()
+        provider._session_initialized = True
+        provider._session_key = "telegram:123"
+        provider._manager = MagicMock()
+        provider._manager.delete_conclusion.side_effect = lambda _s, cid, peer: (
+            cid in ok
+        )
+        return provider
+
+    def test_honcho_conclude_deletes_several_ids_in_one_call(self):
+        provider = self._deleting_provider({"c1", "c2", "c3"})
+
+        out = json.loads(
+            provider.handle_tool_call(
+                "honcho_conclude", {"delete_ids": ["c1", "c2", " c3 ", "c1"]}
+            )
+        )
+
+        assert out["deleted"] == ["c1", "c2", "c3"]
+        assert "failed" not in out
+        assert provider._manager.delete_conclusion.call_count == 3
+
+    def test_honcho_conclude_reports_partial_delete_failures(self):
+        provider = self._deleting_provider({"c1"})
+
+        out = json.loads(
+            provider.handle_tool_call("honcho_conclude", {"delete_ids": ["c1", "c2"]})
+        )
+
+        assert out["deleted"] == ["c1"]
+        assert out["failed"] == ["c2"]
+
+    def test_honcho_conclude_all_deletes_failing_is_an_error(self):
+        provider = self._deleting_provider(set())
+
+        out = json.loads(
+            provider.handle_tool_call("honcho_conclude", {"delete_ids": ["c1"]})
+        )
+
+        assert "error" in out
+
+    def test_honcho_conclude_still_accepts_single_delete_id(self):
+        provider = self._deleting_provider({"c1"})
+
+        out = json.loads(
+            provider.handle_tool_call("honcho_conclude", {"delete_id": "c1"})
+        )
+
+        assert out["deleted"] == ["c1"]
+        provider._manager.delete_conclusion.assert_called_once_with(
+            "telegram:123", "c1", peer="user"
+        )
+
+    def test_honcho_conclude_rejects_delete_ids_with_conclusion(self):
+        provider = self._deleting_provider({"c1"})
+
+        out = json.loads(
+            provider.handle_tool_call(
+                "honcho_conclude", {"delete_ids": ["c1"], "conclusion": "x"}
+            )
+        )
+
+        assert "error" in out
+        provider._manager.delete_conclusion.assert_not_called()
 
     def test_sync_turn_strips_leaked_memory_context_before_honcho_ingest(self):
         provider = HonchoMemoryProvider()

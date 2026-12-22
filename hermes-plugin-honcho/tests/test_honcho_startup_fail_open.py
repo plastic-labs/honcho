@@ -91,7 +91,7 @@ def test_honcho_background_init_rechecks_state_after_lock_race():
 
 
 def test_first_turn_prefetch_waits_for_init_within_a_bound():
-    """Turn 1 waits for session init, then briefly for a dialectic, and never past those bounds."""
+    """Turn 1 waits for session init, within a bound, and never for the dialectic."""
     provider = HonchoMemoryProvider()
     cfg = _configured_config()
     release_dialectic = threading.Event()
@@ -109,7 +109,7 @@ def test_first_turn_prefetch_waits_for_init_within_a_bound():
     provider._config = cfg
     provider._session_key = "test-session"
     provider._turn_count = 1
-    provider._FIRST_TURN_BASE_TIMEOUT, provider._FIRST_TURN_DIALECTIC_CAP = 0.5, 0.2
+    provider._FIRST_TURN_BASE_TIMEOUT = 0.5
     provider._init_thread = threading.Thread(target=finish_init, daemon=True)
     provider._init_thread.start()
 

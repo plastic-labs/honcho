@@ -54,6 +54,16 @@ _SHAPE_CHOICES = {
 _profile_override: str | None = None
 
 
+def _sessions_line(hcfg) -> str:
+    """How chats map to Honcho sessions, for setup and status."""
+    strategy = getattr(hcfg, "session_strategy", "per-chat")
+    if strategy == "per-repo":
+        return "one per git repository (sessionStrategy per-repo; messaging chats one per chat)"
+    if strategy == "per-directory":
+        return "one per directory (sessionStrategy per-directory; messaging chats one per chat)"
+    return "one per chat"
+
+
 def _host_key() -> str:
     """Active Honcho host key (``--target-profile`` override, else the active profile)."""
     if _profile_override:
@@ -1182,7 +1192,7 @@ def _setup_wizard(args) -> None:
   Workspace: {hcfg.workspace_id}
   User:      {hcfg.peer_name}
   AI peer:   {hcfg.ai_peer}
-  Sessions:  one per chat, in scopes {", ".join(session_scopes(os.getcwd())) or "(none)"}
+  Sessions:  {_sessions_line(hcfg)}, in scopes {", ".join(session_scopes(os.getcwd())) or "(none)"}
 
   Honcho tools available in chat:
     honcho_chat      -- ask Honcho a question, synthesized answer
@@ -1324,7 +1334,7 @@ def cmd_status(args) -> None:
     )
     print(f"""  AI peer:        {hcfg.ai_peer}
   User peer:      {hcfg.peer_name or "not set"}
-  Sessions:       one per chat; scopes here: {", ".join(session_scopes(os.getcwd())) or "(none)"}
+  Sessions:       {_sessions_line(hcfg)}; scopes here: {", ".join(session_scopes(os.getcwd())) or "(none)"}
   Auto recall:    {recall}""")
 
     if not hcfg.enabled:

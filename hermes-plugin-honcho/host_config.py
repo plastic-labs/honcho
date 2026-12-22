@@ -89,6 +89,7 @@ DEAD_KEYS = (
 # Removed keys that only changed how a setting is spelled: not reported as removed.
 _FOLDED = {"environment", "base_url"}
 _LEVELS = ("minimal", "low", "medium", "high", "max")
+_SESSION_STRATEGIES_KEPT = ("per-repo", "per-directory")
 
 
 def _hosts(file: dict) -> dict:
@@ -270,6 +271,9 @@ def migrate_block(file: dict, host: str, source: dict) -> list[str]:
         legacy("dialecticReasoningLevel"),
     )
     heuristic = legacy("reasoningHeuristic")
+    # A per-repo or per-directory session strategy set on 1.x carries over; per-session is now the default and
+    # global is gone. 1.x's unset default (per-directory) does not: sessions are per chat unless set.
+    strategy = str(legacy("sessionStrategy") or "").strip().lower()
     heuristic_on = (
         (heuristic.strip().lower() not in {"0", "false", "no", "off", ""})
         if isinstance(heuristic, str)
@@ -308,6 +312,9 @@ def migrate_block(file: dict, host: str, source: dict) -> list[str]:
         drop(key)
     if recall_mode == "tools" and "autoRecall" not in block:
         put("autoRecall", False)
+    if strategy in _SESSION_STRATEGIES_KEPT:
+        put("sessionStrategy", strategy)
+        removed = [k for k in removed if k != "sessionStrategy"]
     if keep_ai_unobserved and "observeAi" not in block:
         put("observeAi", False)
     # The injection used to start at this level and climb with the message's length; now it runs at the level as

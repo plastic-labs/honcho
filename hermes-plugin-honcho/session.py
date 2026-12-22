@@ -6,11 +6,12 @@ import logging
 import queue
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from .client import get_honcho_client, spawn_context_thread
+from .client import get_honcho_client, spawn_context_thread, without_retries
 from .session_auth import (  # noqa: F401 — re-exported
     HonchoAuthError,
     HonchoCreditsError,
@@ -36,6 +37,35 @@ _SESSION_SWEEP_INTERVAL_SECONDS = 300
 # and _joined_author_peers drops its oldest session so its authors rejoin on their next write.
 _SESSION_CACHE_MAX_SIZE = 128
 _PEERS_CACHE_MAX_SIZE = 512
+# Message metadata naming the request that carried it, so a write whose reply was lost can be looked up.
+_WRITE_ID_KEY = "hermes_write_id"
+# Waits before a message write is tried again within one flush, as the SDK did before without_retries.
+_WRITE_RETRY_DELAYS = (0.5, 1.0)
+_WRITE_RETRY_AFTER_MAX = 5.0
+
+
+def _definitely_not_stored(exc: BaseException) -> bool:
+    """Whether a failed message write certainly stored nothing: Honcho refused it (4xx), or no connection was
+    ever made. A timeout, a dropped connection or a 5xx can follow a write Honcho committed (#1294)."""
+    status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
+    if isinstance(status, int) and status:
+        return 400 <= status < 500
+    import httpx
+
+    return isinstance(
+        exc.__cause__, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+    )
+
+
+def _worth_retrying_now(exc: BaseException) -> bool:
+    """Whether a failed message write may pass moments later: a 429, a 5xx or a broken connection. Not a timeout,
+    which already took the whole request timeout; the next flush looks that write up."""
+    status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
+    if isinstance(status, int) and status:
+        return status == 429 or status >= 500
+    import httpx
+
+    return isinstance(exc.__cause__, (httpx.NetworkError, httpx.RemoteProtocolError))
 
 
 @dataclass
@@ -54,6 +84,9 @@ class HonchoSession:
     _flush_lock: threading.RLock = field(
         default_factory=threading.RLock, repr=False, compare=False
     )
+
+    # Set by a write that failed briefly: the least time to wait before trying again. Guarded by _flush_lock.
+    _retry_after: float | None = field(default=None, repr=False, compare=False)
 
     def add_message(self, role: str, content: str, **kwargs: Any) -> None:
         """Add a message to the local cache."""
@@ -120,6 +153,8 @@ class HonchoSessionManager(
         self._async_thread_lock = threading.Lock()
         # Set by shutdown: no new threads after the join, late saves flush inline.
         self._shutting_down = False
+        # Set with it: ends the writer thread's retry waits.
+        self._shutdown_begun = threading.Event()
 
     @property
     def honcho(self) -> Honcho:
@@ -420,11 +455,29 @@ class HonchoSessionManager(
             session.messages.pop(0)
             excess -= 1
 
-    def _flush_session(self, session: HonchoSession) -> bool:
-        """Write unsynced messages to Honcho synchronously. The session's lock keeps the async writer and an
+    def _flush_session(
+        self, session: HonchoSession, deadline: float | None = None
+    ) -> bool:
+        """Write unsynced messages to Honcho synchronously, trying again shortly after a brief failure: at exit no
+        later flush may come. No retry starts after ``deadline``. The session's lock keeps the async writer and an
         exit-time flush_all() from posting the same batch."""
+        on_writer_thread = threading.current_thread() is self._async_thread
         with session._flush_lock:
-            return self._flush_session_locked(session)
+            for delay in (*_WRITE_RETRY_DELAYS, None):
+                session._retry_after = None
+                if self._flush_session_locked(session):
+                    return True
+                if delay is None or session._retry_after is None:
+                    break
+                wait = max(delay, session._retry_after)
+                if deadline is not None and time.monotonic() + wait >= deadline:
+                    break
+                if not on_writer_thread:
+                    time.sleep(wait)
+                elif self._shutdown_begun.wait(wait):
+                    # Never waits during shutdown: the exit flush needs this lock, and has its own budget.
+                    break
+            return False
 
     def _flush_session_before(
         self, session: HonchoSession, deadline: float | None
@@ -439,18 +492,61 @@ class HonchoSessionManager(
         if remaining <= 0 or not session._flush_lock.acquire(timeout=remaining):
             return False
         try:
-            self._flush_session(session)  # re-enters the RLock already held above
+            # Re-enters the RLock already held above.
+            self._flush_session(session, deadline)
         finally:
             session._flush_lock.release()
         return True
 
+    def _settle_unknown_write(self, session: HonchoSession) -> bool:
+        """Find out whether the last write, whose reply never came, was stored, and mark its messages synced if
+        so. A request stores all of its messages or none, so one match answers for the batch. False when Honcho
+        can't be asked: the batch then waits for the next flush rather than risk a second copy."""
+        pending = [
+            m for m in session.messages if m.get("_write_id") and not m.get("_synced")
+        ]
+        if not pending:
+            return True
+        write_id = pending[0]["_write_id"]
+
+        def _stored() -> bool:
+            page = self._sdk_session(session.honcho_session_id).messages(
+                filters={"metadata": {_WRITE_ID_KEY: write_id}}, size=1
+            )
+            return bool(list(page.items))
+
+        try:
+            stored = self._authed_call("message write check", _stored)
+        except Exception as e:
+            logger.warning(
+                "Honcho could not confirm an earlier write for %s, so it is not resent yet: %s",
+                session.key,
+                e,
+            )
+            return False
+        for m in pending:
+            m.pop("_write_id")
+            m["_synced"] = stored
+        if stored:
+            logger.info(
+                "Honcho had stored a write for %s whose reply was lost; not resending it",
+                session.key,
+            )
+        return True
+
     def _flush_session_locked(self, session: HonchoSession) -> bool:
+        if not self._settle_unknown_write(session):
+            return False
         new_messages = [m for m in session.messages if not m.get("_synced")]
         if not new_messages:
             return True
+        write_id = uuid.uuid4().hex
+        metadata: dict[str, object] = {_WRITE_ID_KEY: write_id}
+        outcome_unknown = False
 
         # Resolved inside the operation so a retry after a client rebuild gets fresh objects.
         def _sync_messages() -> int:
+            nonlocal outcome_unknown
             user_peer = self._get_or_create_peer(session.user_peer_id)
             assistant_peer = self._get_or_create_peer(session.assistant_peer_id)
             honcho_session = self._sessions_cache.get(session.honcho_session_id)
@@ -461,7 +557,9 @@ class HonchoSessionManager(
             honcho_messages = []
             for m in new_messages:
                 if m["role"] != "user":
-                    honcho_messages.append(assistant_peer.message(m["content"]))
+                    honcho_messages.append(
+                        assistant_peer.message(m["content"], metadata=metadata)
+                    )
                     continue
                 author_peer_id = m.get("author_peer_id")
                 peer = (
@@ -471,8 +569,16 @@ class HonchoSessionManager(
                     if author_peer_id
                     else user_peer
                 )
-                honcho_messages.append(peer.message(m["content"]))
-            honcho_session.add_messages(honcho_messages)
+                honcho_messages.append(peer.message(m["content"], metadata=metadata))
+            try:
+                without_retries(honcho_session).add_messages(honcho_messages)
+            except Exception as e:
+                outcome_unknown = not _definitely_not_stored(e)
+                if _worth_retrying_now(e):
+                    session._retry_after = min(
+                        getattr(e, "retry_after", None) or 0.0, _WRITE_RETRY_AFTER_MAX
+                    )
+                raise
             return len(honcho_messages)
 
         try:
@@ -487,6 +593,8 @@ class HonchoSessionManager(
             ok = False
         for msg in new_messages:
             msg["_synced"] = ok
+            if outcome_unknown and not ok:
+                msg["_write_id"] = write_id
         if ok:
             # Under the cache lock so the eviction check never iterates a list being trimmed.
             with self._cache_lock:
@@ -642,6 +750,7 @@ class HonchoSessionManager(
         joined, never abandoned."""
         with self._async_thread_lock:
             self._shutting_down = True
+            self._shutdown_begun.set()
         if self._async_thread is not None and self._async_thread.is_alive():
             self._async_queue.put(_ASYNC_SHUTDOWN)
             self._async_thread.join(timeout=max(0.0, deadline - time.monotonic()))
@@ -653,6 +762,7 @@ class HonchoSessionManager(
         HTTP timeout. Whatever stayed unsynced is counted in one warning."""
         with self._async_thread_lock:
             self._shutting_down = True
+            self._shutdown_begun.set()
         deadline = time.monotonic() + timeout
         skipped = self._flush_cached_before(deadline)
         skipped.extend(self._drain_async_queue(deadline))

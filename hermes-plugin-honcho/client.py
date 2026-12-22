@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import copy
 import hashlib
 import json
 import logging
@@ -267,9 +268,41 @@ def _behavior_fields(look: _HostLookup) -> dict[str, Any]:
         "user_peer_aliases": look.string_map("userPeerAliases"),
         "runtime_peer_prefix": look.string("runtimePeerPrefix"),
         "a2a_sessions": look.flag("a2aSessions", default=True),
+        "session_strategy": look.parsed(
+            "sessionStrategy", _session_strategy, SESSION_PER_CHAT
+        ),
+        "machine_turns": look.parsed(
+            "machineTurns", _machine_turns, MACHINE_TURNS_FULL
+        ),
         "observe_ai": _setting_on(look, "observeAi"),
         **recall_fields(look),
     }
+
+
+MACHINE_TURNS_FULL, MACHINE_TURNS_AGENT_ONLY = "full", "agent-only"
+
+SESSION_PER_CHAT, SESSION_PER_REPO, SESSION_PER_DIRECTORY = (
+    "per-chat",
+    "per-repo",
+    "per-directory",
+)
+SESSION_STRATEGIES = (SESSION_PER_CHAT, SESSION_PER_REPO, SESSION_PER_DIRECTORY)
+
+
+def _session_strategy(value: Any) -> str:
+    text = str(value).strip().lower()
+    if text == "per-session":  # 1.x's name for one session per chat
+        return SESSION_PER_CHAT
+    if text not in SESSION_STRATEGIES:
+        raise ValueError(value)
+    return text
+
+
+def _machine_turns(value: Any) -> str:
+    text = str(value).strip().lower()
+    if text not in (MACHINE_TURNS_FULL, MACHINE_TURNS_AGENT_ONLY):
+        raise ValueError(value)
+    return text
 
 
 def _setting_on(look: _HostLookup, key: str) -> bool:
@@ -340,6 +373,10 @@ class HonchoClientConfig:
     enabled: bool = False
     # Bot-authored DMs write into their own session per sender bot.
     a2a_sessions: bool = True
+    # Which chats share a Honcho session: each its own ("per-chat"), or all in one git repo or directory.
+    session_strategy: str = SESSION_PER_CHAT
+    # What an automated run (one-shot, Kanban, cron, webhook) saves: "full", or "agent-only" for its reply alone.
+    machine_turns: str = MACHINE_TURNS_FULL
     # Whether Honcho models the agent's own peer from its messages (observeAi). Off, only the user is modelled.
     observe_ai: bool = True
     # The automatic per-turn chat injection: off leaves Honcho to its tools; its level and every how many turns.
@@ -459,13 +496,29 @@ class HonchoClientConfig:
         )
 
     @classmethod
-    def resolve_session_name(cls, session_id: str | None = None) -> str | None:
-        """One Honcho session per Hermes chat, named by its Hermes session id on every surface (CLI, Desktop/TUI,
-        Telegram, Discord, ...): /new and /resume move it, compression keeps it. None without a session id."""
+    def resolve_session_name(
+        cls,
+        session_id: str | None = None,
+        *,
+        strategy: str = SESSION_PER_CHAT,
+        cwd: str | None = None,
+    ) -> str | None:
+        """By default one Honcho session per Hermes chat, named by its Hermes session id on every surface (CLI,
+        Desktop/TUI, Telegram, Discord, ...): /new and /resume move it, compression keeps it. ``per-repo`` and
+        ``per-directory`` name it after the chat's git repository or working directory instead, so every chat
+        there shares it; without a ``cwd`` (a messaging chat) they fall back to the chat's own session. None
+        without a name."""
         import re
 
         key = session_id or ""
+        if cwd and strategy == SESSION_PER_REPO:
+            key = _repo_name(cwd)
+        elif cwd and strategy == SESSION_PER_DIRECTORY:
+            key = Path(cwd).resolve().name
         slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", key).strip("-")
+        if not slug and key != (session_id or ""):
+            key = session_id or ""
+            slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", key).strip("-")
         return cls._enforce_session_id_limit(slug, key) if slug else None
 
 
@@ -757,6 +810,26 @@ def _build_client(config: HonchoClientConfig) -> Honcho:
         kwargs["base_url"] = re.sub(r"/v\d+/*$", "", base_url).rstrip("/")
     _register_exit_close()
     return Honcho(**kwargs)
+
+
+def without_retries(session: Any) -> Any:
+    """The SDK session over a transport that sends each request once, sharing the client's connections and
+    headers. Creating messages is not idempotent, so the SDK's own retry of a timed-out one can store it again;
+    reads keep the client's retries."""
+    try:
+        from honcho import Session
+
+        if not isinstance(session, Session):
+            return session
+        client = copy.copy(session._honcho)
+        client._http = copy.copy(client._http)
+        client._http.max_retries = 0
+        once = copy.copy(session)
+        once._honcho = client
+        return once
+    except Exception:
+        logger.warning("Honcho write retries could not be turned off", exc_info=True)
+        return session
 
 
 def reset_honcho_client() -> None:
