@@ -153,6 +153,8 @@ class HonchoSessionManager(
         self._async_thread_lock = threading.Lock()
         # Set by shutdown: no new threads after the join, late saves flush inline.
         self._shutting_down = False
+        # Set with it: ends a retry wait that began before shutdown.
+        self._shutdown_begun = threading.Event()
 
     @property
     def honcho(self) -> Honcho:
@@ -459,6 +461,7 @@ class HonchoSessionManager(
         """Write unsynced messages to Honcho synchronously, trying again shortly after a brief failure: at exit no
         later flush may come. No retry starts after ``deadline``. The session's lock keeps the async writer and an
         exit-time flush_all() from posting the same batch."""
+        already_closing = self._shutting_down
         with session._flush_lock:
             for delay in (*_WRITE_RETRY_DELAYS, None):
                 session._retry_after = None
@@ -469,7 +472,10 @@ class HonchoSessionManager(
                 wait = max(delay, session._retry_after)
                 if deadline is not None and time.monotonic() + wait >= deadline:
                     break
-                time.sleep(wait)
+                if already_closing:
+                    time.sleep(wait)
+                elif self._shutdown_begun.wait(wait):
+                    break  # let go of the lock: the exit flush sends this batch within its own budget
             return False
 
     def _flush_session_before(
@@ -743,6 +749,7 @@ class HonchoSessionManager(
         joined, never abandoned."""
         with self._async_thread_lock:
             self._shutting_down = True
+            self._shutdown_begun.set()
         if self._async_thread is not None and self._async_thread.is_alive():
             self._async_queue.put(_ASYNC_SHUTDOWN)
             self._async_thread.join(timeout=max(0.0, deadline - time.monotonic()))
@@ -754,6 +761,7 @@ class HonchoSessionManager(
         HTTP timeout. Whatever stayed unsynced is counted in one warning."""
         with self._async_thread_lock:
             self._shutting_down = True
+            self._shutdown_begun.set()
         deadline = time.monotonic() + timeout
         skipped = self._flush_cached_before(deadline)
         skipped.extend(self._drain_async_queue(deadline))
