@@ -258,7 +258,7 @@ class TestShutdownDrain:
     def test_items_queued_before_the_join_are_flushed(self, make_manager):
         mgr = make_manager()
         flushed = []
-        mgr._flush_session = lambda s: flushed.append(s.key) or True
+        mgr._flush_session = lambda s, _deadline=None: flushed.append(s.key) or True
         mgr._async_queue.put(_make_session(key="late"))
 
         mgr.shutdown()

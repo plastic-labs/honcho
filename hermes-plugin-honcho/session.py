@@ -453,10 +453,12 @@ class HonchoSessionManager(
             session.messages.pop(0)
             excess -= 1
 
-    def _flush_session(self, session: HonchoSession) -> bool:
+    def _flush_session(
+        self, session: HonchoSession, deadline: float | None = None
+    ) -> bool:
         """Write unsynced messages to Honcho synchronously, trying again shortly after a brief failure: at exit no
-        later flush may come. The session's lock keeps the async writer and an exit-time flush_all() from posting
-        the same batch."""
+        later flush may come. No retry starts after ``deadline``. The session's lock keeps the async writer and an
+        exit-time flush_all() from posting the same batch."""
         with session._flush_lock:
             for delay in (*_WRITE_RETRY_DELAYS, None):
                 session._retry_after = None
@@ -464,7 +466,10 @@ class HonchoSessionManager(
                     return True
                 if delay is None or session._retry_after is None:
                     break
-                time.sleep(max(delay, session._retry_after))
+                wait = max(delay, session._retry_after)
+                if deadline is not None and time.monotonic() + wait >= deadline:
+                    break
+                time.sleep(wait)
             return False
 
     def _flush_session_before(
@@ -480,7 +485,8 @@ class HonchoSessionManager(
         if remaining <= 0 or not session._flush_lock.acquire(timeout=remaining):
             return False
         try:
-            self._flush_session(session)  # re-enters the RLock already held above
+            # Re-enters the RLock already held above.
+            self._flush_session(session, deadline)
         finally:
             session._flush_lock.release()
         return True

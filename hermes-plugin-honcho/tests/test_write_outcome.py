@@ -225,6 +225,22 @@ def test_a_write_honcho_rejects_is_not_retried_within_the_flush(
     assert server.writes == 1
 
 
+def test_no_retry_starts_past_the_shutdown_deadline(
+    server, manager, session, monkeypatch
+):
+    """Hermes gives the exit flush a fixed budget, which other sessions' writes share."""
+    waits = []
+    monkeypatch.setattr(session_module.time, "sleep", waits.append)
+    server.faults = [(503, False)] * 9
+    manager._cache[session.key] = session
+
+    manager.flush_all(timeout=0.4)
+    assert (server.writes, waits) == (1, [])
+
+    manager.flush_all(timeout=30)
+    assert (server.writes, waits) == (4, [0.5, 1.0])
+
+
 def test_retries_within_a_flush_are_bounded(server, manager, session):
     server.faults = [(503, False)] * 9
 
