@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
-- `Honcho.outline()` (sync and async) returns a `WorkspaceOutline`: `content`, a short text map of the workspace's recently active peers, scopes and sessions to put in an agent's prompt, with `totals` and the same rows as data. `full=True` returns every one, with exact times. Needs a server with workspace outlines; an older one raises `NotFoundError`
+- `Honcho.outline()` (sync and async) returns a `WorkspaceOutline`: `content`, a short text map of the workspace's recently active peers, scopes and sessions to put in an agent's prompt, with `totals` and the same rows as data. `full=True` returns every one, with exact times. Needs a server with workspace outlines; an older one raises `NotFoundError` (#1792)
 - `held` on `Honcho.ingest_peers()` (sync and async) lists only the peers with records held for review, and `IngestPeer.held_since` says when each was held. `include_linked` on `ingest_suggestions()` also lists open same-peer suggestions whose accounts are already one peer, which a server with this change leaves out by default. (#1773)
 - `since` and `until` on `Honcho.ingest_peers()` (sync and async): each peer's `messages` counts only the records whose message is from that window, and the peers are ranked by that count. A time without a timezone is UTC. Needs a server with the window on `GET /ingest/peers` (#1759)
 - `derived` and `failed` on `IngestRecordCounts` (`Honcho.ingest_status().records`): released records whose derivation finished, and those some of whose work failed; `queued` counts only those still in flight on a server that reports them. 0 from an older server (#1762)
