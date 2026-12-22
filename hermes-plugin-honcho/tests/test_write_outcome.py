@@ -116,14 +116,20 @@ def session():
 
 
 @pytest.mark.parametrize(
-    "fault", [httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError, 502]
+    "fault, settled_at_once",
+    [
+        (httpx.ReadTimeout, False),
+        (httpx.ReadError, True),
+        (httpx.RemoteProtocolError, True),
+        (502, True),
+    ],
 )
 def test_a_write_honcho_stored_before_the_reply_was_lost_is_not_resent(
-    server, manager, session, fault
+    server, manager, session, fault, settled_at_once
 ):
     server.faults = [(fault, True)]
 
-    assert manager._flush_session(session) is False
+    assert manager._flush_session(session) is settled_at_once
     assert manager._flush_session(session) is True
 
     assert server.texts == ["hello", "hi"]
@@ -187,15 +193,43 @@ def test_nothing_is_resent_while_honcho_cannot_be_asked(server, manager, session
     assert server.texts == ["hello", "hi"]
 
 
-@pytest.mark.parametrize("fault", [429, 422, httpx.ConnectError])
+@pytest.mark.parametrize("fault", [429, httpx.ConnectError])
 def test_a_refused_write_is_resent_without_asking(server, manager, session, fault):
     server.faults = [(fault, False)]
     server.lookups_down = True
 
-    assert manager._flush_session(session) is False
     assert manager._flush_session(session) is True
 
     assert server.texts == ["hello", "hi"]
+
+
+@pytest.mark.parametrize("fault", [429, 503, httpx.ConnectError, httpx.ReadError])
+def test_the_last_turn_survives_brief_failures_as_hermes_exits(
+    server, manager, session, fault
+):
+    """`chat -q` exits right after its only turn, so no later flush would save it."""
+    server.faults = [(fault, False)] * 2
+    manager._shutting_down = True
+
+    manager.save(session)
+
+    assert server.texts == ["hello", "hi"]
+
+
+def test_a_write_honcho_rejects_is_not_retried_within_the_flush(
+    server, manager, session
+):
+    server.faults = [(422, False)]
+
+    assert manager._flush_session(session) is False
+    assert server.writes == 1
+
+
+def test_retries_within_a_flush_are_bounded(server, manager, session):
+    server.faults = [(503, False)] * 9
+
+    assert manager._flush_session(session) is False
+    assert server.writes == 3
 
 
 def test_only_message_writes_lose_the_sdk_retries(server, manager, session):

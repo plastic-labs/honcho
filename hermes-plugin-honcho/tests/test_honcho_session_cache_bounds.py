@@ -19,7 +19,7 @@ from hermes_plugin_honcho.session import (
     HonchoSession,
     HonchoSessionManager,
 )
-from honcho.http.exceptions import RateLimitError
+from honcho.http.exceptions import UnprocessableEntityError
 
 
 def _session(key="k", honcho_session_id=None):
@@ -278,7 +278,7 @@ def _failing_then_recording_uploads(mgr, session):
     uploads = []
 
     def refuse(messages):
-        raise RateLimitError("upload refused")
+        raise UnprocessableEntityError("upload refused")
 
     mgr._get_or_create_peer = lambda peer_id: SimpleNamespace(
         message=lambda content, **_: content

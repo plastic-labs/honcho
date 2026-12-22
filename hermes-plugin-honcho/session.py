@@ -39,6 +39,9 @@ _SESSION_CACHE_MAX_SIZE = 128
 _PEERS_CACHE_MAX_SIZE = 512
 # Message metadata naming the request that carried it, so a write whose reply was lost can be looked up.
 _WRITE_ID_KEY = "hermes_write_id"
+# Waits before a message write is tried again within one flush, as the SDK did before without_retries.
+_WRITE_RETRY_DELAYS = (0.5, 1.0)
+_WRITE_RETRY_AFTER_MAX = 5.0
 
 
 def _definitely_not_stored(exc: BaseException) -> bool:
@@ -52,6 +55,17 @@ def _definitely_not_stored(exc: BaseException) -> bool:
     return isinstance(
         exc.__cause__, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
     )
+
+
+def _worth_retrying_now(exc: BaseException) -> bool:
+    """Whether a failed message write may pass moments later: a 429, a 5xx or a broken connection. Not a timeout,
+    which already took the whole request timeout; the next flush looks that write up."""
+    status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
+    if isinstance(status, int) and status:
+        return status == 429 or status >= 500
+    import httpx
+
+    return isinstance(exc.__cause__, (httpx.NetworkError, httpx.RemoteProtocolError))
 
 
 @dataclass
@@ -70,6 +84,9 @@ class HonchoSession:
     _flush_lock: threading.RLock = field(
         default_factory=threading.RLock, repr=False, compare=False
     )
+
+    # Set by a write that failed briefly: the least time to wait before trying again. Guarded by _flush_lock.
+    _retry_after: float | None = field(default=None, repr=False, compare=False)
 
     def add_message(self, role: str, content: str, **kwargs: Any) -> None:
         """Add a message to the local cache."""
@@ -437,10 +454,18 @@ class HonchoSessionManager(
             excess -= 1
 
     def _flush_session(self, session: HonchoSession) -> bool:
-        """Write unsynced messages to Honcho synchronously. The session's lock keeps the async writer and an
-        exit-time flush_all() from posting the same batch."""
+        """Write unsynced messages to Honcho synchronously, trying again shortly after a brief failure: at exit no
+        later flush may come. The session's lock keeps the async writer and an exit-time flush_all() from posting
+        the same batch."""
         with session._flush_lock:
-            return self._flush_session_locked(session)
+            for delay in (*_WRITE_RETRY_DELAYS, None):
+                session._retry_after = None
+                if self._flush_session_locked(session):
+                    return True
+                if delay is None or session._retry_after is None:
+                    break
+                time.sleep(max(delay, session._retry_after))
+            return False
 
     def _flush_session_before(
         self, session: HonchoSession, deadline: float | None
@@ -536,6 +561,10 @@ class HonchoSessionManager(
                 without_retries(honcho_session).add_messages(honcho_messages)
             except Exception as e:
                 outcome_unknown = not _definitely_not_stored(e)
+                if _worth_retrying_now(e):
+                    session._retry_after = min(
+                        getattr(e, "retry_after", None) or 0.0, _WRITE_RETRY_AFTER_MAX
+                    )
                 raise
             return len(honcho_messages)
 
