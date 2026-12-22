@@ -100,23 +100,9 @@ def manager(server, monkeypatch):
     )
     monkeypatch.setattr("honcho.http.client.time.sleep", lambda _s: None)
     monkeypatch.setattr(session_module, "get_honcho_client", lambda *a, **k: client)
-    manager = HonchoSessionManager(
+    return HonchoSessionManager(
         honcho=client, config=HonchoClientConfig(api_key="k", workspace_id="ws")
     )
-    manager._shutdown_begun = Waits()
-    return manager
-
-
-class Waits(threading.Event):
-    """Records the retry waits instead of sitting through them."""
-
-    def __init__(self):
-        super().__init__()
-        self.seconds: list[float] = []
-
-    def wait(self, timeout=None):
-        self.seconds.append(timeout)
-        return self.is_set()
 
 
 def _turn(session: HonchoSession, user: str = "hello", reply: str = "hi") -> None:
@@ -241,9 +227,12 @@ def test_a_write_honcho_rejects_is_not_retried_within_the_flush(
     assert server.writes == 1
 
 
-def test_no_retry_starts_past_the_shutdown_deadline(server, manager, session):
+def test_no_retry_starts_past_the_shutdown_deadline(
+    server, manager, session, monkeypatch
+):
     """Hermes gives the exit flush a fixed budget, which other sessions' writes share."""
-    waits = manager._shutdown_begun.seconds
+    waits: list[float] = []
+    monkeypatch.setattr(session_module.time, "sleep", waits.append)
     server.faults = [(503, False)] * 9
     manager._cache[session.key] = session
 
@@ -254,27 +243,36 @@ def test_no_retry_starts_past_the_shutdown_deadline(server, manager, session):
     assert (server.writes, waits) == (4, [0.5, 1.0])
 
 
-def test_shutdown_ends_the_background_writers_retry_wait(
-    server, manager, session, monkeypatch
+@pytest.mark.parametrize("starts", ["before-shutdown", "after-shutdown"])
+def test_the_background_writer_never_waits_to_retry_during_shutdown(
+    server, manager, session, monkeypatch, starts
 ):
-    """The writer holds the session's lock while it waits, and the exit flush needs that lock."""
-    monkeypatch.undo()
+    """It would hold the session's lock through the wait, and the exit flush needs that lock."""
+    monkeypatch.undo()  # real sleeps
     monkeypatch.setattr(
         session_module, "get_honcho_client", lambda *a, **k: manager._honcho
     )
-    monkeypatch.setattr(session_module, "_WRITE_RETRY_DELAYS", (20.0, 20.0))
-    manager._shutdown_begun = threading.Event()
-    manager._cache[session.key] = session
+    monkeypatch.setattr(session_module, "_WRITE_RETRY_DELAYS", (4.0, 4.0))
     server.faults = [(503, False)]
-
-    manager.save(session)
-    deadline = time.monotonic() + 5
-    while not server.writes and time.monotonic() < deadline:
-        time.sleep(0.01)
+    flushed = []
+    writer = threading.Thread(
+        target=lambda: flushed.append(manager._flush_session(session)), daemon=True
+    )
+    manager._async_thread = writer
+    manager._cache[session.key] = session
+    if starts == "after-shutdown":
+        manager._shutting_down = True
+        manager._shutdown_begun.set()
     started = time.monotonic()
-    manager.shutdown(timeout=5)
+    writer.start()
+    writer.join(timeout=0.3)
+    assert server.writes == 1
+    assert writer.is_alive() is (starts == "before-shutdown")
 
-    assert time.monotonic() - started < 3
+    manager.shutdown(timeout=3)
+
+    assert time.monotonic() - started < 2
+    assert flushed == [False]
     assert server.texts == ["hello", "hi"]
 
 

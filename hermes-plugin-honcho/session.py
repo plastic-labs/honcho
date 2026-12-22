@@ -153,7 +153,7 @@ class HonchoSessionManager(
         self._async_thread_lock = threading.Lock()
         # Set by shutdown: no new threads after the join, late saves flush inline.
         self._shutting_down = False
-        # Set with it: ends a retry wait that began before shutdown.
+        # Set with it: ends the writer thread's retry waits.
         self._shutdown_begun = threading.Event()
 
     @property
@@ -461,7 +461,7 @@ class HonchoSessionManager(
         """Write unsynced messages to Honcho synchronously, trying again shortly after a brief failure: at exit no
         later flush may come. No retry starts after ``deadline``. The session's lock keeps the async writer and an
         exit-time flush_all() from posting the same batch."""
-        already_closing = self._shutting_down
+        on_writer_thread = threading.current_thread() is self._async_thread
         with session._flush_lock:
             for delay in (*_WRITE_RETRY_DELAYS, None):
                 session._retry_after = None
@@ -472,10 +472,11 @@ class HonchoSessionManager(
                 wait = max(delay, session._retry_after)
                 if deadline is not None and time.monotonic() + wait >= deadline:
                     break
-                if already_closing:
+                if not on_writer_thread:
                     time.sleep(wait)
                 elif self._shutdown_begun.wait(wait):
-                    break  # let go of the lock: the exit flush sends this batch within its own budget
+                    # Never waits during shutdown: the exit flush needs this lock, and has its own budget.
+                    break
             return False
 
     def _flush_session_before(
