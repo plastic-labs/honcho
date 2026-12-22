@@ -4,11 +4,11 @@ An outline lists who and what is in a workspace: its peers, scopes and sessions,
 with counts and the time each was last active. It reads names, memberships and
 message indexes, never message text.
 
-Honcho stores no last-active time, so the latest message of each session and peer is
-read with one backward index scan that stops at its first row. The cost grows with
-the number of sessions, peers and scope memberships, not with the number of
-messages. Messages are counted only for the sessions an outline lists, because a
-count does read every message.
+Honcho stores no last-active time. The default outline finds what was active from the
+workspace's newest messages, which it reads in time order from
+ix_messages_tenant_workspace_recent, so its cost doesn't grow with the workspace. Only
+when those don't fill a list does it look up the last message of each remaining row,
+one backward index scan each. A full outline reads the whole index once.
 
 No query here joins two lists of the workspace, such as its memberships and its
 sessions. For most workspaces the planner expects one row from each, so it would pick
@@ -18,9 +18,22 @@ read once instead, and checked with ``NOT IN``.
 
 from collections import defaultdict
 from collections.abc import Collection
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import ColumnElement, ScalarSelect, Select, and_, func, or_, select
+from sqlalchemy import (
+    ARRAY,
+    TEXT,
+    ColumnElement,
+    ScalarSelect,
+    Select,
+    and_,
+    any_,
+    func,
+    literal,
+    or_,
+    select,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, aliased
 
@@ -42,6 +55,20 @@ DEFAULT_OUTLINE_ROWS = 40
 
 # How many participants the default outline names per session.
 DEFAULT_OUTLINE_PARTICIPANTS = 3
+
+# How many of the newest messages the default outline reads to find what was recently
+# active. The second, larger read is for a large workspace whose newest messages come
+# from only a few sessions, such as right after an import.
+RECENT_MESSAGES = 20_000
+MORE_RECENT_MESSAGES = 200_000
+
+# With no more peers and sessions than this in total, looking up the last message of
+# each one costs less than the larger read.
+FEW_ROWS = 5_000
+
+# How many sessions to look for scopes in first, newest first. Enough to fill the list
+# for most workspaces.
+RECENT_SCOPE_SESSIONS = 1_000
 
 # Callers set message times, from clocks that can run a little ahead of this server's.
 # A time up to this far ahead is read as now. A message dated later than that is no
@@ -138,12 +165,22 @@ def _listed_message(workspace_name: str) -> ColumnElement[bool]:
     )
 
 
-def _listed_membership(workspace_name: str) -> ColumnElement[bool]:
-    """Memberships that haven't ended, in the sessions an outline lists."""
+def _membership(workspace_name: str) -> ColumnElement[bool]:
+    """Memberships that haven't ended.
+
+    Doesn't check the session, which the caller does.
+    """
     return and_(
         models.SessionPeer.tenant_id == models.scoped_tenant_id(),
         models.SessionPeer.workspace_name == workspace_name,
         models.SessionPeer.left_at.is_(None),
+    )
+
+
+def _listed_membership(workspace_name: str) -> ColumnElement[bool]:
+    """Memberships that haven't ended, in the sessions an outline lists."""
+    return and_(
+        _membership(workspace_name),
         models.SessionPeer.session_name.not_in(_unlisted_sessions(workspace_name)),
     )
 
@@ -174,6 +211,137 @@ async def _get_totals(db: AsyncSession, workspace_name: str) -> schemas.OutlineT
     return schemas.OutlineTotals(peers=peers, sessions=sessions, scopes=scopes)
 
 
+@dataclass
+class _Unlisted:
+    """What an outline leaves out."""
+
+    sessions: set[str]
+    peers: set[str]
+    # Messages from these are left out too. The rest of `peers` sent real ones.
+    deleted_peers: set[str]
+
+
+async def _get_unlisted(db: AsyncSession, workspace_name: str) -> _Unlisted:
+    sessions = await db.scalars(_unlisted_sessions(workspace_name))
+    peers = await db.execute(
+        _unlisted_peers(workspace_name).add_columns(models.Peer.deleted_at.is_not(None))
+    )
+    unlisted = _Unlisted(set(sessions), set(), set())
+    for name, deleted in peers:
+        unlisted.peers.add(name)
+        if deleted:
+            unlisted.deleted_peers.add(name)
+    return unlisted
+
+
+@dataclass
+class _Activity:
+    """When sessions and peers were last active, as their messages show it.
+
+    `whole` is set if every message was read. A row that isn't here then has none.
+    """
+
+    sessions: dict[str, datetime]
+    peers: dict[str, datetime]
+    message_counts: dict[str, int]
+    whole: bool
+
+
+async def _get_activity(
+    db: AsyncSession,
+    workspace_name: str,
+    now: datetime,
+    unlisted: _Unlisted,
+    newest: int | None,
+) -> _Activity:
+    """Read activity from the `newest` messages of the workspace, or from all of them."""
+    messages = select(
+        models.Message.session_name,
+        models.Message.peer_name,
+        models.Message.created_at,
+    ).where(
+        models.Message.tenant_id == models.scoped_tenant_id(),
+        models.Message.workspace_name == workspace_name,
+        models.Message.deleted_at.is_(None),
+    )
+    if newest is not None:
+        messages = (
+            messages.where(_not_after(now))
+            .order_by(models.Message.created_at.desc())
+            .limit(newest)
+        )
+    message = messages.subquery("message").c
+    rows = await db.execute(
+        select(
+            message.session_name,
+            message.peer_name,
+            func.max(message.created_at).filter(
+                message.created_at <= now + CLOCK_ALLOWANCE
+            ),
+            func.count(),
+        ).group_by(message.session_name, message.peer_name)
+    )
+
+    activity = _Activity({}, {}, defaultdict(int), whole=True)
+    read = 0
+    for session_name, peer_name, at, count in rows:
+        read += count
+        if session_name in unlisted.sessions or peer_name in unlisted.deleted_peers:
+            continue
+        activity.message_counts[session_name] += count
+        if at is None:
+            continue
+        activity.sessions[session_name] = max(
+            at, activity.sessions.get(session_name, at)
+        )
+        if peer_name not in unlisted.peers:
+            activity.peers[peer_name] = max(at, activity.peers.get(peer_name, at))
+    activity.whole = newest is None or read < newest
+    return activity
+
+
+def _newest_first(times: dict[str, datetime]) -> list[tuple[str, datetime]]:
+    return sorted(times.items(), key=lambda row: (-row[1].timestamp(), row[0]))
+
+
+async def _add_the_rest(
+    db: AsyncSession,
+    active: dict[str, datetime],
+    names: Select[tuple[str]],
+    last: ScalarSelect[datetime],
+    limit: int | None,
+    *,
+    whole: bool,
+) -> list[tuple[str, datetime | None]]:
+    """The rows of `active` newest first, then the other `names` up to `limit`.
+
+    Args:
+        active: The rows known to be active, with their last times
+        names: Selects the name of every row that can be listed
+        last: The time of a row's last message, for one row of `names`
+        limit: How many rows to return, or None for all
+        whole: Whether a row that isn't in `active` has no messages
+    """
+    rows: list[tuple[str, datetime | None]] = [*_newest_first(active)]
+    if limit is not None and len(rows) >= limit:
+        return rows[:limit]
+    (name,) = names.selected_columns
+    if whole:
+        # Any of the first names can be in `active`, so read that many more
+        first = None if limit is None else limit + len(rows)
+        others = await db.scalars(names.order_by(name).limit(first))
+        rows += [(other, None) for other in others if other not in active]
+        return rows[:limit]
+    at = last.label("last")
+    others = await db.execute(
+        names.add_columns(at)
+        .where(name.not_in([row[0] for row in rows]))
+        .order_by(at.desc().nulls_last(), name)
+        .limit(None if limit is None else limit - len(rows))
+    )
+    return rows + [(other, time) for other, time in others]
+
+
 def _latest_in_session(
     workspace_name: str, session_name: InstrumentedAttribute[str], now: datetime
 ) -> ScalarSelect[datetime]:
@@ -196,25 +364,9 @@ def _latest_in_session(
     )
 
 
-async def _get_recent_sessions(
-    db: AsyncSession, workspace_name: str, limit: int | None, now: datetime
-) -> list[tuple[str, datetime | None]]:
-    """Sessions with the time of their last message."""
-    last = _latest_in_session(workspace_name, models.Session.name, now).label("last")
-    rows = await db.execute(
-        _sessions(workspace_name)
-        .add_columns(last)
-        .order_by(last.desc().nulls_last(), models.Session.name)
-        .limit(limit)
-    )
-    return [(name, at) for name, at in rows]
-
-
-async def _get_recent_peers(
-    db: AsyncSession, workspace_name: str, limit: int | None, now: datetime
-) -> list[tuple[str, datetime | None]]:
-    """Peers with the time of the newest message each one sent."""
-    last = (
+def _latest_from_peer(workspace_name: str, now: datetime) -> ScalarSelect[datetime]:
+    """The time of the newest message a peer sent."""
+    return (
         select(models.Message.created_at)
         .where(
             _listed_message(workspace_name),
@@ -226,45 +378,67 @@ async def _get_recent_peers(
         .limit(1)
         .correlate(models.Peer)
         .scalar_subquery()
-        .label("last")
     )
-    rows = await db.execute(
-        _peers(workspace_name)
-        .add_columns(last)
-        .order_by(last.desc().nulls_last(), models.Peer.name)
-        .limit(limit)
-    )
-    return [(name, at) for name, at in rows]
 
 
-async def _get_recent_scopes(
-    db: AsyncSession, workspace_name: str, limit: int | None, now: datetime
-) -> list[tuple[str, datetime | None, int]]:
-    """Scopes with the time of the last message in their sessions, and a count."""
+def _latest_in_scope(workspace_name: str, now: datetime) -> ScalarSelect[datetime]:
+    """The time of the last message in a scope's sessions."""
     last = _latest_in_session(workspace_name, models.SessionPeer.session_name, now)
-    rows = await db.execute(
-        select(models.SessionPeer.peer_name, func.max(last), func.count())
+    return (
+        select(func.max(last))
         .where(
             _listed_membership(workspace_name),
-            models.SessionPeer.peer_name.startswith(SCOPE_PEER_PREFIX, autoescape=True),
+            models.SessionPeer.peer_name == models.Peer.name,
         )
-        .group_by(models.SessionPeer.peer_name)
+        .correlate(models.Peer)
+        .scalar_subquery()
     )
-    # A peer can have the prefix without being a scope, and a scope can be empty, so
-    # the scopes themselves are read separately
-    activity = {name: (at, count) for name, at, count in rows}
-    scopes = [
-        (name, *activity.get(name, (None, 0)))
-        for name in await db.scalars(_scopes(workspace_name))
-    ]
-    scopes.sort(
-        key=lambda scope: (
-            scope[1] is None,
-            -scope[1].timestamp() if scope[1] is not None else 0.0,
-            scope[0],
+
+
+async def _get_active_scopes(
+    db: AsyncSession,
+    workspace_name: str,
+    sessions: dict[str, datetime],
+    limit: int | None,
+) -> dict[str, datetime]:
+    """The scopes that `sessions` are in, with the time of the newest one.
+
+    With a `limit`, stops once it has that many of the most recent.
+    """
+    memberships = select(
+        models.SessionPeer.peer_name, models.SessionPeer.session_name
+    ).where(
+        _membership(workspace_name),
+        models.SessionPeer.peer_name.startswith(SCOPE_PEER_PREFIX, autoescape=True),
+    )
+    if limit is None:
+        parts = [memberships]
+    else:
+        names = [name for name, _ in _newest_first(sessions)]
+        parts = [
+            memberships.where(
+                models.SessionPeer.session_name == any_(literal(part, ARRAY(TEXT)))
+            )
+            for part in (names[:RECENT_SCOPE_SESSIONS], names[RECENT_SCOPE_SESSIONS:])
+            if part
+        ]
+
+    active: dict[str, datetime] = {}
+    for part in parts:
+        for scope, session_name in await db.execute(part):
+            at = sessions.get(session_name)
+            if at is not None:
+                active[scope] = max(at, active.get(scope, at))
+        # A peer can have the prefix without being a scope
+        scopes = await db.scalars(
+            _scopes(workspace_name).where(
+                models.Peer.name == any_(literal(list(active), ARRAY(TEXT)))
+            )
         )
-    )
-    return scopes[:limit]
+        active = {scope: active[scope] for scope in scopes}
+        if limit is not None and len(active) >= limit:
+            break
+    return active
 
 
 async def _count_sessions_by_peer(
@@ -282,35 +456,19 @@ async def _count_sessions_by_peer(
 
 
 async def _count_messages(
-    db: AsyncSession, workspace_name: str, session_names: Collection[str] | None
+    db: AsyncSession, workspace_name: str, session_names: Collection[str]
 ) -> dict[str, int]:
-    """How many messages each session has. None counts for every session."""
-    if session_names is None:
-        rows = await db.execute(
-            select(models.Message.session_name, func.count())
-            .where(_listed_message(workspace_name))
-            .group_by(models.Message.session_name)
-        )
-        return {name: count for name, count in rows}
-
-    # The order doesn't change the count. It makes the planner read each session from
-    # uq_messages_tenant_id_ws_session_seq; without it, one that expects few messages
-    # in the workspace can read them all from another index.
-    in_session = (
-        select(models.Message.id)
+    """How many messages each session has."""
+    # One GROUP BY, so that the planner can choose: a few small sessions are read from
+    # their own index entries, and ones that hold much of the workspace from
+    # ix_messages_tenant_workspace_recent, which has all this needs.
+    rows = await db.execute(
+        select(models.Message.session_name, func.count())
         .where(
             _listed_message(workspace_name),
-            models.Message.session_name == models.Session.name,
+            models.Message.session_name.in_(session_names),
         )
-        .order_by(models.Message.seq_in_session)
-        .correlate(models.Session)
-        .subquery()
-    )
-    count = select(func.count()).select_from(in_session).scalar_subquery()
-    rows = await db.execute(
-        _sessions(workspace_name)
-        .add_columns(count)
-        .where(models.Session.name.in_(session_names))
+        .group_by(models.Message.session_name)
     )
     return {name: count for name, count in rows}
 
@@ -337,12 +495,22 @@ async def _get_participants(
             order_by=(models.SessionPeer.joined_at, models.SessionPeer.peer_name),
         )
         .label("position"),
-    ).where(
-        _listed_membership(workspace_name),
-        models.SessionPeer.peer_name.not_in(_unlisted_peers(workspace_name)),
     )
-    if session_names is not None:
-        members = members.where(models.SessionPeer.session_name.in_(session_names))
+    if session_names is None:
+        members = members.where(
+            _listed_membership(workspace_name),
+            models.SessionPeer.peer_name.not_in(_unlisted_peers(workspace_name)),
+        )
+    else:
+        # Few enough members to look up each one, rather than read what to leave out
+        members = members.where(
+            _membership(workspace_name),
+            models.SessionPeer.session_name.in_(session_names),
+            _peers(workspace_name)
+            .where(models.Peer.name == models.SessionPeer.peer_name)
+            .correlate(models.SessionPeer)
+            .exists(),
+        )
     ranked = members.subquery("members")
     stmt = select(ranked).order_by(ranked.c.session_name, ranked.c.position)
     if limit is not None:
@@ -384,14 +552,66 @@ async def get_outline_rows(
         raise outline_too_large(entries)
 
     limit = None if full else DEFAULT_OUTLINE_ROWS
-    peers = await _get_recent_peers(db, workspace_name, limit, now)
-    scopes = await _get_recent_scopes(db, workspace_name, limit, now)
-    sessions = await _get_recent_sessions(db, workspace_name, limit, now)
 
-    peer_names = None if full else [name for name, _ in peers]
+    def fills_lists(activity: _Activity, scopes: dict[str, datetime]) -> bool:
+        return limit is not None and (
+            len(activity.peers) >= min(limit, totals.peers)
+            and len(activity.sessions) >= min(limit, totals.sessions)
+            and len(scopes) >= min(limit, totals.scopes)
+        )
+
+    unlisted = await _get_unlisted(db, workspace_name)
+    activity = await _get_activity(
+        db, workspace_name, now, unlisted, None if full else RECENT_MESSAGES
+    )
+    active_scopes = await _get_active_scopes(
+        db, workspace_name, activity.sessions, limit
+    )
+    if (
+        not activity.whole
+        and totals.peers + totals.sessions > FEW_ROWS
+        and not fills_lists(activity, active_scopes)
+    ):
+        activity = await _get_activity(
+            db, workspace_name, now, unlisted, MORE_RECENT_MESSAGES
+        )
+        active_scopes = await _get_active_scopes(
+            db, workspace_name, activity.sessions, limit
+        )
+
+    peers = await _add_the_rest(
+        db,
+        activity.peers,
+        _peers(workspace_name),
+        _latest_from_peer(workspace_name, now),
+        limit,
+        whole=activity.whole,
+    )
+    scopes = await _add_the_rest(
+        db,
+        active_scopes,
+        _scopes(workspace_name),
+        _latest_in_scope(workspace_name, now),
+        limit,
+        whole=activity.whole,
+    )
+    sessions = await _add_the_rest(
+        db,
+        activity.sessions,
+        _sessions(workspace_name),
+        _latest_in_session(workspace_name, models.Session.name, now),
+        limit,
+        whole=activity.whole,
+    )
+
+    peer_names = None if full else [name for name, _ in [*peers, *scopes]]
     session_names = None if full else [name for name, _ in sessions]
     session_counts = await _count_sessions_by_peer(db, workspace_name, peer_names)
-    message_counts = await _count_messages(db, workspace_name, session_names)
+    message_counts = (
+        activity.message_counts
+        if session_names is None
+        else await _count_messages(db, workspace_name, session_names)
+    )
     participants, participant_counts = await _get_participants(
         db,
         workspace_name,
@@ -422,10 +642,10 @@ async def get_outline_rows(
         scopes=[
             schemas.OutlineScope(
                 id=scope_name_from_peer(name),
-                session_count=count,
+                session_count=session_counts.get(name, 0),
                 last_message_at=not_in_future(at),
             )
-            for name, at, count in scopes
+            for name, at in scopes
         ],
         sessions=[
             schemas.OutlineSession(

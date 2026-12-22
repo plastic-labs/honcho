@@ -319,6 +319,63 @@ async def test_large_workspace_fits_the_default_and_is_whole_in_full(
     assert "more" not in full["content"]
 
 
+@pytest.mark.parametrize(
+    ("recent", "more", "few_rows"),
+    [
+        # looks up every row the newest message doesn't show
+        (1, 1, 1000),
+        # reads more messages first, and looks up what they don't show
+        (1, 3, 0),
+        # the larger read has them all
+        (1, 1000, 0),
+    ],
+)
+def test_default_is_the_same_however_few_messages_it_reads(
+    client: TestClient,
+    workspace: str,
+    monkeypatch: pytest.MonkeyPatch,
+    recent: int,
+    more: int,
+    few_rows: int,
+):
+    def rows() -> dict[str, Any]:
+        outline = _get(client, workspace)
+        for row in [*outline["peers"], *outline["scopes"], *outline["sessions"]]:
+            at = row["last_message_at"]
+            # a time a little ahead is given as the time of the request
+            if at is not None and _time(at) > NOW:
+                row["last_message_at"] = "now"
+        return {part: outline[part] for part in outline if part != "content"}
+
+    expected = rows()
+    monkeypatch.setattr(outline_crud, "RECENT_MESSAGES", recent)
+    monkeypatch.setattr(outline_crud, "MORE_RECENT_MESSAGES", more)
+    monkeypatch.setattr(outline_crud, "FEW_ROWS", few_rows)
+    assert rows() == expected
+
+
+@pytest.mark.parametrize("full", [False, True])
+async def test_a_session_is_as_recent_as_its_newest_message(
+    client: TestClient, db_session: AsyncSession, full: bool
+):
+    """Older messages can be added after newer ones, such as by an import."""
+    db_session.add(models.Workspace(name="backfilled"))
+    await db_session.flush()
+    seed = _Seed("backfilled")
+    seed.peer("ana")
+    seed.scope("team")
+    seed.session(
+        "backfilled",
+        ("ana", scope_peer_name("team")),
+        (("ana", _hours_ago(1)), ("ana", _hours_ago(90))),
+    )
+    await seed.flush(db_session)
+
+    outline = _get(client, "backfilled", full=full)
+    for kind in ("peers", "scopes", "sessions"):
+        assert _time(outline[kind][0]["last_message_at"]) == _hours_ago(1)
+
+
 def test_full_is_refused_above_the_limit(
     client: TestClient, workspace: str, monkeypatch: pytest.MonkeyPatch
 ):
