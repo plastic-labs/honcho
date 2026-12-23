@@ -131,7 +131,7 @@ export function register(server: McpServer, ctx: ToolContext) {
     },
     async ({ workspace_id, observed_id, observer_id, page: pageNum, size }) => {
       try {
-        const page = await ctx.clientFor(workspace_id).dreams({
+        const page = await ctx.readerFor(workspace_id).dreams({
           observed: observed_id,
           observer: observer_id,
           page: pageNum,
@@ -174,7 +174,7 @@ export function register(server: McpServer, ctx: ToolContext) {
     },
     async ({ workspace_id, dream_id }) => {
       try {
-        const detail = await ctx.clientFor(workspace_id).getDream(dream_id)
+        const detail = await ctx.readerFor(workspace_id).getDream(dream_id)
         return textResult(formatDreamDetail(detail))
       } catch (e) {
         return dreamFailure(ctx, `Failed to get dream ${dream_id}`, e)
@@ -203,7 +203,7 @@ export function register(server: McpServer, ctx: ToolContext) {
     },
     async ({ workspace_id }) => {
       try {
-        const status = await ctx.clientFor(workspace_id).queueStatus()
+        const status = await ctx.readerFor(workspace_id).queueStatus()
         return textResult(status)
       } catch (e) {
         return failedResult(ctx, `Failed to get queue status`, e)

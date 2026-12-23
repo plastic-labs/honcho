@@ -121,7 +121,7 @@ export function register(server: McpServer, ctx: ToolContext) {
     async ({ workspace_id, page: pageNum, size, reverse }) => {
       try {
         const page = await ctx
-          .clientFor(workspace_id)
+          .readerFor(workspace_id)
           .sessions({ page: pageNum, size, reverse })
         return textResult({
           sessions: page.items.map((s) => ({ id: s.id })),
@@ -322,7 +322,7 @@ export function register(server: McpServer, ctx: ToolContext) {
     },
     async ({ workspace_id, session_id }) => {
       try {
-        const session = await ctx.clientFor(workspace_id).session(session_id)
+        const session = await ctx.readerFor(workspace_id).session(session_id)
         const peers = await session.peers()
         return textResult(peers.map((p) => p.id))
       } catch (e) {
@@ -351,7 +351,7 @@ export function register(server: McpServer, ctx: ToolContext) {
     },
     async ({ workspace_id, session_id }) => {
       try {
-        const session = await ctx.clientFor(workspace_id).session(session_id)
+        const session = await ctx.readerFor(workspace_id).session(session_id)
         const [peers, messagePage, summaries] = await Promise.all([
           session.peers(),
           session.messages(),
@@ -462,7 +462,7 @@ export function register(server: McpServer, ctx: ToolContext) {
     },
     async ({ workspace_id, session_id, receipt_id }) => {
       try {
-        const honcho = ctx.clientFor(workspace_id)
+        const honcho = ctx.readerFor(workspace_id)
         const receipt = await honcho.http.get<WriteReceiptResponse>(
           `/v3/workspaces/${honcho.workspaceId}/sessions/${session_id}/receipts/${receipt_id}`
         )
@@ -518,7 +518,7 @@ export function register(server: McpServer, ctx: ToolContext) {
       reverse,
     }) => {
       try {
-        const session = await ctx.clientFor(workspace_id).session(session_id)
+        const session = await ctx.readerFor(workspace_id).session(session_id)
         const page = await session.messages({
           filters,
           page: pageNum,
@@ -558,7 +558,7 @@ export function register(server: McpServer, ctx: ToolContext) {
     },
     async ({ workspace_id, session_id, message_id }) => {
       try {
-        const session = await ctx.clientFor(workspace_id).session(session_id)
+        const session = await ctx.readerFor(workspace_id).session(session_id)
         const message = await session.getMessage(message_id)
         return textResult(formatMessage(message))
       } catch (e) {
@@ -630,7 +630,7 @@ export function register(server: McpServer, ctx: ToolContext) {
       limit_to_session,
     }) => {
       try {
-        const session = await ctx.clientFor(workspace_id).session(session_id)
+        const session = await ctx.readerFor(workspace_id).session(session_id)
         const context = await session.context({
           summary,
           tokens,

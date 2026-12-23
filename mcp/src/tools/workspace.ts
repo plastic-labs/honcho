@@ -62,7 +62,7 @@ export function register(server: McpServer, ctx: ToolContext) {
     },
     async ({ workspace_id }) => {
       try {
-        const honcho = ctx.clientFor(workspace_id)
+        const honcho = ctx.readerFor(workspace_id)
         const [metadata, configuration, peerPage, sessionPage] =
           await Promise.all([
             honcho.getMetadata(),
@@ -107,7 +107,7 @@ export function register(server: McpServer, ctx: ToolContext) {
     async ({ workspace_id }) => {
       const prefix = 'Failed to get workspace outline'
       try {
-        const honcho = ctx.clientFor(workspace_id)
+        const honcho = ctx.readerFor(workspace_id)
         const outline = await honcho.http.get<{ content: string }>(
           `/v3/workspaces/${honcho.workspaceId}/outline`
         )
@@ -294,7 +294,7 @@ export function register(server: McpServer, ctx: ToolContext) {
         )
       }
       try {
-        const honcho = ctx.clientFor(workspace_id)
+        const honcho = ctx.readerFor(workspace_id)
         const peer = peer_id ? await honcho.peer(peer_id) : null
         const messageOptions = {
           filters: message_filters,
@@ -416,7 +416,7 @@ export function register(server: McpServer, ctx: ToolContext) {
       include_evidence,
     }) => {
       try {
-        const client = ctx.clientFor(workspace_id)
+        const client = ctx.readerFor(workspace_id)
         const options = {
           session: session_id,
           scope,
@@ -465,14 +465,12 @@ export function register(server: McpServer, ctx: ToolContext) {
     },
     async ({ workspace_id, peer_id, session_id }) => {
       try {
-        const honcho = ctx.clientFor(workspace_id)
+        const honcho = ctx.readerFor(workspace_id)
         let metadata: Record<string, unknown>
         if (session_id) {
-          const session = await honcho.session(session_id)
-          metadata = await session.getMetadata()
+          metadata = await honcho.sessionMetadata(session_id)
         } else if (peer_id) {
-          const peer = await honcho.peer(peer_id)
-          metadata = await peer.getMetadata()
+          metadata = await honcho.peerMetadata(peer_id)
         } else {
           metadata = await honcho.getMetadata()
         }

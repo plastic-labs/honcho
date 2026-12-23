@@ -65,7 +65,7 @@ export function register(server: McpServer, ctx: ToolContext) {
     async ({ workspace_id, page: pageNum, size }) => {
       try {
         const page = await ctx
-          .clientFor(workspace_id)
+          .readerFor(workspace_id)
           .scopes({ page: pageNum, size })
         return textResult({
           scopes: page.items.map((s) => ({
@@ -211,7 +211,7 @@ export function register(server: McpServer, ctx: ToolContext) {
     },
     async ({ workspace_id, scope_id }) => {
       try {
-        const scope = existingScope(ctx.clientFor(workspace_id), scope_id)
+        const scope = existingScope(ctx.readerFor(workspace_id), scope_id)
         const status = await scope.status()
         const entries = Object.entries(status.backfillStatus)
         const counts = { pending: 0, completed: 0, failed: 0 }
@@ -256,7 +256,7 @@ export function register(server: McpServer, ctx: ToolContext) {
     },
     async ({ workspace_id, scope_id, page: pageNum, size }) => {
       try {
-        const scope = existingScope(ctx.clientFor(workspace_id), scope_id)
+        const scope = existingScope(ctx.readerFor(workspace_id), scope_id)
         const page = await scope.sessions({ page: pageNum, size })
         return textResult({
           scope_id,

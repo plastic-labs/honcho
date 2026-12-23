@@ -55,6 +55,7 @@ src/
   http.ts               # Streamable HTTP host (bun src/http.ts / Docker)
   server.ts             # createServer() — registers all tools on an McpServer
   config.ts             # HonchoConfig, parseConfig(), Honcho clients + X-Honcho-* headers
+  reader.ts             # HonchoReader, the client read-only tools use: creates nothing
   types.ts              # ToolContext, result helpers
   tools/
     workspace.ts        # inspect, outline, list, search, workspace_chat, metadata

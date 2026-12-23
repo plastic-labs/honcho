@@ -1,6 +1,7 @@
 import { Honcho } from '@honcho-ai/sdk'
 import type { ErrorEvent } from '@sentry/cloudflare'
 import pkg from '../package.json'
+import { HonchoReader } from './reader.js'
 
 export const HEADER_HOST = 'X-Honcho-Host'
 export const HEADER_PLUGIN = 'X-Honcho-Plugin'
@@ -176,13 +177,25 @@ export function createClientFactory(
   }
 }
 
-/** Both Honcho clients for one MCP request, sharing one identity header set. */
+/** The Honcho clients for one MCP request, sharing one identity header set. */
 export function honchoClients(
   config: HonchoConfig,
   headers: Record<string, string> = identityHeaders()
-): { clientFor: (workspaceId?: string) => Honcho; unscoped: Honcho } {
+): {
+  clientFor: (workspaceId?: string) => Honcho
+  readerFor: (workspaceId?: string) => HonchoReader
+  unscoped: Honcho
+} {
   return {
     clientFor: createClientFactory(config, headers),
+    readerFor: (workspaceId) =>
+      new HonchoReader({
+        apiKey: config.apiKey,
+        baseURL: config.baseUrl,
+        workspaceId: resolveWorkspaceId(config, workspaceId),
+        timeout: config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        defaultHeaders: headers,
+      }),
     unscoped: createUnscopedClient(config, headers),
   }
 }
