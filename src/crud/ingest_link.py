@@ -77,9 +77,9 @@ async def in_dry_run(
     """Whether a move of these people's and accounts' records is in the dry run.
 
     True for an auto workspace where every source of an account of `peers`, and
-    of the accounts `binding_ids`, is still in its dry run, and none of those
-    accounts' records has been released for derivation (a release of another
-    source takes a session it shares whole). Read under the workspace fence,
+    of the accounts `binding_ids`, is still in its dry run, and nothing has
+    been released for derivation in a session holding their records (a release
+    of another source takes a session it shares whole). Read under the workspace fence,
     which ending a dry run and releasing records take. Each caller passes the
     people and accounts it passes `lock_memberships`, so both agree.
     """
@@ -112,17 +112,26 @@ async def in_dry_run(
     ids = sorted({a.id for a in accounts})
     if not ids:
         return True
+    # The sessions their records are in, released whole or in part: the
+    # deriver reads a session's earlier messages as context, so a released
+    # record of any account there may have read theirs.
     record = models.IngestRecord
+    theirs = select(record.session_name).where(
+        record.tenant_id == tenant_id,
+        record.workspace_name == workspace_name,
+        record.session_name.is_not(None),
+        or_(
+            record.author_binding_id.in_(ids),
+            record.participant_binding_ids.has_any(pg_array(ids)),
+        ),
+    )
     released = await db.scalar(
         select(
             exists().where(
                 record.tenant_id == tenant_id,
                 record.workspace_name == workspace_name,
                 record.derivation.in_(("pending", "queued")),
-                or_(
-                    record.author_binding_id.in_(ids),
-                    record.participant_binding_ids.has_any(pg_array(ids)),
-                ),
+                record.session_name.in_(theirs),
             )
         )
     )

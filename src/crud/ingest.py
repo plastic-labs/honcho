@@ -480,15 +480,19 @@ async def in_dry_run_now(
 
 UNWRITTEN_INITIAL_BATCHES = "ingest_unwritten_initial_batches"
 """The workspace `internal_metadata` key naming batches that ended dry runs and
-then failed to write: each entry is a batch's fingerprint and one source it was
-the initial import of (`_unwritten_entry`), whose accounts its retry still
+then failed to write: each entry is a batch's fingerprint and the sources it
+was the initial import of (`_unwritten_entry`), whose accounts its retry still
 doesn't hold. A bare fingerprint names every source of its batch."""
-_KEPT_UNWRITTEN_BATCHES = 50
+_KEPT_UNWRITTEN_BATCHES = 20
 
 
-def _unwritten_entry(fingerprint: str, source: SourceKey) -> str:
-    named = hashlib.sha256("\x1f".join(source).encode()).hexdigest()[:16]
-    return f"{fingerprint}:{named}"
+def _source_digest(source: SourceKey) -> str:
+    return hashlib.sha256("\x1f".join(source).encode()).hexdigest()[:16]
+
+
+def _unwritten_entry(fingerprint: str, sources: Iterable[SourceKey]) -> str:
+    """One entry per batch, so the oldest batches are let go whole."""
+    return f"{fingerprint}:{'.'.join(sorted(_source_digest(s) for s in sources))}"
 
 
 def batch_fingerprint(batch: schemas.IngestBatch) -> str:
@@ -519,7 +523,7 @@ async def remember_unwritten_initial_batch(
     matches nothing but that same batch, which after a successful retry is all
     duplicates.
     """
-    entries = [_unwritten_entry(fingerprint, source) for source in sorted(sources)]
+    entry = _unwritten_entry(fingerprint, sources)
     workspace = models.Workspace
     row = (
         await db.execute(
@@ -537,8 +541,14 @@ async def remember_unwritten_initial_batch(
         return
     metadata: dict[str, Any] = row.internal_metadata or {}
     noted = cast(list[Any], metadata.get(UNWRITTEN_INITIAL_BATCHES) or [])
-    kept: list[str] = [f for f in noted if isinstance(f, str) and f not in entries]
-    kept = [*kept, *entries][-_KEPT_UNWRITTEN_BATCHES:]
+    kept: list[str] = [
+        f
+        for f in noted
+        if isinstance(f, str)
+        and f != fingerprint
+        and not f.startswith(f"{fingerprint}:")
+    ]
+    kept = [*kept, entry][-_KEPT_UNWRITTEN_BATCHES:]
     await db.execute(
         update(workspace)
         .where(workspace.tenant_id == models.scoped_tenant_id(), workspace.id == row.id)
@@ -573,7 +583,11 @@ async def _unwritten_sources(
     fingerprint = batch_fingerprint(batch)
     if fingerprint in noted:
         return sources
-    return frozenset(s for s in sources if _unwritten_entry(fingerprint, s) in noted)
+    digests: set[str] = set()
+    for entry in cast(list[Any], noted):
+        if isinstance(entry, str) and entry.startswith(f"{fingerprint}:"):
+            digests.update(entry.split(":", 1)[1].split("."))
+    return frozenset(s for s in sources if _source_digest(s) in digests)
 
 
 async def ingest_batch(

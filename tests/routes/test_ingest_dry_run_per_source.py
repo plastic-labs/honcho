@@ -534,3 +534,68 @@ async def test_a_release_ends_an_instance_stored_after_it_read_the_sources(
         state = await _state(db, workspace)
     assert not state.on(*GITHUB)
     assert not state.on(*other)
+
+
+def test_an_unlink_waits_once_its_records_session_is_being_derived(
+    client: TestClient,
+) -> None:
+    """Another source's record released into the session may have read them."""
+    workspace = _workspace(client)
+    slack = ("slack", "team1")
+    _ingest(
+        client,
+        workspace,
+        _record("d1", author=ALEX, session_id="shared"),
+        _record("s1", slack, author=("s-u1", "alex.s")),
+    )
+    peers = _peers(client, workspace)
+    linked = client.post(
+        f"/v3/workspaces/{workspace}/ingest/link",
+        json={"peers": [peers["alex.s"], peers["Alex"]]},
+    )
+    assert linked.status_code == 200, linked.text
+    _ingest(
+        client,
+        workspace,
+        _record(
+            "g1",
+            GITHUB,
+            author=("g9", "someone"),
+            session_id="shared",
+            created_at="2026-11-04T21:00:00Z",
+        ),
+        derive="now",
+    )
+
+    refused = client.post(
+        f"/v3/workspaces/{workspace}/ingest/unlink",
+        json={
+            "peer": peers["alex.s"],
+            "account": {"source": "discord", "source_instance": "guild1", "id": "u1"},
+        },
+    )
+
+    assert refused.status_code == 409, refused.text
+
+
+@pytest.mark.asyncio
+async def test_a_retry_keeps_every_source_of_a_wide_batch(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    from src import schemas
+    from src.crud import ingest as ingest_crud
+
+    workspace = _workspace(client)
+    sources = [("discord", f"guild{n}") for n in range(60)]
+    batch = schemas.IngestBatch.model_validate(
+        {"derive": "now", "records": [_record("d1", source) for source in sources]}
+    )
+    await ingest_crud.remember_unwritten_initial_batch(
+        db_session, workspace, ingest_crud.batch_fingerprint(batch), sources
+    )
+
+    found = await ingest_crud._unwritten_sources(  # pyright: ignore[reportPrivateUsage]
+        db_session, workspace, batch, frozenset(sources)
+    )
+
+    assert found == frozenset(sources)
