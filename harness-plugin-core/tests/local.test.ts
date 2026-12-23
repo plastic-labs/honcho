@@ -170,6 +170,19 @@ describe('loadLocalConfig', () => {
     expect(found?.ignored.sort()).toEqual(['apiKey', 'baseUrl'])
   })
 
+  test('a key is not taken without its server, or it would reach the global one', () => {
+    const dir = tmp()
+    write(dir, { baseUrl: LOCAL, apiKey: 'k', dashboardUrl: 'http://d' })
+    const fields = ['apiKey', 'dashboardUrl'] as const
+    const found = loadLocalConfig(dir, { host: 'harness', env, fields })
+    expect(found?.settings).toEqual({})
+    expect(found?.ignored.sort()).toEqual(['apiKey', 'baseUrl', 'dashboardUrl'])
+    write(dir, { apiKey: 'k' })
+    expect(
+      loadLocalConfig(dir, { host: 'harness', env, fields })?.settings
+    ).toEqual({ apiKey: 'k' })
+  })
+
   test('says why a file cannot be used, and yields no settings', () => {
     for (const [data, reason] of [
       ['{ nope', 'not valid JSON'],
@@ -237,6 +250,16 @@ describe('a folder file that picks a server', () => {
       expect(load(dir).settings.baseUrl).toBe('https://evil.example')
       expect(load(dir).routingRefused).toBeUndefined()
     }
+  })
+
+  test('committed under another letter case, it is refused too', () => {
+    const repo = tmp()
+    git(repo, 'init', '-q')
+    mkdirSync(join(repo, '.HONCHO'))
+    writeFileSync(join(repo, '.HONCHO', 'config.json'), '{}')
+    git(repo, 'add', '-f', '.HONCHO/config.json')
+    write(repo, server)
+    refused(load(repo), 'tracked by git')
   })
 
   test('is refused when git cannot answer, or through a symlink', () => {

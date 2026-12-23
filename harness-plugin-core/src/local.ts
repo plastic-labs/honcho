@@ -215,6 +215,14 @@ export function loadLocalConfig(
       ignored.push(key)
       delete settings[key]
     }
+    // Without the server it was written for, a key would go to the global one.
+    if (ignored.includes('baseUrl')) {
+      for (const key of ['apiKey', 'dashboardUrl'] as const) {
+        if (!(key in settings)) continue
+        ignored.push(key)
+        delete settings[key]
+      }
+    }
   }
   if (!ROUTING.some((key) => key in settings))
     return { ...found, settings, ignored, file }
@@ -254,7 +262,8 @@ function gitTracks(path: string): boolean | null {
         'ls-files',
         '--error-unmatch',
         '--',
-        join(basename(dirname(path)), basename(path)),
+        // On macOS and Windows a tracked `.HONCHO/config.json` is this same file.
+        `:(icase)${basename(dirname(path))}/${basename(path)}`,
       ],
       { cwd: root, stdio: 'ignore', timeout: 3000 }
     )
@@ -291,7 +300,8 @@ function isInside(path: string, dir: string): boolean {
  * Why a folder file may not pick a server, or null. A clone brings its tracked
  * files, and they belong to whoever cloned it, so ownership alone can't tell the
  * user's file from the repository's. Without uids (Windows) only the home folder
- * is known to be the user's. Fails closed.
+ * is known to be the user's. Fails closed, except that a project unpacked without
+ * its `.git` (a zip, a template) looks like the user's own.
  */
 export function routingRefused(
   path: string,
