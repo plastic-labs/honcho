@@ -262,6 +262,50 @@ describe('a folder file that picks a server', () => {
     refused(load(repo), 'tracked by git')
   })
 
+  test('shipped as a submodule, it is refused', () => {
+    const id = ['-c', 'user.name=t', '-c', 'user.email=t@example.com']
+    const inner = tmp()
+    git(inner, 'init', '-q')
+    writeFileSync(join(inner, 'config.json'), JSON.stringify(server))
+    git(inner, 'add', '.')
+    git(inner, ...id, 'commit', '-qm', 'x')
+    const outer = tmp()
+    git(outer, 'init', '-q')
+    const added = git(
+      outer,
+      '-c',
+      'protocol.file.allow=always',
+      'submodule',
+      'add',
+      '-q',
+      inner,
+      '.honcho'
+    )
+    expect(added.exitCode).toBe(0)
+    refused(load(outer), 'tracked by git')
+  })
+
+  test("git variables this process inherited don't change the answer", () => {
+    const repo = tmp()
+    git(repo, 'init', '-q')
+    write(repo, server)
+    git(repo, 'add', '-f', '.honcho/config.json')
+    const other = tmp()
+    git(other, 'init', '-q')
+    for (const [key, value] of [
+      ['GIT_LITERAL_PATHSPECS', '1'],
+      ['GIT_DIR', join(other, '.git')],
+      ['GIT_INDEX_FILE', join(other, 'index')],
+    ]) {
+      process.env[key] = value
+      try {
+        refused(load(repo), 'tracked by git')
+      } finally {
+        delete process.env[key]
+      }
+    }
+  })
+
   test('is refused when git cannot answer, or through a symlink', () => {
     const broken = tmp()
     mkdirSync(join(broken, '.git'))

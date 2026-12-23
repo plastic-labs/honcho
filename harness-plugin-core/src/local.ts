@@ -251,27 +251,39 @@ function inRepository(dir: string): boolean {
   }
 }
 
-/** Whether git tracks `path`: null when git can't say (no git, a timeout). */
-function gitTracks(path: string): boolean | null {
-  const root = dirname(dirname(path))
-  if (!inRepository(root)) return false
+/** The environment without git's own variables, which can point git at another repository or index. */
+function gitEnv(): Env {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))
+  )
+}
+
+/** Whether the repository holding `dir` tracks `path` in it: null when git can't say (no git, a timeout). */
+function tracksIn(dir: string, path: string): boolean | null {
+  if (!inRepository(dir)) return false
   try {
     execFileSync(
       'git',
-      [
-        'ls-files',
-        '--error-unmatch',
-        '--',
-        // On macOS and Windows a tracked `.HONCHO/config.json` is this same file.
-        `:(icase)${basename(dirname(path))}/${basename(path)}`,
-      ],
-      { cwd: root, stdio: 'ignore', timeout: 3000 }
+      // On macOS and Windows a tracked `.HONCHO/config.json` is this same file.
+      ['ls-files', '--error-unmatch', '--', `:(icase)${path}`],
+      { cwd: dir, env: gitEnv(), stdio: 'ignore', timeout: 3000 }
     )
     return true
   } catch (error) {
     // Exit 1 is an untracked file; anything else is git failing to answer.
     return (error as { status?: number | null }).status === 1 ? false : null
   }
+}
+
+/** Whether git tracks `path`: in the repository around the folder, or in `.honcho` when that is one (a submodule). */
+function gitTracks(path: string): boolean | null {
+  const honcho = dirname(path)
+  const answers = [
+    tracksIn(dirname(honcho), `${basename(honcho)}/${basename(path)}`),
+    tracksIn(honcho, basename(path)),
+  ]
+  if (answers.includes(true)) return true
+  return answers.includes(null) ? null : false
 }
 
 /** Whether git tracks `path`. A folder file can hold a key, so it belongs in .gitignore. */
