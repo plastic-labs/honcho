@@ -84,7 +84,7 @@ export function register(server: McpServer, ctx: ToolContext) {
     async ({ workspace_id, page: pageNum, size, reverse }) => {
       try {
         const page = await ctx
-          .clientFor(workspace_id)
+          .readerFor(workspace_id)
           .peers({ page: pageNum, size, reverse })
         return textResult({
           peers: page.items.map((p) => ({ id: p.id })),
@@ -164,7 +164,7 @@ export function register(server: McpServer, ctx: ToolContext) {
       include_evidence,
     }) => {
       try {
-        const peer = await ctx.clientFor(workspace_id).peer(peer_id)
+        const peer = await ctx.readerFor(workspace_id).peer(peer_id)
         const options = {
           target: target_peer_id,
           session: session_id,
@@ -221,7 +221,7 @@ export function register(server: McpServer, ctx: ToolContext) {
     },
     async ({ workspace_id, peer_id, target_peer_id }) => {
       try {
-        const peer = await ctx.clientFor(workspace_id).peer(peer_id)
+        const peer = await ctx.readerFor(workspace_id).peer(peer_id)
         const card = await peer.getCard(target_peer_id)
         return textResult(card ?? 'No peer card found.')
       } catch (e) {
@@ -309,7 +309,7 @@ export function register(server: McpServer, ctx: ToolContext) {
       max_conclusions,
     }) => {
       try {
-        const peer = await ctx.clientFor(workspace_id).peer(peer_id)
+        const peer = await ctx.readerFor(workspace_id).peer(peer_id)
         const context = await peer.context({
           target: target_peer_id,
           searchQuery: search_query,
@@ -385,7 +385,7 @@ export function register(server: McpServer, ctx: ToolContext) {
       max_conclusions,
     }) => {
       try {
-        const peer = await ctx.clientFor(workspace_id).peer(peer_id)
+        const peer = await ctx.readerFor(workspace_id).peer(peer_id)
         const rep = await peer.representation({
           target: target_peer_id,
           session: session_id,

@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
-import type { Honcho } from '@honcho-ai/sdk'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { honchoClients } from '../config.js'
+import type { HonchoReader } from '../reader.js'
 import { register as registerPeers } from './peers.js'
 import { register as registerWorkspace } from './workspace.js'
 
@@ -123,11 +123,12 @@ test('chat reports an SDK that ignores include_evidence instead of answering Non
   // SDKs before 2.5.0 drop includeEvidence and resolve to the bare answer.
   const staleSdk = {
     peer: async () => ({ chat: async () => 'She keeps them small.' }),
-  } as unknown as Honcho
+  } as unknown as HonchoReader
   const staleServer = new McpServer({ name: 'test', version: '1.0.0' })
   registerPeers(staleServer, {
     config,
     clientFor: () => staleSdk,
+    readerFor: () => staleSdk,
     unscoped: staleSdk,
   })
   const staleClient = new Client({ name: 'test', version: '1.0.0' })

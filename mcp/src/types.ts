@@ -9,11 +9,14 @@ import { HonchoError } from '@honcho-ai/sdk'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import type { HonchoConfig } from './config.js'
+import type { HonchoReader } from './reader.js'
 
 export interface ToolContext {
   config: HonchoConfig
   /** Return a Honcho client scoped to the given workspace (or the header default). */
   clientFor: (workspaceId?: string) => Honcho
+  /** The same for tools with `readOnlyHint: true`: a client that creates nothing. */
+  readerFor: (workspaceId?: string) => HonchoReader
   /** Client used only for credential-scoped ops (list workspaces). */
   unscoped: Honcho
   /**

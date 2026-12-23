@@ -76,7 +76,7 @@ export function register(server: McpServer, ctx: ToolContext) {
       reverse,
     }) => {
       try {
-        const peer = await ctx.clientFor(workspace_id).peer(peer_id)
+        const peer = await ctx.readerFor(workspace_id).peer(peer_id)
         const scope = target_peer_id
           ? peer.conclusionsOf(target_peer_id)
           : peer.conclusions
@@ -139,7 +139,7 @@ export function register(server: McpServer, ctx: ToolContext) {
       filters,
     }) => {
       try {
-        const peer = await ctx.clientFor(workspace_id).peer(peer_id)
+        const peer = await ctx.readerFor(workspace_id).peer(peer_id)
         const scope = target_peer_id
           ? peer.conclusionsOf(target_peer_id)
           : peer.conclusions
@@ -177,7 +177,7 @@ export function register(server: McpServer, ctx: ToolContext) {
     async ({ workspace_id, conclusion_ids }) => {
       try {
         const conclusions = await ctx
-          .clientFor(workspace_id)
+          .readerFor(workspace_id)
           .conclusions.getMany(conclusion_ids)
         const found = new Set(conclusions.map((c) => c.id))
         return textResult({
@@ -224,7 +224,7 @@ export function register(server: McpServer, ctx: ToolContext) {
     },
     async ({ workspace_id, conclusion_id, page: pageNum, size }) => {
       try {
-        const page = await ctx.clientFor(workspace_id).conclusions.list({
+        const page = await ctx.readerFor(workspace_id).conclusions.list({
           filters: { source_ids: { contains: conclusion_id } },
           page: pageNum,
           size,
