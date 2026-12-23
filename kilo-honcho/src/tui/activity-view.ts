@@ -36,6 +36,16 @@ export const sidebarRows = (activity: HonchoActivity): SidebarRows => {
       details: [{ text: 'Run /honcho:setup' }],
     }
   }
+  if (activity.state === 'paused') {
+    return {
+      label: 'Paused',
+      tone: 'error',
+      details: [
+        { text: "Messages aren't being saved." },
+        { text: clampText(activity.error || '', 200) },
+      ],
+    }
+  }
   if (activity.state === 'error') {
     return {
       label: 'Error',

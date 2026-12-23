@@ -241,6 +241,12 @@ test('sidebar rows show the peer and a session link, or the session name off Hon
     '401 Unauthorized'
   )
 
+  const paused = __testing.sidebarRows(
+    activity({ state: 'paused', error: 'Insufficient credits. LINK' })
+  )
+  assert.equal(paused.label, 'Paused')
+  assert.equal(paused.details[1].text, 'Insufficient credits. LINK')
+
   const cloud = __testing.sidebarRows(
     activity({
       session: 'eri-per-directory-kilo-other-kilo',

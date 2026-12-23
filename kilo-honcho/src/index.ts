@@ -68,7 +68,7 @@ export type RuntimePluginOptions = {
 export type HostLogLevel = 'debug' | 'info' | 'warn' | 'error'
 
 /**
- * The few things the Honcho core needs from the host: where the session lives and how to log.
+ * The few things the Honcho core needs from the host: where the session lives, how to log and how to tell the user.
  * Filled from Kilo's `PluginInput`.
  */
 export type HostAdapter = {
@@ -80,6 +80,7 @@ export type HostAdapter = {
     message: string,
     extra?: Record<string, unknown>
   ) => Promise<void>
+  toast: (message: string, variant: 'info' | 'warning') => Promise<void>
 }
 
 export const hostFromPluginInput = (pluginInput: PluginInput): HostAdapter => ({
@@ -94,6 +95,11 @@ export const hostFromPluginInput = (pluginInput: PluginInput): HostAdapter => ({
         message,
         extra,
       },
+    })
+  },
+  toast: async (message, variant) => {
+    await pluginInput.client.tui.showToast({
+      body: { title: 'Honcho', message, variant, duration: 10_000 },
     })
   },
 })
@@ -364,6 +370,7 @@ export const HONCHO_COMMAND = {
     'Call honcho_status first.',
     '- If Honcho is not set up: unless I already said what Honcho should call me, ask me, then call honcho_setup with that peerName. It opens a window on my screen where I paste my API key.',
     '- If it is set up: tell me in a few lines my peer, the workspace, the session with its sessionUrl if there is one, and one line on lastInjectedContext, the memory Honcho recalled most recently.',
+    '- If it has a paused line: tell me that too, with the link.',
     'Never ask for my API key in chat, never run setup commands in a shell, and never read ~/.honcho/config.json.',
   ].join('\n'),
 }
@@ -651,6 +658,12 @@ const hasConfiguredAuth = (settings: HonchoSettings) =>
 const isAuthRejection = (error: unknown) =>
   isRecord(error) &&
   (error.status === 401 || error.name === 'AuthenticationError')
+
+// Honcho's own words, with the billing link, when the account is out of credits.
+const outOfCredits = (error: unknown) =>
+  isRecord(error) && error.status === 402
+    ? String(error.message).replace(/^Payment required:\s*/, '')
+    : undefined
 
 // Where no key window can open, the user finishes setup without the agent.
 const MANUAL_SETUP =
@@ -1587,6 +1600,21 @@ export const createHonchoCore = (host: HostAdapter, configPath?: string) => {
     hasConfiguredAuth(handle.config) &&
     !(!handle.config.apiKey && keylessRejected.has(handle.config.baseUrl))
 
+  // Why Honcho refuses messages, when the account is out of credits. Other calls still work, so only a saved message or an answer clears it.
+  let paused: string | undefined
+  const setPaused = (reason?: string) => {
+    if (reason === paused) return
+    paused = reason
+    host
+      .toast(
+        reason
+          ? `Memory is paused and messages aren't being saved. ${reason}`
+          : 'Memory is saving again. Messages from while it was paused were not saved.',
+        reason ? 'warning' : 'info'
+      )
+      .catch(() => undefined)
+  }
+
   const noteActivity = (handle: RuntimeHandle, patch: ActivityPatch) => {
     if (handle.sessionId === 'unknown-session') return Promise.resolve()
     return activity.update(handle.sessionId, {
@@ -1653,7 +1681,10 @@ export const createHonchoCore = (host: HostAdapter, configPath?: string) => {
     }
     try {
       const result = await action(await activateRuntime(input))
-      await noteActivity(handle, { state: 'active' })
+      await noteActivity(
+        handle,
+        paused ? { state: 'paused', error: paused } : { state: 'active' }
+      )
       return result
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
@@ -1672,7 +1703,14 @@ export const createHonchoCore = (host: HostAdapter, configPath?: string) => {
             } as T)
           : fallback
       }
-      await noteActivity(handle, { state: 'error', error: detail })
+      const reason = outOfCredits(error)
+      if (reason) setPaused(reason)
+      await noteActivity(
+        handle,
+        reason
+          ? { state: 'paused', error: reason }
+          : { state: 'error', error: detail }
+      )
       await log('error', 'Honcho runtime operation failed.', {
         message: detail,
         sessionId: handle.sessionId,
@@ -1712,6 +1750,7 @@ export const createHonchoCore = (host: HostAdapter, configPath?: string) => {
       sessionStrategy: handle.config.sessionStrategy,
       peerName: handle.config.peerName || defaultPeerName(),
       configured: isSetUp(handle),
+      ...(paused ? { paused: `Messages aren't being saved. ${paused}` } : {}),
       ...(isSetUp(handle) || handle.configError
         ? {}
         : { nextStep: SETUP_NEXT_STEP }),
@@ -1739,6 +1778,7 @@ export const createHonchoCore = (host: HostAdapter, configPath?: string) => {
     await runtime.session.addMessages(
       peer.message(trimmed, { metadata, createdAt })
     )
+    setPaused()
   }
 
   const captureCompletedAssistantRecord = async (
@@ -2463,6 +2503,11 @@ export const createHonchoCore = (host: HostAdapter, configPath?: string) => {
             async (runtime) => {
               const query = resolveUserMemoryQuery(runtime.config)
               const observer = userMemoryObserverPeer(runtime)
+              const response = await observer.chat(
+                question,
+                userMemoryChatOptions(runtime)
+              )
+              setPaused()
               return {
                 ok: true,
                 workspace: runtime.workspaceId,
@@ -2472,11 +2517,7 @@ export const createHonchoCore = (host: HostAdapter, configPath?: string) => {
                   query.observer === 'user'
                     ? runtime.userPeerId
                     : runtime.activeAgentPeerId,
-                response:
-                  (await observer.chat(
-                    question,
-                    userMemoryChatOptions(runtime)
-                  )) ?? '',
+                response: response ?? '',
               }
             },
             {
