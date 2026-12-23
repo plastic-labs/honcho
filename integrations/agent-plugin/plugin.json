@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "honcho",
   "displayName": "Honcho",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Persistent memory for your coding agent, powered by Honcho. Remembers who you are, what you prefer, and what you were working on across sessions, projects, and agents.",
   "author": {
     "name": "Plastic Labs",

@@ -378,6 +378,33 @@ describe('hooks', () => {
     expect(paths.some((p) => /\/sessions\/[^/]+\/peers$/.test(p))).toBe(true)
   })
 
+  test('running out of credits is told once per conversation, and so is the return', async () => {
+    writeConfig(signedIn())
+    const send = async (session_id = 'client-1') => {
+      const out = await runHook('user-prompt-submit', {
+        ...prompt('hello'),
+        session_id,
+      })
+      return out && parsed(out, 'userPromptSubmitOutput').additional_context
+    }
+    expect(await send()).toBe('')
+
+    respond = (method, path) =>
+      method === 'POST' && path.endsWith('/messages')
+        ? Response.json(
+            { detail: 'Payment required: Insufficient credits. LINK' },
+            { status: 402 }
+          )
+        : undefined
+    expect(await send()).toContain('Insufficient credits. LINK')
+    expect(await send()).toBe('')
+    expect(await send('client-2')).toContain('Insufficient credits. LINK')
+
+    respond = undefined
+    expect(await send()).toContain('saving this conversation again')
+    expect(await send()).toBe('')
+  })
+
   test('an empty prompt is ignored', async () => {
     writeConfig(signedIn())
     expect(await runHook('user-prompt-submit', prompt('   '))).toBe('')

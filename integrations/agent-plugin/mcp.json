@@ -5,7 +5,7 @@
       "type": "streamable-http",
       "url": "https://mcp.honcho.dev",
       "headers": {
-        "X-Honcho-Plugin": "agent-plugin-honcho/0.1.0"
+        "X-Honcho-Plugin": "agent-plugin-honcho/0.1.1"
       }
     }
   }

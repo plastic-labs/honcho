@@ -2,6 +2,14 @@
 
 All notable changes to the Honcho plugin for Agent Plugins clients.
 
+## [0.1.1] - Unreleased
+
+- When the Honcho account is out of credits, the agent tells you once in the
+  conversation, with the billing link, and once more when memory is saving
+  again.
+- The `honcho-memory` skill tells the agent to pass on an out-of-credits error
+  from a Honcho tool once, then carry on without memory.
+
 ## [0.1.0] - 2026-12-18
 
 First release, in the Agent Plugins 1.1 format.
