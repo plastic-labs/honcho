@@ -16,6 +16,8 @@ logger = logging.getLogger("plugins.memory.honcho.session")
 _PEER_ID_HASH_ESCALATION_LENGTHS = (8, 12, 16, 24, 32, 64)
 # Author ids the bot-mode dispatcher assigns to other Hermes profiles (tools/bot_relay.py).
 BOT_AUTHOR_PREFIX = "bot:"
+# Peers on Hermes' A2A platform, whose ids carry no prefix of their own.
+A2A_AUTHOR_PREFIX = "a2a:"
 
 
 def sanitize_peer_id(id_str: str) -> str:

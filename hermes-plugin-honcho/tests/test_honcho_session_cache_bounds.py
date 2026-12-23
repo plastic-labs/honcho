@@ -19,6 +19,7 @@ from hermes_plugin_honcho.session import (
     HonchoSession,
     HonchoSessionManager,
 )
+from honcho.http.exceptions import UnprocessableEntityError
 
 
 def _session(key="k", honcho_session_id=None):
@@ -249,7 +250,7 @@ def test_flush_does_not_resurrect_an_evicted_session():
     mgr = _manager()
     session = _session(key="gone")
     session.add_message("user", "late", _synced=False)
-    peer = SimpleNamespace(message=lambda content: content)
+    peer = SimpleNamespace(message=lambda content, **_: content)
     mgr._get_or_create_peer = lambda peer_id: peer
     mgr._sessions_cache[session.honcho_session_id] = SimpleNamespace(
         add_messages=lambda messages: None
@@ -277,10 +278,10 @@ def _failing_then_recording_uploads(mgr, session):
     uploads = []
 
     def refuse(messages):
-        raise ConnectionError("upload refused")
+        raise UnprocessableEntityError("upload refused")
 
     mgr._get_or_create_peer = lambda peer_id: SimpleNamespace(
-        message=lambda content: content
+        message=lambda content, **_: content
     )
     mgr._sessions_cache[session.honcho_session_id] = SimpleNamespace(
         add_messages=refuse

@@ -115,27 +115,30 @@ CONCLUDE_SCHEMA = _tool(
     "feeds their long-term profile (card + representation). Use this to record "
     "something durable you've learned about the peer (a stable preference, a "
     "correction, a standing constraint) so future sessions carry it forward. "
-    "You MUST pass exactly one of `conclusion` (to create), `delete_id` (to "
+    "You MUST pass exactly one of `conclusion` (to create), `delete_ids` (to "
     "delete), or `list` (to list/search); any other combination is an error. "
     "A deletion ID is an opaque server-generated string: first call with `list=true` "
-    "and optionally `query`, then pass the returned ID as `delete_id`. "
-    "Deletion exists only for "
-    "PII removal — for merely wrong facts, write a corrected conclusion instead; "
-    "Honcho self-heals contradictions over time. Listing returns the conclusions "
+    "and optionally `query`, then pass the returned IDs as `delete_ids`. "
+    "Delete a conclusion when the user asks you to, or when it is wrong, outdated or "
+    "harmful: it is the user's memory, and a wrong conclusion keeps being recalled "
+    "even after a correction is saved. Delete several at once by listing their IDs. "
+    "Write a new conclusion instead only when a fact changed over time and the old "
+    "one was true when it was made. Listing returns the conclusions "
     "Honcho derived, not the facts stated outright. To read the profile use "
     "honcho_profile, and to search what was said use honcho_search.",
     {
         "conclusion": {
             "type": "string",
-            "description": "A factual statement to persist. Provide this when creating a conclusion. Do not send it together with delete_id or list.",
+            "description": "A factual statement to persist. Provide this when creating a conclusion. Do not send it together with delete_ids or list.",
         },
-        "delete_id": {
-            "type": "string",
-            "description": "Conclusion ID to delete for PII removal. Provide this when deleting a conclusion. Do not send it together with conclusion or list. Get this id from a prior `list` call — never guess it.",
+        "delete_ids": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "IDs of the conclusions to delete, one or several. Provide this when deleting. Do not send it together with conclusion or list. Get the ids from a prior `list` call — never guess them.",
         },
         "list": {
             "type": "boolean",
-            "description": "Set to true to list or search stored conclusions (with their ids) instead of creating or deleting one. Do not send together with conclusion or delete_id.",
+            "description": "Set to true to list or search stored conclusions (with their ids) instead of creating or deleting one. Do not send together with conclusion or delete_ids.",
         },
         "query": {
             "type": "string",

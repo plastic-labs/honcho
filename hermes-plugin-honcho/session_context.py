@@ -256,7 +256,7 @@ class SessionContextMixin:
     def delete_conclusion(
         self, session_key: str, conclusion_id: str, peer: str = "user"
     ) -> bool:
-        """Delete a conclusion by ID. Use only for PII removal."""
+        """Delete a conclusion by ID: one the user wants gone, or one that is wrong or harmful."""
 
         def _delete(session: Any) -> bool:
             target_peer_id = self._resolve_peer_id(session, peer)

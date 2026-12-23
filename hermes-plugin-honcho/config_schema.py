@@ -16,6 +16,41 @@ _STORAGE = (
     or _core_schema.STORAGE_HONCHO_HOST_BLOCK
 )
 
+# A dropdown where this Hermes has one, else a text field: a missing name here would stop the whole plugin loading.
+_KIND_SELECT = getattr(_core_schema, "KIND_SELECT", None)
+_Option = getattr(_core_schema, "ProviderFieldOption", None)
+
+
+def _choice(*options: tuple[str, str, str]) -> tuple[str, dict]:
+    """The kind and extra arguments of a field with fixed values, each (value, label, description)."""
+    if _KIND_SELECT is None or _Option is None:
+        return KIND_TEXT, {}
+    return _KIND_SELECT, {"options": tuple(_Option(*o) for o in options)}
+
+
+_MACHINE_TURNS_KIND, _MACHINE_TURNS_OPTIONS = _choice(
+    ("full", "Whole turn", "Prompt and reply. Cron runs are skipped."),
+    (
+        "agent-only",
+        "Agent's reply only",
+        "The prompt is never saved as yours. Cron runs save their reply too.",
+    ),
+)
+
+_SESSION_STRATEGY_KIND, _SESSION_STRATEGY_OPTIONS = _choice(
+    ("per-chat", "One per chat", "Every Hermes chat gets its own Honcho session."),
+    (
+        "per-repo",
+        "One per git repository",
+        "Chats in the same repository share one session. Messaging chats stay one per chat.",
+    ),
+    (
+        "per-directory",
+        "One per directory",
+        "Chats in the same working directory share one session. Messaging chats stay one per chat.",
+    ),
+)
+
 
 def _field(key, label, kind, description, *, group, **kw) -> ProviderField:
     return ProviderField(
@@ -112,6 +147,26 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             "Write DMs from other bots into their own Honcho session per sender. Off skips bot-authored turns.",
             default="true",
             group="Identity",
+        ),
+        _field(
+            "sessionStrategy",
+            "Sessions",
+            _SESSION_STRATEGY_KIND,
+            "Which chats share a Honcho session: each chat its own (per-chat), or every chat in the same git "
+            "repository (per-repo) or working directory (per-directory).",
+            default="per-chat",
+            group="Identity",
+            **_SESSION_STRATEGY_OPTIONS,
+        ),
+        _field(
+            "machineTurns",
+            "Automated runs",
+            _MACHINE_TURNS_KIND,
+            "What to save from runs no person is typing in: one-shot chat -q runs, Kanban workers, cron jobs and "
+            "webhooks: full or agent-only.",
+            default="full",
+            group="Identity",
+            **_MACHINE_TURNS_OPTIONS,
         ),
         _field(
             "observeAi",

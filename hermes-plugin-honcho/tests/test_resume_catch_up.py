@@ -1,13 +1,13 @@
-"""A process's first turn waits for its dialectic the same way whether it opens a session or resumes one.
+"""A process's first turn starts its dialectic without waiting for it, whether it opens a session or resumes one.
 
 In one long-lived process, turn N's injection comes from the dialectic queued at the end of
-turn N-1. ``hermes chat --resume <id> --query ...`` starts a new process at turn N, where that
-dialectic never ran and later turns do not wait, so the resumed turn injected nothing.
+turn N-1. A process that picks a session up at turn N never ran that dialectic, so its first turn
+fires it and the following turn injects the answer.
 
-Driven through Hermes' real MemoryManager: it abandons a provider prefetch after a few seconds,
-so first-turn waits that ran inside prefetch() could never be configured longer than that.
+Driven through Hermes' real MemoryManager.
 """
 
+import sys
 import threading
 import time
 from unittest.mock import MagicMock, patch
@@ -72,48 +72,62 @@ def _memory(provider: HonchoMemoryProvider) -> MemoryManager:
     return memory
 
 
-def test_resumed_turn_injects_a_dialectic_it_waited_for():
-    provider = _provider()
-    memory = _memory(provider)
-
-    memory.on_turn_start(2, CURRENT, previous_message=PREVIOUS)
-    injected = memory.prefetch_all(CURRENT)
-
-    assert DIALECTIC_ANSWER in injected
-    # The catch-up stands in for one missed refresh; the next turn is an ordinary later turn that does not wait.
-    memory.on_turn_start(3, "Cover the edge cases.", previous_message=CURRENT)
-    assert provider._manager.dialectic_threads.count("honcho-resume-dialectic") == 1
-
-
-def test_first_turn_waits_outlast_the_memory_managers_prefetch_timeout():
-    memory = _memory(_provider())
-
-    memory.on_turn_start(1, CURRENT)
-    injected = memory.prefetch_all(CURRENT)
-
-    # Turn 1 reuses the in-flight process-start prewarm rather than starting its own dialectic.
-    assert "Generic prewarm summary." in injected
+def _land(provider: HonchoMemoryProvider) -> None:
+    provider._prefetch_thread.join(timeout=10)
+    assert not provider._prefetch_thread.is_alive()
 
 
 @pytest.mark.parametrize(
-    "turn, turn_start_kwargs",
-    [(1, {}), (2, {"previous_message": PREVIOUS})],
+    "turn, turn_start_kwargs, answer",
+    [
+        (1, {}, "Generic prewarm summary."),
+        (2, {"previous_message": PREVIOUS}, DIALECTIC_ANSWER),
+    ],
     ids=["new-session", "resumed"],
 )
-def test_first_turn_waits_are_bounded(turn, turn_start_kwargs):
-    provider = _provider()
-    provider._FIRST_TURN_BASE_TIMEOUT = provider._FIRST_TURN_DIALECTIC_CAP = 0.05
+def test_first_turn_does_not_wait_for_its_dialectic_and_the_next_turn_injects_it(
+    monkeypatch, turn, turn_start_kwargs, answer
+):
+    """The answer takes several seconds, so waiting 2 s for it delayed the turn and injected nothing (#1781)."""
+    monkeypatch.setattr(sys.modules[__name__], "LATENCY", 3.0)
+    provider = _provider(prewarm_latency=3.0)
     memory = _memory(provider)
 
     started = time.monotonic()
     memory.on_turn_start(turn, CURRENT, **turn_start_kwargs)
-    elapsed = time.monotonic() - started
-
-    assert elapsed < LATENCY
     injected = memory.prefetch_all(CURRENT)
-    assert (
-        DIALECTIC_ANSWER not in injected and "Generic prewarm summary." not in injected
-    )
+    assert time.monotonic() - started < 1.0
+    assert answer not in injected
+
+    _land(provider)
+    memory.on_turn_start(turn + 1, "Cover the edge cases.", previous_message=CURRENT)
+    assert answer in memory.prefetch_all("Cover the edge cases.")
+
+
+def test_prefetch_without_on_turn_start_does_not_wait_either():
+    provider = _provider(prewarm_latency=0.0, prewarm_answer="")
+    _land(provider)  # a prewarm still running would be reused
+    provider._turn_count = 1
+
+    started = time.monotonic()
+    assert DIALECTIC_ANSWER not in provider.prefetch(CURRENT)
+    assert time.monotonic() - started < LATENCY
+
+    _land(provider)
+    provider._turn_count = 2
+    assert DIALECTIC_ANSWER in provider.prefetch("Cover the edge cases.")
+
+
+def test_resumed_process_catches_up_once():
+    provider = _provider()
+    memory = _memory(provider)
+
+    memory.on_turn_start(2, CURRENT, previous_message=PREVIOUS)
+    memory.prefetch_all(CURRENT)
+    _land(provider)
+    memory.on_turn_start(3, "Cover the edge cases.", previous_message=CURRENT)
+
+    assert provider._manager.dialectic_threads.count("honcho-resume-dialectic") == 1
 
 
 def test_late_prewarm_does_not_replace_the_resumed_dialectic():
@@ -121,24 +135,27 @@ def test_late_prewarm_does_not_replace_the_resumed_dialectic():
     memory = _memory(provider)
 
     memory.on_turn_start(2, CURRENT, previous_message=PREVIOUS)
-    time.sleep(3 * LATENCY)  # the prewarm finishes after the resumed dialectic
+    time.sleep(5 * LATENCY)  # the prewarm finishes after the resumed dialectic
 
     injected = memory.prefetch_all(CURRENT)
     assert DIALECTIC_ANSWER in injected
     assert "Generic prewarm summary." not in injected
 
 
-def test_trivial_first_turn_leaves_the_dialectic_wait_to_the_next_turn():
+def test_trivial_first_turn_leaves_the_dialectic_to_the_next_turn():
     # The prewarm comes back empty, so no dialectic has landed when the first real question arrives.
     provider = _provider(prewarm_latency=0.0, prewarm_answer="")
+    _land(provider)  # a prewarm still running would be reused
     memory = _memory(provider)
 
     memory.on_turn_start(1, "hi")
     memory.prefetch_all("hi")
-    provider.on_turn_start(2, CURRENT)
+    memory.on_turn_start(2, CURRENT)
+    memory.prefetch_all(CURRENT)
+    _land(provider)
+    memory.on_turn_start(3, "Cover the edge cases.")
 
-    # Called directly: the turn-2 dialectic wait still runs inside prefetch(), as it always has.
-    assert DIALECTIC_ANSWER in provider.prefetch(CURRENT)
+    assert DIALECTIC_ANSWER in memory.prefetch_all("Cover the edge cases.")
 
 
 def test_a_session_hermes_says_it_is_continuing_skips_the_paid_prewarm_and_first_turn_join():
