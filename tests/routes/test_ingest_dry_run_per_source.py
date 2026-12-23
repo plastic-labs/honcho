@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from nanoid import generate as generate_nanoid
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from src import crud, models
 from src.crud.ingest_dry_run import end_dry_run, read_dry_run
@@ -397,3 +397,140 @@ async def test_ending_a_source_after_the_whole_dry_run_writes_nothing(
         )
     )
     assert list(rows) == []
+
+
+# ---------------------------------------------------------------------------
+# Sessions shared by sources, and retries
+# ---------------------------------------------------------------------------
+
+
+def test_a_waiting_record_freezes_once_its_session_is_being_derived(
+    client: TestClient,
+) -> None:
+    """The deriver reads a session's earlier messages as context."""
+    workspace = _workspace(client)
+    discord = _record("d1", session_id="shared")
+    _ingest(client, workspace, discord)
+
+    _ingest(
+        client,
+        workspace,
+        _record("g1", GITHUB, session_id="shared", created_at="2026-11-04T21:00:00Z"),
+        derive="now",
+    )
+
+    [edit] = _ingest(client, workspace, _edit(discord))
+    [delete] = _ingest(client, workspace, _delete("d1"))
+    assert edit["reason"] == delete["reason"] == "edited_after_derivation"
+
+
+def test_an_unlink_waits_once_a_shared_session_released_the_accounts_records(
+    client: TestClient,
+) -> None:
+    workspace = _workspace(client)
+    slack = ("slack", "team1")
+    _ingest(
+        client,
+        workspace,
+        _record("d1", author=ALEX, session_id="shared"),
+        _record("s1", slack, author=("s-u1", "alex.s")),
+        _record("g1", GITHUB, author=("g9", "someone"), session_id="shared"),
+    )
+    peers = _peers(client, workspace)
+    linked = client.post(
+        f"/v3/workspaces/{workspace}/ingest/link",
+        json={"peers": [peers["alex.s"], peers["Alex"]]},
+    )
+    assert linked.status_code == 200, linked.text
+    # Releases the shared session whole: Alex's Discord record too.
+    _derive(client, workspace, source="github")
+
+    refused = client.post(
+        f"/v3/workspaces/{workspace}/ingest/unlink",
+        json={
+            "peer": peers["alex.s"],
+            "account": {"source": "discord", "source_instance": "guild1", "id": "u1"},
+        },
+    )
+
+    assert refused.status_code == 409, refused.text
+
+
+@pytest.mark.asyncio
+async def test_a_retry_exempts_only_the_sources_its_first_attempt_ended(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    from src import schemas
+    from src.crud import ingest as ingest_crud
+
+    workspace = _workspace(client)
+    _ingest(client, workspace, _record("d0"), _record("g0", GITHUB))
+    _derive(client, workspace, source="github")
+    batch = schemas.IngestBatch.model_validate(
+        {
+            "derive": "now",
+            "records": [
+                _record("d1", author=("user-8", "Riley")),
+                _record("g1", GITHUB, author=("user-9", "Dana")),
+            ],
+        }
+    )
+    # The first attempt ended Discord's dry run, then failed to write.
+    await end_dry_run(db_session, workspace, [DISCORD])
+    await ingest_crud.remember_unwritten_initial_batch(
+        db_session, workspace, ingest_crud.batch_fingerprint(batch), [DISCORD]
+    )
+
+    retried = await ingest_crud.ingest_batch(db_session, workspace, batch)
+
+    discord, github = retried.results
+    assert discord.derivation == "pending"
+    assert github.derivation == "held"
+
+
+@pytest.mark.asyncio
+async def test_a_release_ends_an_instance_stored_after_it_read_the_sources(
+    client: TestClient, db_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src import schemas
+    from src.crud import ingest as ingest_crud
+    from src.crud.ingest import IngestRaced
+
+    workspace = _workspace(client)
+    _ingest(client, workspace, _record("g1", GITHUB))
+    other = ("github", "org2")
+    factory = async_sessionmaker(bind=db_engine, expire_on_commit=False)
+    from src.crud.ingest_dry_run import workspace_sources as real
+
+    reads = 0
+
+    async def first_read_misses_the_new_instance(*args: Any, **kwargs: Any):
+        nonlocal reads
+        reads += 1
+        found = await real(*args, **kwargs)
+        if reads == 1:
+            # Another import stores a new instance right after this read.
+            async with factory() as other_db:
+                batch = schemas.IngestBatch.model_validate(
+                    {"derive": "later", "records": [_record("g2", other)]}
+                )
+                await ingest_crud.ingest_batch(other_db, workspace, batch)
+        return found
+
+    monkeypatch.setattr(
+        "src.crud.ingest.workspace_sources", first_read_misses_the_new_instance
+    )
+
+    # The route retries a raced release; so does this.
+    for _ in range(3):
+        async with factory() as db:
+            try:
+                await ingest_crud.release_deferred(db, workspace, source="github")
+            except IngestRaced:
+                continue
+            break
+
+    async with factory() as db:
+        state = await _state(db, workspace)
+    assert not state.on(*GITHUB)
+    assert not state.on(*other)

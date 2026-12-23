@@ -31,6 +31,7 @@ from typing import Any
 
 from sqlalchemy import case, delete, exists, func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import array as pg_array
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import ColumnElement
@@ -76,16 +77,19 @@ async def in_dry_run(
     """Whether a move of these people's and accounts' records is in the dry run.
 
     True for an auto workspace where every source of an account of `peers`, and
-    of the accounts `binding_ids`, is still in its dry run: their stored
-    records haven't been derived on their own. Read under the workspace fence,
-    which ending a dry run takes exclusive. Each caller passes the people and
-    accounts it passes `lock_memberships`, so both agree.
+    of the accounts `binding_ids`, is still in its dry run, and none of those
+    accounts' records has been released for derivation (a release of another
+    source takes a session it shares whole). Read under the workspace fence,
+    which ending a dry run and releasing records take. Each caller passes the
+    people and accounts it passes `lock_memberships`, so both agree.
     """
     state = await read_dry_run(db, workspace_name)
     if state is None or not state.auto or state.derived_at is not None:
         return False
     if not state.ended:
+        # Nothing has been released: every release ends a dry run first.
         return True
+    tenant_id = models.scoped_tenant_id()
     binding = models.IngestPeerBinding
     matches: list[ColumnElement[bool]] = []
     if peers:
@@ -94,18 +98,35 @@ async def in_dry_run(
         matches.append(binding.id.in_(list(binding_ids)))
     if not matches:
         return True
-    sources = (
+    accounts = (
         await db.execute(
-            select(binding.source, binding.source_instance)
-            .where(
-                binding.tenant_id == models.scoped_tenant_id(),
+            select(binding.id, binding.source, binding.source_instance).where(
+                binding.tenant_id == tenant_id,
                 binding.workspace_name == workspace_name,
                 or_(*matches),
             )
-            .distinct()
         )
-    ).tuples()
-    return state.on_for_all(sources)
+    ).all()
+    if not state.on_for_all((a.source, a.source_instance) for a in accounts):
+        return False
+    ids = sorted({a.id for a in accounts})
+    if not ids:
+        return True
+    record = models.IngestRecord
+    released = await db.scalar(
+        select(
+            exists().where(
+                record.tenant_id == tenant_id,
+                record.workspace_name == workspace_name,
+                record.derivation.in_(("pending", "queued")),
+                or_(
+                    record.author_binding_id.in_(ids),
+                    record.participant_binding_ids.has_any(pg_array(ids)),
+                ),
+            )
+        )
+    )
+    return not released
 
 
 async def lock_memberships(

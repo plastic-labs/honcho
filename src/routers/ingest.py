@@ -47,7 +47,7 @@ from src.crud.ingest import (
 )
 from src.crud.ingest_decisions import decisions_query, record_account
 from src.crud.ingest_decisions import to_schema as decision_schema
-from src.crud.ingest_dry_run import read_dry_run, workspace_sources
+from src.crud.ingest_dry_run import SourceKey, read_dry_run, workspace_sources
 from src.crud.ingest_estimate import first_import, pace
 from src.crud.ingest_hold import (
     HoldOutcome,
@@ -124,7 +124,10 @@ def _sqlstate(error: DBAPIError) -> str | None:
 
 
 async def _remember_unwritten_batch(
-    db: AsyncSession, workspace_name: str, batch: schemas.IngestBatch
+    db: AsyncSession,
+    workspace_name: str,
+    batch: schemas.IngestBatch,
+    sources: frozenset[SourceKey],
 ) -> None:
     """Note a failed derive-now batch that began in the dry run.
 
@@ -137,7 +140,7 @@ async def _remember_unwritten_batch(
     try:
         async with tracked_db("ingest_unwritten_batch") as note_db:
             await remember_unwritten_initial_batch(
-                note_db, workspace_name, batch_fingerprint(batch)
+                note_db, workspace_name, batch_fingerprint(batch), sources
             )
     except Exception:
         logger.exception(
@@ -277,7 +280,7 @@ async def ingest(
         )
     except Exception:
         if began_in_dry_run and batch.derive == "now":
-            await _remember_unwritten_batch(db, workspace_id, batch)
+            await _remember_unwritten_batch(db, workspace_id, batch, began_in_dry_run)
         raise
 
     await after_commit(workspace_id, outcome)

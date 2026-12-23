@@ -466,6 +466,19 @@ describe('ingest estimate', () => {
       pending: 0,
       remaining: 0,
     })
-    expect((await client.ingestEstimate()).dryRun).toBe(false)
+    // Deriving Discord ended its dry run alone: a derive of everything would
+    // still end the rest.
+    const after = await client.ingestEstimate()
+    expect(after.sources.map((s) => [s.source, s.dryRun])).toEqual([
+      ['discord', false],
+    ])
+    expect(after.dryRun).toBe(true)
+    expect((await client.ingestEstimate({ source: 'discord' })).dryRun).toBe(
+      false
+    )
+    const status = await client.ingestStatus()
+    expect(status.dryRuns).toEqual([
+      { source: 'discord', sourceInstance: 'guild1', dryRun: false },
+    ])
   })
 })

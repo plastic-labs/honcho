@@ -34,7 +34,7 @@ import datetime
 import hashlib
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from logging import getLogger
 from typing import Any, Literal, NamedTuple, cast
@@ -479,9 +479,16 @@ async def in_dry_run_now(
 
 
 UNWRITTEN_INITIAL_BATCHES = "ingest_unwritten_initial_batches"
-"""The workspace `internal_metadata` key naming batches that ended its dry run
-and then failed to write: their retries are still the initial import."""
-_KEPT_UNWRITTEN_BATCHES = 20
+"""The workspace `internal_metadata` key naming batches that ended dry runs and
+then failed to write: each entry is a batch's fingerprint and one source it was
+the initial import of (`_unwritten_entry`), whose accounts its retry still
+doesn't hold. A bare fingerprint names every source of its batch."""
+_KEPT_UNWRITTEN_BATCHES = 50
+
+
+def _unwritten_entry(fingerprint: str, source: SourceKey) -> str:
+    named = hashlib.sha256("\x1f".join(source).encode()).hexdigest()[:16]
+    return f"{fingerprint}:{named}"
 
 
 def batch_fingerprint(batch: schemas.IngestBatch) -> str:
@@ -495,18 +502,24 @@ def batch_fingerprint(batch: schemas.IngestBatch) -> str:
 
 
 async def remember_unwritten_initial_batch(
-    db: AsyncSession, workspace_name: str, fingerprint: str
+    db: AsyncSession,
+    workspace_name: str,
+    fingerprint: str,
+    sources: Iterable[SourceKey],
 ) -> None:
-    """Note a batch that may have ended the dry run and then failed; commits.
+    """Note a batch that may have ended `sources`' dry runs and failed; commits.
 
     A batch that derives now ends its sources' dry runs in a transaction of
     its own before it writes, so a failed write leaves them ended with nothing
     of the batch stored, and its retry would arrive after them, its accounts
-    held as new ones. A batch with a noted fingerprint still counts as the one
-    that ended them. Only an auto workspace is noted, and only the latest few
-    fingerprints are kept; a stale one matches nothing but that same batch,
-    which after a successful retry is all duplicates.
+    held as new ones. A retry of a noted batch still counts as the initial
+    import of the sources noted with it, and only of those: a source whose dry
+    run had ended before the batch still holds its new accounts. Only an auto
+    workspace is noted, and only the latest few entries are kept; a stale one
+    matches nothing but that same batch, which after a successful retry is all
+    duplicates.
     """
+    entries = [_unwritten_entry(fingerprint, source) for source in sorted(sources)]
     workspace = models.Workspace
     row = (
         await db.execute(
@@ -524,8 +537,8 @@ async def remember_unwritten_initial_batch(
         return
     metadata: dict[str, Any] = row.internal_metadata or {}
     noted = cast(list[Any], metadata.get(UNWRITTEN_INITIAL_BATCHES) or [])
-    kept: list[str] = [f for f in noted if isinstance(f, str) and f != fingerprint]
-    kept = [*kept, fingerprint][-_KEPT_UNWRITTEN_BATCHES:]
+    kept: list[str] = [f for f in noted if isinstance(f, str) and f not in entries]
+    kept = [*kept, *entries][-_KEPT_UNWRITTEN_BATCHES:]
     await db.execute(
         update(workspace)
         .where(workspace.tenant_id == models.scoped_tenant_id(), workspace.id == row.id)
@@ -541,17 +554,26 @@ async def remember_unwritten_initial_batch(
     await db.commit()
 
 
-async def _is_unwritten_initial_batch(
-    db: AsyncSession, workspace_name: str, batch: schemas.IngestBatch
-) -> bool:
-    """Whether this batch is the retry of one that ended dry runs and failed."""
+async def _unwritten_sources(
+    db: AsyncSession,
+    workspace_name: str,
+    batch: schemas.IngestBatch,
+    sources: frozenset[SourceKey],
+) -> frozenset[SourceKey]:
+    """Of `sources`, those a failed earlier attempt of this batch was the
+    initial import of (`remember_unwritten_initial_batch`)."""
     noted = await db.scalar(
         select(models.Workspace.internal_metadata[UNWRITTEN_INITIAL_BATCHES]).where(
             models.Workspace.tenant_id == models.scoped_tenant_id(),
             models.Workspace.name == workspace_name,
         )
     )
-    return isinstance(noted, list) and batch_fingerprint(batch) in noted
+    if not isinstance(noted, list):
+        return frozenset()
+    fingerprint = batch_fingerprint(batch)
+    if fingerprint in noted:
+        return sources
+    return frozenset(s for s in sources if _unwritten_entry(fingerprint, s) in noted)
 
 
 async def ingest_batch(
@@ -604,12 +626,11 @@ async def ingest_batch(
         began_in_dry_run = await in_dry_run_now(db, workspace_name, creates)
     ending: frozenset[SourceKey] = frozenset()
     if derives_now:
-        ending = (
-            creates
-            if began_in_dry_run != creates
-            and await _is_unwritten_initial_batch(db, workspace_name, batch)
-            else began_in_dry_run
-        )
+        ending = began_in_dry_run
+        if began_in_dry_run != creates:
+            ending |= await _unwritten_sources(
+                db, workspace_name, batch, creates - began_in_dry_run
+            )
         await end_dry_run(db, workspace_name, creates)
     results: dict[int, schemas.IngestRecordResult] = {}
     outcome = IngestResult(results=[])
@@ -1089,6 +1110,26 @@ async def _apply_changes(
         if session_names
         else ()
     )
+    # Sessions where a record has been released for derivation: a session can
+    # hold records of several sources (explicit `session_id`s), and the deriver
+    # reads a session's earlier messages as context, so a record still waiting
+    # there may already have been read.
+    started = set(
+        (
+            await db.scalars(
+                select(record.session_name)
+                .where(
+                    record.tenant_id == tenant_id,
+                    record.workspace_name == workspace_name,
+                    record.session_name.in_(session_names),
+                    record.derivation.in_(("pending", "queued")),
+                )
+                .distinct()
+            )
+        ).all()
+        if session_names
+        else ()
+    )
 
     def refusal(
         row: _StoredRecord, source: str, source_instance: str
@@ -1098,6 +1139,8 @@ async def _apply_changes(
         if row.derivation == "held":
             return None if row.session_name in active else "session_inactive"
         if not dry_run.on(source, source_instance) or row.derivation != "deferred":
+            return "edited_after_derivation"
+        if row.session_name in started:
             return "edited_after_derivation"
         if row.message_public_id is None or row.message_public_id in embedded:
             return "edited_after_derivation"
@@ -2349,12 +2392,18 @@ async def release_deferred(
     await take_workspace_fence(db, workspace_name, mode="shared")
     await take_session_fences(db, workspace_name, {session for _, session in picked})
     # The dry runs were ended above; a workspace deleted and created again since
-    # is in new ones, which the retry ends too.
+    # is in new ones, and an instance of the source stored since is in its
+    # own, which the retry ends too.
     state = await read_dry_run(db, workspace_name)
     if state is None or (
         state.derived_at is None
-        if ending is None
-        else any(state.on(*key) for key in ending)
+        if source is None
+        else any(
+            state.on(*key)
+            for key in await workspace_sources(
+                db, workspace_name, source, source_instance
+            )
+        )
     ):
         raise IngestRaced
     # Released records get their embedding rows now; a record stored before
