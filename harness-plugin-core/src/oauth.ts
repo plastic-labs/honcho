@@ -18,6 +18,7 @@ import {
   type LegacyReader,
   normalizeBaseUrl,
 } from './config.js'
+import { type LocalConfig, sameServerUrl } from './local.js'
 
 /**
  * OAuth device sign-in for Honcho cloud (RFC 8628).
@@ -393,7 +394,8 @@ export async function saveGrant(
 
 // ── resolution + refresh ──────────────────────────────────────────────────────
 
-export type CredentialSource = 'env' | 'oauth' | 'apiKey'
+/** `project`: the key in a folder's own file (see local.ts). */
+export type CredentialSource = 'env' | 'project' | 'oauth' | 'apiKey'
 
 export interface Credential {
   token: string
@@ -429,14 +431,33 @@ function serverOf(
  * grant is still the credential (marked `expired`), so a dead sign-in asks the
  * user to sign in again rather than falling back to a key. Without `baseUrl`, the
  * server is the block's own. No network.
+ *
+ * With `local`, its key comes after env. A server that only the folder file names
+ * gets that file's key or nothing: never the env key, the grant or the block's key.
  */
 export function pickCredential(
   file: unknown,
-  opts: { host: string; baseUrl?: string; env?: Env; legacy?: LegacyReader }
+  opts: {
+    host: string
+    baseUrl?: string
+    env?: Env
+    legacy?: LegacyReader
+    local?: LocalConfig | null
+  }
 ): Credential | null {
   const env = opts.env ?? process.env
-  if (env.HONCHO_API_KEY) return { token: env.HONCHO_API_KEY, source: 'env' }
   const block = effectiveBlock(file, opts.host, opts.legacy)
+  const local = opts.local?.settings
+  let projectKey = local?.apiKey
+  if (local?.baseUrl) {
+    const target = opts.baseUrl ?? (env.HONCHO_BASE_URL || local.baseUrl)
+    const globalUrl = serverOf(block, undefined, env) ?? DEFAULT_BASE_URL
+    if (!sameServerUrl(target, local.baseUrl)) projectKey = undefined
+    else if (!sameServerUrl(target, globalUrl))
+      return projectKey ? { token: projectKey, source: 'project' } : null
+  }
+  if (env.HONCHO_API_KEY) return { token: env.HONCHO_API_KEY, source: 'env' }
+  if (projectKey) return { token: projectKey, source: 'project' }
   const g = isCloud(serverOf(block, opts.baseUrl, env))
     ? asTokens(block.oauth)
     : undefined
@@ -469,15 +490,21 @@ export async function ensureFreshCredential(
     env?: Env
     path: string
     legacy?: LegacyReader
+    local?: LocalConfig | null
   } & OAuthTransport
 ): Promise<Credential | null> {
   const env = opts.env ?? process.env
-  if (env.HONCHO_API_KEY) return { token: env.HONCHO_API_KEY, source: 'env' }
+  if (!opts.local && env.HONCHO_API_KEY)
+    return { token: env.HONCHO_API_KEY, source: 'env' }
   let file: Record<string, any>
   try {
     file = readFile(opts.path)
   } catch {
     file = {}
+  }
+  if (opts.local) {
+    const cred = pickCredential(file, opts)
+    if (cred?.source !== 'oauth') return cred
   }
   const block = effectiveBlock(file, opts.host, opts.legacy)
   const g = isCloud(serverOf(block, opts.baseUrl, env))

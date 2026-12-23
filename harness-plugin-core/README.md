@@ -55,6 +55,31 @@ Resolution, highest wins: `HONCHO_*` env (`HONCHO_PEER_NAME`, `HONCHO_WORKSPACE`
 
 Versions: `saveHost` and `migrateHost` mark the block `"schemaVersion": 2`, which records that its plugin reads only that block and has already taken what it needed from the top level. A file whose top-level `schemaVersion` is newer than this package knows is read but never written: `saveHost` throws and `migrateHost` does nothing, so an old plugin cannot rewrite a shape it does not understand.
 
+## A folder's own config
+
+A project or agent folder can hold a `.honcho/config.json` of its own, with flat fields (for every plugin) or a `hosts.<host>` block:
+
+```json
+{ "workspace": "my-project" }
+```
+
+```ts
+const local = loadLocalConfig(cwd, { host: 'harness' })
+if (local?.invalid) return pauseMemory(local.invalid)
+const cfg = loadConfig({ host: 'harness', local })
+const cred = await ensureFreshCredential({ path: configPath(), host: 'harness', baseUrl: cfg.baseUrl, local })
+```
+
+It can set `workspace`, `peerName`, `aiPeer`, `baseUrl`, `apiKey`, `dashboardUrl`, `sessionName`, `sessionStrategy`, `splitSubmodules`, `enabled` and `saveMessages`. It ranks below `HONCHO_*` env and above `hosts.<host>`. Rules:
+
+- The nearest file at or above the folder applies. The search stops below the home folder, not at a git root, so one file can cover several repositories. The global config never matches, and a file another user owns is skipped.
+- `enabled` and `saveMessages` can only turn memory off. `true` is ignored.
+- A `baseUrl` that is not the global server gets the file's own `apiKey` or nothing. The env key, the OAuth grant and the block's key are never sent there.
+- `localWarnings(local, globalUrl)` returns what to show at session start: memory going to another server, or a file tracked by git.
+- A file that can't be read sets `invalid` and gives no settings. Memory meant for its own workspace would otherwise land in the shared one, so a plugin should pause rather than carry on.
+
+Where the folder is one the agent can write to, pass `fields` to limit what it accepts, for example `fields: ['workspace', 'aiPeer']`. Anything else the file sets is listed in `ignored`.
+
 ## Moving an older file
 
 Before schema 2, each plugin read this file its own way, so a plugin says what it was using with a `LegacyReader`: given the whole file, the `apiKey`, `baseUrl`, `peerName`, `workspace` and `aiPeer` its last release would have used. Each lives in its own file in `src/legacy/`, and its test compares it with fixtures recorded by running that plugin's latest published release:
