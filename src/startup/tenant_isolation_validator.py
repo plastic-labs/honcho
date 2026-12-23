@@ -460,7 +460,7 @@ def _assert_tenant_role_cannot_bypass_rls(
 
 
 class SearchFunction(NamedTuple):
-    """What the boot check reads about ``message_text_matches_page``."""
+    """What the boot check reads about ``message_text_search_page``."""
 
     security_definer: bool
     owner: str

@@ -1,4 +1,5 @@
-"""search.message_text_condition, message_text_page and matching_messages."""
+"""search.message_text_condition, message_text_scope, message_text_page and
+matching_messages."""
 
 import time
 from datetime import UTC, datetime
@@ -10,13 +11,17 @@ from sqlalchemy.dialects import postgresql
 
 from src import models
 from src.config import settings
+from src.crud.lifecycle import live_message_row
 from src.db import tenant_context
 from src.exceptions import SearchTimeoutError
+from src.utils.filter import apply_filter
 from src.utils.search import (
     TEXT_MATCH_PAGE_SIZE,
+    MessageTextScope,
     matching_messages,
     message_text_condition,
     message_text_page,
+    message_text_scope,
 )
 
 
@@ -38,6 +43,78 @@ def test_inline_condition_escapes_the_pattern() -> None:
     sql, params = _compile(message_text_condition("50%_off", use_fts=False))
     assert "ESCAPE '\\\\'" in sql
     assert r"%50\%\_off%" in params.values()
+
+
+def _search_stmt(filters: dict[str, Any]) -> Any:
+    stmt = select(models.Message).where(live_message_row())
+    return apply_filter(stmt, models.Message, {"workspace_id": "w", **filters})
+
+
+def test_scope_reads_the_session_author_and_time_conditions() -> None:
+    since = datetime(2026, 1, 1, tzinfo=UTC)
+    until = datetime(2026, 2, 1, tzinfo=UTC)
+    stmt = _search_stmt(
+        {
+            "session_id": {"in": ["a", "b"]},
+            "peer_id": "p",
+            "created_at": {"gte": since, "lt": until},
+        }
+    )
+
+    assert message_text_scope(stmt) == MessageTextScope(
+        sessions=["a", "b"], peers=["p"], created_from=since, created_to=until
+    )
+
+
+def test_scope_reads_conditions_nested_in_and() -> None:
+    stmt = _search_stmt(
+        {"AND": [{"session_id": "a"}, {"AND": [{"created_at": {"gt": "2026-01-01"}}]}]}
+    )
+
+    scope = message_text_scope(stmt)
+
+    assert scope.sessions == ["a"]
+    assert scope.created_from is not None and scope.created_to is None
+
+
+def test_scope_reads_an_exact_time_as_both_bounds() -> None:
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+
+    scope = message_text_scope(_search_stmt({"created_at": at}))
+
+    assert (scope.created_from, scope.created_to) == (at, at)
+
+
+@pytest.mark.parametrize(
+    "filters",
+    [
+        {},
+        {"OR": [{"session_id": "a"}, {"peer_id": "p"}]},
+        {"NOT": [{"session_id": "a"}]},
+        {"session_id": {"ne": "a"}},
+        {"session_id": {"contains": "a"}},
+        {"session_id": "*"},
+        {"metadata": {"source": "slack"}},
+        {"created_at": {"ne": "2026-01-01"}},
+    ],
+)
+def test_scope_leaves_out_what_is_not_required_of_every_row(
+    filters: dict[str, Any],
+) -> None:
+    assert message_text_scope(_search_stmt(filters)) == MessageTextScope()
+
+
+def test_scope_keeps_an_empty_session_list() -> None:
+    assert message_text_scope(_search_stmt({"session_id": {"in": []}})).sessions == []
+
+
+def test_scope_ignores_conditions_on_another_table() -> None:
+    membership = models.session_peers_table.c
+    stmt = select(models.Message).where(
+        membership.session_name == "a", membership.joined_at >= datetime.now(UTC)
+    )
+
+    assert message_text_scope(stmt) == MessageTextScope()
 
 
 def _with_tenant(fn: Any) -> Any:
@@ -82,6 +159,31 @@ def test_page_passes_the_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
         )
     )
     assert list(params.values())[5:] == [0.5, at, 42, 7]
+
+
+def test_page_passes_the_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "MULTI_TENANT", True)
+    since = datetime(2026, 1, 1, tzinfo=UTC)
+    scope = MessageTextScope(sessions=["a", "b"], peers=["p"], created_from=since)
+    sql, params = _with_tenant(
+        lambda: _compile(
+            message_text_page(
+                "w", "hello", use_fts=True, after=None, limit=7, scope=scope
+            )
+        )
+    )
+    assert "AS TEXT[])" in sql and "AS TIMESTAMP WITH TIME ZONE)" in sql
+    assert list(params.values()) == [
+        "tenant-a",
+        "w",
+        "hello",
+        "%hello%",
+        True,
+        ["a", "b"],
+        ["p"],
+        since,
+        7,
+    ]
 
 
 def test_page_qualifies_the_function_with_the_configured_schema(
@@ -181,6 +283,37 @@ async def test_matching_messages_walks_pages_until_its_filters_keep_enough(
     assert [m.id for m in found] == [3, 7, 102]
     assert db.page_reads == 2
     assert db.cursors == [None, (0.0, datetime(2026, 1, 1, tzinfo=UTC), 100)]
+
+
+@pytest.mark.asyncio
+async def test_matching_messages_narrows_the_pages_by_the_statement_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "MULTI_TENANT", True)
+    db = _Pages(pages=[[5, 4, 3]], kept={4})
+    page_params: list[list[Any]] = []
+    read = db.execute
+
+    async def execute(stmt: Any) -> Any:
+        sql, params = _compile(stmt)
+        if models.MESSAGE_TEXT_MATCHES in sql:
+            page_params.append(list(params.values()))
+        return await read(stmt)
+
+    db.execute = execute
+
+    await _bound(
+        lambda: matching_messages(
+            db,  # pyright: ignore[reportArgumentType]
+            _search_stmt({"session_id": {"in": ["a", "b"]}}),
+            "w",
+            "x",
+            use_fts=True,
+            limit=10,
+        )
+    )
+
+    assert page_params == [["tenant-a", "w", "x", "%x%", True, ["a", "b"], 100]]
 
 
 @pytest.mark.asyncio

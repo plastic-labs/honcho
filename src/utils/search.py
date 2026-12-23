@@ -7,13 +7,15 @@ of each item's rank in each list, then summing these reciprocal ranks.
 
 import re
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import date, datetime
 from typing import Any, TypeVar
 
 from psycopg.errors import QueryCanceled
 from sqlalchemy import (
+    TEXT,
     BigInteger,
     ColumnElement,
     DateTime,
@@ -27,8 +29,16 @@ from sqlalchemy import (
     select,
     text,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql import operators
+from sqlalchemy.sql.elements import (
+    BinaryExpression,
+    BindParameter,
+    BooleanClauseList,
+    ColumnClause,
+)
 
 from src import models
 from src.config import settings
@@ -383,6 +393,85 @@ def message_text_condition(query: str, *, use_fts: bool) -> ColumnElement[bool]:
     return condition
 
 
+@dataclass(frozen=True)
+class MessageTextScope:
+    """Conditions every row of a message statement meets, which the search
+    function applies alongside the text match. ``None`` imposes nothing.
+
+    ``created_from`` and ``created_to`` are inclusive: a strict bound in the
+    statement is passed as the inclusive one, which the statement's own filter
+    then tightens.
+    """
+
+    sessions: list[str] | None = None
+    peers: list[str] | None = None
+    created_from: datetime | date | str | None = None
+    created_to: datetime | date | str | None = None
+
+
+def _conjuncts(clause: ColumnElement[Any]) -> Iterator[ColumnElement[Any]]:
+    """The terms of ``clause`` that every row it admits must satisfy."""
+    if isinstance(clause, BooleanClauseList) and clause.operator is operators.and_:
+        for term in clause.clauses:
+            yield from _conjuncts(term)
+    else:
+        yield clause
+
+
+def _bound_value(term: BinaryExpression[Any]) -> Any:
+    right = term.right
+    if not isinstance(right, BindParameter):
+        return None
+    return right.effective_value
+
+
+def message_text_scope(stmt: Select[Any]) -> MessageTextScope:
+    """The session, author and creation-time conditions of ``stmt`` that hold
+    for every row it returns.
+
+    Reads the top-level AND of the statement's WHERE clause, so a condition
+    under OR or NOT, or on another table or an alias of messages, is left out.
+    When a column has several such conditions, the first is used.
+    """
+    table = models.Message.__table__
+    sessions: list[str] | None = None
+    peers: list[str] | None = None
+    created_from: datetime | date | str | None = None
+    created_to: datetime | date | str | None = None
+    where = stmt.whereclause
+    if where is None:
+        return MessageTextScope()
+    for term in _conjuncts(where):
+        if not isinstance(term, BinaryExpression):
+            continue
+        column = term.left
+        if not isinstance(column, ColumnClause) or column.table is not table:
+            continue
+        value = _bound_value(term)
+        operator = term.operator
+        if column.name in ("session_name", "peer_name"):
+            if operator is operators.eq and isinstance(value, str):
+                names = [value]
+            elif (
+                operator is operators.in_op
+                and isinstance(value, list | tuple)
+                and all(isinstance(v, str) for v in value)  # pyright: ignore[reportUnknownVariableType]
+            ):
+                names = [str(v) for v in value]  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+            else:
+                continue
+            if column.name == "session_name" and sessions is None:
+                sessions = names
+            elif column.name == "peer_name" and peers is None:
+                peers = names
+        elif column.name == "created_at" and isinstance(value, datetime | date | str):
+            if operator in (operators.ge, operators.gt, operators.eq):
+                created_from = value if created_from is None else created_from
+            if operator in (operators.le, operators.lt, operators.eq):
+                created_to = value if created_to is None else created_to
+    return MessageTextScope(sessions, peers, created_from, created_to)
+
+
 def message_text_page(
     workspace_name: str,
     query: str,
@@ -390,20 +479,27 @@ def message_text_page(
     use_fts: bool,
     after: tuple[float, datetime, int] | None,
     limit: int,
+    scope: MessageTextScope | None = None,
 ) -> Select[tuple[int, datetime, float]]:
-    """One page of ``(id, created_at, rank)`` from ``message_text_matches_page``."""
+    """One page of ``(id, created_at, rank)`` from ``message_text_search_page``."""
     pattern = f"%{escape_ilike_pattern(query)}%"
     rank, created_at, id_ = after if after is not None else (None, None, None)
+    scope = scope or MessageTextScope()
+    timestamp = DateTime(timezone=True)
     page = (
         getattr(func, settings.DB.SCHEMA)
-        .message_text_matches_page(
+        .message_text_search_page(
             models.scoped_tenant_id(),
             workspace_name,
             query,
             pattern,
             use_fts,
+            cast(scope.sessions, ARRAY(TEXT)),
+            cast(scope.peers, ARRAY(TEXT)),
+            cast(scope.created_from, timestamp),
+            cast(scope.created_to, timestamp),
             cast(rank, Float),
-            cast(created_at, DateTime(timezone=True)),
+            cast(created_at, timestamp),
             cast(id_, BigInteger),
             cast(limit, Integer),
         )
@@ -422,9 +518,15 @@ async def matching_messages(
     limit: int,
 ) -> list[models.Message]:
     """The first ``limit`` messages of ``stmt`` whose content matches ``query``,
-    under row-level security."""
+    under row-level security.
+
+    Pages through the search function's matches in rank order, narrowed by the
+    conditions ``message_text_scope`` reads from ``stmt``, and keeps the rows
+    ``stmt`` admits.
+    """
     found: list[models.Message] = []
     after: tuple[float, datetime, int] | None = None
+    scope = message_text_scope(stmt)
     while len(found) < limit:
         await bound_search_statement(db)
         page = (
@@ -435,6 +537,7 @@ async def matching_messages(
                     use_fts=use_fts,
                     after=after,
                     limit=TEXT_MATCH_PAGE_SIZE,
+                    scope=scope,
                 )
             )
         ).all()

@@ -323,9 +323,11 @@ def _seed_same_named_workspaces(engine: Engine) -> None:
         conn.execute(
             text(
                 "INSERT INTO messages (tenant_id, id, public_id, workspace_name,"
-                + " session_name, peer_name, content, seq_in_session, token_count)"
+                + " session_name, peer_name, content, seq_in_session, token_count,"
+                + " created_at)"
                 + " SELECT 't-search-1', 1000 + g, 'a1e7ce5396d5' || lpad(g::text, 9, '0'),"
-                + " 'ws-search', 's', 'p', 'filler message number ' || g, 10 + g, 4"
+                + " 'ws-search', 's', 'p', 'filler message number ' || g, 10 + g, 4,"
+                + " '2026-01-01'::timestamptz + g * interval '1 minute'"
                 + " FROM generate_series(1, 3000) AS g"
             )
         )
@@ -339,11 +341,17 @@ def _matches(
     *,
     after: tuple[int, object, float] | None = None,
     limit: int = 50,
+    sessions: list[str] | None = None,
+    peers: list[str] | None = None,
+    created_from: object = None,
+    created_to: object = None,
 ) -> list[tuple[int, object, float]]:
     id_, created_at, rank = after if after is not None else (None, None, None)
     rows = conn.execute(
         text(
             f"SELECT * FROM {MESSAGE_TEXT_MATCHES}(:t, 'ws-search', :q, :p, true,"
+            + " CAST(:sessions AS text[]), CAST(:peers AS text[]),"
+            + " CAST(:created_from AS timestamptz), CAST(:created_to AS timestamptz),"
             + " CAST(:rank AS double precision), CAST(:created_at AS timestamptz),"
             + " CAST(:id AS bigint), :limit)"
         ),
@@ -351,6 +359,10 @@ def _matches(
             "t": tenant,
             "q": term,
             "p": f"%{term}%",
+            "sessions": sessions,
+            "peers": peers,
+            "created_from": created_from,
+            "created_to": created_to,
             "rank": rank,
             "created_at": created_at,
             "id": id_,
@@ -410,6 +422,73 @@ def test_search_function_pages_newest_first(rls_engine: Engine) -> None:
     assert _ids(second) == list(range(3990, 3980, -1))
     assert len(everything) == 3000
     assert _ids(everything) == sorted(_ids(everything), reverse=True)
+
+
+def test_search_function_narrows_by_session_author_and_time(
+    rls_engine: Engine,
+) -> None:
+    raw = rls_engine.connect()
+    conn = raw.execution_options(isolation_level="AUTOCOMMIT")
+    try:
+        conn.execute(text(f"SET ROLE {_RLS_ROLE}"))
+        _bind_tenant(conn, "t-search-1")
+        times = {
+            row[0]: row[1]
+            for row in _matches(conn, "t-search-1", "filler message", limit=5000)
+        }
+        middle = times[3500]
+
+        def matched(**scope: Any) -> list[int]:
+            return _ids(
+                _matches(conn, "t-search-1", "filler message", limit=5000, **scope)
+            )
+
+        in_sessions = matched(sessions=["s"])
+        in_other_sessions = matched(sessions=["other"])
+        by_author = matched(peers=["p"])
+        by_other_author = matched(peers=["other"])
+        from_middle = matched(created_from=middle)
+        to_middle = matched(created_to=middle)
+        at_middle = matched(created_from=middle, created_to=middle)
+        conn.execute(text("RESET ROLE"))
+    finally:
+        raw.close()
+
+    assert len(in_sessions) == 3000 and in_other_sessions == []
+    assert len(by_author) == 3000 and by_other_author == []
+    assert set(from_middle) == set(range(3500, 4001))
+    assert set(to_middle) == set(range(1001, 3501))
+    assert at_middle == [3500]
+
+
+def test_search_function_skips_deleted_messages(rls_engine: Engine) -> None:
+    with rls_engine.begin() as conn:
+        conn.execute(text("RESET ROLE"))
+        conn.execute(
+            text(
+                "UPDATE messages SET deleted_at = now()"
+                + " WHERE tenant_id = 't-search-1' AND id = 101"
+            )
+        )
+    raw = rls_engine.connect()
+    conn = raw.execution_options(isolation_level="AUTOCOMMIT")
+    try:
+        conn.execute(text(f"SET ROLE {_RLS_ROLE}"))
+        _bind_tenant(conn, "t-search-1")
+        found = _ids(_matches(conn, "t-search-1"))
+        conn.execute(text("RESET ROLE"))
+    finally:
+        raw.close()
+        with rls_engine.begin() as restore:
+            restore.execute(text("RESET ROLE"))
+            restore.execute(
+                text(
+                    "UPDATE messages SET deleted_at = NULL"
+                    + " WHERE tenant_id = 't-search-1' AND id = 101"
+                )
+            )
+
+    assert found == []
 
 
 def test_search_function_is_not_executable_by_an_ungranted_role(

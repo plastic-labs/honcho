@@ -74,7 +74,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ),
     ("utils/search.py", "matching_messages"): (
         "tenant session only, and the id page comes from"
-        " message_text_matches_page(scoped_tenant_id(), ...)"
+        " message_text_search_page(scoped_tenant_id(), ...)"
     ),
     ("crud/deriver.py", "get_queue_status"): (
         "the request's read session only, joining sessions by id: the hook adds"
