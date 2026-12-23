@@ -16,10 +16,11 @@ This package versions independently of the Honcho API, `@honcho-ai/sdk`, and hos
 - Read-only tools work with a read-only OAuth sign-in. Most of them failed with
   "Access token scope 'read' cannot write", because the client behind them
   get-or-created the workspace, peer or session before reading it (#1510)
-- Read-only tools no longer create the workspace, peer or session they are
-  asked about. A mistyped ID used to leave an empty one behind; now
-  `get_metadata` and `inspect_workspace` say it was not found, and other tools
-  return what the server says about an ID that doesn't exist (#1510)
+- Read-only tools other than `chat` no longer create the workspace, peer or
+  session they are asked about. A mistyped ID used to leave an empty one behind;
+  now `get_metadata` and `inspect_workspace` say it was not found, and other
+  tools return what the server says about an ID that doesn't exist. `chat` still
+  creates a missing peer, and its workspace, because the server does (#1510)
 
 ### Added
 
