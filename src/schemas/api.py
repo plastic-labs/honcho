@@ -2593,7 +2593,9 @@ class OutlineScope(BaseModel):
         default=None,
         description=(
             "Time of the latest message in this scope's sessions. Null if they "
-            "have none. Messages dated in the future don't count."
+            "have none. Messages dated in the future don't count. In a default "
+            "outline, a scope with no recent messages can have the time of the message "
+            "written last instead, which is older if messages were backfilled."
         ),
     )
 
@@ -2611,7 +2613,9 @@ class OutlineSession(BaseModel):
         default=None,
         description=(
             "Time of the session's latest message. Null if it has none. Messages dated "
-            "in the future don't count."
+            "in the future don't count. In a default outline, a session with no recent "
+            "messages can have the time of the message written last instead, which is "
+            "older if messages were backfilled."
         ),
     )
 

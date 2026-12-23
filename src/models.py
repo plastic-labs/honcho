@@ -620,6 +620,16 @@ class Message(Base, TenantPartitioned):
             "peer_name",
             "created_at",
         ),
+        # The messages of one workspace by time. The outline finds what was recently
+        # active, and counts messages, from the index only.
+        Index(
+            "ix_messages_tenant_workspace_recent",
+            "tenant_id",
+            "workspace_name",
+            "created_at",
+            postgresql_include=["session_name", "peer_name"],
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
         UniqueConstraint(
             "tenant_id",
             "workspace_name",
