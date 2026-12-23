@@ -4,8 +4,10 @@
  * nothing on stdout, so an install without `~/.honcho/config.json` behaves
  * exactly like the skills-only plugin.
  */
+import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import {
+  configPath,
   loadConfig,
   type ResolvedConfig,
   telemetryHeaders,
@@ -135,6 +137,20 @@ export function setup(input: HookInput, hook: string): HookContext | null {
     honcho,
     userPeerId: sanitizeId(config.peerName, 'user'),
     sessionId: sessionIdFor(input),
+  }
+}
+
+/**
+ * False when `~/.honcho/config.json` has `outline: false` in its `cursor` block.
+ * Read from the file here because `loadConfig` returns only the settings every
+ * Honcho plugin shares.
+ */
+export function outlineEnabled(): boolean {
+  try {
+    const file = JSON.parse(readFileSync(configPath(), 'utf8'))
+    return file?.hosts?.[HOST]?.outline !== false
+  } catch {
+    return true
   }
 }
 

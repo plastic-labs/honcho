@@ -4,12 +4,13 @@
  * in-process mock of the Honcho API. `bun run test` builds first.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const HOOK = join(import.meta.dir, '..', 'dist', 'hook.js')
 const now = new Date().toISOString()
+const OUTLINE = 'Workspace: cursor (2 peers, 1 session, 0 scopes)'
 
 interface Seen {
   method: string
@@ -20,11 +21,15 @@ interface Seen {
 const seen: Seen[] = []
 let server: ReturnType<typeof Bun.serve>
 let home: string
+/** How the mock answers an outline request. */
+let outlineReply: 'ok' | 'missing' | 'slow' = 'ok'
 
 beforeAll(() => {
   home = mkdtempSync(join(tmpdir(), 'cursor-honcho-test-'))
   server = Bun.serve({
     port: 0,
+    // Longer than the hook waits, so a slow outline is the hook's limit, not the server's.
+    idleTimeout: 30,
     async fetch(req) {
       const url = new URL(req.url)
       const text = req.method === 'GET' ? '' : await req.text()
@@ -62,7 +67,12 @@ beforeAll(() => {
           configuration: {},
           created_at: now,
         }
-      else if (m?.[4] === 'messages') out = []
+      else if (p === '/v3/workspaces/cursor/outline') {
+        if (outlineReply === 'missing')
+          return Response.json({ detail: 'Not Found' }, { status: 404 })
+        if (outlineReply === 'slow') await Bun.sleep(20_000)
+        out = { content: OUTLINE }
+      } else if (m?.[4] === 'messages') out = []
       else if (m?.[4] === 'context')
         out = {
           peer_id: m[3],
@@ -222,7 +232,58 @@ describe('hooks', () => {
 
     const last = seen.at(-1)!
     expect(last.headers.authorization).toBe('Bearer test-key')
-    expect(last.headers['x-honcho-plugin']).toBe('cursor-honcho/0.2.0')
+    expect(last.headers['x-honcho-plugin']).toBe('cursor-honcho/0.3.0')
     expect(last.headers['x-honcho-host']).toMatch(/^cursor\/3\.14\.0/)
+  })
+
+  describe('workspace outline', () => {
+    const start = async (outline?: boolean) => {
+      seen.length = 0
+      const config = join(home, 'config.json')
+      writeFileSync(config, JSON.stringify({ hosts: { cursor: { outline } } }))
+      const began = Date.now()
+      const out = await runHook('session-start', input, {
+        HONCHO_API_KEY: 'test-key',
+        HONCHO_BASE_URL: `http://127.0.0.1:${server.port}`,
+        HONCHO_PEER_NAME: 'tester',
+        HONCHO_CONFIG_PATH: config,
+      })
+      return {
+        context: JSON.parse(out).additional_context as string,
+        asked: seen.some((r) => r.path.endsWith('/outline')),
+        ms: Date.now() - began,
+      }
+    }
+
+    test('is injected after the memory', async () => {
+      outlineReply = 'ok'
+      const { context } = await start()
+      expect(context).toContain(OUTLINE)
+      expect(context.indexOf('MOCK SUMMARY')).toBeLessThan(
+        context.indexOf(OUTLINE)
+      )
+    })
+
+    test('a server without outlines starts the conversation as before', async () => {
+      outlineReply = 'missing'
+      const { context, asked } = await start()
+      expect(asked).toBe(true)
+      expect(context).toEndWith('MOCK SUMMARY')
+    })
+
+    test('a slow outline is given up on after three seconds', async () => {
+      outlineReply = 'slow'
+      const { context, ms } = await start()
+      expect(context).toEndWith('MOCK SUMMARY')
+      expect(ms).toBeGreaterThan(2_900)
+      expect(ms).toBeLessThan(8_000)
+    }, 15_000)
+
+    test('`outline: false` turns it off', async () => {
+      outlineReply = 'ok'
+      const { context, asked } = await start(false)
+      expect(asked).toBe(false)
+      expect(context).toEndWith('MOCK SUMMARY')
+    })
   })
 })

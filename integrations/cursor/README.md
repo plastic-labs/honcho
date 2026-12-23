@@ -82,7 +82,7 @@ loop there. Cursor also runs lifecycle hooks, and the plugin ships three:
 
 | Hook | What it does |
 | --- | --- |
-| `sessionStart` | Creates the project's session and peers, then injects the peer card, representation and last session summary into the conversation's initial context |
+| `sessionStart` | Creates the project's session and peers, then injects the peer card, representation, last session summary and workspace outline into the conversation's initial context |
 | `beforeSubmitPrompt` | Records the user's prompt verbatim, secrets redacted. Always lets the prompt through |
 | `afterAgentResponse` | Records the agent's reply, with code blocks over twelve lines collapsed and secrets redacted |
 
@@ -93,6 +93,14 @@ file, or with `enabled: false` in it, every hook exits silently and nothing
 changes; the skills keep working through the MCP tools. With it, the
 session-start context tells the agent that capture is automatic, so turns are
 not recorded twice. The hooks run with `bun`, like Cursor's own plugins.
+
+The workspace outline is a short list (about 500 tokens) of the workspace's
+recently active peers, scopes and sessions, so the agent knows which IDs it can
+ask Honcho about. It holds IDs, counts and times, never message content. It can
+name your other projects and, in a shared workspace, your teammates. To leave it
+out, set `"outline": false` in the `cursor` block of `~/.honcho/config.json`.
+Conversations start without it when the server doesn't have outlines (Honcho
+3.10.0 and older) or takes more than 3 seconds to answer.
 
 The host block for this plugin is `hosts.cursor` (`workspace`, `peerName`,
 `auth.apiKey`); `HONCHO_*` environment variables override it. Set
