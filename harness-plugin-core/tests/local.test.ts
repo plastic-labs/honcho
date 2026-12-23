@@ -20,6 +20,7 @@ import {
   pickCredential,
   readLocalSettings,
   resolveConfig,
+  sameServerUrl,
 } from '../src/index'
 
 const CLOUD = 'https://api.honcho.dev'
@@ -284,6 +285,11 @@ describe('resolution with a folder file', () => {
     expect(cred?.token).toBe('folder')
     expect(readFileSync(path, 'utf-8')).toBe(before)
   })
+})
+
+test('sameServerUrl ignores spelling, not the path', () => {
+  expect(sameServerUrl(`${CLOUD}/v3/`, 'API.honcho.dev//')).toBe(true)
+  expect(sameServerUrl(`${CLOUD}/team`, CLOUD)).toBe(false)
 })
 
 describe('warnings', () => {

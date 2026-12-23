@@ -196,8 +196,8 @@ export function loadLocalConfig(
 
 /** Whether two configured URLs name one server, whichever way each is spelled. */
 export function sameServerUrl(a: string, b: string): boolean {
-  const key = (url: string) =>
-    normalizeBaseUrl(url).replace(/\/+$/, '').replace(/\/v3$/, '')
+  // normalizeBaseUrl has already dropped trailing slashes.
+  const key = (url: string) => normalizeBaseUrl(url).replace(/\/v3$/, '')
   return key(a) === key(b)
 }
 
