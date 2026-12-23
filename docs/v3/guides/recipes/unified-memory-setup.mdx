@@ -9,11 +9,64 @@ This is a how-to, not an intro. It assumes you know what workspaces, peers, and
 sessions are. If you don't, start with [Core Concepts](/v3/documentation/core-concepts/).
 </Info>
 
-This guide wires four integration points into a single Honcho setup: a
-chat companion (Discord/Slack), a coding agent (Claude Code), an autonomous agent
-(Hermes), and a cron job that ingests external data. They share **one workspace** and
-**one peer** for the user, so everything Honcho learns about your user in one place is
-available everywhere else. Each section below notes the per-host setup.
+This guide wires several agents into a single Honcho setup: a chat companion
+(Discord/Slack), coding agents (Claude Code, Codex, OpenCode, Cursor), an
+autonomous agent (Hermes), and a cron job that ingests external data. They share
+**one workspace** and **one user peer**, so what Honcho learns about your user in
+one place is available everywhere else.
+
+---
+
+## Two agents, one profile
+
+Sharing takes two things: every agent uses the same **workspace ID** and the same
+**peer ID** for the person, on the same Honcho account. Each agent keeps its own
+agent peer and its own sessions. Here `claude` and `hermes` read and write the profile of `alice` in the
+workspace `my-product`:
+
+```bash
+pip install honcho-ai
+export HONCHO_API_KEY="hch-..."   # from app.honcho.dev
+```
+
+```python two_agents.py
+from honcho import Honcho
+
+honcho = Honcho(workspace_id="my-product")  # the shared workspace
+alice = honcho.peer("alice")                # the shared profile
+
+# Agent 1 writes to the profile
+claude = honcho.peer("claude")
+coding = honcho.session("alice-coding")
+coding.add_peers([alice, claude])
+coding.add_messages([
+    alice.message("In this repo, always use Python with type hints, and keep config simple."),
+    claude.message("Got it. Type hints everywhere, and no extra config layers."),
+])
+
+# Agent 2 reads what agent 1 wrote
+hermes = honcho.peer("hermes")
+chat = honcho.session("alice-chat")
+chat.add_peers([alice, hermes])
+print(alice.chat("What are Alice's coding preferences?"))
+
+# Agent 2 writes to the same profile
+chat.add_messages([
+    alice.message("I'm vegetarian, so keep that in mind when you suggest lunch spots."),
+    hermes.message("Noted, vegetarian only."),
+])
+
+# Agent 1 reads what agent 2 wrote
+print(alice.chat("Any dietary restrictions I should know about?"))
+```
+
+The messages Alice authors are what Honcho builds Alice's representation from.
+Agent replies are attributed to the agent's own peer. Reasoning runs in the
+background, so new conclusions take a while to appear in the representation and
+peer card, while [`chat`](/v3/documentation/features/chat) can also search the
+messages themselves.
+
+The rest of this page does the same with off-the-shelf integrations.
 
 ---
 
@@ -26,82 +79,116 @@ or DM is the session; everyone who speaks in it gets their own peer:
 - Thread → `discord-thread-{thread_id}`
 - DM → `discord-dm-{user_id}`
 
-Derive each peer ID from the immutable platform ID (`discord-{user_id}`), not the
-display name (which can change). Keep the display name in peer metadata instead. A shared
-channel then naturally holds several human peers in one session, with the bot joining
-as its own peer (everyone observed on defaults):
+Derive each peer ID from the immutable platform ID, not the display name (which
+can change), and keep the display name in peer metadata. For the person whose
+profile you're sharing, map their platform ID to the shared peer ID. Otherwise the
+bot builds a separate `discord-{user_id}` profile:
 
 ```python
+SHARED_PEERS = {"123456789012345678": "alice"}  # platform user ID → shared peer
+
+user = honcho.peer(SHARED_PEERS.get(user_id, f"discord-{user_id}"))
+assistant = honcho.peer("companion")
+
 session = honcho.session(f"discord-channel-{channel_id}")
 session.add_peers([user, assistant])  # plus any other humans in the channel
+session.add_messages([user.message(text), assistant.message(reply)])
 ```
 
-Slack mirrors this with `slack_{user_id}` peers and `slack-{channel}` sessions. For a
-full bot walkthrough — message ingestion, watchlists, and storing turns — see the
+Slack works the same way with `slack-{channel}` sessions. For a full bot
+walkthrough (message ingestion, watchlists, and storing turns) see the
 [Discord guide](/v3/guides/discord).
 
 ---
 
-## 2. Coding agent (Claude Code)
+## 2. Coding agents (Claude Code, Codex, OpenCode, Cursor)
 
-**Scope sessions per project directory, prefixed with the user** — `{USER_PEER_ID}-{repo_name}`
-— so multiple developers sharing the workspace don't collide on a session ID. Switch
-to a `git-branch` scope only when each branch is genuinely a separate line of work.
+These plugins save the conversation for you. Point each one at the shared
+workspace and use the same name for yourself.
 
-The Claude Code plugin reads its workspace and peers from `.honcho/config.json`. Point
-each host at the same `workspace` and use the same top-level `peerName`, so every host
-attributes you to one peer:
+<Tabs>
+  <Tab title="Claude Code">
+    After [installing the plugin](/v3/guides/integrations/claude-code), run:
 
-```json .honcho/config.json
+    ```
+    /honcho setup
+    /honcho set workspace my-product
+    /honcho set peerName alice
+    ```
+
+    Each chat is its own session. To group chats into one session per repository or
+    directory, set [`sessionStrategy`](/v3/guides/integrations/claude-code#sessions).
+    The plugin uploads your prompts and Claude's replies as written, with no
+    redaction: see [What the Plugin Saves](/v3/guides/integrations/claude-code#what-the-plugin-saves).
+  </Tab>
+  <Tab title="Codex">
+    After [installing the plugin](/v3/guides/integrations/codex), run:
+
+    ```bash
+    codex-honcho set workspace my-product --yes
+    codex-honcho set peerName alice
+    ```
+  </Tab>
+  <Tab title="OpenCode">
+    After [installing the plugin](/v3/guides/integrations/opencode), run
+    `/honcho:setup`, then ask OpenCode to set your Honcho workspace to
+    `my-product` and your peer name to `alice`.
+  </Tab>
+  <Tab title="Cursor">
+    Run `/honcho-setup` after [installing the plugin](/v3/guides/integrations/cursor).
+    Choose to share memory, pick the `my-product` workspace, and give `alice` as
+    your name.
+  </Tab>
+</Tabs>
+
+Claude Code, Codex, and OpenCode each read their own block under `hosts` in
+`~/.honcho/config.json`, and nothing outside it, so the workspace and name have to
+be in every block. The shared fields end up like this, next to the sign-in each
+setup saved:
+
+```json ~/.honcho/config.json
 {
-  "peerName": "your-user-id",
   "hosts": {
-    "claude_code": { "workspace": "my-product", "aiPeer": "claude" },
-    "opencode":    { "workspace": "my-product", "aiPeer": "opencode" }
+    "claude_code": { "workspace": "my-product", "peerName": "alice", "aiPeer": "claude", "schemaVersion": 2 },
+    "codex":       { "workspace": "my-product", "peerName": "alice", "aiPeer": "codex", "schemaVersion": 2 },
+    "opencode":    { "workspace": "my-product", "peerName": "alice", "aiPeer": "opencode", "schemaVersion": 2 }
   }
 }
 ```
 
-<Note>
-This is a minimal, illustrative snippet — the real config file carries more fields
-(session maps, recall mode, observation strategy, etc.). See the [integration](/v3/guides/overview/)
-guides for the full schema and per-host options.
-</Note>
-
-Add the user peer and the `claude` agent peer (no special observation config needed),
-then store turns — stripping `tool_use` blocks from the assistant message so only
-substantive explanation lands in the session.
-
-Because this uses the **same user peer** as the companion, a preference the user
-states while coding ("keep it simple, pass config directly") is queryable from the
-Discord bot via `user.chat(...)`, and vice versa — both write to the same peer
-representation.
+A preference you state while coding is then queryable from the Discord bot with
+`user.chat(...)`, and the other way round.
 
 <Warning>
-**A shared workspace is not the default.** The Honcho plugins — Claude Code, OpenCode,
-Hermes, Cursor — each default to a *per-host* workspace (`Claude_Code`, `hermes`, …),
-keeping memory isolated per tool. The unification above only happens when you set the
-same workspace **and** the same user peer across all of them; otherwise each builds its
-own separate representation.
+**A shared workspace is not the default.** Each plugin uses its own workspace
+(`claude_code`, `codex`, `opencode`, `cursor`, `hermes`), which keeps memory
+separate per tool. You only get one profile when the workspace **and** the user
+peer match across all of them.
 </Warning>
 
 ---
 
 ## 3. Autonomous agent (Hermes)
 
-The Hermes Honcho plugin is configured through `honcho.json`, set its `workspace`
-and `aiPeer` there. See the [Hermes guide](/v3/guides/integrations/hermes) for the full config schema.
+Run the [Hermes plugin](/v3/guides/integrations/hermes) setup, and give the same
+name and workspace when it asks:
 
-- **Sessions** follow a `session_strategy` (default `per-directory`, like the coding
-  agent above; `per-repo` or `per-session` for a fresh Honcho session each run). The
-  user peer defaults to `user-{channel}-{chat_id}` unless you pin a `peerName`.
-- **Observation** defaults to `directional` — both the user and the `hermes` agent
-  peer are observed, consistent with the defaults above, so Hermes builds a
-  representation of itself as well as the user.
-- Hermes exposes Honcho as agent **tools** (`honcho_reasoning` for synthesized
-  answers, plus lighter `honcho_search` and `honcho_context` lookups) and decides when
-  to call them mid-task. Unlike other sources, you write no retrieval code —
-  the agent pulls cross-session context on its own.
+```bash
+hermes plugins install honcho
+hermes memory setup honcho
+```
+
+Settings are saved per Hermes profile in `$HERMES_HOME/honcho.json`, in the
+`hosts.hermes` block (`hosts.hermes_<profile>` for a named profile):
+`"workspace": "my-product"`, `"peerName": "alice"`, `"aiPeer": "hermes"`.
+
+- **Sessions:** each Hermes chat is one session. Set `sessionStrategy` to
+  `per-repo` or `per-directory` to share one across chats.
+- **Gateways:** on Telegram, Discord, or Slack each person arrives with a platform
+  ID. Map yours to `alice` with `userPeerAliases`, as in
+  [Gateways and multiple users](/v3/guides/integrations/hermes#gateways-and-multiple-users).
+- **Recall:** Hermes adds Honcho's answer about you to its turns, and can call
+  `honcho_chat` or `honcho_search` itself. You write no retrieval code.
 
 ---
 
@@ -116,6 +203,7 @@ per-source session like `email-import-gmail`.
 ```python
 from datetime import datetime, timezone
 
+user = honcho.peer("alice")  # the shared user peer
 session = honcho.session(f"email-import-{datetime.now(timezone.utc):%Y-%m-%d}")
 session.add_peers([user])
 
@@ -141,6 +229,8 @@ you fully control), set `observe_me=False` on that peer so Honcho doesn't spend
 reasoning modeling it. Its messages still land in the session for context.
 
 ```python
+from honcho.api_types import PeerConfig
+
 agent = honcho.peer("cron_agent", configuration=PeerConfig(observe_me=False))
 ```
 </Tip>
@@ -150,7 +240,7 @@ agent = honcho.peer("cron_agent", configuration=PeerConfig(observe_me=False))
 ## What you end up with
 
 From any integration, the same call — `user.chat("What is this user working on, and
-what do they care about?")` — draws on all four sources at once: Discord chats, coding
+what do they care about?")` — draws on all of them at once: Discord chats, coding
 decisions, Hermes task runs, and imported emails. They blend because:
 
 - **One workspace and one user peer**, so the representation accumulates in one place
