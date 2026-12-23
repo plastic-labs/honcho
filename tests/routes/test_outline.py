@@ -354,6 +354,49 @@ def test_default_is_the_same_however_few_messages_it_reads(
     assert rows() == expected
 
 
+@pytest.mark.parametrize(("quiet_sessions", "reads"), [(0, 1), (2, 1), (3, 2)])
+async def test_reads_more_only_if_the_rest_is_a_lot_to_look_up(
+    client: TestClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_sessions: int,
+    reads: int,
+):
+    """A scope that isn't recently active mustn't slow every outline down."""
+    monkeypatch.setattr(outline_crud, "DEFAULT_OUTLINE_ROWS", 2)
+    monkeypatch.setattr(outline_crud, "RECENT_MESSAGES", 2)
+    monkeypatch.setattr(outline_crud, "FEW_ROWS", 2)
+    db_session.add(models.Workspace(name="quiet-scope"))
+    await db_session.flush()
+    seed = _Seed("quiet-scope")
+    for peer in ("ana", "ben"):
+        seed.peer(peer)
+    for scope in ("busy", "quiet"):
+        seed.scope(scope)
+    seed.session("s1", ("ana", scope_peer_name("busy")), (("ana", _hours_ago(1)),))
+    seed.session("s2", ("ben",), (("ben", _hours_ago(2)),))
+    for i in range(quiet_sessions):
+        seed.session(
+            f"quiet-{i}", (scope_peer_name("quiet"),), (("ana", _hours_ago(50 + i)),)
+        )
+    await seed.flush(db_session)
+
+    newest_read: list[int | None] = []
+    get_activity = outline_crud._get_activity  # pyright: ignore[reportPrivateUsage]
+
+    async def spy(*args: Any) -> Any:
+        newest_read.append(args[-1])
+        return await get_activity(*args)
+
+    monkeypatch.setattr(outline_crud, "_get_activity", spy)
+    outline = _get(client, "quiet-scope")
+    assert len(newest_read) == reads
+    assert [
+        (scope["id"], scope["session_count"], scope["last_message_at"] is not None)
+        for scope in outline["scopes"]
+    ] == [("busy", 1, True), ("quiet", quiet_sessions, quiet_sessions > 0)]
+
+
 @pytest.mark.parametrize("full", [False, True])
 async def test_a_session_is_as_recent_as_its_newest_message(
     client: TestClient, db_session: AsyncSession, full: bool

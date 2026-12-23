@@ -62,8 +62,7 @@ DEFAULT_OUTLINE_PARTICIPANTS = 3
 RECENT_MESSAGES = 20_000
 MORE_RECENT_MESSAGES = 200_000
 
-# With no more peers and sessions than this in total, looking up the last message of
-# each one costs less than the larger read.
+# Looking up the last message of this many rows costs less than the larger read.
 FEW_ROWS = 5_000
 
 # How many sessions to look for scopes in first, newest first. Enough to fill the list
@@ -441,6 +440,24 @@ async def _get_active_scopes(
     return active
 
 
+async def _has_many_other_memberships(
+    db: AsyncSession, workspace_name: str, active_scopes: Collection[str]
+) -> bool:
+    """Whether the scopes not in `active_scopes` have more than FEW_ROWS sessions.
+
+    Looking up when a scope was last active takes one lookup per session.
+    """
+    others = _scopes(workspace_name).where(models.Peer.name.not_in(active_scopes))
+    memberships = (
+        select(models.SessionPeer.session_name)
+        .where(_membership(workspace_name), models.SessionPeer.peer_name.in_(others))
+        .limit(FEW_ROWS + 1)
+        .subquery()
+    )
+    count = await db.scalar(select(func.count()).select_from(memberships))
+    return (count or 0) > FEW_ROWS
+
+
 async def _count_sessions_by_peer(
     db: AsyncSession, workspace_name: str, peer_names: Collection[str] | None
 ) -> dict[str, int]:
@@ -553,12 +570,22 @@ async def get_outline_rows(
 
     limit = None if full else DEFAULT_OUTLINE_ROWS
 
-    def fills_lists(activity: _Activity, scopes: dict[str, datetime]) -> bool:
-        return limit is not None and (
-            len(activity.peers) >= min(limit, totals.peers)
-            and len(activity.sessions) >= min(limit, totals.sessions)
-            and len(scopes) >= min(limit, totals.scopes)
-        )
+    async def should_read_more(
+        activity: _Activity, scopes: dict[str, datetime]
+    ) -> bool:
+        """Whether a list isn't full, and has too many other rows to look up."""
+        if limit is None or activity.whole:
+            return False
+        if len(activity.peers) < min(limit, totals.peers) and totals.peers > FEW_ROWS:
+            return True
+        if (
+            len(activity.sessions) < min(limit, totals.sessions)
+            and totals.sessions > FEW_ROWS
+        ):
+            return True
+        return len(scopes) < min(
+            limit, totals.scopes
+        ) and await _has_many_other_memberships(db, workspace_name, scopes)
 
     unlisted = await _get_unlisted(db, workspace_name)
     activity = await _get_activity(
@@ -567,11 +594,7 @@ async def get_outline_rows(
     active_scopes = await _get_active_scopes(
         db, workspace_name, activity.sessions, limit
     )
-    if (
-        not activity.whole
-        and totals.peers + totals.sessions > FEW_ROWS
-        and not fills_lists(activity, active_scopes)
-    ):
+    if await should_read_more(activity, active_scopes):
         activity = await _get_activity(
             db, workspace_name, now, unlisted, MORE_RECENT_MESSAGES
         )
