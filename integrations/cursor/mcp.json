@@ -4,7 +4,7 @@
       "type": "http",
       "url": "https://mcp.honcho.dev",
       "headers": {
-        "X-Honcho-Plugin": "cursor-honcho/0.2.0"
+        "X-Honcho-Plugin": "cursor-honcho/0.3.0"
       }
     }
   }

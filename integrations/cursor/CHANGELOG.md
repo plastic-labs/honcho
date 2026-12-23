@@ -2,6 +2,16 @@
 
 All notable changes to the Honcho plugin for Cursor and Grok Bot.
 
+## [0.3.0] - Unreleased
+
+- The `sessionStart` hook injects the workspace outline: a short list of the
+  workspace's recently active peers, scopes and sessions (IDs, counts and times,
+  about 500 tokens), so the agent knows which IDs it can ask Honcho about. It is
+  on by default. Set `"outline": false` in the `cursor` block of
+  `~/.honcho/config.json` to leave it out. A server without outlines (Honcho
+  3.10.0 and older), or one that takes more than 3 seconds, starts the
+  conversation without it.
+
 ## [0.2.0] - 2026-10-15
 
 First version in the Honcho monorepo, rewritten for the Cursor Marketplace.

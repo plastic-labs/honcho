@@ -1,23 +1,43 @@
 /**
- * sessionStart: inject what Honcho knows about the user into the
- * conversation's initial context, and make sure the session and peers exist.
+ * sessionStart: inject what Honcho knows about the user, and an outline of the
+ * workspace, into the conversation's initial context, and make sure the session
+ * and peers exist.
  */
 import {
   AI_PEER,
   emit,
   ensurePeers,
+  type HookContext,
   log,
+  outlineEnabled,
   readInput,
   setup,
   withTimeout,
 } from './common.js'
 
 const RECALL_BUDGET_MS = 4_000
+const OUTLINE_BUDGET_MS = 3_000
 const MAX_REPRESENTATION_CHARS = 3_000
 const MAX_SUMMARY_CHARS = 1_500
 
 function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max).trimEnd()}…` : text
+}
+
+/**
+ * The workspace outline as text. Undefined when it is turned off or late, or the
+ * server doesn't have outlines.
+ */
+async function fetchOutline(ctx: HookContext): Promise<string | undefined> {
+  if (!outlineEnabled()) return undefined
+  const outline = await withTimeout(
+    ctx.honcho.http.get<{ content: string }>(
+      `/v3/workspaces/${encodeURIComponent(ctx.config.workspace)}/outline`
+    ),
+    OUTLINE_BUDGET_MS
+  )
+  if (!outline) log('session-start', 'no workspace outline')
+  return outline?.content
 }
 
 export async function sessionStart(): Promise<void> {
@@ -27,6 +47,7 @@ export async function sessionStart(): Promise<void> {
 
   // Peers and session first, in the background of the recall reads.
   const peersReady = withTimeout(ensurePeers(ctx), RECALL_BUDGET_MS)
+  const outlineReady = fetchOutline(ctx)
 
   const user = await ctx.honcho.peer(ctx.userPeerId)
   const session = await ctx.honcho.session(ctx.sessionId)
@@ -66,6 +87,11 @@ export async function sessionStart(): Promise<void> {
   if (parts.length === 1)
     parts.push(
       'Nothing recorded for this user yet; memory starts with this conversation.'
+    )
+  const outline = await outlineReady
+  if (outline)
+    parts.push(
+      `Workspace outline (who and what this workspace has memory about: IDs, counts and times, not the memories themselves). Use these IDs with the honcho MCP server's tools:\n${outline}`
     )
 
   const status =

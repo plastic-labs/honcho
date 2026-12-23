@@ -16121,6 +16121,7 @@ var require_dist = __commonJS((exports) => {
 });
 
 // src/common.ts
+import { readFileSync as readFileSync2 } from "fs";
 import { basename } from "path";
 
 // node_modules/@honcho-ai/harness-plugin-core/dist/config.js
@@ -16382,7 +16383,7 @@ var import_sdk = __toESM(require_dist(), 1);
 var plugin_default = {
   name: "honcho",
   displayName: "Honcho",
-  version: "0.2.0",
+  version: "0.3.0",
   description: "Persistent memory for Cursor and Grok Bot, powered by Honcho. Remembers who you are, what you prefer, and what you were working on across sessions, projects, and Bots.",
   author: {
     name: "Plastic Labs",
@@ -16480,6 +16481,14 @@ function setup(input, hook) {
     userPeerId: sanitizeId(config.peerName, "user"),
     sessionId: sessionIdFor(input)
   };
+}
+function outlineEnabled() {
+  try {
+    const file = JSON.parse(readFileSync2(configPath(), "utf8"));
+    return file?.hosts?.[HOST]?.outline !== false;
+  } catch {
+    return true;
+  }
 }
 function withTimeout(promise, ms) {
   return new Promise((resolve) => {
@@ -16605,10 +16614,19 @@ async function beforeSubmitPrompt() {
 
 // src/session-start.ts
 var RECALL_BUDGET_MS = 4000;
+var OUTLINE_BUDGET_MS = 3000;
 var MAX_REPRESENTATION_CHARS = 3000;
 var MAX_SUMMARY_CHARS = 1500;
 function clip(text, max) {
   return text.length > max ? `${text.slice(0, max).trimEnd()}\u2026` : text;
+}
+async function fetchOutline(ctx) {
+  if (!outlineEnabled())
+    return;
+  const outline = await withTimeout(ctx.honcho.http.get(`/v3/workspaces/${encodeURIComponent(ctx.config.workspace)}/outline`), OUTLINE_BUDGET_MS);
+  if (!outline)
+    log("session-start", "no workspace outline");
+  return outline?.content;
 }
 async function sessionStart() {
   const input = await readInput();
@@ -16616,6 +16634,7 @@ async function sessionStart() {
   if (!ctx)
     return;
   const peersReady = withTimeout(ensurePeers(ctx), RECALL_BUDGET_MS);
+  const outlineReady = fetchOutline(ctx);
   const user = await ctx.honcho.peer(ctx.userPeerId);
   const session = await ctx.honcho.session(ctx.sessionId);
   const [context, summaries] = await Promise.all([
@@ -16646,6 +16665,10 @@ ${clip(representation, MAX_REPRESENTATION_CHARS)}`);
 ${clip(summary, MAX_SUMMARY_CHARS)}`);
   if (parts.length === 1)
     parts.push("Nothing recorded for this user yet; memory starts with this conversation.");
+  const outline = await outlineReady;
+  if (outline)
+    parts.push(`Workspace outline (who and what this workspace has memory about: IDs, counts and times, not the memories themselves). Use these IDs with the honcho MCP server's tools:
+${outline}`);
   const status = card.length || representation || summary ? `Honcho: memory loaded for ${ctx.userPeerId} \xB7 ${card.length} card items \xB7 session ${ctx.sessionId}` : `Honcho: no memory yet for ${ctx.userPeerId} \xB7 capturing session ${ctx.sessionId}`;
   log("session-start", status);
   emit({
