@@ -136,6 +136,16 @@ def _record_rows(workspace_name: str) -> Select[Any]:
 
 
 _HELD = models.IngestRecord.held_message
+# What one refresh reads, so a workspace's size bounds the rules' work and
+# memory. A workspace with more records than `MAX_POSTS` is not organized: the
+# rules would see only some of who talks to whom, and a missing reply is what
+# keeps two people's accounts apart. Of the records' text, the newest is read up
+# to `MAX_POST_TEXT_CHARS` in all; text the rules don't read is evidence they
+# don't have for a link, never against one. Both are far above any workspace
+# imported so far.
+MAX_POSTS = 500_000
+MAX_POST_TEXT_CHARS = 50_000_000
+
 _RECORD_AT = func.coalesce(
     models.Message.created_at,
     _HELD["created_at"].astext.cast(DateTime(timezone=True)),
@@ -173,14 +183,23 @@ def _participant_key(
     return (source, instance, "provisional_name", f"{scope}:{name.casefold()}")
 
 
-async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
+async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs | None:
     """Read the accounts and records of a workspace's imports, for the rules.
 
-    SELECT-only: run it in a read-only session.
+    None when the workspace has more than `MAX_POSTS` records. SELECT-only: run
+    it in a read-only session.
     """
     tenant_id = models.scoped_tenant_id()
     binding, peer = models.IngestPeerBinding, models.Peer
     record, message = models.IngestRecord, models.Message
+
+    total = await db.scalar(
+        select(func.count()).select_from(
+            _record_rows(workspace_name).add_columns(record.id).subquery()
+        )
+    )
+    if (total or 0) > MAX_POSTS:
+        return None
 
     # Accounts: the bindings ingest trusts, as `ingest_status` counts them.
     bindings = (
@@ -346,7 +365,8 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
         else_="",
     )
     post_rows = await db.execute(
-        _record_rows(workspace_name).add_columns(
+        _record_rows(workspace_name)
+        .add_columns(
             record.author_binding_id,
             message.peer_name,
             _RECORD_AT,
@@ -355,24 +375,40 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
             text,
             record.session_name,
         )
+        # Newest first, for the text budget.
+        .order_by(_RECORD_AT.desc(), record.id.desc())
     )
-    posts = [
-        Post(
-            author=author or EXPLICIT + peer_name,
-            at=at,
-            text=content or "",
-            url=url,
-            participants=tuple(
-                str(p)
-                for p in (participants if isinstance(participants, list) else [])  # pyright: ignore[reportUnknownVariableType]
-                if isinstance(p, str)
-            ),
-            session=session_name,
+    posts: list[Post] = []
+    budget = MAX_POST_TEXT_CHARS
+    for (
+        author,
+        peer_name,
+        at,
+        url,
+        participants,
+        content,
+        session_name,
+    ) in post_rows.tuples():
+        content = content or ""
+        if len(content) > budget:
+            content = ""
+        budget -= len(content)
+        posts.append(
+            Post(
+                author=author or EXPLICIT + peer_name,
+                at=at,
+                text=content,
+                url=url,
+                participants=tuple(
+                    str(p)
+                    for p in (participants if isinstance(participants, list) else [])  # pyright: ignore[reportUnknownVariableType]
+                    if isinstance(p, str)
+                ),
+                session=session_name,
+            )
         )
-        for author, peer_name, at, url, participants, content, session_name in (
-            post_rows.tuples()
-        )
-    ]
+    # Oldest first, as they were written.
+    posts.reverse()
     return Inputs(accounts=accounts, posts=posts, snapshots=snapshots)
 
 

@@ -46,6 +46,7 @@ What keeps two people apart:
 """
 
 import datetime
+import functools
 import hashlib
 import re
 import unicodedata
@@ -363,7 +364,8 @@ def _name_keys(account: Account) -> set[str]:
 # What a person wrote themselves
 # ---------------------------------------------------------------------------
 
-_REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
+_REMINDER_OPEN = "<system-reminder>"
+_REMINDER_CLOSE = "</system-reminder>"
 # The Discord connector puts a forward's text after this line, under the
 # forwarder's name; Discord doesn't say who wrote the original.
 _FORWARDED = re.compile(r"^\[forwarded message\]$", re.MULTILINE)
@@ -371,15 +373,54 @@ _FENCED = re.compile(r"```.*?```", re.DOTALL)
 _INLINE_CODE = re.compile(r"`[^`\n]*`")
 
 
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def blocks(
+    text: str, opening: str, closing: str, *, ignore_case: bool = False
+) -> list[tuple[int, int]]:
+    """The spans of the text's blocks, each an opening tag through the next
+    closing tag, found in one pass. An opening tag with no closing tag after it
+    is text like any other, and so is every opening tag after that one.
+
+    `ignore_case` matches ASCII letters in either case; the tags are ASCII.
+    """
+    if ignore_case:
+        text = text.translate(_ASCII_LOWER)
+        opening, closing = opening.lower(), closing.lower()
+    spans: list[tuple[int, int]] = []
+    start = text.find(opening)
+    while start != -1:
+        close = text.find(closing, start + len(opening))
+        if close == -1:
+            break
+        end = close + len(closing)
+        spans.append((start, end))
+        start = text.find(opening, end)
+    return spans
+
+
+def without(text: str, spans: Iterable[tuple[int, int]]) -> str:
+    """The text with each span replaced by a space."""
+    kept: list[str] = []
+    at = 0
+    for start, end in spans:
+        kept += [text[at:start], " "]
+        at = end
+    return "".join([*kept, text[at:]])
+
+
 def own_words(text: str) -> str:
     """The writer's own text: no forwards, quoted lines, code or system reminders."""
     # A marker inside a code block or a reminder is quoted text, not a forward.
-    quoted = [m.span() for m in (*_REMINDER.finditer(text), *_FENCED.finditer(text))]
+    reminders = blocks(text, _REMINDER_OPEN, _REMINDER_CLOSE)
+    quoted = [*reminders, *(m.span() for m in _FENCED.finditer(text))]
     for marker in _FORWARDED.finditer(text):
         if not any(start <= marker.start() < end for start, end in quoted):
             text = text[: marker.start()]
+            reminders = [(s, e) for s, e in reminders if e <= marker.start()]
             break
-    text = _FENCED.sub(" ", _REMINDER.sub(" ", text))
+    text = _FENCED.sub(" ", without(text, reminders))
     text = _INLINE_CODE.sub(" ", text)
     return "\n".join(
         line for line in text.splitlines() if not line.lstrip().startswith(">")
@@ -470,28 +511,38 @@ _NEGATION = re.compile(r"\b(?:not|never|no\s+longer)\b|n't\b", re.IGNORECASE)
 _HANDLE_END = r"(?![\w-]|\.\w)"
 
 
-def _claims_handle(sentence: str, handle: str, source: str) -> bool:
-    """Does the sentence give `handle` on `source` as the writer's own?
+# A self-claim is one short sentence. A longer one, or one naming more handles
+# than this, is a list or pasted text, and is not read as a claim: it would cost
+# a search over the whole sentence for every handle it names.
+MAX_CLAIM_SENTENCE = 2_000
+MAX_CLAIM_HANDLES = 20
 
-    Only in a form that names the writer and the account together, and not
-    negated: "My friend Bob is on GitHub as bobdev" and "I'm not on GitHub as
-    bobdev" say nothing about the writer.
+
+@functools.lru_cache(maxsize=4096)
+def _claim(handle: str, source: str) -> re.Pattern[str]:
+    """The forms that give `handle` on `source` as the writer's own, as one pattern.
+
+    Only forms that name the writer and the account together: "My friend Bob is
+    on GitHub as bobdev" says nothing about the writer. A negated sentence ("I'm
+    not on GitHub as bobdev") is never read as a claim (`_self_references`).
     """
-    if _NEGATION.search(sentence):
-        return False
     h = r"@?" + re.escape(handle) + _HANDLE_END
     s = re.escape(source)
-    patterns = (
-        # "I'm on GitHub as alexdev", "I am on GitHub as alexdev"
-        rf"\bi(?:'m|\s+am)\s+(?:on|at|in)\s+{s}\s+as\s+{h}",
-        # "my GitHub (username) is alexdev", "my GitHub: alexdev"
-        rf"\bmy\s+{s}(?:\s+{_ACCOUNT_WORDS})?\s*(?:is|:|=)\s*{h}",
-        # "I'm alexdev on GitHub", "I am alexdev on GitHub"
-        rf"\bi(?:'m|\s+am)\s+{h}\s+(?:on|at|in)\s+{s}\b",
-        # "alexdev on GitHub is me"
-        rf"(?<![\w@]){h}\s+(?:on|at|in)\s+{s}\s+is\s+me\b",
+    return re.compile(
+        "|".join(
+            (
+                # "I'm on GitHub as alexdev", "I am on GitHub as alexdev"
+                rf"\bi(?:'m|\s+am)\s+(?:on|at|in)\s+{s}\s+as\s+{h}",
+                # "my GitHub (username) is alexdev", "my GitHub: alexdev"
+                rf"\bmy\s+{s}(?:\s+{_ACCOUNT_WORDS})?\s*(?:is|:|=)\s*{h}",
+                # "I'm alexdev on GitHub", "I am alexdev on GitHub"
+                rf"\bi(?:'m|\s+am)\s+{h}\s+(?:on|at|in)\s+{s}\b",
+                # "alexdev on GitHub is me"
+                rf"(?<![\w@]){h}\s+(?:on|at|in)\s+{s}\s+is\s+me\b",
+            )
+        ),
+        re.IGNORECASE,
     )
-    return any(re.search(p, sentence, re.IGNORECASE) for p in patterns)
 
 
 def _self_references(
@@ -518,11 +569,21 @@ def _self_references(
         if writer is None or not post.text or not pattern.search(post.text):
             continue
         for sentence in _SENTENCE.split(own_words(post.text)):
-            for match in pattern.finditer(sentence):
-                for account in by_handle[match.group(1).casefold()]:
-                    if account.key != writer.key and _claims_handle(
-                        sentence, account.handle or "", account.source
-                    ):
+            if len(sentence) > MAX_CLAIM_SENTENCE:
+                continue
+            # Each handle the sentence names, once, however often it names it.
+            named = dict.fromkeys(
+                m.group(1).casefold() for m in pattern.finditer(sentence)
+            )
+            if not named or len(named) > MAX_CLAIM_HANDLES:
+                continue
+            if _NEGATION.search(sentence):
+                continue
+            for handle in named:
+                for account in by_handle[handle]:
+                    if account.key != writer.key and _claim(
+                        account.handle or "", account.source
+                    ).search(sentence):
                         found[(writer.key, account.key)] += 1
     return dict(found)
 

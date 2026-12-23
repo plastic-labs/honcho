@@ -43,6 +43,7 @@ from src.crud.ingest_hold import (
 from src.crud.ingest_refresh import set_hold_due
 from src.crud.ingest_status import session_summaries, sessions_query
 from src.crud.ingest_suggestions import (
+    MAX_POSTS,
     accept_suggestion,
     already_linked,
     applied_pairs,
@@ -400,6 +401,14 @@ async def refresh_suggestions(workspace_name: str) -> None:
             return
         workspace_id, configuration, derived_at = workspace.tuple()
         inputs = await load_inputs(db, workspace_name)
+        if inputs is None:
+            # What it suggested before stays as it was.
+            logger.warning(
+                "Not organizing %s: more than %d imported records",
+                workspace_name,
+                MAX_POSTS,
+            )
+            return
         retained = await open_high_pairs(db, workspace_name)
         # Taken back only in the dry run; after it they wait for steering.
         applied = await applied_pairs(db, workspace_name) if derived_at is None else {}
@@ -430,7 +439,11 @@ async def refresh_suggestions(workspace_name: str) -> None:
         )
 
     clock = time.monotonic()
-    comparison = compare(inputs.accounts, inputs.posts, dismissed)
+    # The rules are plain Python over every account and record: they run in a
+    # thread, so a large workspace never stalls the deriver's event loop.
+    comparison = await asyncio.to_thread(
+        compare, inputs.accounts, inputs.posts, dismissed
+    )
     enabled = organizer_model_enabled(configuration)
     ran = await model_judgments(workspace_name, enabled, inputs.accounts, inputs.posts)
     judgments = ran.judgments if ran is not None else {}
@@ -458,17 +471,24 @@ async def refresh_suggestions(workspace_name: str) -> None:
         retained = [pair for pair in retained if not unlinkable.intersection(pair)]
     # Checked with the `high` suggestions still open from earlier refreshes:
     # accepting them all must not join two people either.
-    found, demoted = suggest_from(comparison, retained, judgments)
+    found, demoted = await asyncio.to_thread(
+        suggest_from, comparison, retained, judgments
+    )
     withdrawn = sorted(stale)
 
-    found_bots = bots.find_bots(inputs.accounts, inputs.posts, bot_samples, excluded)
+    found_bots = await asyncio.to_thread(
+        bots.find_bots, inputs.accounts, inputs.posts, bot_samples, excluded
+    )
     bot_authors = (
         {a.key for a in inputs.accounts if a.bot}
         | accepted
         | {f.subject for f in found_bots if f.confidence == "high"}
     ) - not_bots
-    noisy = bots.noisy_sessions(
-        {s.session_id: s.modeled for s in sessions}, inputs.posts, bot_authors
+    noisy = await asyncio.to_thread(
+        bots.noisy_sessions,
+        {s.session_id: s.modeled for s in sessions},
+        inputs.posts,
+        bot_authors,
     )
     session_snapshots = {
         s.session_id: {

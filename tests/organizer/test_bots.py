@@ -223,3 +223,54 @@ def test_a_session_mostly_from_bots_is_noisy() -> None:
         "alerts": ("high", "24 of its 25 records come from bots"),
         "devops": ("low", "8 of its 10 records come from bots"),
     }
+
+
+def test_a_long_line_without_spaces_is_read_in_linear_time() -> None:
+    import time
+
+    account = _account("1", "Zed")
+    # Two 25,000-character lines with no space and no slash, in every sample.
+    posts = _posts("1", [("z" * 25_000 + "\n") * 2] * 20)
+    started = time.perf_counter()
+    _run([account], posts)
+    assert time.perf_counter() - started < 1.0
+
+
+def test_many_unclosed_details_tags_are_read_in_linear_time() -> None:
+    import time
+
+    account = _account("1", "Zed")
+    posts = _posts("1", ["<details> x " * 10_000] * 20)
+    started = time.perf_counter()
+    _run([account], posts)
+    assert time.perf_counter() - started < 1.0
+
+
+def test_a_closed_details_block_is_left_out_of_how_a_message_opens() -> None:
+    # Twelve accounts open the same way once their details blocks are left out.
+    accounts = [_account(str(n), f"Person {n}") for n in range(12)]
+    posts = [
+        post
+        for n in range(12)
+        for post in _posts(
+            str(n),
+            [f"<DETAILS>run {n}-{i}\n</details>Build passed" for i in range(8)],
+        )
+    ]
+    assert _run(accounts, posts) == _run(
+        accounts,
+        [
+            post
+            for n in range(12)
+            for post in _posts(str(n), ["Build passed" for _ in range(8)])
+        ],
+    )
+
+
+def test_an_opening_cut_off_by_a_long_link_is_no_evidence_of_a_template() -> None:
+    account = _account("1", "Robin")
+    link = "https://example.com/" + "x" * 1_200
+    prose = ["see this", "what do you think", "lunch after", "ugh", "nice", "ok then"]
+    posts = _posts("1", [f"{link} {p}" for p in prose])
+    found = _run([account], posts)
+    assert "templated" not in found.get("1", ("", []))[1]

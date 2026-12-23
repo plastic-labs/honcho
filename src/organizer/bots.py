@@ -46,7 +46,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
-from src.organizer.identity import Account, Confidence, Evidence, Post
+from src.organizer.identity import Account, Confidence, Evidence, Post, blocks, without
 
 BOT_RULES_VERSION = 1
 
@@ -114,7 +114,6 @@ INTEGRATIONS = frozenset(
 _WORD_BREAK = re.compile(r"([a-z])([A-Z])")
 _NON_WORD = re.compile(r"[^a-z0-9]+")
 _FOLLOWED_CHANNEL = re.compile(r"\s#[a-z][\w-]*$", re.IGNORECASE)
-_DETAILS = re.compile(r"<details>.*?</details>", re.IGNORECASE | re.DOTALL)
 _URL = re.compile(r"<?https?://\S+>?", re.IGNORECASE)
 _VARIABLE = re.compile(
     r"\S+/\S+"  # a path or a repository
@@ -126,6 +125,11 @@ _VARIABLE = re.compile(
     re.IGNORECASE,
 )
 _OPENING_CHARS = 60
+# How much of a line the patterns read. An opening is its first 60 characters
+# once links and variables are blanked; the patterns cost the square of a long
+# run of non-space characters, so they read no more of a line than an opening
+# could come from.
+_SKELETON_READ = 1_000
 
 
 @dataclass(frozen=True)
@@ -167,14 +171,27 @@ def _name_evidence(account: Account) -> Evidence | None:
     return None
 
 
-def _skeleton(line: str) -> str:
-    blanked = _VARIABLE.sub("#", _URL.sub("<url>", line.casefold()))
-    return " ".join(blanked.split())[:_OPENING_CHARS]
+def _skeleton(line: str) -> str | None:
+    """How a line opens: its first characters with links and variables blanked.
+
+    None when the line is longer than the patterns read and what they read
+    blanks to less than an opening: how it opens is unknown, as a link that
+    long hides the text after it.
+    """
+    blanked = _VARIABLE.sub("#", _URL.sub("<url>", line[:_SKELETON_READ].casefold()))
+    opening = " ".join(blanked.split())[:_OPENING_CHARS]
+    if len(line) > _SKELETON_READ and len(opening) < _OPENING_CHARS:
+        return None
+    return opening
 
 
 def _lines(text: str) -> list[str]:
     return [
-        line.strip() for line in _DETAILS.sub(" ", text).splitlines() if line.strip()
+        line.strip()
+        for line in without(
+            text, blocks(text, "<details>", "</details>", ignore_case=True)
+        ).splitlines()
+        if line.strip()
     ]
 
 
@@ -191,7 +208,8 @@ def _openings(
     for key, messages in lines.items():
         for first in messages:
             for line in first:
-                users[(sources.get(key, ""), _skeleton(line))].add(key)
+                if (skeleton := _skeleton(line)) is not None:
+                    users[(sources.get(key, ""), skeleton)].add(key)
     openings: dict[str, list[str | None]] = {}
     for key, messages in lines.items():
         source = sources.get(key, "")
@@ -200,6 +218,9 @@ def _openings(
             opening = None
             for line in first:
                 skeleton = _skeleton(line)
+                if skeleton is None:
+                    # Unknown, so neither the source's framing nor an opening.
+                    break
                 if len(users[(source, skeleton)] - {key}) < FRAMING_ACCOUNTS:
                     opening = skeleton
                     break
