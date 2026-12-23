@@ -5,61 +5,72 @@ description: "Add AI-native memory to OpenAI Codex"
 sidebarTitle: 'Codex'
 ---
 
-Give Codex long-term memory that survives context resets, session restarts, and fresh conversations. Codex remembers what you're working on, your preferences, and the decisions you've made — across every project. Lifecycle hooks capture each session to Honcho and inject the relevant context back at session start, so you never have to repeat yourself.
+Give Codex long-term memory that survives context resets, session restarts, and fresh conversations. Codex remembers what you're working on, your preferences, and the decisions you've made — across every project. Lifecycle hooks save each conversation to Honcho and restore context at session start, and a local MCP server lets Codex search that memory.
 
 ## Prerequisites
 
 - **[Codex](https://developers.openai.com/codex) ≥ 0.136.0**
-- **[Node](https://nodejs.org)** on your `PATH` (runs the installer and the hooks)
+- **[Node.js](https://nodejs.org) 22** and npm
 
 <Tip>
-Setting up more than one agent? `uvx honcho-cli install` finds the agents on this machine and adds Honcho to the ones you pick. For Codex it adds the [Honcho MCP server](/v3/guides/integrations/mcp) and the `honcho-memory` skill, but not this plugin's hooks. Hooks are what save every turn and inject memory automatically, so follow the steps below for the full plugin.
+Setting up more than one agent? `uvx honcho-cli install` finds the agents on this machine and adds Honcho to the ones you pick. For Codex it adds the hosted [Honcho MCP server](/v3/guides/integrations/mcp), with your API key written to `~/.codex/config.toml`, and the `honcho-memory` skill, but not this plugin's hooks. Hooks are what save every turn and inject memory automatically, so follow the steps below for the full plugin. `codex-honcho install` replaces the hosted entry with its local server.
 </Tip>
 
 ## Quick Start
 
-### Step 1: Get Your Honcho API Key
-
-1. Go to **[app.honcho.dev](https://app.honcho.dev)**
-2. Sign up or log in
-3. Copy your API key (starts with `hch-`)
-
-### Step 2: Save Your API Key
-
-Your key lives in **`~/.honcho/config.json`** — the single config file every Honcho integration reads. codex-honcho takes the key straight from there.
-
-<Note>
-**Already have your key in `~/.honcho/config.json`?** If another Honcho integration already wrote it there, there's nothing to do — skip to Step 3 and `install` picks it up automatically.
-</Note>
-
-**First time?** Create it with the Honcho CLI:
-
-```bash
-honcho init   # prompts for your key, writes ~/.honcho/config.json
-              # no CLI yet? uv tool install honcho-cli && honcho init
-```
-
-If you'd rather write the file yourself:
-
-```jsonc
-// ~/.honcho/config.json
-{ "apiKey": "hch-your-api-key-here" }
-```
-
-### Step 3: Install the Plugin
+### Step 1: Install the Plugin
 
 ```bash
 npm install -g @honcho-ai/codex-honcho
-codex-honcho install      # registers hooks + MCP + skill in ~/.codex
+codex-honcho install      # registers hooks, local MCP server and skill in ~/.codex
 ```
 
-`install` copies your resolved key into `~/.codex/config.toml` so the Honcho MCP server authenticates with no environment variable to set. If you ever rotate your key, re-run `codex-honcho install` to refresh it.
+No API key is written to `~/.codex/config.toml`. The MCP server runs locally and uses the same settings and credential as the hooks.
 
-### Step 4: Restart Codex
+### Step 2: Sign In
 
-Restart Codex (or start a new session) to load the hooks and the `[features].hooks` flag. On your next session start you'll see Honcho memory load into context.
+For Honcho Cloud, sign Codex in with your browser. `install` offers to do this when it finds no credential.
 
-### Step 5: (Optional) Tell Codex to use its memory
+```bash
+codex-honcho login
+```
+
+It prints a link and a code to approve at [app.honcho.dev](https://app.honcho.dev), and saves the sign-in in `hosts.codex.oauth` in `~/.honcho/config.json`. The Honcho CLI's own browser sign-in does not sign in Codex.
+
+Already have a working API key in `HONCHO_API_KEY`, in `hosts.codex`, or at the top level of `~/.honcho/config.json` from an older setup? There's nothing to do.
+
+<AccordionGroup>
+  <Accordion title="Use an API key instead">
+    Get a key from [app.honcho.dev](https://app.honcho.dev) and pipe it to `codex-honcho setup`, which saves it in `hosts.codex`. In Bash:
+
+    ```bash
+    read -rsp "Honcho API key: " key
+    printf '%s' "$key" | codex-honcho setup
+    unset key
+    ```
+
+    You can also set `HONCHO_API_KEY` in the environment of the Codex process. Never paste keys into chat, command arguments or tracked files.
+  </Accordion>
+  <Accordion title="Self-hosted Honcho">
+    Sign-in is for Honcho Cloud only, so a self-hosted server uses a key. Set your server's address first, because changing the server clears the saved key.
+
+    ```bash
+    codex-honcho set baseUrl http://localhost:8000 --yes
+    ```
+
+    Then save a key with `codex-honcho setup` or `HONCHO_API_KEY`.
+  </Accordion>
+</AccordionGroup>
+
+### Step 3: Restart Codex
+
+Restart Codex and review the hooks with `/hooks` in the Codex CLI. On your next session start Honcho memory loads into context. To see which server, identity and credential are in use, run this from your project:
+
+```bash
+codex-honcho status
+```
+
+### Step 4: (Optional) Tell Codex to use its memory
 
 The bundled `honcho-memory` skill already nudges Codex to recall and save actively. To reinforce it, add a short directive to your global Codex instructions (`~/.codex/AGENTS.md`):
 
@@ -72,34 +83,58 @@ Use the Honcho MCP tools (`search`, `chat`) to recall more mid-task, and
 `create_conclusions` to save new preferences, decisions, and patterns as you learn them.
 ```
 
+## Upgrading from 0.1.x
+
+```bash
+npm install -g @honcho-ai/codex-honcho
+codex-honcho install
+```
+
+Then restart Codex. Re-running `install` replaces the hosted `mcp.honcho.dev` entry, and the API key stored with it, with the local server. It also removes the old `PostToolUse` hook, so tool calls are no longer saved. Existing settings keep working with the same key, server, peer, and workspace.
+
+Messages still queued by 0.1.x stay on disk and are not forwarded, so let them upload before you upgrade.
+
 ## What You Get
 
 - **Persistent Memory** — Codex remembers your preferences, projects, and context across sessions
 - **Survives Context Resets** — Memory persists through `/clear`, compaction, and restarts
 - **Active Recall** — Codex can search your history and query what Honcho knows about you mid-task, not just at startup
-- **Git Awareness** — Optionally scope memory per branch, so feature work keeps its own context
-- **Flexible Sessions** — Map memory per directory, per git branch, or per chat instance
-- **Local-First Capture** — Conversations are queued to disk instantly and uploaded in the background — capture never blocks your turn or hits the network mid-conversation
-- **Cross-Tool Context** — Shares `~/.honcho/config.json` with other Honcho integrations (Claude Code, Cursor, …), so context can follow you between tools
+- **Flexible Sessions** — Map memory per directory, per Git repository, per branch, or per chat
+- **Reliable Capture** — New turns are uploaded when a turn ends, before compaction, and at session end. If Honcho can't be reached, they stay queued on disk for retry
+- **Per-Project Settings** — Give a repository its own workspace, peers, server, or session strategy
+- **Cross-Tool Context** — Point Codex and your other Honcho integrations at the same workspace and `peerName` so context follows you between tools
 
 ## Configuration
 
-All settings live in `~/.honcho/config.json` (shared with other Honcho integrations). Codex-specific settings go under `hosts.codex`, falling back to the root fields. The hooks only ever read this file; `install` is the only writer.
+The global file is `~/.honcho/config.json`, shared with other Honcho integrations. Codex settings belong under `hosts.codex`.
 
 ```jsonc
 {
-  "apiKey": "hch-…",
-  "peerName": "alice",              // your identity (default: $USER)
   "hosts": {
     "codex": {
+      "schemaVersion": 2,
       "workspace": "codex",          // Honcho workspace for Codex memory
+      "peerName": "alice",           // your identity (default: $USER)
+      "aiPeer": "codex",             // Codex's identity
       "sessionStrategy": "per-directory",
-      "injectPerPrompt": false,      // re-inject context every turn (off by default)
-      "saveMessages": true           // false = read memory but never write
+      "enabled": true,               // false = no memory access
+      "saveMessages": true,          // false = no automatic capture or imports
+      "injectPerPrompt": false,      // re-inject cached context on each prompt
+      "reasoningLevel": "low"
     }
   }
 }
 ```
+
+Older files with top-level fields such as `apiKey` and `peerName` keep working. The first `set`, `setup` or `login` moves Codex's settings into `hosts.codex` and leaves the top level and other hosts untouched. With `"schemaVersion": 2`, Codex takes its credential, identity, and server settings from this block only.
+
+You can change `peerName`, `aiPeer`, `workspace`, `baseUrl`, and `sessionStrategy` from the CLI. `workspace` and `baseUrl` need `--yes`.
+
+```bash
+codex-honcho set sessionStrategy per-repo
+```
+
+`HONCHO_API_KEY`, `HONCHO_PEER_NAME`, `HONCHO_AI_PEER`, `HONCHO_WORKSPACE`, and `HONCHO_BASE_URL` override the files. `HONCHO_CONFIG_DIR` moves the config directory and `HONCHO_CONFIG_PATH` selects a file.
 
 ### Session Strategies
 
@@ -108,38 +143,38 @@ Controls how Codex conversations map to Honcho sessions:
 | Strategy | Session name | Best for |
 | --- | --- | --- |
 | `per-directory` (default) | `my-app` | Most users — each project accumulates its own memory |
+| `per-repo` | Git root name, e.g. `my-app` | Sharing one session across every directory in a repository |
 | `git-branch` | `my-app-main` | Feature-branch workflows where context per branch matters |
-| `chat-instance` | `my-app-019ea7df` | Ephemeral usage — a clean slate per conversation |
+| `chat-instance` | `my-app-<thread id>` | Ephemeral usage — a clean slate per conversation |
 
-An explicit `sessions[cwd]` mapping overrides all strategies. Environment overrides: `HONCHO_API_KEY`, `HONCHO_PEER_NAME`, `HONCHO_CONFIG_DIR`.
+An explicit `sessions[cwd]` mapping in the global file overrides the strategy, except in directories covered by a project config.
+
+### Per-Project Settings
+
+Add `.honcho/config.json` at the root of a project to override the global settings for everything under it. The nearest file wins. For a project that only needs its own workspace:
+
+```json
+{ "workspace": "payments" }
+```
+
+A project file can also set `sessionName` to pin one shared session. It can turn `enabled` or `saveMessages` off, but not back on.
+
+<Warning>
+Add `.honcho/` to the repository's `.gitignore`. A project file can name a server and hold its key, and a project that supplies its own server receives your chat messages. Review project settings before working in an unfamiliar checkout.
+</Warning>
 
 ## Building with Teammates
 
-Because `~/.honcho/config.json` is shared across Honcho hosts, teammates can collaborate by pointing at the same workspace while keeping their own identities. Each person uses their own `peerName`, so their contributions are attributed to distinct peers even when they work in the same repo.
+Teammates can collaborate by pointing at the same workspace while keeping their own identities. Each person uses their own `peerName`, so their contributions are attributed to distinct peers even when they work in the same repo.
 
-**Alice** (`~/.honcho/config.json`):
-```json
-{
-  "apiKey": "hch-team-key...",
-  "peerName": "alice",
-  "hosts": {
-    "codex": { "workspace": "team-acme" }
-  }
-}
+With the team's API key saved through `codex-honcho setup`, Alice runs:
+
+```bash
+codex-honcho set workspace team-acme --yes
+codex-honcho set peerName alice
 ```
 
-**Bob** (`~/.honcho/config.json`):
-```json
-{
-  "apiKey": "hch-team-key...",
-  "peerName": "bob",
-  "hosts": {
-    "codex": { "workspace": "team-acme" }
-  }
-}
-```
-
-Both Alice and Bob write to the `team-acme` workspace. Working in the same repo, they share a session (named by directory, e.g. `my-app`) but appear in it as separate peers — so Honcho's dialectic reasoning can draw on context from both.
+Bob does the same with `peerName` set to `bob`. Both write to the `team-acme` workspace. Working in the same repo, they share a session (named by directory, e.g. `my-app`) but appear in it as separate peers — so Honcho's dialectic reasoning can draw on context from both.
 
 ## MCP Tools
 
@@ -155,44 +190,67 @@ Once installed, Codex can call these Honcho tools directly:
 | `list_conclusions` | List saved conclusions |
 | `query_conclusions` | Semantic search across derived conclusions |
 | `delete_conclusion` | Remove a conclusion by ID |
+| `get_config` | Inspect the active settings, scopes, and session link |
+| `set_config` | Edit a global Codex setting (server and workspace changes need confirmation) |
+
+`chat` and `get_representation` take an optional `scope` to limit recall to the repository or machine scopes that `get_config` lists.
+
+## Import Past Conversations
+
+Preview, then upload, Codex transcripts from the last 30 days. Each goes to its own project's destination.
+
+```bash
+codex-honcho import --days 30          # preview
+codex-honcho import --days 30 --yes    # upload
+```
+
+Codex does not run hooks in a sub-agent's thread, so sub-agent conversations reach Honcho through `import`.
 
 ## Commands
 
 | Command | Effect |
 | --- | --- |
-| `codex-honcho install` | Install hooks + MCP + skill |
-| `codex-honcho status` | Installed components, pending queue depth, GUI link |
-| `codex-honcho remove` | Strip only what this installs |
+| `codex-honcho install` | Install hooks, MCP server, and skill (`--no-mcp` skips the server, `--no-login` skips the sign-in offer) |
+| `codex-honcho login` / `logout` | Sign Codex in to or out of Honcho Cloud |
+| `codex-honcho status` | Installed components, credential, routing, and dashboard link |
+| `codex-honcho config` | Effective settings as JSON, without credentials |
+| `codex-honcho setup` | Save an API key read from stdin |
+| `codex-honcho set FIELD VALUE` | Update a global setting |
+| `codex-honcho import` | Preview and upload past transcripts |
+| `codex-honcho remove` | Remove the installed components |
 
 ## What Install Writes
 
 | Path | Change |
 | --- | --- |
-| `~/.codex/honcho/` | staged copy of the bundle the hooks run (kept stable across npm/npx cache eviction) |
-| `~/.codex/hooks.json` | adds the four hook entries (merged; your own hooks untouched) |
-| `~/.codex/config.toml` | sets `[features].hooks = true`; registers `[mcp_servers.honcho]` → `mcp.honcho.dev` (native HTTP) |
+| `~/.codex/honcho/` | staged copy of the bundle the hooks and MCP server run (kept stable across npm/npx cache eviction) |
+| `~/.codex/hooks.json` | adds hooks for `SessionStart`, `UserPromptSubmit`, `Stop`, `PreCompact`, and `SessionEnd` (merged; your own hooks untouched) |
+| `~/.codex/config.toml` | sets `[features].hooks = true`; registers `[mcp_servers.honcho]` as a local stdio server |
 | `~/.codex/skills/honcho-memory/` | the active-recall skill |
-| `~/.honcho/config.json` | persists the resolved `apiKey` + `peerName` (other fields and `hosts.*` blocks preserved) |
 
-`codex-honcho remove` reverses exactly these.
+Set `CODEX_HOME` to install somewhere other than `~/.codex`. `install` writes to `~/.honcho/config.json` only if you accept the sign-in offer. `codex-honcho remove` removes the hooks, MCP server, skill, and staged bundle, and leaves your Honcho data, credentials, and the hooks feature flag in place.
 
 ## Troubleshooting
 
-**No memory loading / MCP not registered.** Confirm your key is in `~/.honcho/config.json` (`codex-honcho status` shows `honcho config: found`). If it's missing, run `honcho init` (or add `{ "apiKey": "hch-…" }` to the file yourself), then re-run `codex-honcho install` — without a key, install registers the hooks and skill but skips the MCP server.
+**No memory loading.** Run `codex-honcho status` from your project to check the credential, server, and settings in use. Without a credential, run `codex-honcho login`, or save a key with `codex-honcho setup`.
 
-**Hooks aren't firing.** Restart Codex after installing so it loads `hooks.json` and the `[features].hooks` flag. Check `codex-honcho status` for installed components and pending queue depth.
+**Sign-in expired.** Codex shows a notice once and memory pauses until you run `codex-honcho login` again.
 
-**Memory not persisting.** Make sure `saveMessages` isn't set to `false` under `hosts.codex`.
+**Hooks aren't firing.** Restart Codex after installing, then review the hooks with `/hooks`. `codex-honcho status` shows whether they are installed.
 
-## Install from a GitHub Clone (no npm)
+**Memory not persisting.** Make sure neither `enabled` nor `saveMessages` is set to `false`, in `hosts.codex` or a project config.
+
+## Install from a GitHub Clone
 
 ```bash
 git clone https://github.com/plastic-labs/codex-honcho
 cd codex-honcho
-./install.sh              # bun install + bun run bin/codex-honcho.ts install
+npm ci
+npm run build
+node dist/codex-honcho.mjs install
 ```
 
-The clone path runs the TypeScript source directly and so requires **[bun](https://bun.sh)**; it wires the hooks to `bun run <this dir>/bin/codex-honcho.ts`, so keep the clone in place. The npm install instead stages the bundled `dist/codex-honcho.mjs` to `~/.codex/honcho/` and wires hooks to `node` — node-only, and stable across `npm update`, npx cache eviction, or removing the package.
+On macOS and Linux, `./install.sh` runs the last three commands. From a checkout, use `node dist/codex-honcho.mjs` wherever this page says `codex-honcho`. Repeat the installation after updating the checkout.
 
 ## Next Steps
 
