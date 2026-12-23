@@ -43,7 +43,7 @@ The SDK creates a workspace called `default` when no `workspace_id` is specified
 
 ## Peer Design
 
-Give each real-world entity **one** stable peer ID and reuse it everywhere — splitting one entity across `user-web`, `user-discord`, and `user-slack` builds three separate representations. Prefix IDs by source for multi-channel apps (`discord_491827364`), and if a peer goes by multiple names, store the aliases in its peer card with `set_card()` / `setCard()`.
+Give each real-world entity **one** stable peer ID and reuse it everywhere — splitting one entity across `user-web`, `user-discord`, and `user-slack` builds three separate representations. Make the ID a readable name, such as `maria-lopez`, rather than a random string or a raw platform ID like `discord_491827364`: Honcho's reasoning refers to a peer by its ID. Names can change, so choose the ID once, store it against the platform's immutable ID, and add a short suffix if two people could end up with the same name. If a peer goes by multiple names, store the aliases in its peer card with `set_card()` / `setCard()`.
 
 <Tip>
 For unified context across Honcho plugins, set the same user peer ID (`peerName`) everywhere — that shared ID is what connects memory across Claude Code, Cursor, OpenCode, and your own app. See [Unified Memory Setup](/v3/guides/recipes/unified-memory-setup).
