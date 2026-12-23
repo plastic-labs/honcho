@@ -636,6 +636,64 @@ class QueueStatusResponse(BaseModel):
 
 
 # ==============================================================================
+# Workspace Outline Types
+# ==============================================================================
+
+
+class OutlineTotals(BaseModel):
+    """How many peers, sessions and scopes the whole workspace has."""
+
+    peers: int
+    sessions: int
+    scopes: int
+
+
+class OutlinePeer(BaseModel):
+    """A peer in a workspace outline."""
+
+    id: str
+    session_count: int
+    last_message_at: datetime.datetime | None = None
+    """When this peer last sent a message. None if it never has."""
+
+
+class OutlineScope(BaseModel):
+    """A scope in a workspace outline."""
+
+    id: str
+    session_count: int
+    last_message_at: datetime.datetime | None = None
+    """Time of the latest message in its sessions. None if they have none."""
+
+
+class OutlineSession(BaseModel):
+    """A session in a workspace outline."""
+
+    id: str
+    peer_ids: list[str]
+    """The participants the text names: a few by default, all of them with ``full``."""
+    peer_count: int
+    """How many participants the session has."""
+    message_count: int
+    last_message_at: datetime.datetime | None = None
+    """Time of the latest message. None if it has none."""
+
+
+class WorkspaceOutline(BaseModel):
+    """Who and what is in a workspace, as text for a prompt and as data.
+
+    The lists hold the same rows as the text, most recently active first.
+    """
+
+    content: str
+    """The outline as text, ready to put in a prompt."""
+    totals: OutlineTotals
+    peers: list[OutlinePeer]
+    scopes: list[OutlineScope]
+    sessions: list[OutlineSession]
+
+
+# ==============================================================================
 # Ingest Types
 # ==============================================================================
 

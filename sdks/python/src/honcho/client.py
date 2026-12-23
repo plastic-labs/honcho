@@ -46,6 +46,7 @@ from .api_types import (
     SessionPeerConfig,
     SessionResponse,
     WorkspaceConfiguration,
+    WorkspaceOutline,
     WorkspaceResponse,
 )
 from .base import PeerBase, ScopeBase, SessionBase
@@ -1100,6 +1101,39 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         """
         data = self._http.get(routes.experimental())
         return [ExperimentalFeature.model_validate(f) for f in data]
+
+    def outline(self, *, full: bool = False) -> WorkspaceOutline:
+        """
+        Get an outline of this workspace: a short text map of who and what is in it.
+
+        ``outline().content`` is ready to put in an agent's prompt, so the agent
+        starts out knowing what it can look up. It lists the most recently active
+        peers, scopes and sessions in about 500 tokens, and counts the rest. The
+        same rows are returned as data. An outline holds IDs, counts and times,
+        never message content, and is made without an LLM call.
+
+        It names everyone in the workspace, so it needs a workspace or admin key,
+        and an agent that talks to your end users shouldn't be given it.
+
+        Args:
+            full: Return every peer, scope and session, with every participant and
+                exact times. This is for a person or a script: it can be far too
+                long for a prompt.
+
+        Returns:
+            The outline as text, the rows it shows, and totals for the workspace.
+
+        Raises:
+            NotFoundError: If the server is too old to have outlines.
+            UnprocessableEntityError: If ``full`` is set and the workspace has more
+                than 100,000 peers, sessions and scopes in total.
+        """
+        self._ensure_workspace()
+        data = self._http.get(
+            routes.workspace_outline(self.workspace_id),
+            query={"full": True} if full else None,
+        )
+        return WorkspaceOutline.model_validate(data)
 
     @validate_call(config=ConfigDict(arbitrary_types_allowed=True))
     def queue_status(

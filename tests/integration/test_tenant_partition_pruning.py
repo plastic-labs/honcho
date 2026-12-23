@@ -36,6 +36,7 @@ from src.config import settings
 from src.crud import graph as graph_crud
 from src.crud import ingest as ingest_crud
 from src.crud import ingest_estimate, ingest_link, ingest_status
+from src.crud import outline as outline_crud
 from src.crud.message import (
     _grep_messages_internal,  # pyright: ignore[reportPrivateUsage]
 )
@@ -470,6 +471,23 @@ async def _workspace_chat_overview(db: AsyncSession, _source_id: str) -> list[An
     ]
 
 
+async def _workspace_outline(db: AsyncSession, _source_id: str) -> list[Any]:
+    now = datetime.datetime.now(datetime.UTC)
+    read = [
+        await outline_crud.get_outline_rows(db, "w", now=now, full=full)
+        for full in (False, True)
+    ]
+    # The two databases are seeded moments apart, so leave the times out.
+    return [
+        [
+            rows.totals.model_dump(),
+            [(p.id, p.session_count) for p in rows.peers],
+            [(s.id, s.peer_ids, s.peer_count, s.message_count) for s in rows.sessions],
+        ]
+        for rows in read
+    ]
+
+
 _CASES: dict[str, _Case] = {
     "session messages read": _session_messages,
     "conclusions read with a source filter": _conclusions_by_source,
@@ -491,6 +509,7 @@ _CASES: dict[str, _Case] = {
     "conclusion graph read": _graph_read,
     "conclusion graph overview": _graph_overview,
     "workspace chat overview": _workspace_chat_overview,
+    "workspace outline": _workspace_outline,
 }
 
 

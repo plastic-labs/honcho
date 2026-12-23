@@ -630,6 +630,67 @@ export interface SessionQueueStatusResponse {
   pending_work_units: number
 }
 
+/** `GET /workspaces/{id}/outline` as the server sends it. See `WorkspaceOutline`. */
+export interface WorkspaceOutlineResponse {
+  content: string
+  totals: { peers: number; sessions: number; scopes: number }
+  peers: OutlineMemberResponse[]
+  scopes: OutlineMemberResponse[]
+  sessions: {
+    id: string
+    peer_ids: string[]
+    peer_count: number
+    message_count: number
+    last_message_at: string | null
+  }[]
+}
+
+export interface OutlineMemberResponse {
+  id: string
+  session_count: number
+  last_message_at: string | null
+}
+
+/**
+ * Who and what is in a workspace, as text for a prompt and as data.
+ *
+ * The lists hold the same rows as the text, most recently active first.
+ */
+export interface WorkspaceOutline {
+  /** The outline as text, ready to put in a prompt. */
+  content: string
+  /** Counts for the whole workspace, whatever the lists hold. */
+  totals: { peers: number; sessions: number; scopes: number }
+  peers: OutlinePeer[]
+  scopes: OutlineScope[]
+  sessions: OutlineSession[]
+}
+
+export interface OutlinePeer {
+  id: string
+  sessionCount: number
+  /** When this peer last sent a message. Missing if it never has. */
+  lastMessageAt?: Date
+}
+
+export interface OutlineScope {
+  id: string
+  sessionCount: number
+  /** Time of the latest message in its sessions. Missing if they have none. */
+  lastMessageAt?: Date
+}
+
+export interface OutlineSession {
+  id: string
+  /** The participants the text names: a few by default, all of them with `full`. */
+  peerIds: string[]
+  /** How many participants the session has. */
+  peerCount: number
+  messageCount: number
+  /** Time of the latest message. Missing if it has none. */
+  lastMessageAt?: Date
+}
+
 /** An experimental feature the server knows about, and whether it is on. */
 export interface ExperimentalFeature {
   /** The feature's name, such as `auto_workspaces`. */

@@ -481,6 +481,66 @@
         }
       }
     },
+    "/v3/workspaces/{workspace_id}/outline": {
+      "get": {
+        "tags": [
+          "workspaces"
+        ],
+        "summary": "Get Workspace Outline",
+        "description": "Get an outline of a workspace: a short text map of who and what is in it.\n\n`content` is ready to put in an agent's prompt. It lists the most recently active\npeers, scopes and sessions in about 500 tokens, and counts the rest. The same rows\nare returned as data. An outline holds IDs, counts and times, never message\ncontent, and is made without an LLM call.\n\nIt names everyone in the workspace, so it needs a workspace or admin key, and an\nagent that talks to your end users shouldn't be given it.",
+        "operationId": "get_workspace_outline_v3_workspaces__workspace_id__outline_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "name": "full",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Return every peer, scope and session, with every participant and exact times, instead of the most recent ones that fit in a prompt. A workspace with more than 100,000 of them in total is refused with a 422.",
+              "default": false,
+              "title": "Full"
+            },
+            "description": "Return every peer, scope and session, with every participant and exact times, instead of the most recent ones that fit in a prompt. A workspace with more than 100,000 of them in total is refused with a 422."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceOutline"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v3/workspaces/{workspace_id}/schedule_dream": {
       "post": {
         "tags": [
@@ -11938,6 +11998,141 @@
         "type": "object",
         "title": "OrganizerConfiguration"
       },
+      "OutlinePeer": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "session_count": {
+            "type": "integer",
+            "title": "Session Count",
+            "description": "Number of sessions this peer is in"
+          },
+          "last_message_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Message At",
+            "description": "When this peer last sent a message. Null if it never has. Messages dated in the future don't count."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "session_count"
+        ],
+        "title": "OutlinePeer"
+      },
+      "OutlineScope": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "session_count": {
+            "type": "integer",
+            "title": "Session Count",
+            "description": "Number of sessions in this scope"
+          },
+          "last_message_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Message At",
+            "description": "Time of the latest message in this scope's sessions. Null if they have none. Messages dated in the future don't count."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "session_count"
+        ],
+        "title": "OutlineScope"
+      },
+      "OutlineSession": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "peer_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Peer Ids",
+            "description": "The participants the text names: a few by default, all of them with `full`"
+          },
+          "peer_count": {
+            "type": "integer",
+            "title": "Peer Count",
+            "description": "Number of participants in the session"
+          },
+          "message_count": {
+            "type": "integer",
+            "title": "Message Count",
+            "description": "Number of messages in the session"
+          },
+          "last_message_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Message At",
+            "description": "Time of the session's latest message. Null if it has none. Messages dated in the future don't count."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "peer_ids",
+          "peer_count",
+          "message_count"
+        ],
+        "title": "OutlineSession"
+      },
+      "OutlineTotals": {
+        "properties": {
+          "peers": {
+            "type": "integer",
+            "title": "Peers"
+          },
+          "sessions": {
+            "type": "integer",
+            "title": "Sessions"
+          },
+          "scopes": {
+            "type": "integer",
+            "title": "Scopes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "peers",
+          "sessions",
+          "scopes"
+        ],
+        "title": "OutlineTotals",
+        "description": "How many peers, sessions and scopes the whole workspace has."
+      },
       "Page_Conclusion_": {
         "properties": {
           "items": {
@@ -14429,6 +14624,49 @@
         ],
         "title": "WorkspaceMessageSearchOptions",
         "description": "Workspace-level message search options, extended with `scope`."
+      },
+      "WorkspaceOutline": {
+        "properties": {
+          "content": {
+            "type": "string",
+            "title": "Content",
+            "description": "The outline as text, ready to put in a prompt"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/OutlineTotals"
+          },
+          "peers": {
+            "items": {
+              "$ref": "#/components/schemas/OutlinePeer"
+            },
+            "type": "array",
+            "title": "Peers"
+          },
+          "scopes": {
+            "items": {
+              "$ref": "#/components/schemas/OutlineScope"
+            },
+            "type": "array",
+            "title": "Scopes"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/OutlineSession"
+            },
+            "type": "array",
+            "title": "Sessions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "content",
+          "totals",
+          "peers",
+          "scopes",
+          "sessions"
+        ],
+        "title": "WorkspaceOutline",
+        "description": "Who and what is in a workspace, as text for a prompt and as data.\n\nThe lists hold the same rows as the text, most recently active first."
       },
       "WorkspaceSessionGet": {
         "properties": {

@@ -1,6 +1,8 @@
 """FastAPI routes for workspace resources and workspace-scoped operations."""
 
+import asyncio
 import logging
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Response
 from fastapi.responses import StreamingResponse
@@ -12,6 +14,7 @@ from src import crud, models, schemas
 from src.config import settings
 from src.crud.ingest_dry_run import end_dry_run
 from src.crud.message import get_peer_session_names
+from src.crud.outline import get_outline_rows
 from src.dependencies import db, read_db, tracked_db
 from src.deriver.enqueue import enqueue_deletion, enqueue_dream
 from src.dialectic.chat import workspace_chat, workspace_chat_stream
@@ -20,6 +23,11 @@ from src.security import JWTParams, require_auth
 from src.telemetry import prometheus_metrics
 from src.utils.evidence import EvidenceAccumulator
 from src.utils.filter import MAX_SESSION_ALLOWLIST_ENTRIES
+from src.utils.outline import (
+    OutlineRows,
+    build_default_outline,
+    build_full_outline,
+)
 from src.utils.pagination import (
     CursorPage,
     Page,
@@ -254,6 +262,45 @@ async def get_queue_status(
     except ValueError as e:
         logger.warning(f"Invalid request parameters: {str(e)}")
         raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+def _outline_json(workspace_id: str, rows: OutlineRows, now: datetime, full: bool):
+    build = build_full_outline if full else build_default_outline
+    return build(workspace_id, rows, now).model_dump_json()
+
+
+@router.get(
+    "/{workspace_id}/outline",
+    response_model=schemas.WorkspaceOutline,
+    dependencies=[Depends(require_auth(workspace_name="workspace_id"))],
+)
+async def get_workspace_outline(
+    workspace_id: str = Path(...),
+    full: bool = Query(
+        False,
+        description="Return every peer, scope and session, with every participant and"
+        + " exact times, instead of the most recent ones that fit in a prompt. A"
+        + " workspace with more than 100,000 of them in total is refused with a 422.",
+    ),
+):
+    """
+    Get an outline of a workspace: a short text map of who and what is in it.
+
+    `content` is ready to put in an agent's prompt. It lists the most recently active
+    peers, scopes and sessions in about 500 tokens, and counts the rest. The same rows
+    are returned as data. An outline holds IDs, counts and times, never message
+    content, and is made without an LLM call.
+
+    It names everyone in the workspace, so it needs a workspace or admin key, and an
+    agent that talks to your end users shouldn't be given it.
+    """
+    now = datetime.now(UTC)
+    async with tracked_db("workspace_outline", read_only=True) as db:
+        rows = await get_outline_rows(db, workspace_id, now=now, full=full)
+    # A full outline can be several megabytes, so it is built off the event loop and
+    # sent as it is, without FastAPI validating and encoding it again.
+    body = await asyncio.to_thread(_outline_json, workspace_id, rows, now, full)
+    return Response(body, media_type="application/json")
 
 
 @router.post(

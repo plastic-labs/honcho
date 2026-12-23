@@ -71,6 +71,7 @@ from .api_types import (
     SessionPeerConfig,
     SessionResponse,
     WorkspaceConfiguration,
+    WorkspaceOutline,
     WorkspaceResponse,
     WriteReceipt,
 )
@@ -794,6 +795,15 @@ class HonchoAio(AsyncMetadataConfigMixin):
         """List the server's experimental features and which are on, asynchronously."""
         data = await self._honcho._async_http_client.get(routes.experimental())
         return [ExperimentalFeature.model_validate(f) for f in data]
+
+    async def outline(self, *, full: bool = False) -> WorkspaceOutline:
+        """Get an outline of this workspace asynchronously. See `Honcho.outline`."""
+        await self._honcho._ensure_workspace_async()
+        data = await self._honcho._async_http_client.get(
+            routes.workspace_outline(self._honcho.workspace_id),
+            query={"full": True} if full else None,
+        )
+        return WorkspaceOutline.model_validate(data)
 
     async def queue_status(
         self,

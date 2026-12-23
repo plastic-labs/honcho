@@ -44,7 +44,7 @@ Honcho uses a peer-based model where both users and agents are represented as "p
 
 All API routes follow the pattern: `/v3/{resource}/{id}/{action}`. Most "list/search" endpoints are `POST` so they can accept rich filter bodies.
 
-- **Workspaces**: Create, list, update, search
+- **Workspaces**: Create, list, update, search, outline (`GET /workspaces/{id}/outline`: a prompt-sized text map of the recent peers, scopes and sessions, IDs and counts only)
 - **Peers**: Create, list, update, chat (dialectic), messages, representation
 - **Sessions**: Create, list, update, delete, clone, manage peers, get context
 - **Messages**: Create (batch up to 100), upload (file), list, get, update
@@ -254,6 +254,7 @@ src/
 │   ├── peer.py, peer_card.py, representation.py  (RepresentationManager)
 │   ├── session.py, tenant.py, webhook.py, workspace.py
 │   ├── graph.py          # Conclusion graph query, columns, overview and text
+│   ├── outline.py        # Rows of a workspace outline (text: utils/outline.py)
 ├── routers/             # FastAPI route handlers (all under /v3)
 │   ├── workspaces.py, peers.py (dialectic /chat lives here), sessions.py
 │   ├── messages.py, conclusions.py, graph.py, keys.py, tenants.py, webhooks.py

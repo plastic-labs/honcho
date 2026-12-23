@@ -325,6 +325,7 @@
                   "v3/documentation/features/advanced/peer-card",
                   "v3/documentation/features/advanced/directional-representations",
                   "v3/documentation/features/advanced/scopes",
+                  "v3/documentation/features/advanced/workspace-outlines",
                   "v3/documentation/features/advanced/dreaming",
                   "v3/documentation/features/advanced/queue-status",
                   "v3/documentation/features/advanced/write-receipts",
@@ -463,6 +464,7 @@
               "v3/api-reference/endpoint/workspaces/delete-workspace",
               "v3/api-reference/endpoint/workspaces/search-workspace",
               "v3/api-reference/endpoint/workspaces/chat-workspace",
+              "v3/api-reference/endpoint/workspaces/get-workspace-outline",
               "v3/api-reference/endpoint/workspaces/get-queue-status",
               "v3/api-reference/endpoint/workspaces/schedule-dream"
             ]

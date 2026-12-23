@@ -93,7 +93,7 @@ def print_welcome(console: Console) -> None:
             "workspace",
             "list · create · search · chat · delete · inspect · queue-status",
         ),
-        ("", "replay"),
+        ("", "outline · replay"),
         ("peer", "list · create · search · inspect · card · chat"),
         ("", "get-metadata · set-metadata · representation"),
         ("", "exclude · include (experimental)"),
