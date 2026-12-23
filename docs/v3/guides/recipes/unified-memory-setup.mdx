@@ -79,15 +79,29 @@ or DM is the session; everyone who speaks in it gets their own peer:
 - Thread → `discord-thread-{thread_id}`
 - DM → `discord-dm-{user_id}`
 
-Derive each peer ID from the immutable platform ID, not the display name (which
-can change), and keep the display name in peer metadata. For the person whose
-profile you're sharing, map their platform ID to the shared peer ID. Otherwise the
-bot builds a separate `discord-{user_id}` profile:
+Honcho's reasoning refers to each person by their peer ID, so make it a readable
+name, not a raw platform ID. Choose it once, store it against the immutable
+platform ID, and reuse it: usernames can change, and a new peer ID starts a new
+profile. For the person whose profile you're sharing, store the shared peer ID:
 
 ```python
-SHARED_PEERS = {"123456789012345678": "alice"}  # platform user ID → shared peer
+import hashlib
+import re
 
-user = honcho.peer(SHARED_PEERS.get(user_id, f"discord-{user_id}"))
+# platform user ID → peer ID. Persist this in your database.
+peer_ids = {"123456789012345678": "alice"}
+
+
+def peer_id_for(author):  # a discord.py user
+    key = str(author.id)
+    if key not in peer_ids:
+        name = re.sub(r"[^a-zA-Z0-9_-]", "-", author.name)  # allowed characters
+        suffix = hashlib.sha256(key.encode()).hexdigest()[:6]  # keeps it unique
+        peer_ids[key] = f"{name}-{suffix}"
+    return peer_ids[key]
+
+
+user = honcho.peer(peer_id_for(author))
 assistant = honcho.peer("companion")
 
 session = honcho.session(f"discord-channel-{channel_id}")
