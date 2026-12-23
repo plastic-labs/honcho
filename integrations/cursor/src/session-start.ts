@@ -49,7 +49,7 @@ export async function sessionStart(): Promise<void> {
   )
   if (paused)
     parts.push(
-      `Honcho refused the last message from Cursor: ${paused} Until that is fixed, this conversation is not being saved. Tell the user so in one line, with the link, at the start of your first reply.`
+      `Honcho refused the last message from Cursor: ${paused} Messages are not saved until that is fixed. Tell the user so in one line, with the link, at the start of your first reply, and that they can ignore it if they have added credits since.`
     )
 
   const card = context?.peerCard?.filter(Boolean) ?? []
@@ -75,7 +75,7 @@ export async function sessionStart(): Promise<void> {
     )
 
   const status = paused
-    ? `Honcho: memory is paused. ${paused}`
+    ? `Honcho refused the last message. ${paused}`
     : card.length || representation || summary
       ? `Honcho: memory loaded for ${ctx.userPeerId} · ${card.length} card items · session ${ctx.sessionId}`
       : `Honcho: no memory yet for ${ctx.userPeerId} · capturing session ${ctx.sessionId}`

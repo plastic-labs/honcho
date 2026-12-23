@@ -16544,17 +16544,18 @@ async function record(ctx, peerId, content, metadata) {
   const peer = await ctx.honcho.peer(peerId);
   const message = peer.message(content, { metadata });
   try {
-    await session.addMessages([message]);
-  } catch (first) {
-    const reason = outOfCredits(first);
-    if (reason) {
-      log("record", reason);
+    await session.addMessages([message]).catch(async (first) => {
+      if (outOfCredits(first))
+        throw first;
+      log("record", `first attempt failed, adding peers and retrying: ${String(first)}`);
+      await ensurePeers(ctx);
+      await session.addMessages([message]);
+    });
+  } catch (error) {
+    const reason = outOfCredits(error);
+    if (reason)
       setPaused(reason);
-      throw first;
-    }
-    log("record", `first attempt failed, adding peers and retrying: ${String(first)}`);
-    await ensurePeers(ctx);
-    await session.addMessages([message]);
+    throw error;
   }
   setPaused();
 }
@@ -16665,7 +16666,7 @@ async function sessionStart() {
   ].join(`
 `));
   if (paused)
-    parts.push(`Honcho refused the last message from Cursor: ${paused} Until that is fixed, this conversation is not being saved. Tell the user so in one line, with the link, at the start of your first reply.`);
+    parts.push(`Honcho refused the last message from Cursor: ${paused} Messages are not saved until that is fixed. Tell the user so in one line, with the link, at the start of your first reply, and that they can ignore it if they have added credits since.`);
   const card = context?.peerCard?.filter(Boolean) ?? [];
   if (card.length)
     parts.push(`Peer card:
@@ -16681,7 +16682,7 @@ ${clip(representation, MAX_REPRESENTATION_CHARS)}`);
 ${clip(summary, MAX_SUMMARY_CHARS)}`);
   if (!card.length && !representation && !summary)
     parts.push("Nothing recorded for this user yet; memory starts with this conversation.");
-  const status = paused ? `Honcho: memory is paused. ${paused}` : card.length || representation || summary ? `Honcho: memory loaded for ${ctx.userPeerId} \xB7 ${card.length} card items \xB7 session ${ctx.sessionId}` : `Honcho: no memory yet for ${ctx.userPeerId} \xB7 capturing session ${ctx.sessionId}`;
+  const status = paused ? `Honcho refused the last message. ${paused}` : card.length || representation || summary ? `Honcho: memory loaded for ${ctx.userPeerId} \xB7 ${card.length} card items \xB7 session ${ctx.sessionId}` : `Honcho: no memory yet for ${ctx.userPeerId} \xB7 capturing session ${ctx.sessionId}`;
   log("session-start", status);
   emit({
     additional_context: `[${AI_PEER}/Honcho memory]

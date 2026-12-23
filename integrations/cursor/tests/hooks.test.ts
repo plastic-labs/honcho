@@ -20,7 +20,8 @@ interface Seen {
 const seen: Seen[] = []
 let server: ReturnType<typeof Bun.serve>
 let home: string
-let outOfCredits = false
+/** Statuses the next message uploads are refused with. */
+let refuse: number[] = []
 
 beforeAll(() => {
   home = mkdtempSync(join(tmpdir(), 'cursor-honcho-test-'))
@@ -43,12 +44,13 @@ beforeAll(() => {
       const m = p.match(
         /^\/v3\/workspaces\/([^/]+)\/(sessions|peers)\/([^/]+)\/([^/?]+)/
       )
-      if (outOfCredits && m?.[4] === 'messages')
+      const status = m?.[4] === 'messages' && refuse.shift()
+      if (status)
         return Response.json(
           {
             detail: 'Payment required: Insufficient credits. Add some at LINK.',
           },
-          { status: 402 }
+          { status }
         )
       let out: unknown = {}
       if (p === '/v3/workspaces')
@@ -246,19 +248,23 @@ describe('hooks', () => {
       JSON.parse(await runHook('session-start', input, creds))
 
     seen.length = 0
-    outOfCredits = true
+    refuse = [402]
     expect(JSON.parse(await prompt())).toEqual({ continue: true })
-    outOfCredits = false
     expect(seen.filter((r) => r.path.endsWith('/messages'))).toHaveLength(1)
 
     const paused = await start()
     expect(paused.user_message).toBe(
-      'Honcho: memory is paused. Insufficient credits. Add some at LINK.'
+      'Honcho refused the last message. Insufficient credits. Add some at LINK.'
     )
     expect(paused.additional_context).toContain('Tell the user')
     expect(paused.additional_context).toContain('MOCK REPRESENTATION')
 
     await prompt()
     expect((await start()).additional_context).not.toContain('Tell the user')
+
+    // Refused on the retry, after the first attempt failed another way.
+    refuse = [404, 402]
+    await prompt()
+    expect((await start()).additional_context).toContain('Tell the user')
   })
 })

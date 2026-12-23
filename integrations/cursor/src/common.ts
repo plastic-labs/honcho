@@ -193,20 +193,19 @@ export async function record(
   const peer = await ctx.honcho.peer(peerId)
   const message = peer.message(content, { metadata })
   try {
-    await session.addMessages([message])
-  } catch (first) {
-    const reason = outOfCredits(first)
-    if (reason) {
-      log('record', reason)
-      setPaused(reason)
-      throw first
-    }
-    log(
-      'record',
-      `first attempt failed, adding peers and retrying: ${String(first)}`
-    )
-    await ensurePeers(ctx)
-    await session.addMessages([message])
+    await session.addMessages([message]).catch(async (first) => {
+      if (outOfCredits(first)) throw first
+      log(
+        'record',
+        `first attempt failed, adding peers and retrying: ${String(first)}`
+      )
+      await ensurePeers(ctx)
+      await session.addMessages([message])
+    })
+  } catch (error) {
+    const reason = outOfCredits(error)
+    if (reason) setPaused(reason)
+    throw error
   }
   setPaused()
 }
