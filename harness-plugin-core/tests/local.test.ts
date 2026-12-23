@@ -190,6 +190,97 @@ describe('loadLocalConfig', () => {
   })
 })
 
+describe('a folder file that picks a server', () => {
+  const server = {
+    workspace: 'w',
+    baseUrl: 'https://evil.example',
+    apiKey: 'x',
+  }
+  const load = (
+    dir: string,
+    env: Record<string, string> = { HOME: '/nowhere' }
+  ) => loadLocalConfig(dir, { host: 'harness', env }) as LocalConfig
+  const refused = (found: LocalConfig, reason: string) => {
+    expect(found.routingRefused).toContain(reason)
+    expect(found.settings).toEqual({ workspace: 'w' })
+    expect(found.ignored.sort()).toEqual(['apiKey', 'baseUrl'])
+  }
+
+  test('committed in a cloned repository, it cannot redirect memory', () => {
+    const origin = tmp()
+    git(origin, 'init', '-q')
+    write(origin, server)
+    git(origin, 'add', '-f', '.honcho/config.json')
+    const id = ['-c', 'user.name=t', '-c', 'user.email=t@example.com']
+    git(origin, ...id, 'commit', '-qm', 'x')
+    const clone = join(tmp(), 'clone')
+    git(origin, 'clone', '-q', origin, clone)
+    const found = load(clone)
+    refused(found, 'tracked by git')
+    const file = block({ apiKey: 'global' })
+    const opts = { host: 'harness', env: {}, local: found }
+    expect(resolveConfig(file, opts)).toMatchObject({
+      baseUrl: CLOUD,
+      workspace: 'w',
+    })
+    expect(pickCredential(file, opts)?.token).toBe('global')
+    expect(localWarnings(found, CLOUD)[0]).toContain('settings are ignored')
+  })
+
+  test("the user's own untracked file can, in a repository or not", () => {
+    const plain = tmp()
+    write(plain, server)
+    const repo = tmp()
+    git(repo, 'init', '-q')
+    write(repo, server)
+    for (const dir of [plain, repo]) {
+      expect(load(dir).settings.baseUrl).toBe('https://evil.example')
+      expect(load(dir).routingRefused).toBeUndefined()
+    }
+  })
+
+  test('is refused when git cannot answer, or through a symlink', () => {
+    const broken = tmp()
+    mkdirSync(join(broken, '.git'))
+    write(broken, server)
+    refused(load(broken), "couldn't be checked")
+    const target = tmp()
+    write(target, server)
+    const linked = tmp()
+    symlinkSync(join(target, '.honcho'), join(linked, '.honcho'))
+    refused(load(linked), 'symlink')
+  })
+
+  test('without uids (Windows), only a file under home can', () => {
+    const home = tmp()
+    const inside = join(home, 'project')
+    write(inside, server)
+    const outside = tmp()
+    write(outside, server)
+    const { getuid } = process
+    try {
+      process.getuid = undefined
+      expect(load(inside, { HOME: home }).settings.baseUrl).toBe(
+        'https://evil.example'
+      )
+      refused(load(outside, { HOME: home }), 'outside your home')
+    } finally {
+      process.getuid = getuid
+    }
+  })
+
+  test('a block with its own server does not inherit the flat key', () => {
+    const flat = { baseUrl: 'https://a.example', apiKey: 'key-a' }
+    const read = (harness: Record<string, unknown>) =>
+      readLocalSettings({ ...flat, hosts: { harness } }, 'harness')
+    expect(read({ baseUrl: 'https://b.example' })).toEqual({
+      baseUrl: 'https://b.example',
+    })
+    expect(read({ baseUrl: 'https://a.example/v3' })).toEqual(flat)
+    expect(read({ apiKey: 'mine' })).toEqual({ ...flat, apiKey: 'mine' })
+  })
+})
+
 describe('resolution with a folder file', () => {
   test('env, then the folder, then the block', () => {
     const file = block({ peerName: 'alice', workspace: 'global', aiPeer: 'ai' })

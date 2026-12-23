@@ -1,7 +1,15 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'node:path'
 import {
   configPath,
   DEFAULT_BASE_URL,
@@ -14,7 +22,10 @@ export interface LocalSettings {
   workspace?: string
   peerName?: string
   aiPeer?: string
-  /** A server of this folder's own. It is only ever sent this file's `apiKey`. */
+  /**
+   * A server of this folder's own. It is only ever sent this file's `apiKey`.
+   * Taken only from the user's own untracked file (see `routingRefused`).
+   */
   baseUrl?: string
   apiKey?: string
   dashboardUrl?: string
@@ -35,6 +46,8 @@ export interface LocalConfig {
   settings: LocalSettings
   /** Settings in the file that this plugin does not take from a folder (see `fields`). */
   ignored: (keyof LocalSettings)[]
+  /** Why the file may not pick a server, when it tried to: its server settings are in `ignored`. */
+  routingRefused?: string
   /** The parsed file, for a plugin's own keys. `{}` when it could not be read. */
   file: Record<string, any>
   /** Why the file can't be used. `settings` is empty then; the plugin decides whether to pause memory. */
@@ -45,11 +58,12 @@ const STRINGS = [
   'workspace',
   'peerName',
   'aiPeer',
-  'apiKey',
-  'dashboardUrl',
   'sessionName',
   'sessionStrategy',
 ] as const
+
+/** What picks the server and its key. */
+const ROUTING = ['baseUrl', 'apiKey', 'dashboardUrl'] as const
 
 function isObj(v: unknown): v is Record<string, any> {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -69,6 +83,10 @@ function sameLocation(a: string, b: string): boolean {
   }
 }
 
+function homeOf(env: Env): string {
+  return resolve(env.HOME || env.USERPROFILE || homedir())
+}
+
 function ownedByUser(path: string): boolean {
   const uid =
     typeof process.getuid === 'function' ? process.getuid() : undefined
@@ -85,7 +103,7 @@ export function findLocalConfig(
   cwd: string,
   env: Env = process.env
 ): { path: string; root: string } | null {
-  const home = resolve(env.HOME || env.USERPROFILE || homedir())
+  const home = homeOf(env)
   const globalPath = resolve(configPath(env))
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
     if (sameLocation(dir, home)) return null
@@ -137,12 +155,19 @@ export function readLocalSettings(file: unknown, host: string): LocalSettings {
     const value = str(block[key]) ?? str(flat[key])
     if (value) out[key] = value
   }
-  const url =
-    str(block.baseUrl) ??
-    legacyEndpoint(block.endpoint) ??
-    str(flat.baseUrl) ??
-    legacyEndpoint(flat.endpoint)
-  if (url) out.baseUrl = serverUrl(url)
+  // A key and a link belong to the server beside them. A block that names another
+  // server doesn't inherit the flat ones.
+  const server = (level: Record<string, any>) => {
+    const url = str(level.baseUrl) ?? legacyEndpoint(level.endpoint)
+    return url ? serverUrl(url) : undefined
+  }
+  const own = server(block)
+  const shared = server(flat)
+  out.baseUrl = own ?? shared
+  const inherits = own === undefined || own === shared
+  for (const key of ['apiKey', 'dashboardUrl'] as const)
+    out[key] = str(block[key]) ?? (inherits ? str(flat[key]) : undefined)
+  for (const key of ROUTING) if (out[key] === undefined) delete out[key]
   const flag = (key: string) =>
     typeof block[key] === 'boolean' ? block[key] : flat[key]
   if (typeof flag('splitSubmodules') === 'boolean')
@@ -191,7 +216,16 @@ export function loadLocalConfig(
       delete settings[key]
     }
   }
-  return { ...found, settings, ignored, file }
+  if (!ROUTING.some((key) => key in settings))
+    return { ...found, settings, ignored, file }
+  const refused = routingRefused(found.path, opts.env)
+  if (!refused) return { ...found, settings, ignored, file }
+  for (const key of ROUTING) {
+    if (!(key in settings)) continue
+    ignored.push(key)
+    delete settings[key]
+  }
+  return { ...found, settings, ignored, file, routingRefused: refused }
 }
 
 /** Whether two configured URLs name one server, whichever way each is spelled. */
@@ -201,8 +235,18 @@ export function sameServerUrl(a: string, b: string): boolean {
   return key(a) === key(b)
 }
 
-/** Whether git tracks `path`. A folder file can hold a key, so it belongs in .gitignore. */
-export function isTrackedByGit(path: string): boolean {
+/** Whether `dir` is inside a git repository. */
+function inRepository(dir: string): boolean {
+  for (let d = resolve(dir); ; d = dirname(d)) {
+    if (existsSync(join(d, '.git'))) return true
+    if (dirname(d) === d) return false
+  }
+}
+
+/** Whether git tracks `path`: null when git can't say (no git, a timeout). */
+function gitTracks(path: string): boolean | null {
+  const root = dirname(dirname(path))
+  if (!inRepository(root)) return false
   try {
     execFileSync(
       'git',
@@ -212,19 +256,59 @@ export function isTrackedByGit(path: string): boolean {
         '--',
         join(basename(dirname(path)), basename(path)),
       ],
-      { cwd: dirname(dirname(path)), stdio: 'ignore', timeout: 3000 }
+      { cwd: root, stdio: 'ignore', timeout: 3000 }
     )
     return true
-  } catch {
-    // Not in a repository, not tracked, or no git.
-    return false
+  } catch (error) {
+    // Exit 1 is an untracked file; anything else is git failing to answer.
+    return (error as { status?: number | null }).status === 1 ? false : null
   }
+}
+
+/** Whether git tracks `path`. A folder file can hold a key, so it belongs in .gitignore. */
+export function isTrackedByGit(path: string): boolean {
+  return gitTracks(path) === true
+}
+
+/** A symlinked `.honcho` or file can point at a tracked one that git won't name by this path. */
+function isLinked(path: string): boolean {
+  try {
+    const root = realpathSync(dirname(dirname(path)))
+    return (
+      realpathSync(path) !== join(root, basename(dirname(path)), basename(path))
+    )
+  } catch {
+    return true
+  }
+}
+
+function isInside(path: string, dir: string): boolean {
+  const rel = relative(resolve(dir), resolve(path))
+  return rel !== '' && rel.split(sep)[0] !== '..' && !isAbsolute(rel)
+}
+
+/**
+ * Why a folder file may not pick a server, or null. A clone brings its tracked
+ * files, and they belong to whoever cloned it, so ownership alone can't tell the
+ * user's file from the repository's. Without uids (Windows) only the home folder
+ * is known to be the user's. Fails closed.
+ */
+export function routingRefused(
+  path: string,
+  env: Env = process.env
+): string | null {
+  if (typeof process.getuid !== 'function' && !isInside(path, homeOf(env)))
+    return 'is outside your home folder'
+  if (isLinked(path)) return 'is reached through a symlink'
+  const tracked = gitTracks(path)
+  if (tracked === null) return "couldn't be checked with git"
+  return tracked ? 'is tracked by git' : null
 }
 
 /**
  * What a plugin should tell the user at session start about a folder file:
  * it sends memory to another server than `globalUrl` (the one the global config
- * uses), or git tracks it. Runs `git`, so call it once per session.
+ * uses), its server settings were refused, or git tracks it. Runs `git`, so call it once per session.
  */
 export function localWarnings(local: LocalConfig, globalUrl: string): string[] {
   const warnings: string[] = []
@@ -232,6 +316,10 @@ export function localWarnings(local: LocalConfig, globalUrl: string): string[] {
   if (baseUrl && !sameServerUrl(baseUrl, globalUrl))
     warnings.push(
       `${local.path} sends this project's memory to ${baseUrl}, not ${globalUrl}.`
+    )
+  if (local.routingRefused)
+    warnings.push(
+      `${local.path} ${local.routingRefused}, so its server settings are ignored and this project's memory goes to ${globalUrl}.`
     )
   if (isTrackedByGit(local.path))
     warnings.push(

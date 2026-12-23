@@ -75,7 +75,9 @@ It can set `workspace`, `peerName`, `aiPeer`, `baseUrl`, `apiKey`, `dashboardUrl
 - The nearest file at or above the folder applies. The search stops below the home folder, not at a git root, so one file can cover several repositories. The global config never matches, and a file another user owns is skipped.
 - `enabled` and `saveMessages` can only turn memory off. `true` is ignored.
 - A `baseUrl` that is not the global server gets the file's own `apiKey` or nothing. The env key, the OAuth grant and the block's key are never sent there.
-- `localWarnings(local, globalUrl)` returns what to show at session start: memory going to another server, or a file tracked by git.
+- `baseUrl`, `apiKey` and `dashboardUrl` are taken only from the user's own file, as opencode-honcho does. They are ignored when git tracks the file or can't check it, so a cloned repository can't pick where memory goes. They are also ignored in a file reached through a symlink, and on Windows in one outside the home folder. `routingRefused` says why, and the other settings still apply.
+- A `hosts.<host>` block that names its own server doesn't inherit the flat `apiKey` or `dashboardUrl`.
+- `localWarnings(local, globalUrl)` returns what to show at session start: memory going to another server, refused server settings, or a file tracked by git.
 - A file that can't be read sets `invalid` and gives no settings. Memory meant for its own workspace would otherwise land in the shared one, so a plugin should pause rather than carry on.
 
 Where the folder is one the agent can write to, pass `fields` to limit what it accepts, for example `fields: ['workspace', 'aiPeer']`. Anything else the file sets is listed in `ignored`.
