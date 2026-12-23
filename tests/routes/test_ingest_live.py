@@ -270,12 +270,19 @@ async def test_deriving_ends_the_dry_run_and_edits_are_refused_after(
 
 
 @pytest.mark.asyncio
-async def test_derive_now_ends_the_dry_run(
+async def test_derive_now_ends_the_dry_run_of_the_batchs_source(
     client: TestClient, db_session: AsyncSession
 ) -> None:
+    from src.crud.ingest_dry_run import read_dry_run
+
     workspace = _workspace(client)
     _ingest(client, workspace, _record(), derive="now")
-    assert await _derived_at(db_session, workspace) is not None
+    state = await read_dry_run(db_session, workspace)
+    assert state is not None
+    assert not state.on("discord", "guild1")
+    # Only the batch's source: the others stay in theirs.
+    assert state.derived_at is None
+    assert state.on("github", "org1")
 
 
 @pytest.mark.asyncio

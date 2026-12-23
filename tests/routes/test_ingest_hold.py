@@ -65,10 +65,13 @@ def _workspace(client: TestClient, **organizer: Any) -> str:
 
 
 def _derived_workspace(client: TestClient, **organizer: Any) -> str:
-    """An auto workspace past its dry run, with Dana's Discord account known."""
+    """An auto workspace past every source's dry run, with Dana's Discord account known."""
     workspace = _workspace(client, **organizer)
     [dana] = _send(client, workspace, _record(1, DANA, "Morning!"), derive="now")
     assert dana["derivation"] in ("pending", "queued"), dana
+    # The batch ended Discord's dry run; a derive of everything ends the rest.
+    derived = client.post(f"/v3/workspaces/{workspace}/ingest/derive")
+    assert derived.status_code == 200, derived.text
     return workspace
 
 
@@ -897,7 +900,7 @@ async def test_a_retried_first_batch_still_holds_no_one(
     )
 
     retried = await ingest_crud.ingest_batch(
-        db_session, workspace, batch, began_in_dry_run=True
+        db_session, workspace, batch, began_in_dry_run=frozenset({("discord", "acme")})
     )
 
     [result] = retried.results
@@ -1008,13 +1011,13 @@ async def test_a_suggestion_already_linked_keeps_no_one_held(
 
 
 async def _dry_run(db: AsyncSession, workspace: str) -> bool:
+    """Whether Discord, the source these tests send, is still in its dry run."""
+    from src.crud.ingest_dry_run import read_dry_run
+
     db.expire_all()
-    ended = await db.scalar(
-        select(models.Workspace.ingest_derived_at).where(
-            models.Workspace.name == workspace
-        )
-    )
-    return ended is None
+    state = await read_dry_run(db, workspace)
+    assert state is not None
+    return state.on("discord", "acme")
 
 
 @pytest.mark.asyncio

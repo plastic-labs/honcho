@@ -654,9 +654,10 @@ async def test_async_ingest_estimate_and_derive_one_source(client: TestClient) -
 
 
 def _after_the_dry_run(sdk: Honcho) -> None:
-    """Derive Alex's first record, which ends the dry run."""
+    """Derive Alex's first record, then everything, which ends every dry run."""
     first, _ = _two_accounts()
     sdk.ingest([first], derive="now")
+    sdk.ingest_derive()
 
 
 def test_release_and_discard_held_people(client: TestClient) -> None:

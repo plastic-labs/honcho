@@ -1,6 +1,6 @@
-"""Holding records from new accounts for review after an auto workspace's dry run.
+"""Holding records from new accounts for review after their source's dry run.
 
-After the dry run, an account first seen is held (`ingest_peer_bindings.held_at`)
+After its source's dry run, an account first seen is held (`ingest_peer_bindings.held_at`)
 while the workspace's policy is on: its records are stored on the ingest side
 only (`derivation = 'held'`, the message in `held_message`), with no message,
 no session membership and no embedding, so nothing reads them until the account
