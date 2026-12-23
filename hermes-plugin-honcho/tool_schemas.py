@@ -101,8 +101,8 @@ CHAT_SCHEMA = _tool(
         "reasoning_level": {
             "type": "string",
             "enum": ["minimal", "low", "medium", "high", "max"],
-            "description": "Reasoning budget for this query. Use 'low' for one specific question, 'medium' for "
-            "synthesis, 'high'/'max' for complex reasoning. Defaults to 'medium'.",
+            "description": "Reasoning budget for this query. Use 'medium' for most questions, 'low' for "
+            "a quick lookup of one simple fact, 'high'/'max' for complex reasoning. Defaults to 'medium'.",
         },
     },
     ["query"],

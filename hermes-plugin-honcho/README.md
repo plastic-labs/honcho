@@ -1,6 +1,6 @@
 # Honcho Memory Provider
 
-Honcho gives Hermes memory of the user across sessions. Each Hermes chat is a Honcho session; Honcho reasons over the conversation in the background, the user's profile is loaded at the start of every session, and what Honcho knows about the user is added to each turn. The agent can also ask, search and save through four tools.
+Honcho gives Hermes memory of the user across sessions. Each Hermes chat is a Honcho session; Honcho reasons over the conversation in the background, the user's profile is loaded at the start of every session, and what Honcho knows about the user is added to some turns (every second one by default). The agent can also ask, search and save through four tools.
 
 Honcho docs: <https://docs.honcho.dev/v3/guides/integrations/hermes>
 
@@ -27,7 +27,7 @@ Check it with `hermes honcho status`.
 - **Saving:** every user and assistant message, in the background. Cron runs are skipped. When Hermes wrote the user side itself (cron output delivered to Bot Chat, heartbeats, background-process and delegation notices, hosted-room rounds), only the agent's reply is saved. Set `machineTurns` to `agent-only` to do the same for every automated run.
 - **Memory files:** the first time Honcho runs in a profile, Hermes' `MEMORY.md`, `USER.md` and `SOUL.md` are uploaded once, for the profile's owner (`peerName`). The host block records it as `memoryFilesUploaded`.
 - **At session start:** the memory directives and the user's profile card go into the system prompt.
-- **Each turn:** Honcho's answer about the user is added to the turn (see `autoRecall` below). The first turn asks in the background and never waits, so the first answer arrives on the second turn.
+- **During a chat:** Honcho's answer about the user is added to every second turn by default (see `autoRecall` and `dialecticCadence` below). The first turn asks in the background and never waits, so the first answer arrives on the second turn.
 - **When memory is paused:** if the Honcho account is out of credits or the credential is rejected, each turn reminds the agent until memory resumes, and the agent tells the user. Hermes itself also says when memory pauses, including when Honcho can't be reached, and when it resumes (on the CLI, and elsewhere on Hermes v1.0.5 and later).
 
 ## Tools
@@ -56,7 +56,7 @@ Settings live in `$HERMES_HOME/honcho.json`, under `hosts.hermes` (or `hosts.her
 | `sessionStrategy` | `per-chat` | Which chats share a Honcho session: `per-chat`, `per-repo` (every chat in the same git repository, named after it) or `per-directory` (same working directory). Messaging-gateway chats stay one per chat |
 | `machineTurns` | `full` | What to save from automated runs (one-shot `chat -q` and `-z`, Kanban workers, cron, webhooks). `agent-only` saves the agent's reply and never the prompt, and saves cron replies too |
 | `observeAi` | `true` | Let Honcho model the agent's own peer from its messages. `false` models only the user |
-| `autoRecall` | `true` | Add Honcho's answer about the user to each turn. `false` leaves Honcho to its tools |
+| `autoRecall` | `true` | Add Honcho's answer about the user to a turn, every `dialecticCadence` turns. `false` leaves Honcho to its tools |
 | `logging` | `false` | Write what each turn injected to `~/.honcho/injection.log` |
 | `dialecticReasoningLevel` | `medium` | Reasoning level of the per-turn answer. Edit `honcho.json` to change it |
 | `dialecticCadence` | `2` | Ask every N turns. Edit `honcho.json` to change it |

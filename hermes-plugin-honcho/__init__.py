@@ -227,7 +227,7 @@ def _session_start_block(
         'is best", "set this up", "should I..."); and when they refer to earlier conversations ("where were we", '
         '"what did we decide"). Skip it only for small talk and for lookups whose answer can\'t depend on the user, such '
         "as explaining a command, arithmetic or reading a value from a file.\n"
-        "- Ask one specific question per call, at `reasoning_level` 'low' unless it needs synthesis (\"What are their "
+        "- Ask one specific question per call, at `reasoning_level` 'medium', the default (\"What are their "
         'preferences for emails to clients?", not "Tell me about them"), including decisions with their reasons and '
         "things they asked you not to do. If memory conflicts with the request, say so before acting.\n"
         f"{scope_line}\n"
