@@ -624,6 +624,37 @@ def test_chat(
     assert "content" in data
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("workspace_exists", [True, False])
+def test_chat_with_missing_peer_creates_nothing(
+    client: TestClient,
+    sample_data: tuple[Workspace, Peer],
+    mock_llm_call_functions: dict[str, Any],
+    stream: bool,
+    workspace_exists: bool,
+):
+    """A mistyped ID is a 404, not a new empty peer (and workspace)."""
+    test_workspace, _ = sample_data
+    missing = str(generate_nanoid())
+    workspace = test_workspace.name if workspace_exists else missing
+
+    response = client.post(
+        f"/v3/workspaces/{workspace}/peers/{missing}/chat",
+        json={"query": "What do you know?", "stream": stream},
+    )
+
+    assert response.status_code == 404
+    mock_llm_call_functions["agentic_chat"].assert_not_awaited()
+    mock_llm_call_functions["agentic_chat_stream"].assert_not_called()
+    parent = (
+        f"/v3/workspaces/{workspace}/peers" if workspace_exists else "/v3/workspaces"
+    )
+    assert (
+        client.post(f"{parent}/list", json={"filters": {"id": missing}}).json()["items"]
+        == []
+    )
+
+
 @pytest.mark.asyncio
 async def test_chat_peer_key_denied_for_non_member_session(
     client: TestClient,

@@ -373,27 +373,21 @@ async def chat(
         except ValueError as e:
             raise ValidationException(f"Invalid response_format: {e}") from None
 
-    # Get or create the peer to ensure it exists
-    async with tracked_db("peers.chat.get_or_create_peer") as peer_db:
-        peers_result = await crud.get_or_create_peers(
-            peer_db,
-            workspace_name=workspace_id,
-            peers=[schemas.PeerSpec(name=peer_id)],
-        )
+    # A missing peer is a 404. Raised here because a stream can't change its
+    # status once it has started.
+    async with tracked_db("peers.chat.get_peer", read_only=True) as peer_db:
         # Re-check on the resolved row: the name-level check above ran before the
         # peer was resolved, so a scope created in between would be picked up here
         # as existing and used as the chat observer. Deliberately NOT named
         # `observer` — that holds the effective observer, which a single `scope`
         # has already swapped to the scope peer, and rebinding it here would
         # silently undo the swap.
-        path_peer = peers_result.resource[0]
+        path_peer = await crud.get_peer(peer_db, workspace_id, peer_id)
         if is_scope_peer(path_peer.name, path_peer.internal_metadata):
             raise ValidationException(
                 "No representation is formed of a scope, so a scope cannot be a "
                 + "chat observer or target."
             )
-        await peer_db.commit()
-    await peers_result.post_commit()
 
     evidence = EvidenceAccumulator() if options.include_evidence else None
 
