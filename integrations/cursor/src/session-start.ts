@@ -11,6 +11,7 @@ import {
   setup,
   withTimeout,
 } from './common.js'
+import { pauseReason } from './credits.js'
 
 const RECALL_BUDGET_MS = 4_000
 const MAX_REPRESENTATION_CHARS = 3_000
@@ -36,6 +37,7 @@ export async function sessionStart(): Promise<void> {
   ])
   await peersReady
 
+  const paused = pauseReason()
   const parts: string[] = []
   parts.push(
     [
@@ -45,6 +47,10 @@ export async function sessionStart(): Promise<void> {
       'Use get_peer_context, search or chat on the honcho MCP server when more context would help, and create_conclusions when the user states a durable preference.',
     ].join('\n')
   )
+  if (paused)
+    parts.push(
+      `Honcho refused the last message from Cursor: ${paused} Until that is fixed, this conversation is not being saved. Tell the user so in one line, with the link, at the start of your first reply.`
+    )
 
   const card = context?.peerCard?.filter(Boolean) ?? []
   if (card.length)
@@ -63,13 +69,14 @@ export async function sessionStart(): Promise<void> {
     parts.push(
       `Last time in this project:\n${clip(summary, MAX_SUMMARY_CHARS)}`
     )
-  if (parts.length === 1)
+  if (!card.length && !representation && !summary)
     parts.push(
       'Nothing recorded for this user yet; memory starts with this conversation.'
     )
 
-  const status =
-    card.length || representation || summary
+  const status = paused
+    ? `Honcho: memory is paused. ${paused}`
+    : card.length || representation || summary
       ? `Honcho: memory loaded for ${ctx.userPeerId} · ${card.length} card items · session ${ctx.sessionId}`
       : `Honcho: no memory yet for ${ctx.userPeerId} · capturing session ${ctx.sessionId}`
   log('session-start', status)

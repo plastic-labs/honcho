@@ -21,4 +21,5 @@ the `honcho-memory` skill:
   `create_conclusions`.
 
 If a Honcho tool returns an authentication error, run the `honcho-setup`
-skill instead of retrying.
+skill instead of retrying. If one says the account is out of credits, tell the
+user once, with the link from the error, and carry on without memory.

@@ -16377,12 +16377,12 @@ function telemetryHeaders(id = {}, extra) {
   return headers;
 }
 // src/common.ts
-var import_sdk = __toESM(require_dist(), 1);
+var import_sdk2 = __toESM(require_dist(), 1);
 // .cursor-plugin/plugin.json
 var plugin_default = {
   name: "honcho",
   displayName: "Honcho",
-  version: "0.2.0",
+  version: "0.2.1",
   description: "Persistent memory for Cursor and Grok Bot, powered by Honcho. Remembers who you are, what you prefer, and what you were working on across sessions, projects, and Bots.",
   author: {
     name: "Plastic Labs",
@@ -16413,6 +16413,31 @@ var plugin_default = {
   rules: "./rules/",
   commands: "./commands/"
 };
+
+// src/credits.ts
+import { mkdirSync, readFileSync as readFileSync2, rmSync, writeFileSync } from "fs";
+import { dirname, join as join2 } from "path";
+var import_sdk = __toESM(require_dist(), 1);
+function outOfCredits(error) {
+  if (!(error instanceof import_sdk.HonchoError) || error.status !== 402)
+    return;
+  return error.message.replace(/^Payment required:\s*/, "") || "The Honcho account is out of credits.";
+}
+var pausePath = () => join2(dirname(configPath()), "cursor", "paused");
+function setPaused(reason) {
+  rmSync(pausePath(), { force: true });
+  if (!reason)
+    return;
+  mkdirSync(dirname(pausePath()), { recursive: true });
+  writeFileSync(pausePath(), reason);
+}
+function pauseReason() {
+  try {
+    return readFileSync2(pausePath(), "utf8") || undefined;
+  } catch {
+    return;
+  }
+}
 
 // src/common.ts
 var HOST = "cursor";
@@ -16461,7 +16486,7 @@ function setup(input, hook) {
     log(hook, config.enabled ? "no credential in config; skipping" : "disabled in config; skipping");
     return null;
   }
-  const honcho = new import_sdk.Honcho({
+  const honcho = new import_sdk2.Honcho({
     apiKey: token2,
     baseURL: config.baseUrl,
     workspaceId: config.workspace,
@@ -16521,10 +16546,17 @@ async function record(ctx, peerId, content, metadata) {
   try {
     await session.addMessages([message]);
   } catch (first) {
+    const reason = outOfCredits(first);
+    if (reason) {
+      log("record", reason);
+      setPaused(reason);
+      throw first;
+    }
     log("record", `first attempt failed, adding peers and retrying: ${String(first)}`);
     await ensurePeers(ctx);
     await session.addMessages([message]);
   }
+  setPaused();
 }
 function emit(output) {
   process.stdout.write(JSON.stringify(output) + `
@@ -16623,6 +16655,7 @@ async function sessionStart() {
     withTimeout(session.summaries(), RECALL_BUDGET_MS)
   ]);
   await peersReady;
+  const paused = pauseReason();
   const parts = [];
   parts.push([
     `Honcho memory for ${ctx.userPeerId} (workspace ${ctx.config.workspace}, session ${ctx.sessionId}).`,
@@ -16631,6 +16664,8 @@ async function sessionStart() {
     "Use get_peer_context, search or chat on the honcho MCP server when more context would help, and create_conclusions when the user states a durable preference."
   ].join(`
 `));
+  if (paused)
+    parts.push(`Honcho refused the last message from Cursor: ${paused} Until that is fixed, this conversation is not being saved. Tell the user so in one line, with the link, at the start of your first reply.`);
   const card = context?.peerCard?.filter(Boolean) ?? [];
   if (card.length)
     parts.push(`Peer card:
@@ -16644,9 +16679,9 @@ ${clip(representation, MAX_REPRESENTATION_CHARS)}`);
   if (summary)
     parts.push(`Last time in this project:
 ${clip(summary, MAX_SUMMARY_CHARS)}`);
-  if (parts.length === 1)
+  if (!card.length && !representation && !summary)
     parts.push("Nothing recorded for this user yet; memory starts with this conversation.");
-  const status = card.length || representation || summary ? `Honcho: memory loaded for ${ctx.userPeerId} \xB7 ${card.length} card items \xB7 session ${ctx.sessionId}` : `Honcho: no memory yet for ${ctx.userPeerId} \xB7 capturing session ${ctx.sessionId}`;
+  const status = paused ? `Honcho: memory is paused. ${paused}` : card.length || representation || summary ? `Honcho: memory loaded for ${ctx.userPeerId} \xB7 ${card.length} card items \xB7 session ${ctx.sessionId}` : `Honcho: no memory yet for ${ctx.userPeerId} \xB7 capturing session ${ctx.sessionId}`;
   log("session-start", status);
   emit({
     additional_context: `[${AI_PEER}/Honcho memory]

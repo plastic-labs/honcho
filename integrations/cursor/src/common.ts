@@ -12,6 +12,7 @@ import {
 } from '@honcho-ai/harness-plugin-core'
 import { Honcho } from '@honcho-ai/sdk'
 import manifest from '../.cursor-plugin/plugin.json'
+import { outOfCredits, setPaused } from './credits.js'
 
 export const HOST = 'cursor'
 export const AI_PEER = 'cursor'
@@ -194,6 +195,12 @@ export async function record(
   try {
     await session.addMessages([message])
   } catch (first) {
+    const reason = outOfCredits(first)
+    if (reason) {
+      log('record', reason)
+      setPaused(reason)
+      throw first
+    }
     log(
       'record',
       `first attempt failed, adding peers and retrying: ${String(first)}`
@@ -201,6 +208,7 @@ export async function record(
     await ensurePeers(ctx)
     await session.addMessages([message])
   }
+  setPaused()
 }
 
 export function emit(output: unknown): void {

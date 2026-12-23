@@ -20,6 +20,7 @@ interface Seen {
 const seen: Seen[] = []
 let server: ReturnType<typeof Bun.serve>
 let home: string
+let outOfCredits = false
 
 beforeAll(() => {
   home = mkdtempSync(join(tmpdir(), 'cursor-honcho-test-'))
@@ -42,6 +43,13 @@ beforeAll(() => {
       const m = p.match(
         /^\/v3\/workspaces\/([^/]+)\/(sessions|peers)\/([^/]+)\/([^/?]+)/
       )
+      if (outOfCredits && m?.[4] === 'messages')
+        return Response.json(
+          {
+            detail: 'Payment required: Insufficient credits. Add some at LINK.',
+          },
+          { status: 402 }
+        )
       let out: unknown = {}
       if (p === '/v3/workspaces')
         out = { id: 'cursor', metadata: {}, configuration: {}, created_at: now }
@@ -222,7 +230,35 @@ describe('hooks', () => {
 
     const last = seen.at(-1)!
     expect(last.headers.authorization).toBe('Bearer test-key')
-    expect(last.headers['x-honcho-plugin']).toBe('cursor-honcho/0.2.0')
+    expect(last.headers['x-honcho-plugin']).toBe('cursor-honcho/0.2.1')
     expect(last.headers['x-honcho-host']).toMatch(/^cursor\/3\.14\.0/)
+  })
+
+  test('a message refused for lack of credits is told at the next session start, until one is saved', async () => {
+    const creds = {
+      HONCHO_API_KEY: 'test-key',
+      HONCHO_BASE_URL: `http://127.0.0.1:${server.port}`,
+      HONCHO_PEER_NAME: 'tester',
+    }
+    const prompt = () =>
+      runHook('before-submit-prompt', { ...input, prompt: 'hello' }, creds)
+    const start = async () =>
+      JSON.parse(await runHook('session-start', input, creds))
+
+    seen.length = 0
+    outOfCredits = true
+    expect(JSON.parse(await prompt())).toEqual({ continue: true })
+    outOfCredits = false
+    expect(seen.filter((r) => r.path.endsWith('/messages'))).toHaveLength(1)
+
+    const paused = await start()
+    expect(paused.user_message).toBe(
+      'Honcho: memory is paused. Insufficient credits. Add some at LINK.'
+    )
+    expect(paused.additional_context).toContain('Tell the user')
+    expect(paused.additional_context).toContain('MOCK REPRESENTATION')
+
+    await prompt()
+    expect((await start()).additional_context).not.toContain('Tell the user')
   })
 })
