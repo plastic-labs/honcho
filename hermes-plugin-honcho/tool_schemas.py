@@ -76,11 +76,10 @@ CHAT_SCHEMA = _tool(
     "honcho_chat",
     "Ask Honcho a natural-language question about the user and get back a SYNTHESIZED "
     "answer from their memory: Honcho searches raw messages and derived conclusions, "
-    "reasons over them and writes a prose answer. This runs an LLM, so it is slower "
-    "and costlier than honcho_search. Reach for it whenever the user's preferences, "
-    "past decisions or history could shape your response, and when they ask to catch "
-    "up or resume earlier work. For a specific fact that was stated, honcho_search is "
-    "cheaper.",
+    "reasons over them and writes a prose answer. Call it at the start of any task the "
+    "user's preferences, past decisions or history could change, and when they ask to "
+    "catch up or resume earlier work. Ask one specific question per call. Use "
+    "honcho_search as well when you need an exact quote or date.",
     {
         "query": {"type": "string", "description": "Natural language question"},
         "scope": {
@@ -102,8 +101,8 @@ CHAT_SCHEMA = _tool(
         "reasoning_level": {
             "type": "string",
             "enum": ["minimal", "low", "medium", "high", "max"],
-            "description": "Reasoning budget for this query. Use 'low' for simple lookups, 'medium' for "
-            "general questions, 'high'/'max' for complex reasoning. Defaults to 'medium'.",
+            "description": "Reasoning budget for this query. Use 'medium' for most questions, 'low' for "
+            "a quick lookup of one simple fact, 'high'/'max' for complex reasoning. Defaults to 'medium'.",
         },
     },
     ["query"],

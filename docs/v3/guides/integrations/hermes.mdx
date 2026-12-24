@@ -71,7 +71,7 @@ Each Hermes profile keeps its settings in its own file, `$HERMES_HOME/honcho.jso
 | `sessionStrategy` | `per-chat` | Which chats share a Honcho session. `per-repo` puts every chat in the same git repository (worktrees included) into one session named after the repository, `per-directory` every chat in the same working directory; outside a repository `per-repo` uses the directory. Telegram, Discord and other messaging chats stay one per chat. A 1.x `per-repo` or `per-directory` setting carries over. |
 | `machineTurns` | `full` | What to save from automated runs. `agent-only` keeps the agent's reply and never the prompt. See [Automated runs](#gateways-and-multiple-users). |
 | `observeAi` | `true` | Let Honcho model the agent's own peer from its messages. `false` models only the user. |
-| `autoRecall` | `true` | Add Honcho's answer about the user to each turn. |
+| `autoRecall` | `true` | Add Honcho's answer about the user to a turn, every `dialecticCadence` turns. |
 | `dialecticReasoningLevel` | `medium` | Reasoning level of that per-turn answer: `minimal`, `low`, `medium`, `high` or `max`. Tool calls pick their own. |
 | `dialecticCadence` | `2` | Run the per-turn answer every N turns. |
 | `logging` | `false` | Append what each turn injected, and why, to `~/.honcho/injection.log`. The file holds what Honcho said about the user. |
