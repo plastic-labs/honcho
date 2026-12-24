@@ -90,7 +90,7 @@ npm install -g @honcho-ai/codex-honcho
 codex-honcho install
 ```
 
-Then restart Codex. Re-running `install` replaces the hosted `mcp.honcho.dev` entry, and the API key stored with it, with the local server. It also removes the old `PostToolUse` hook, so tool calls are no longer saved. Existing settings keep working with the same key, server, peer, and workspace.
+Then restart Codex. Re-running `install` replaces the hosted `mcp.honcho.dev` entry, and the API key stored with it, with the local server. It also removes the old `PostToolUse` hook, so tool calls are no longer saved. Existing settings keep working with the same key, server, peer, and workspace. One exception: `HONCHO_PEER_NAME` now overrides a `peerName` in the file, so unset it if the two differ and you want the file's name.
 
 Messages still queued by 0.1.x stay on disk and are not forwarded, so let them upload before you upgrade.
 
@@ -136,6 +136,8 @@ codex-honcho set sessionStrategy per-repo
 
 `HONCHO_API_KEY`, `HONCHO_PEER_NAME`, `HONCHO_AI_PEER`, `HONCHO_WORKSPACE`, and `HONCHO_BASE_URL` override the files. `HONCHO_CONFIG_DIR` moves the config directory and `HONCHO_CONFIG_PATH` selects a file.
 
+On Honcho Cloud, `codex-honcho status` and `get_config` link the session to app.honcho.dev. A self-hosted server has no link until you add `dashboardUrl` to `hosts.codex`, with `{workspace}` and `{session}` where those names go, for example `"http://localhost:3000/#/messages?ws={workspace}&session={session}"`. Changing `baseUrl` with `codex-honcho set` clears it.
+
 ### Session Strategies
 
 Controls how Codex conversations map to Honcho sessions:
@@ -157,7 +159,7 @@ Add `.honcho/config.json` at the root of a project to override the global settin
 { "workspace": "payments" }
 ```
 
-A project file can also set `sessionName` to pin one shared session. It can turn `enabled` or `saveMessages` off, but not back on.
+A project file can also set `sessionName` to pin one shared session, `splitSubmodules: true` to give each nested Git repository its own session and scope, and `dashboardUrl` when it names its own server. It can turn `enabled` or `saveMessages` off, but not back on.
 
 <Warning>
 Add `.honcho/` to the repository's `.gitignore`. A project file can name a server and hold its key, and a project that supplies its own server receives your chat messages. Review project settings before working in an unfamiliar checkout.
@@ -204,7 +206,7 @@ codex-honcho import --days 30          # preview
 codex-honcho import --days 30 --yes    # upload
 ```
 
-Codex does not run hooks in a sub-agent's thread, so sub-agent conversations reach Honcho through `import`.
+Codex does not run hooks in a sub-agent's thread, so sub-agent conversations reach Honcho through `import`. Their messages have `subagent: true` and `parent_session_id` in their metadata.
 
 ## Commands
 
