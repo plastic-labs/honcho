@@ -23,6 +23,7 @@ Pick one primary kind: bug, feature, docs. Then decide layers:
 | deriver / dialectic / dreamer / LLM path | unit + consider live-llm (`tests/live_llm`) |
 | queue, config hierarchy, multi-turn, SDK contract | unified (`uv run python -m tests.unified.run`) |
 | `/v3` HTTP or deriver queue behavior | `/verify` skill (runtime, not just pytest) |
+| a SQL statement on a large table (`documents`, `collections`, `messages`, `queue`, ...) | a case in `tests/integration/test_query_plans.py` if it is hot; a new UPDATE/DELETE of `documents` or `collections` listed in `tests/crud/test_document_write_lock_policy.py`; a race test for a new lock order |
 | public API, SDK exports, `config.toml` / settings, mintlify `docs/` | documentation in the matching file |
 | an experimental (off-by-default) feature | the audit in the `experimental-features` skill (section 4) |
 
