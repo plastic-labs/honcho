@@ -354,6 +354,12 @@ class AgentToolCallCompletedEvent(BaseEvent):
         default=0,
         description="Number of embedding API calls the handler made for this invocation",
     )
+    tool_mode: str | None = Field(
+        default=None,
+        description="Which mode a multi-mode tool ran, e.g. search_messages' "
+        + "'semantic', 'temporal', 'text' or 'date_range' ('invalid' when its "
+        + "arguments were rejected); None for tools with one mode",
+    )
 
     def get_resource_id(self) -> str:
         """{run_id}:{iteration}:{tool_call_seq} so duplicate tool calls within
