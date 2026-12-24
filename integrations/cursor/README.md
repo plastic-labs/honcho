@@ -94,6 +94,9 @@ changes; the skills keep working through the MCP tools. With it, the
 session-start context tells the agent that capture is automatic, so turns are
 not recorded twice. The hooks run with `bun`, like Cursor's own plugins.
 
+When the Honcho account is out of credits, messages are refused and not saved.
+The agent tells you at the start of the next conversation, with the billing link.
+
 The host block for this plugin is `hosts.cursor` (`workspace`, `peerName`,
 `auth.apiKey`); `HONCHO_*` environment variables override it. Set
 `HONCHO_HOOK_DEBUG=1` to get a one-line log per hook on stderr.

@@ -2,6 +2,14 @@
 
 All notable changes to the Honcho plugin for Cursor and Grok Bot.
 
+## [0.2.1] - Unreleased
+
+- When Honcho refused the last message because the account is out of credits, the
+  next conversation starts with the agent telling you so, with the billing link.
+- The `honcho-memory` skill and rule tell the agent to pass on an
+  out-of-credits error from a Honcho tool once, then carry on without memory.
+- A message refused for lack of credits is no longer sent a second time.
+
 ## [0.2.0] - 2026-10-15
 
 First version in the Honcho monorepo, rewritten for the Cursor Marketplace.
