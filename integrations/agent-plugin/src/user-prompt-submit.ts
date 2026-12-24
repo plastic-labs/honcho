@@ -11,9 +11,11 @@ import {
   messageMetadata,
   readInput,
   record,
+  settle,
   setup,
   withTimeout,
 } from './common.js'
+import { outOfCredits, pauseContext } from './credits.js'
 import { redactSecrets } from './redact.js'
 
 const BUDGET_MS = 4_000
@@ -47,22 +49,26 @@ export async function userPromptSubmit(): Promise<void> {
   const { ctx } = s
 
   const content = clip(redactSecrets(prompt), MAX_PROMPT_CHARS)
-  const recorded = withTimeout(
+  const recorded = settle(
     record(
       ctx,
       ctx.userPeerId,
       content,
       messageMetadata('UserPromptSubmit', input)
-    ).then(() => true),
+    ),
     BUDGET_MS
   )
   const recall = hostSettings().promptContext
     ? withTimeout(relevantConclusions(ctx, content), BUDGET_MS)
     : Promise.resolve(undefined)
-  const [done, context] = await Promise.all([recorded, recall])
+  const [outcome, context] = await Promise.all([recorded, recall])
+  const done = 'value' in outcome
+  const reason = 'error' in outcome ? outOfCredits(outcome.error) : undefined
+  const notice =
+    done || reason ? pauseContext(input.session_id, reason) : undefined
   log(
     'user-prompt-submit',
-    `${done ? `recorded ${content.length} chars` : 'upload timed out or failed'}${context ? ', added context' : ''}`
+    `${done ? `recorded ${content.length} chars` : (reason ?? 'upload timed out or failed')}${context ? ', added context' : ''}`
   )
-  await emitContext(context)
+  await emitContext([notice, context].filter(Boolean).join('\n\n'))
 }

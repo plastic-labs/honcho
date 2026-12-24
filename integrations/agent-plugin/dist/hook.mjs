@@ -17127,7 +17127,7 @@ var plugin_default = {
   $schema: "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   name: "honcho",
   displayName: "Honcho",
-  version: "0.1.0",
+  version: "0.1.1",
   description: "Persistent memory for your coding agent, powered by Honcho. Remembers who you are, what you prefer, and what you were working on across sessions, projects, and agents.",
   author: {
     name: "Plastic Labs",
@@ -17422,6 +17422,36 @@ ${parts.join(`
 `)}`);
 }
 
+// src/credits.ts
+import { mkdirSync as mkdirSync2, readFileSync as readFileSync3, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { dirname as dirname2, join as join3 } from "node:path";
+var import_sdk3 = __toESM(require_dist(), 1);
+function outOfCredits(error) {
+  if (!(error instanceof import_sdk3.HonchoError) || error.status !== 402)
+    return;
+  return error.message.replace(/^Payment required:\s*/, "") || "The Honcho account is out of credits.";
+}
+function pauseContext(conversation, reason) {
+  const dir = process.env.PLUGIN_DATA || join3(dirname2(configPath()), HOST);
+  const path = join3(dir, `paused-${sanitizeId(conversation ?? "")}`);
+  let before;
+  try {
+    before = readFileSync3(path, "utf8");
+  } catch {}
+  if (before === reason)
+    return;
+  if (!reason) {
+    rmSync(path, { force: true });
+    return `[Honcho memory]
+Honcho is saving this conversation again. Messages from while it was paused were not saved. Tell the user so in one line, and record your replies again as before.`;
+  }
+  mkdirSync2(dir, { recursive: true });
+  writeFileSync2(path, reason);
+  return `[Honcho memory]
+Honcho refused to save this prompt: ${reason}
+Memory is paused and this conversation is not being saved. Tell the user so in one line, with the link, at the start of your reply. Do not record your replies until you are told that Honcho is saving again.`;
+}
+
 // src/redact.ts
 var SECRET_NAME = "(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIALS?)";
 var QUOTED = `"(?:[^"\\\\\\n]|\\\\.)*"|'(?:[^'\\\\\\n]|\\\\.)*'`;
@@ -17497,11 +17527,16 @@ async function userPromptSubmit() {
     return;
   const { ctx } = s;
   const content = clip2(redactSecrets(prompt), MAX_PROMPT_CHARS);
-  const recorded = withTimeout(record(ctx, ctx.userPeerId, content, messageMetadata("UserPromptSubmit", input)).then(() => true), BUDGET_MS);
+  const recorded = settle(record(ctx, ctx.userPeerId, content, messageMetadata("UserPromptSubmit", input)), BUDGET_MS);
   const recall = hostSettings().promptContext ? withTimeout(relevantConclusions(ctx, content), BUDGET_MS) : Promise.resolve(undefined);
-  const [done, context] = await Promise.all([recorded, recall]);
-  log("user-prompt-submit", `${done ? `recorded ${content.length} chars` : "upload timed out or failed"}${context ? ", added context" : ""}`);
-  await emitContext(context);
+  const [outcome, context] = await Promise.all([recorded, recall]);
+  const done = "value" in outcome;
+  const reason = "error" in outcome ? outOfCredits(outcome.error) : undefined;
+  const notice = done || reason ? pauseContext(input.session_id, reason) : undefined;
+  log("user-prompt-submit", `${done ? `recorded ${content.length} chars` : reason ?? "upload timed out or failed"}${context ? ", added context" : ""}`);
+  await emitContext([notice, context].filter(Boolean).join(`
+
+`));
 }
 
 // src/hook.ts

@@ -101,6 +101,10 @@ prompts are captured and asks it to record only its own reply, with one
 `add_messages_to_session` call. When capture is off, the skill has it record
 both sides.
 
+When the Honcho account is out of credits, prompts are refused and not saved.
+`UserPromptSubmit` then has the agent tell you once, with the billing link, and
+once more when saving works again.
+
 `use --prompt-context on` makes `UserPromptSubmit` also query the conclusions
 about you that match each prompt and add up to five to the context. It adds a
 request to every prompt, so it is off by default. Hooks need Node.js 18 or
