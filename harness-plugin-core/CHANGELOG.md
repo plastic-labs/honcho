@@ -9,6 +9,12 @@ This package versions independently of the Honcho API, `@honcho-ai/sdk`, and hos
 
 ## [Unreleased]
 
+### Added
+
+- Folder config: a project or agent folder can hold its own `.honcho/config.json`, as claude-honcho, codex-honcho and opencode-honcho already read. `loadLocalConfig(cwd, { host, fields? })` finds the nearest one and reads this plugin's settings from it; `fields` limits what a plugin accepts. Pass the result as `local` to `resolveConfig`, `loadConfig`, `pickCredential` and `ensureFreshCredential`. `HONCHO_*` env still wins. A folder can turn memory off but not on, and a server that only the folder names is sent that file's `apiKey` or nothing. A file git tracks can't pick a server at all, so a cloned repository can't redirect memory (`routingRefused`).
+- `localWarnings` (another server, or a file git tracks), plus `findLocalConfig`, `readLocalSettings`, `isTrackedByGit` and `sameServerUrl`.
+- `CredentialSource` has a new value, `project`: the key came from a folder's file.
+
 ## [0.2.0] - 2026-11-11
 
 ### Added

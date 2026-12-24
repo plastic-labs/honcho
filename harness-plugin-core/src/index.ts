@@ -28,6 +28,16 @@ export { opencodeHonchoReader } from './legacy/opencode-honcho.js'
 export { piHonchoReader } from './legacy/pi-honcho.js'
 // Each plugin's pre-schema-2 reader, for `migrateHost`.
 export { v01Reader } from './legacy/v01.js'
+export type { LocalConfig, LocalSettings } from './local.js'
+export {
+  findLocalConfig,
+  isTrackedByGit,
+  loadLocalConfig,
+  localWarnings,
+  readLocalSettings,
+  routingRefused,
+  sameServerUrl,
+} from './local.js'
 export type {
   Credential,
   CredentialSource,
