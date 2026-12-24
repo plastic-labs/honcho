@@ -18,7 +18,8 @@ import { HOST_ID, isRecord } from './core.js'
 export type HonchoActivity = {
   kiloSessionId: string
   updatedAt: string
-  state: 'active' | 'unconfigured' | 'error'
+  state: 'active' | 'unconfigured' | 'paused' | 'error'
+  /** Why the state is `error` or `paused`. */
   error?: string
   workspace?: string
   userPeer?: string
@@ -33,6 +34,7 @@ export type ActivityPatch = Partial<
   Omit<HonchoActivity, 'kiloSessionId' | 'updatedAt'>
 >
 
+const STATES: unknown[] = ['active', 'unconfigured', 'paused', 'error']
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]+$/
 export const ACTIVITY_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000
 
@@ -57,9 +59,7 @@ const parseActivity = (
   kiloSessionId: string
 ): HonchoActivity | null => {
   if (!isRecord(value) || value.kiloSessionId !== kiloSessionId) return null
-  const state = value.state
-  if (state !== 'active' && state !== 'unconfigured' && state !== 'error')
-    return null
+  if (!STATES.includes(value.state)) return null
   return value as HonchoActivity
 }
 
@@ -151,7 +151,7 @@ export const createActivityRecorder = (configPath: string) => {
         kiloSessionId,
         updatedAt: new Date().toISOString(),
       }
-      if (next.state !== 'error') delete next.error
+      if (next.state !== 'error' && next.state !== 'paused') delete next.error
       records.set(kiloSessionId, next)
       if (sameContent(current, next)) return
       await writeActivity(file, next)

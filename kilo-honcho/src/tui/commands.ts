@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { readActivity } from '../activity.js'
+import { type HonchoActivity, readActivity } from '../activity.js'
 import {
   DEFAULT_SETTINGS,
   getNestedValue,
@@ -221,7 +221,8 @@ const configuredForServer = (settings: GlobalSettings) => {
 
 export const statusMessage = (
   settings: GlobalSettings,
-  liveStatus?: { workspaceName?: string; kiloSessionId?: string }
+  liveStatus?: { workspaceName?: string; kiloSessionId?: string },
+  activity?: HonchoActivity | null
 ) => {
   const normalized = withEnvOverrides(normalizeSettings(settings))
   const configured = configuredForServer(settings)
@@ -244,9 +245,11 @@ export const statusMessage = (
       : []),
     `Config path: ${resolveConfigPath()}`,
     '',
-    configured
-      ? 'Honcho is ready for Kilo.'
-      : 'Run /honcho:setup to finish configuration.',
+    !configured
+      ? 'Run /honcho:setup to finish configuration.'
+      : activity?.state === 'paused'
+        ? `Memory is paused and messages aren't being saved. ${activity.error}`
+        : 'Honcho is ready for Kilo.',
   ].join('\n')
 }
 
@@ -415,9 +418,13 @@ export const offerSetup = async (session: TuiSession) => {
 
 export const runStatus = async (session: TuiSession) => {
   const settings = await readGlobalSettings()
+  const live = session.liveStatus(settings)
+  const activity = live.kiloSessionId
+    ? await readActivity(resolveConfigPath(), live.kiloSessionId)
+    : null
   await session.dialogs.alert({
     title: 'Honcho Status',
-    message: statusMessage(settings, session.liveStatus(settings)),
+    message: statusMessage(settings, live, activity),
   })
 }
 

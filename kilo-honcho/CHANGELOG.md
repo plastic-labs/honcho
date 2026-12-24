@@ -6,6 +6,10 @@ This package versions independently of the Honcho API, `@honcho-ai/sdk`, and oth
 
 ## [Unreleased]
 
+### Added
+
+- When the Honcho account is out of credits, Kilo says so once, with Honcho's reason and the billing link, and once when memory is saving again. The sidebar shows `Paused` with the reason until then, and `/honcho:status`, `/honcho` and `honcho_status` show it too.
+
 ## [0.1.0] - Unreleased
 
 ### Added

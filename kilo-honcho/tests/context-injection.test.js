@@ -57,6 +57,7 @@ const createHonchoFetch = ({
   failStableHydration = false,
   failSessionContext = false,
   delayMs = 0,
+  credits = { out: false },
 } = {}) => {
   const calls = []
   const fetch = async (url, init = {}) => {
@@ -127,6 +128,12 @@ const createHonchoFetch = ({
       method === 'POST' &&
       /\/v3\/workspaces\/kilo\/sessions\/[^/]+\/messages$/.test(target.pathname)
     ) {
+      if (credits.out) {
+        return jsonResponse(
+          { detail: 'Payment required: Insufficient credits. LINK' },
+          { status: 402 }
+        )
+      }
       return jsonResponse([
         {
           id: 'msg-created',
@@ -209,7 +216,7 @@ const createHonchoFetch = ({
   return fetch
 }
 
-const createPluginHarness = async (rootDir, configPath) => {
+const createPluginHarness = async (rootDir, configPath, toasts = []) => {
   const plugin = createHonchoRuntimePlugin(
     configPath ? { configPath } : undefined
   )
@@ -217,6 +224,9 @@ const createPluginHarness = async (rootDir, configPath) => {
     client: {
       app: {
         log: async () => undefined,
+      },
+      tui: {
+        showToast: async ({ body }) => toasts.push(body.message),
       },
     },
     project: {
@@ -259,12 +269,13 @@ const runWithHarness = async (action, fetchOptions, settings) => {
         KILO_CONFIG_DIR: undefined,
       },
       async () => {
-        const hooks = await createPluginHarness(rootDir, configPath)
+        const toasts = []
+        const hooks = await createPluginHarness(rootDir, configPath, toasts)
         const readActivityFile = async (sessionID) =>
           JSON.parse(
             await readFile(path.join(activityDir, `${sessionID}.json`), 'utf-8')
           )
-        return action({ hooks, fetch, activityDir, readActivityFile })
+        return action({ hooks, fetch, activityDir, readActivityFile, toasts })
       }
     )
   )
@@ -611,6 +622,44 @@ test('the activity file reports a failed Honcho call, then clears it after a suc
       expect(recovered.error).toBeUndefined()
     },
     { failSessionContext: true }
+  )
+})
+
+test('out of credits is told once and stays on the activity file until a message is saved', async () => {
+  const credits = { out: true }
+  await runWithHarness(
+    async ({ hooks, readActivityFile, toasts }) => {
+      const say = (id) =>
+        hooks['chat.message'](
+          { sessionID: 'ses_credits' },
+          {
+            message: { id, role: 'user', time: { created: Date.now() } },
+            parts: [{ type: 'text', text: 'fix memory injection' }],
+          }
+        )
+      const paused = { state: 'paused', error: 'Insufficient credits. LINK' }
+
+      await say('msg-1')
+      expect(await readActivityFile('ses_credits')).toMatchObject(paused)
+      // A call that needs no credits still works, and does not end the pause.
+      await hooks['experimental.chat.system.transform'](
+        systemInput({ sessionID: 'ses_credits' }),
+        { system: [] }
+      )
+      expect(await readActivityFile('ses_credits')).toMatchObject(paused)
+      await say('msg-2')
+      expect(toasts).toEqual([
+        expect.stringContaining('Insufficient credits. LINK'),
+      ])
+
+      credits.out = false
+      await say('msg-3')
+      const resumed = await readActivityFile('ses_credits')
+      expect(resumed.state).toBe('active')
+      expect(resumed.error).toBeUndefined()
+      expect(toasts.slice(1)).toEqual([expect.stringContaining('saving again')])
+    },
+    { credits }
   )
 })
 

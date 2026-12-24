@@ -145,6 +145,8 @@ Session: View in Honcho ↗
 
 On Honcho Cloud, clicking `View in Honcho` opens the session in the Honcho dashboard, where you can read the saved messages and the conclusions. Any other Honcho server has no known dashboard address, so the sidebar shows the session name, shortened in the middle to fit. Clicking `/honcho:recall` opens the recall view. The section shows `Not set up` before `/honcho:setup`, and `Error` with the reason when a Honcho request fails.
 
+When the Honcho account is out of credits, the section shows `Paused` with the reason, and Kilo shows one notification. Messages sent until credits are added are not saved. Outside the CLI, `/honcho` shows the reason.
+
 `/honcho:recall` opens the exact text the model received. Kilo does not save this text in its session history.
 
 The server half writes this record to `~/.honcho/kilo/sessions/<session id>.json` with mode 600, and the TUI reads it. The sidebar and the `/honcho:*` commands belong to the Kilo CLI's terminal UI. The desktop app and the VS Code and JetBrains extensions do not load TUI plugins, so they show neither. When Honcho has no API key, the agent offers setup once per session.
