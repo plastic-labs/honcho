@@ -1225,12 +1225,247 @@ async def test_workspace_prefetch_failure_degrades_to_none(
         _ = (args, kwargs)
         raise RuntimeError("stats query exploded")
 
-    monkeypatch.setattr("src.dialectic.workspace.crud.get_workspace_stats", boom)
+    monkeypatch.setattr("src.dialectic.workspace.crud.get_active_peers", boom)
 
     agent = WorkspaceDialecticAgent(workspace_name="w")
     result = await agent._prefetch_relevant_observations("q")  # pyright: ignore[reportPrivateUsage]
 
     assert result is None
+
+
+@pytest.mark.asyncio
+async def test_workspace_prefetch_slow_query_times_out(
+    monkeypatch: pytest.MonkeyPatch,
+    sample_data: tuple[Workspace, Peer],
+) -> None:
+    """A prefetch query slower than the statement timeout is cancelled by
+    Postgres, and the agent proceeds with no prefetched block."""
+    from sqlalchemy import text
+
+    from src.config import settings
+    from src.dialectic.workspace import WorkspaceDialecticAgent
+
+    workspace, _ = sample_data
+    monkeypatch.setattr(
+        settings.DIALECTIC, "WORKSPACE_PREFETCH_STATEMENT_TIMEOUT_MS", 200
+    )
+
+    async def slow_activity(db: AsyncSession, *args: Any, **kwargs: Any) -> Any:
+        _ = (args, kwargs)
+        await db.execute(text("SELECT pg_sleep(10)"))
+        raise AssertionError("pg_sleep should have been cancelled")
+
+    monkeypatch.setattr(
+        "src.dialectic.workspace.crud.get_scope_activity", slow_activity
+    )
+
+    agent = WorkspaceDialecticAgent(
+        workspace_name=workspace.name, session_allowlist=["s1"]
+    )
+    started = asyncio.get_running_loop().time()
+    result = await agent._prefetch_relevant_observations("q")  # pyright: ignore[reportPrivateUsage]
+    elapsed = asyncio.get_running_loop().time() - started
+
+    assert result is None
+    assert elapsed < 5
+
+
+@pytest.mark.asyncio
+async def test_workspace_prefetch_statement_timeout_does_not_leak(
+    sample_data: tuple[Workspace, Peer],
+) -> None:
+    """The timeout is SET LOCAL: the prefetch still returns an overview, and
+    the next session on the pool sees the server's own statement_timeout."""
+    from sqlalchemy import text
+
+    from src.dependencies import tracked_db
+    from src.dialectic.workspace import WorkspaceDialecticAgent
+
+    workspace, _ = sample_data
+    async with tracked_db("test.before") as db:
+        before = await db.scalar(text("SHOW statement_timeout"))
+
+    agent = WorkspaceDialecticAgent(workspace_name=workspace.name)
+    result = await agent._prefetch_relevant_observations("q")  # pyright: ignore[reportPrivateUsage]
+    assert result is not None
+
+    async with tracked_db("test.after") as db:
+        after = await db.scalar(text("SHOW statement_timeout"))
+    assert after == before
+
+
+async def _scope_activity_fixture(
+    db_session: AsyncSession, workspace: Workspace
+) -> dict[str, Any]:
+    """Sessions and messages for the scoped overview tests.
+
+    In the allowlist: ``recent`` (alice, then bob, then a deleted message from
+    carol, then the newest messages: one from the tombstoned peer erin and one
+    from the scope peer), ``older`` (alice), ``empty`` (no messages). Outside
+    it: ``outside`` (dave, newest of all).
+    """
+    from src.utils.scopes import SCOPE_KIND, scope_peer_name
+
+    now = datetime.now(UTC)
+    names = {
+        k: f"{k}-{generate_nanoid(size=8)}"
+        for k in ("alice", "bob", "carol", "dave", "erin")
+    }
+    for key, name in names.items():
+        db_session.add(
+            models.Peer(
+                name=name,
+                workspace_name=workspace.name,
+                deleted_at=datetime.now(UTC) if key == "erin" else None,
+            )
+        )
+    scope_peer = scope_peer_name("public")
+    db_session.add(
+        models.Peer(
+            name=scope_peer,
+            workspace_name=workspace.name,
+            internal_metadata={"kind": SCOPE_KIND},
+        )
+    )
+    sessions = {
+        k: f"{k}-{generate_nanoid(size=8)}"
+        for k in ("recent", "older", "empty", "outside")
+    }
+    for name in sessions.values():
+        db_session.add(models.Session(name=name, workspace_name=workspace.name))
+    await db_session.flush()
+
+    def msg(
+        session: str, peer: str, seq: int, minutes_ago: int, deleted: bool = False
+    ) -> None:
+        db_session.add(
+            models.Message(
+                workspace_name=workspace.name,
+                session_name=sessions[session],
+                peer_name=scope_peer if peer == "scope" else names[peer],
+                content=f"{peer} in {session}",
+                seq_in_session=seq,
+                token_count=1,
+                created_at=now - timedelta(minutes=minutes_ago),
+                deleted_at=now if deleted else None,
+            )
+        )
+
+    msg("recent", "alice", 1, 30)
+    msg("recent", "bob", 2, 10)
+    msg("recent", "carol", 3, 5, deleted=True)
+    msg("recent", "erin", 4, 3)
+    msg("recent", "scope", 5, 2)
+    msg("older", "alice", 1, 60 * 24 * 3)
+    msg("outside", "dave", 1, 1)
+    await db_session.commit()
+    return {"peers": names, "sessions": sessions, "scope_peer": scope_peer}
+
+
+@pytest.mark.asyncio
+async def test_get_scope_activity_reads_recent_scoped_messages(
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+) -> None:
+    """Sessions and peers come back most recent first, limited to the
+    allowlist, without deleted messages or scope peers."""
+    workspace, _ = sample_data
+    data = await _scope_activity_fixture(db_session, workspace)
+    peers, sessions = data["peers"], data["sessions"]
+    allowlist = [
+        sessions["recent"],
+        sessions["older"],
+        sessions["empty"],
+        "no-such-session",
+    ]
+
+    activity = await crud.get_scope_activity(
+        db_session, workspace.name, allowlist, session_limit=10, peer_limit=10
+    )
+
+    assert activity.session_count == 3
+    assert [s.name for s in activity.sessions] == [
+        sessions["recent"],
+        sessions["older"],
+        sessions["empty"],
+    ]
+    assert activity.sessions[-1].last_message_at is None
+    assert [p.name for p in activity.peers] == [peers["bob"], peers["alice"]]
+
+    limited = await crud.get_scope_activity(
+        db_session, workspace.name, allowlist, session_limit=1, peer_limit=1
+    )
+    assert limited.session_count == 3
+    assert [s.name for s in limited.sessions] == [sessions["recent"]]
+    assert [p.name for p in limited.peers] == [peers["bob"]]
+
+    empty = await crud.get_scope_activity(
+        db_session, workspace.name, [], session_limit=10, peer_limit=10
+    )
+    assert (empty.session_count, empty.sessions, empty.peers) == (0, [], [])
+
+
+@pytest.mark.asyncio
+async def test_workspace_prefetch_scoped_overview(
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+) -> None:
+    """A scoped overview lists in-scope peers and sessions, with no counts and
+    no peer cards."""
+    from src.dialectic.workspace import WorkspaceDialecticAgent
+
+    workspace, _ = sample_data
+    data = await _scope_activity_fixture(db_session, workspace)
+    peers, sessions = data["peers"], data["sessions"]
+    await crud.set_peer_card(
+        db_session,
+        workspace.name,
+        ["IDENTITY: secret fact"],
+        observer=peers["bob"],
+        observed=peers["bob"],
+    )
+    await db_session.commit()
+
+    agent = WorkspaceDialecticAgent(
+        workspace_name=workspace.name,
+        session_allowlist=[sessions["recent"], sessions["older"]],
+    )
+    result = await agent._prefetch_relevant_observations("q")  # pyright: ignore[reportPrivateUsage]
+
+    assert result is not None
+    assert "Most recently active peers (top 2):" in result
+    assert result.index(peers["bob"]) < result.index(peers["alice"])
+    assert "Sessions in scope (2):" in result
+    assert sessions["recent"] in result and sessions["older"] in result
+    for absent in (
+        peers["carol"],
+        peers["dave"],
+        peers["erin"],
+        data["scope_peer"],
+        sessions["outside"],
+        "secret fact",
+        "messages",
+        "Peers:",
+    ):
+        assert absent not in result
+
+
+@pytest.mark.asyncio
+async def test_workspace_prefetch_scope_without_messages_has_no_overview(
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+) -> None:
+    """A scope whose sessions hold no messages gives no overview."""
+    from src.dialectic.workspace import WorkspaceDialecticAgent
+
+    workspace, _ = sample_data
+    data = await _scope_activity_fixture(db_session, workspace)
+
+    agent = WorkspaceDialecticAgent(
+        workspace_name=workspace.name,
+        session_allowlist=[data["sessions"]["empty"]],
+    )
+    assert await agent._prefetch_relevant_observations("q") is None  # pyright: ignore[reportPrivateUsage]
 
 
 class TestWorkspaceChatPrompt:

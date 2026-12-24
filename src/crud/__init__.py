@@ -113,6 +113,8 @@ from .webhook import (
 )
 from .workspace import (
     ActivePeer,
+    RecentActivity,
+    ScopeActivity,
     WorkspaceDeletionResult,
     WorkspaceStats,
     check_no_active_sessions,
@@ -120,6 +122,7 @@ from .workspace import (
     get_active_peers,
     get_all_workspaces,
     get_or_create_workspace,
+    get_scope_activity,
     get_workspace,
     get_workspace_stats,
     get_workspace_uncached,
@@ -130,8 +133,11 @@ from .write_receipt import get_receipt
 __all__ = [
     "get_workspace_stats",
     "get_active_peers",
+    "get_scope_activity",
     "WorkspaceStats",
     "ActivePeer",
+    "RecentActivity",
+    "ScopeActivity",
     # Dream history
     "DreamHistoryTarget",
     "close_run",
