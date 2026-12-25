@@ -132,11 +132,14 @@ in-memory session map.
 ### Docker
 
 ```bash
-docker build -f mcp/Dockerfile -t honcho-mcp mcp
 docker run --rm -p 3000:3000 \
   -e HONCHO_API_URL=http://host.docker.internal:8000 \
-  honcho-mcp
+  ghcr.io/plastic-labs/honcho-mcp:latest
 ```
+
+The image is published for releases after v3.10.0. Its tags follow Honcho server
+releases (`:vX.Y.Z`, `:latest`, `:main`), not this package's version. To build it
+from this repo instead, run `docker build -t honcho-mcp mcp`.
 
 `docker-compose.yml.example` includes an `mcp` service beside `api` and
 `deriver` (`HONCHO_API_URL=http://api:8000`, port `127.0.0.1:3000`).

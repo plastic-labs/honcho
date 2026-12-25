@@ -117,9 +117,23 @@ honcho start --setup basic   # prompts for LLM provider + key, then starts Docke
 
 See the [CLI reference](/v3/documentation/reference/cli#local-stack) for `--setup`, profiles, `--image`, ports, `honcho status` / `stop`, and pointing the CLI at local.
 
+## Published images
+
+Two images are published for `linux/amd64` and `linux/arm64`: `ghcr.io/plastic-labs/honcho` (API and deriver) and `ghcr.io/plastic-labs/honcho-mcp` (the [MCP server](/v3/guides/integrations/mcp#http-in-docker), for releases after v3.10.0). They share the same tags:
+
+| Tag | Points to |
+| --- | --- |
+| `:vX.Y.Z` | That release. Use this for a deployment, and use the same version for both images. |
+| `:latest` | The newest release |
+| `:main` | The last commit on `main`, which may not be released yet |
+
+<Warning>
+Moving to an older image can stop Honcho from starting. An image can't run on a database that a newer one has migrated, and `:main` can include migrations that no release has yet. If you run `:main`, stay on it until the next release.
+</Warning>
+
 ## From source (Docker Compose)
 
-Docker Compose in this repo handles the database, Redis, and Honcho server. The compose file **builds the image from source** so you can develop against local code. A pre-built image is published at `ghcr.io/plastic-labs/honcho:latest` (what `honcho start` uses); it is not on Docker Hub. Building from source requires Docker with BuildKit enabled — see [Troubleshooting](./troubleshooting#docker-build-fails-with-permission-errors) if the build fails.
+Docker Compose in this repo handles the database, Redis, and Honcho server. The compose file **builds the image from source** so you can develop against local code. To run a release without building, use the [published images](#published-images); they are not on Docker Hub. Building from source requires Docker with BuildKit enabled — see [Troubleshooting](./troubleshooting#docker-build-fails-with-permission-errors) if the build fails.
 
 The compose file is production-oriented by default (ports bound to `127.0.0.1`, restart policies, caching enabled). For development, uncomment the source mounts and monitoring services inside the file.
 
