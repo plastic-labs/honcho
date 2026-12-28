@@ -6,6 +6,7 @@ that records every request.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 from typing import Any
@@ -277,6 +278,30 @@ def test_doctor_with_a_key_that_cannot_list_workspaces(key, monkeypatch):
     assert by_name["Workspace reachable"]["ok"] is valid
     assert ("can't confirm" in by_name["Workspace reachable"]["detail"]) is valid
     assert by_name["Peer exists"]["ok"] is valid
+    assert server.created == []
+
+
+@pytest.mark.parametrize("narrow", [{}, {"p": "alice"}, {"s": "chat"}])
+@pytest.mark.parametrize("workspace", [WS, "other"])
+def test_doctor_fails_a_key_for_another_workspace(workspace, narrow, monkeypatch):
+    """The server still lists its experimental features to such a key."""
+    claims = json.dumps({"t": "", "w": workspace, **narrow}).encode()
+    payload = base64.urlsafe_b64encode(claims).decode().rstrip("=")
+    monkeypatch.setenv("HONCHO_API_KEY", f"e30.{payload}.sig")
+    server = Server(scoped_key=True)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        response = server(request)
+        if request.url.path == "/v3/experimental":
+            return httpx.Response(200, json=[])
+        if workspace == WS and not narrow:
+            return response
+        return httpx.Response(401, json={"detail": "not permissioned"})
+
+    monkeypatch.setattr(server, "answer", answer)
+    result = _run(server, "doctor")
+    checks = {c["check"]: c for c in json.loads(result.stdout)["checks"]}
+    assert checks["Workspace reachable"]["ok"] is (workspace == WS)
     assert server.created == []
 
 

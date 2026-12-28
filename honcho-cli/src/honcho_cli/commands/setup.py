@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import time
@@ -105,21 +106,41 @@ def _test_connection(base_url: str, api_key: str) -> tuple[bool, str]:
         return False, str(e)
 
 
-def _has_sessions(client: Honcho) -> bool:
+def _key_workspace(api_key: str) -> str | None:
+    """The workspace a Honcho key names in its ``w`` claim.
+
+    Read without verifying the key: the server does that. None for a key that
+    names no workspace, or that isn't a JWT.
+    """
+    try:
+        payload = api_key.split(".")[1]
+        claims = json.loads(
+            base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+        )
+    except (IndexError, ValueError):
+        return None
+    workspace = claims.get("w") if isinstance(claims, dict) else None
+    return workspace if isinstance(workspace, str) else None
+
+
+def _has_sessions(client: Honcho, api_key: str) -> bool:
     """Whether the workspace is seen to hold a session, so that it must exist.
 
     For a key that can't list workspaces. False means unknown: the session list
     of a missing workspace is empty too, and a peer or session key can't read it.
 
     Raises:
-        AuthenticationError: the server doesn't accept the key at all.
+        AuthenticationError: the server doesn't accept the key at all, or the
+            key is for another workspace.
     """
     try:
         return bool(client.sessions().items)
     except (AuthenticationError, PermissionDeniedError):
-        # Any key but a named-scope one, which doctor never accepted, can read
-        # this listing, so an auth error here means the key is bad, not narrow.
-        # A server that predates it answers 404.
+        if _key_workspace(api_key) not in (None, client.workspace_id):
+            raise
+        # Any valid key but a named-scope one, which doctor never accepted, can
+        # read this listing, whatever its workspace. An auth error here means
+        # the key is bad, not narrow. A server that predates it answers 404.
         with contextlib.suppress(NotFoundError):
             client.experimental_features()
         return False
@@ -499,7 +520,7 @@ def doctor(
             # Without creating it.
             found = existing_workspace(client)
             never_create_workspace(client)
-            confirmed = found is not None or _has_sessions(client)
+            confirmed = found is not None or _has_sessions(client, key)
             ws_ok = True
             _add(
                 "Workspace reachable",
