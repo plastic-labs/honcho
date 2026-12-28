@@ -262,7 +262,9 @@ def outline(
         print(result.content)
 
 
-def _deletion_counts(client: Honcho, workspace_id: str) -> dict[str, object]:
+def _deletion_counts(
+    client: Honcho, workspace_id: str, *, cascade: bool
+) -> dict[str, object]:
     """The server's counts for a workspace dry run, or why there are none."""
     try:
         preview = client.delete_workspace(workspace_id, dry_run=True)
@@ -272,9 +274,11 @@ def _deletion_counts(client: Honcho, workspace_id: str) -> dict[str, object]:
             )
         }
     except ConflictError as e:
-        counts: dict[str, object] = {
-            "blocked": "Active sessions remain. Pass --cascade to delete them first."
-        }
+        counts: dict[str, object] = {}
+        if not cascade:
+            counts["blocked"] = (
+                "Active sessions remain. Pass --cascade to delete them first."
+            )
         if isinstance(e.body, dict) and "preview" in e.body:
             counts["would_delete"] = e.body["preview"]["would_delete"]
         return counts
@@ -349,7 +353,7 @@ def delete(
                 "This API key cannot list workspaces, so the dry run could not "
                 "confirm that the workspace exists. Nothing was created."
             )
-        plan.update(_deletion_counts(ws_client, workspace_id))
+        plan.update(_deletion_counts(ws_client, workspace_id, cascade=cascade))
         print_result(plan)
         return
 

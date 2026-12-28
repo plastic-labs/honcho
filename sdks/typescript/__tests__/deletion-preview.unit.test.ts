@@ -84,7 +84,7 @@ describe('dryRun', () => {
       const { http, calls } = recording(preview, openapi)
       await expect(
         new Session('s1', 'ws', http).delete({ dryRun: true })
-      ).rejects.toThrow('Nothing was sent')
+      ).rejects.toThrow('Nothing was deleted')
       expect(calls.map((call) => call.method)).toEqual(['GET'])
     }
   })

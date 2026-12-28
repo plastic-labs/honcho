@@ -572,7 +572,7 @@ export interface DeletionPreview {
       total: number
       /** The conclusion named, or those stored under the session or workspace named. */
       direct: number
-      /** Conclusions elsewhere that rest on the deleted ones. */
+      /** Other conclusions derived from those or, for a session, citing its messages. */
       derived: number
       byLevel: Record<string, number>
     }

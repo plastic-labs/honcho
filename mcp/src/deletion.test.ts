@@ -33,6 +33,7 @@ const calls = [
 const originalFetch = globalThis.fetch
 let requests: string[]
 let parameters: string[]
+let ignoresDryRun: boolean
 let client: Client
 let server: McpServer
 
@@ -52,6 +53,7 @@ async function connect(baseUrl: string) {
 beforeEach(async () => {
   requests = []
   parameters = ['dry_run']
+  ignoresDryRun = false
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input))
     const method = init?.method ?? 'GET'
@@ -66,7 +68,7 @@ beforeEach(async () => {
       })
     }
     if (method !== 'DELETE') return Response.json(row)
-    return url.searchParams.has('dry_run')
+    return url.searchParams.has('dry_run') && !ignoresDryRun
       ? Response.json({ dry_run: true, would_delete })
       : new Response(null, { status: 204 })
   }) as typeof fetch
@@ -99,6 +101,13 @@ for (const { name, arguments: args, path } of calls) {
     const result = await client.callTool({ name, arguments: args })
     expect(text(result)).toContain('Nothing was deleted')
     expect(requests).toEqual(['GET /openapi.json'])
+  })
+
+  test(`${name} says so when a server deletes on a dry run`, async () => {
+    ignoresDryRun = true
+    const result = await client.callTool({ name, arguments: args })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain('performed the delete')
   })
 
   test(`${name} with confirm deletes`, async () => {

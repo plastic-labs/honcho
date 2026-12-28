@@ -27,7 +27,7 @@ async function requireDryRun(http: HonchoHTTPClient): Promise<void> {
     spec?.paths?.['/v3/workspaces/{workspace_id}']?.delete?.parameters
   if (!parameters?.some((parameter) => parameter.name === 'dry_run')) {
     throw new Error(
-      "This server doesn't support `dry_run`, and would have performed the delete. Nothing was sent. Upgrade the server to preview deletes."
+      "This server doesn't support `dry_run`, and would have performed the delete, so it wasn't sent. Nothing was deleted. Upgrade the server to preview deletes."
     )
   }
 }

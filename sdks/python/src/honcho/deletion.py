@@ -32,7 +32,7 @@ def _require_support(spec: Any) -> None:
     if not supported:
         raise HonchoError(
             "This server doesn't support `dry_run`, and would have performed the"
-            + " delete. Nothing was sent. Upgrade the server to preview deletes."
+            + " delete, so it wasn't sent. Nothing was deleted. Upgrade the server to preview deletes."
         )
 
 

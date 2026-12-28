@@ -372,7 +372,7 @@ def delete(
     if not yes:
         # SDK doesn't expose a get-by-id on ConclusionScope, so we can't
         # preview content cheaply — don't paginate the list just to
-        # decorate the prompt. Show identifying fields only.
+        # decorate the prompt. Show identifying fields and the derived count.
         if not use_json():
             typer.echo(
                 f"  id:       {conclusion_id}\n"

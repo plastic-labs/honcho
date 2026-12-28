@@ -69,7 +69,7 @@ honcho session delete session-1 --dry-run
 <Warning>
 Self-hosting? Servers up to and including 3.10.0 don't know `dry_run`: they
 ignore it and **perform the delete**. Check your server's version before sending
-it yourself. The SDKs and CLI check for you, and send nothing to a server that
+it yourself. The SDKs and CLI check first, and don't send the delete to a server that
 doesn't support it.
 </Warning>
 

@@ -401,6 +401,10 @@ class TestDestructiveConfirm:
         assert plan["would_delete"]["conclusions"]["total"] == 3
         assert plan["session_ids"] == ["s1"]
 
+        cascading = json.loads(self._delete(server, "--dry-run", "--cascade").output)
+        assert "blocked" not in cascading
+        assert cascading["would_delete"] == plan["would_delete"]
+
     def test_workspace_dry_run_never_deletes_on_an_older_server(self, cfg):
         server = WorkspaceServer("ws", sessions=("s1",), dry_run=False)
         result = self._delete(server, "--dry-run")

@@ -572,7 +572,7 @@ class DeletionPreviewConclusions(BaseModel):
     direct: int
     """The conclusion named, or those stored under the session or workspace named."""
     derived: int
-    """Conclusions elsewhere that rest on the deleted ones."""
+    """Other conclusions derived from those or, for a session, citing its messages."""
     by_level: dict[str, int]
 
 

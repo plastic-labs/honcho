@@ -1,7 +1,7 @@
 import { type Honcho, NotFoundError } from '@honcho-ai/sdk'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
-import { textResult } from './types.js'
+import { errorResult, textResult } from './types.js'
 
 export const confirmSchema = z
   .boolean()
@@ -43,9 +43,14 @@ export async function previewResult(
       "Nothing was deleted. This Honcho server is too old to say what would be. Tell the user that deleting can't be undone, and call again with confirm: true only if they agree."
     )
   }
-  const preview = await honcho.http.delete<{ would_delete: object }>(path, {
-    query: { dry_run: true },
-  })
+  const preview = await honcho.http.delete<
+    { dry_run?: boolean; would_delete: object } | undefined
+  >(path, { query: { dry_run: true } })
+  if (preview?.dry_run !== true) {
+    return errorResult(
+      "The server ignored the dry run and performed the delete. Tell the user it was deleted, and that it can't be undone."
+    )
+  }
   return textResult({
     deleted: false,
     would_delete: preview.would_delete,
