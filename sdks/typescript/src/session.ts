@@ -774,8 +774,8 @@ export class Session {
    * the conclusions drawn from it. This action cannot be undone.
    *
    * @param options.dryRun - Delete nothing, and return what the delete would
-   *                         remove. A server older than this option ignores it
-   *                         and deletes.
+   *                         remove. Throws if the server is too old to
+   *                         preview deletes.
    */
   async delete(options?: { dryRun?: false }): Promise<void>
   async delete(options: { dryRun: true }): Promise<DeletionPreview>

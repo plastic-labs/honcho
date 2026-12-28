@@ -496,8 +496,8 @@ export class ConclusionsView {
    * Delete a conclusion by ID, and every conclusion derived from it.
    *
    * @param options.dryRun - Delete nothing, and return what the delete would
-   *                         remove. A server older than this option ignores it
-   *                         and deletes.
+   *                         remove. Throws if the server is too old to
+   *                         preview deletes.
    */
   async delete(
     conclusionId: string,

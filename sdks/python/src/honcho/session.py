@@ -561,8 +561,8 @@ class Session(SessionBase, MetadataConfigMixin):
         This action cannot be undone.
 
         Args:
-            dry_run: Delete nothing, and return what the delete would remove. A
-                server older than this option ignores it and deletes.
+            dry_run: Delete nothing, and return what the delete would remove.
+                Raises if the server is too old to preview deletes.
         """
         if dry_run:
             return preview_deletion(

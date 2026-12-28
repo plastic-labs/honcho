@@ -933,8 +933,8 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
         Args:
             workspace_id: The ID of the workspace to delete
-            dry_run: Delete nothing, and return what the delete would remove. A
-                server older than this option ignores it and deletes. While active
+            dry_run: Delete nothing, and return what the delete would remove.
+                Raises if the server is too old to preview deletes. While active
                 sessions remain, both raise a `ConflictError`; a dry run's `body`
                 carries the counts under `preview`.
         """

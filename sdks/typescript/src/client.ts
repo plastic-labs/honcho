@@ -1308,8 +1308,8 @@ export class Honcho {
    *
    * @param workspaceId - The ID of the workspace to delete
    * @param options.dryRun - Delete nothing, and return what the delete would
-   *                         remove. A server older than this option ignores it
-   *                         and deletes. While active sessions remain, both
+   *                         remove. Throws if the server is too old to
+   *                         preview deletes. While active sessions remain, both
    *                         throw a `ConflictError`; a dry run's `body` carries
    *                         the server's counts under `preview`.
    * @returns Promise that resolves when the workspace is deleted

@@ -17,9 +17,26 @@ const preview = {
   },
 }
 
-function recording(answer: unknown) {
+const spec = (...names: string[]) => ({
+  paths: {
+    '/v3/workspaces/{workspace_id}': {
+      delete: { parameters: names.map((name) => ({ name })) },
+    },
+  },
+})
+
+function recording(
+  answer: unknown,
+  openapi: unknown = spec('dry_run'),
+  baseURL = 'http://honcho.test'
+) {
   const calls: { method: string; path: string; query?: unknown }[] = []
   const http = {
+    baseURL,
+    get: async (path: string) => {
+      calls.push({ method: 'GET', path })
+      return openapi
+    },
     delete: async (path: string, options?: { query?: unknown }) => {
       calls.push({ method: 'DELETE', path, query: options?.query })
       return answer
@@ -46,6 +63,7 @@ describe('dryRun', () => {
       },
     })
     expect(calls).toEqual([
+      { method: 'GET', path: '/openapi.json' },
       {
         method: 'DELETE',
         path: '/v3/workspaces/ws/sessions/s1',
@@ -59,6 +77,26 @@ describe('dryRun', () => {
     await expect(
       new Session('s1', 'ws', http).delete({ dryRun: true })
     ).rejects.toThrow('performed the delete')
+  })
+
+  test('sends no delete to a server without dry_run', async () => {
+    for (const openapi of [spec('workspace_id'), {}, null]) {
+      const { http, calls } = recording(preview, openapi)
+      await expect(
+        new Session('s1', 'ws', http).delete({ dryRun: true })
+      ).rejects.toThrow('Nothing was sent')
+      expect(calls.map((call) => call.method)).toEqual(['GET'])
+    }
+  })
+
+  test('does not ask hosted Honcho', async () => {
+    const { http, calls } = recording(
+      preview,
+      undefined,
+      'https://api.honcho.dev'
+    )
+    await new Session('s1', 'ws', http).delete({ dryRun: true })
+    expect(calls.map((call) => call.method)).toEqual(['DELETE'])
   })
 
   test('without dryRun, deletes', async () => {
