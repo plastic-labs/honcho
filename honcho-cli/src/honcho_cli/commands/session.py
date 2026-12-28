@@ -564,6 +564,9 @@ def delete(
         None, help="Session ID (uses default if omitted)"
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Show what would be deleted without deleting"
+    ),
     workspace: str | None = typer.Option(
         None, "--workspace", "-w", help="Override workspace ID"
     ),
@@ -572,7 +575,11 @@ def delete(
     ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
-    """Delete a session and all its data. Destructive — requires --yes or interactive confirm."""
+    """Delete a session and all its data. Use --dry-run first to see what will be deleted.
+
+    That includes the conclusions drawn from it, and those derived from them.
+    Destructive — requires --yes or interactive confirm.
+    """
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
@@ -583,6 +590,15 @@ def delete(
         sess, _ = existing_session(client, sid)
     except Exception as e:
         _handle_error(e, "session", sid)
+
+    if dry_run:
+        try:
+            print_result(
+                sess.delete(dry_run=True).model_dump(mode="json", exclude_none=True)
+            )
+        except Exception as e:
+            _handle_error(e, "session", sid)
+        return
 
     if not yes:
         # Show a short preview so the user knows what's about to disappear.
@@ -599,6 +615,11 @@ def delete(
                     f"  session:  {sid}\n"
                     f"  peers:    {', '.join(peer_ids) if peer_ids else '(none)'}\n"
                     f"  messages: {msg_page.total}"
+                )
+                conclusions = sess.delete(dry_run=True).would_delete.conclusions
+                typer.echo(
+                    f"  conclusions: {conclusions.total}"
+                    f" ({conclusions.derived} derived, stored outside the session)"
                 )
             except HonchoError as preview_err:
                 status(f"preview unavailable: {preview_err}")

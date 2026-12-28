@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - `honcho workspace outline` prints a short text map of the workspace: its recently active peers, scopes and sessions, with counts and times. `--full` lists every one, with exact times, and `--json` prints the rows as data. A server without workspace outlines is an `UNSUPPORTED_SERVER` error. Raise the `honcho-ai` minimum with the release that adds `Honcho.outline()` (#1792)
 - `honcho ingest status` lists the peers held for review in a section of their own, with their accounts, held records and how long they've been held, and says how to link, release or discard them: the peers list shows only the 50 with the most records, which can leave a held peer out. `--json` adds `held_peers`. (#1773)
 - `honcho install` finds Google Antigravity and links to its setup guide, a community plugin (#1812)
+- `--dry-run` on `honcho session delete` and `honcho conclusion delete` shows how many messages and conclusions would go, and their confirmation prompts show it too. `honcho workspace delete --dry-run` adds the counts, and says when active sessions would block the delete without `--cascade`. A server too old for `dry_run` is never sent one: `--dry-run` is an error there, and `workspace delete --dry-run` lists the sessions as before. Raise the `honcho-ai` minimum with the release that adds `delete(dry_run=True)`
 
 ### Changed
 
