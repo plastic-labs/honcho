@@ -104,7 +104,14 @@ NAMES_A_GHOST = [
 class Server:
     """An in-memory API with one workspace at most, and nothing in it."""
 
-    def __init__(self, *, exists: bool = True, scoped_key: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        exists: bool = True,
+        scoped_key: bool = False,
+        not_found: str = "not found",
+    ) -> None:
+        self.not_found = not_found
         self.exists = exists
         self.scoped_key = scoped_key  # the key cannot list workspaces
         self.requests: list[str] = []
@@ -127,7 +134,7 @@ class Server:
                 ]
             page = {"items": items, "total": len(items), "page": 1, "size": 50}
             return httpx.Response(200, json={**page, "pages": 1})
-        return httpx.Response(404, json={"detail": "not found"})
+        return httpx.Response(404, json={"detail": self.not_found})
 
     @property
     def created(self) -> list[str]:
@@ -177,7 +184,9 @@ def test_every_command_is_listed():
     assert commands == READS_AND_DELETES.keys() | OTHERS
 
 
-@pytest.mark.parametrize("name", READS_AND_DELETES)
+@pytest.mark.parametrize(
+    "name", [name for name in READS_AND_DELETES if name != "session receipt"]
+)
 def test_missing_workspace_is_not_found(name):
     server = Server(exists=False)
     result = _run_named(server, name)
@@ -209,7 +218,38 @@ def test_scoped_key_never_creates(name):
     server = Server(exists=False, scoped_key=True)
     _run_named(server, name)
     assert server.created == []
-    assert len(server.requests) > 1
+    # The read itself was sent, not only the lookup.
+    assert set(server.requests) - {"POST /v3/workspaces/list"}
+
+
+def test_receipt_of_a_deleted_workspace_reaches_the_server():
+    """Receipts outlive their workspace, so its existence isn't checked."""
+    server = Server(exists=False)
+    result = _run_named(server, "session receipt")
+    assert "RECEIPT_NOT_FOUND" in result.output  # this server has no receipts
+    assert server.requests == [f"GET /v3/workspaces/{WS}/sessions/ghost/receipts/r1"]
+
+
+@pytest.mark.parametrize(
+    ("detail", "code"),
+    [
+        (f"Workspace {WS} not found", "WORKSPACE_NOT_FOUND"),
+        ("Not Found", "UNSUPPORTED_SERVER"),
+    ],
+)
+def test_outline_tells_a_missing_workspace_from_a_missing_route(detail, code):
+    server = Server(exists=False, scoped_key=True, not_found=detail)
+    result = _run_named(server, "workspace outline")
+    assert result.exit_code == 1
+    assert code in result.output
+
+
+def test_doctor_says_a_scoped_key_could_not_check():
+    server = Server(exists=False, scoped_key=True)
+    checks = json.loads(_run(server, "doctor").stdout)["checks"]
+    detail = {c["check"]: c["detail"] for c in checks}["Workspace reachable"]
+    assert "empty or missing" in detail
+    assert server.created == []
 
 
 def test_workspace_inspect_reads_settings_from_the_list():

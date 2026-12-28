@@ -20,7 +20,11 @@ from honcho_cli.common import (
     handle_cmd_flags,
 )
 from honcho_cli.experimental import experimental
-from honcho_cli.lookup import existing_peer, existing_session
+from honcho_cli.lookup import (
+    existing_peer,
+    existing_session,
+    never_create_workspace,
+)
 from honcho_cli.output import (
     print_error,
     print_result,
@@ -535,10 +539,12 @@ def receipt(
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
-    client, _ = get_client(must_exist=True)
+    client, _ = get_client()
     # Read-only: client.session() is a get-or-create POST, which would recreate
-    # a deleted session and hide its receipts. Not existing_session either: a
-    # deleted session's receipts still read, as erased. Build the handle directly.
+    # a deleted session and hide its receipts. Not existing_session or
+    # must_exist either: the receipts of a deleted session or workspace still
+    # read, as erased. Build the handle directly.
+    never_create_workspace(client)
     sess = Session(sid, client)
     if not hasattr(sess, "get_receipt"):
         print_error(

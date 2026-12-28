@@ -475,14 +475,15 @@ def doctor(
                 workspace_id=config.workspace_id,
                 default_headers=identity_headers(),
             )
-            # Without creating it. A key that can't list workspaces gets the
-            # answer from the session list instead.
+            # Without creating it. A key that can't list workspaces tries the
+            # session list instead, which is empty for a missing workspace.
             found = existing_workspace(client)
             never_create_workspace(client)
-            if found is None:
-                client.sessions()
+            detail = config.workspace_id
+            if found is None and not client.sessions().items:
+                detail += " (empty or missing: this key can't list workspaces to check)"
             ws_ok = True
-            _add("Workspace reachable", True, config.workspace_id)
+            _add("Workspace reachable", True, detail)
         except Exception as e:
             _add("Workspace reachable", False, f"{config.workspace_id}: {e}")
         if ws_ok and client is not None:

@@ -223,9 +223,11 @@ def outline(
 
     try:
         result = client.outline(full=full)
-    except NotFoundError:
-        # get_client already reported a missing workspace, so it's the route
-        # that is missing.
+    except NotFoundError as e:
+        # A key that can't list workspaces learns here that its workspace is
+        # missing: the server names it. A missing route is a bare "Not Found".
+        if f"Workspace {wid}" in str(e):
+            _handle_error(e, "workspace", wid)
         print_error(
             "UNSUPPORTED_SERVER",
             "This Honcho server doesn't have workspace outlines. Upgrade it to use this command.",
