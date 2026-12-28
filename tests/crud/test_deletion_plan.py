@@ -248,14 +248,28 @@ async def test_conclusion_preview_equals_the_delete(
 async def test_conclusion_preview_404s_when_the_delete_would(
     client: TestClient, memory: Memory
 ) -> None:
-    session, _ = await memory.session()
-    target = await memory.conclusion(session)
-    assert client.delete(f"{memory.url}/conclusions/{target}").status_code == 204
-    for conclusion in (target, "missing"):
-        response = client.delete(
-            f"{memory.url}/conclusions/{conclusion}", params={"dry_run": "true"}
-        )
-        assert response.status_code == 404
+    swept = await memory.conclusion(None)
+    assert client.delete(f"{memory.url}/conclusions/{swept}").status_code == 204
+    await memory.db.execute(text("DELETE FROM documents WHERE id = :id"), {"id": swept})
+    await memory.db.commit()
+    for conclusion in (swept, "missing"):
+        url = f"{memory.url}/conclusions/{conclusion}"
+        assert client.delete(url, params={"dry_run": "true"}).status_code == 404
+        assert client.delete(url).status_code == 404
+
+
+async def test_deleting_a_list_succeeds_when_one_took_another(
+    client: TestClient, memory: Memory
+) -> None:
+    premise = await memory.conclusion(None)
+    derived = await memory.conclusion(None, level="deductive", sources=[premise])
+    kept = await memory.conclusion(None)
+    assert client.delete(f"{memory.url}/conclusions/{premise}").status_code == 204
+
+    preview = await _preview(client, memory, f"/conclusions/{derived}")
+    assert preview["conclusions"]["total"] == 0
+    assert client.delete(f"{memory.url}/conclusions/{derived}").status_code == 204
+    assert set(await memory.live()) == {kept}
 
 
 async def test_workspace_preview_equals_the_delete(
