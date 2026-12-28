@@ -450,8 +450,12 @@ class ResourceServer:
         peers: dict[str, dict[str, Any]] | None = None,
         scoped_key: bool = False,
         dry_run: bool = True,
+        honors_dry_run: bool = True,
     ) -> None:
         self.dry_run = dry_run  # False: a server older than the parameter
+        # False: lists the parameter but deletes anyway, like a hosted gateway
+        # that is not yet refusing a dry run it cannot honor
+        self.honors_dry_run = honors_dry_run
         self.sessions = dict(sessions or {})  # id -> metadata
         self.peers = dict(peers or {})
         self.scoped_key = scoped_key  # the key cannot list sessions or peers
@@ -528,11 +532,16 @@ class ResourceServer:
             return httpx.Response(
                 200, json=self._peer(pid, self.peers.setdefault(pid, {}))
             )
+        if path.startswith(f"{base}/sessions/") and path.endswith(
+            ("/peers", "/messages/list")
+        ):  # the prompt's session summary
+            return httpx.Response(200, json=self._page([]))
         if path == "/openapi.json":
             return _openapi(*(["dry_run"] if self.dry_run else []))
         if (
             request.method == "DELETE"
             and self.dry_run
+            and self.honors_dry_run
             and "dry_run" in request.url.params
         ):
             self.requests.pop()
@@ -671,6 +680,25 @@ class TestReadsDoNotCreate:
         result = self._run(older, *command, "--dry-run")
         assert result.exit_code == 1
         assert not any(r.startswith("DELETE") for r in older.requests)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            ("session", "delete", "s1"),
+            ("conclusion", "delete", "c1", "--observer", "alice"),
+        ],
+    )
+    def test_prompt_preview_that_deleted_stops_before_the_confirm(self, cfg, command):
+        """A server that ignores `dry_run` has deleted by the time of the prompt."""
+        server = ResourceServer(sessions={"s1": {}}, honors_dry_run=False)
+        with (
+            patch("honcho_cli.commands.session.use_json", return_value=False),
+            patch("honcho_cli.commands.conclusion.use_json", return_value=False),
+        ):  # the prompt's preview only shows on a terminal
+            result = self._run(server, *command, input="y\n")
+        assert result.exit_code == 1
+        assert "DELETED_WITHOUT_CONFIRMATION" in result.output
+        assert "Delete " not in result.output  # no confirm prompt was shown
 
     def test_session_delete_existing_deletes(self, cfg):
         server = ResourceServer(sessions={"s1": {}})

@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from .api_types import DeletionPreview
 from .http import AsyncHonchoHTTPClient, HonchoHTTPClient
-from .http.exceptions import HonchoError, NotFoundError
+from .http.exceptions import DeletionPerformedError, HonchoError, NotFoundError
 
 
 _OPENAPI_PATH = "/openapi.json"
@@ -38,7 +38,7 @@ def _require_support(spec: Any) -> None:
 
 def _parse(data: Any) -> DeletionPreview:
     if not isinstance(data, dict) or "would_delete" not in data:
-        raise HonchoError(
+        raise DeletionPerformedError(
             "The server ignored the dry run and performed the delete. It is older"
             + " than `dry_run`."
         )

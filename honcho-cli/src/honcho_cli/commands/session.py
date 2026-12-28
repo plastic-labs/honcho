@@ -7,7 +7,7 @@ import shlex
 from typing import Any
 
 import typer
-from honcho import HonchoError, Session
+from honcho import DeletionPerformedError, HonchoError, Session
 
 from honcho_cli._help import HonchoTyperGroup
 from honcho_cli.commands.ingest import set_session_modeled
@@ -621,6 +621,14 @@ def delete(
                     f"  conclusions: {conclusions.total}"
                     f" ({conclusions.derived} derived, stored outside the session)"
                 )
+            except DeletionPerformedError as performed:
+                # The preview deleted it: there is nothing left to confirm.
+                print_error(
+                    "DELETED_WITHOUT_CONFIRMATION",
+                    f"Session '{sid}' was deleted: {performed}",
+                    {"session": sid},
+                )
+                raise typer.Exit(1) from performed
             except HonchoError as preview_err:
                 status(f"preview unavailable: {preview_err}")
         typer.confirm(

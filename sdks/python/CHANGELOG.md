@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - `since` and `until` on `Honcho.ingest_peers()` (sync and async): each peer's `messages` counts only the records whose message is from that window, and the peers are ranked by that count. A time without a timezone is UTC. Needs a server with the window on `GET /ingest/peers` (#1759)
 - `derived` and `failed` on `IngestRecordCounts` (`Honcho.ingest_status().records`): released records whose derivation finished, and those some of whose work failed; `queued` counts only those still in flight on a server that reports them. 0 from an older server (#1762)
 - `dry_run=True` on `Session.delete()`, `conclusions.delete()` and `Honcho.delete_workspace()` (sync and async) deletes nothing and returns a `DeletionPreview`: how many sessions, messages and conclusions the delete would remove. A self-hosted server too old for `dry_run` would ignore it and delete, so the SDK first reads `/openapi.json` and raises if the option is missing, sending no delete
+- `DeletionPerformedError` (a `HonchoError`) is raised when a delete sent with `dry_run` was performed anyway, by a server too old to honor it. It tells a caller the resource is gone, where "`dry_run` unsupported" means nothing was deleted
 
 ### Changed
 
