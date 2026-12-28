@@ -320,7 +320,10 @@ async def process_deletion(
             if deletion_type == "session":
                 try:
                     result = await crud.delete_session(
-                        db, workspace_name=workspace_name, session_name=resource_id
+                        db,
+                        workspace_name=workspace_name,
+                        session_name=resource_id,
+                        confined_to_session=payload.confined_to_session,
                     )
                     messages_deleted = result.messages_deleted
                     conclusions_deleted = result.conclusions_deleted

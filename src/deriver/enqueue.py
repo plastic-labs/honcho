@@ -1020,6 +1020,7 @@ def create_deletion_record(
     workspace_name: str,
     deletion_type: Literal["session", "observation", "workspace"],
     resource_id: str,
+    confined_to_session: bool = False,
 ) -> dict[str, Any]:
     """
     Create a queue record for a deletion task.
@@ -1028,6 +1029,8 @@ def create_deletion_record(
         workspace_name: Name of the workspace
         deletion_type: Type of resource to delete ("session" or "observation")
         resource_id: ID of the resource to delete
+        confined_to_session: The caller's key is scoped to the session, so the
+            delete must not reach conclusions stored outside it
 
     Returns:
         Queue record dictionary for insertion into the queue
@@ -1035,6 +1038,7 @@ def create_deletion_record(
     deletion_payload = create_deletion_payload(
         deletion_type=deletion_type,
         resource_id=resource_id,
+        confined_to_session=confined_to_session,
     )
 
     return {
@@ -1052,6 +1056,7 @@ async def enqueue_deletion(
     deletion_type: Literal["session", "observation", "workspace"],
     resource_id: str,
     db_session: AsyncSession | None = None,
+    confined_to_session: bool = False,
 ) -> None:
     """
     Enqueue a deletion task for processing by the deriver.
@@ -1065,6 +1070,8 @@ async def enqueue_deletion(
         resource_id: ID of the resource to delete
         db_session: Optional database session. If provided, uses this session
             instead of creating a new one. The caller is responsible for committing.
+        confined_to_session: The caller's key is scoped to the session, so the
+            delete must not reach conclusions stored outside it
     """
 
     async def _do_enqueue(session: AsyncSession, should_commit: bool) -> None:
@@ -1072,6 +1079,7 @@ async def enqueue_deletion(
             workspace_name,
             deletion_type,
             resource_id,
+            confined_to_session,
         )
 
         stmt = insert(QueueItem).returning(QueueItem)

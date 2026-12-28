@@ -124,6 +124,10 @@ class DeletionPayload(BasePayload):
     task_type: Literal["deletion"] = "deletion"
     deletion_type: Literal["session", "observation", "workspace"]
     resource_id: str
+    confined_to_session: bool = False
+    """Set when a session-scoped key asked for a session delete. The delete then
+    leaves conclusions stored outside the session alone, whatever has come to rest
+    on it since the request was checked."""
 
 
 class ReconcilerPayload(BasePayload):
@@ -212,11 +216,13 @@ def create_organize_payload() -> dict[str, Any]:
 def create_deletion_payload(
     deletion_type: Literal["session", "observation", "workspace"],
     resource_id: str,
+    confined_to_session: bool = False,
 ) -> dict[str, Any]:
     """Create a deletion payload."""
     return DeletionPayload(
         deletion_type=deletion_type,
         resource_id=resource_id,
+        confined_to_session=confined_to_session,
     ).model_dump(mode="json", exclude_none=True)
 
 

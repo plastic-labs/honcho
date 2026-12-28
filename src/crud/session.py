@@ -712,7 +712,10 @@ async def _batch_delete_matching(
 
 
 async def delete_session(
-    db: AsyncSession, workspace_name: str, session_name: str
+    db: AsyncSession,
+    workspace_name: str,
+    session_name: str,
+    confined_to_session: bool = False,
 ) -> SessionDeletionResult:
     """
     Delete a session and all associated data (hard delete).
@@ -733,6 +736,10 @@ async def delete_session(
         db: Database session
         workspace_name: Name of the workspace
         session_name: Name of the session
+        confined_to_session: Leave conclusions stored outside the session alone.
+            Set when a session-scoped key asked for the delete: its scope does not
+            cover them, and they may have come to rest on the session since the
+            route checked.
 
     Returns:
         SessionDeletionResult containing cascade counts
@@ -878,8 +885,10 @@ async def delete_session(
 
         # Conclusions elsewhere that rest on this session's. Chosen before the
         # deletes below, which cascade away the links they are found by.
-        derived_ids = await session_derived_conclusion_ids(
-            db, workspace_name, session_name
+        derived_ids = (
+            []
+            if confined_to_session
+            else await session_derived_conclusion_ids(db, workspace_name, session_name)
         )
         await lock_session_conclusions(db, workspace_name, session_name, derived_ids)
         derived_deleted = await soft_delete_conclusions(db, workspace_name, derived_ids)

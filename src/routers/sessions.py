@@ -495,6 +495,7 @@ async def delete_session(
             deletion_type="session",
             resource_id=session_id,
             db_session=db,
+            confined_to_session=jwt_params.s is not None,
         )
 
         await db.commit()

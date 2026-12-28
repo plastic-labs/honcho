@@ -807,3 +807,21 @@ async def test_a_session_key_cannot_delete_or_count_beyond_its_session(
     assert response.json()["would_delete"]["conclusions"]["derived"] == 1
     response = client.delete(path, headers=headers(None))
     assert response.status_code == 202, response.text
+
+
+async def test_a_confined_session_delete_leaves_conclusions_elsewhere(
+    memory: Memory,
+) -> None:
+    session, messages = await memory.session(messages=1)
+    other, _ = await memory.session()
+    own = await memory.conclusion(session, cites=messages)
+    # Rests on the session now, though it did not when the route checked.
+    elsewhere = await memory.conclusion(other, cites=messages)
+    derived = await memory.conclusion(None, level="deductive", sources=[own])
+
+    result = await crud.delete_session(
+        memory.db, memory.workspace, session, confined_to_session=True
+    )
+
+    assert result.conclusions_deleted == 1
+    assert set(await memory.live()) == {elsewhere, derived}
