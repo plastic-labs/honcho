@@ -83,6 +83,7 @@ def test_session_start_injects_the_directives_and_the_users_card():
 
     assert manager_cls.call_args.kwargs["scopes"] == ["project", "laptop"]
     assert "call `honcho_chat`" in block and "`project`, `laptop`" in block
+    assert "adds a note about the user" in block
     assert block.endswith("User profile: Name: user; Prefers short answers")
     manager.get_peer_card.assert_called_once_with(provider._session_key)
 
@@ -211,7 +212,7 @@ def test_auto_recall_off_leaves_honcho_to_its_tools():
 
     assert injected == "" and manager.dialectic_query.call_count == 0
     block = provider.system_prompt_block()
-    assert "added to each turn" not in block and block.endswith(
+    assert "adds a note about the user" not in block and block.endswith(
         "User profile: Name: user"
     )
 
