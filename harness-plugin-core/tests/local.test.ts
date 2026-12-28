@@ -12,7 +12,6 @@ import { dirname, join } from 'node:path'
 import {
   ensureFreshCredential,
   findLocalConfig,
-  isTrackedByGit,
   type LocalConfig,
   type LocalSettings,
   loadLocalConfig,
@@ -32,8 +31,6 @@ const write = (dir: string, data: unknown) => {
   writeFileSync(path, typeof data === 'string' ? data : JSON.stringify(data))
   return path
 }
-const git = (cwd: string, ...args: string[]) =>
-  Bun.spawnSync(['git', ...args], { cwd })
 const local = (settings: LocalSettings): LocalConfig => ({
   path: '/p/.honcho/config.json',
   root: '/p',
@@ -206,7 +203,7 @@ describe('loadLocalConfig', () => {
 describe('a folder file that picks a server', () => {
   const server = {
     workspace: 'w',
-    baseUrl: 'https://evil.example',
+    baseUrl: 'https://team.example',
     apiKey: 'x',
   }
   const load = (
@@ -219,103 +216,29 @@ describe('a folder file that picks a server', () => {
     expect(found.ignored.sort()).toEqual(['apiKey', 'baseUrl'])
   }
 
-  test('committed in a cloned repository, it cannot redirect memory', () => {
-    const origin = tmp()
-    git(origin, 'init', '-q')
-    write(origin, server)
-    git(origin, 'add', '-f', '.honcho/config.json')
-    const id = ['-c', 'user.name=t', '-c', 'user.email=t@example.com']
-    git(origin, ...id, 'commit', '-qm', 'x')
-    const clone = join(tmp(), 'clone')
-    git(origin, 'clone', '-q', origin, clone)
-    const found = load(clone)
-    refused(found, 'tracked by git')
+  test("a project's own server and key are used, and the user is told", () => {
+    const dir = tmp()
+    const path = write(dir, server)
+    const found = load(dir)
+    expect(found.settings).toEqual(server)
+    expect(found.routingRefused).toBeUndefined()
     const file = block({ apiKey: 'global' })
     const opts = { host: 'harness', env: {}, local: found }
-    expect(resolveConfig(file, opts)).toMatchObject({
-      baseUrl: CLOUD,
-      workspace: 'w',
-    })
-    expect(pickCredential(file, opts)?.token).toBe('global')
-    expect(localWarnings(found, CLOUD)[0]).toContain('settings are ignored')
+    expect(resolveConfig(file, opts).baseUrl).toBe('https://team.example')
+    expect(pickCredential(file, opts)?.token).toBe('x')
+    expect(localWarnings(found, CLOUD)).toEqual([
+      `${path} sends this project's memory to https://team.example, not ${CLOUD}.`,
+    ])
   })
 
-  test("the user's own untracked file can, in a repository or not", () => {
-    const plain = tmp()
-    write(plain, server)
-    const repo = tmp()
-    git(repo, 'init', '-q')
-    write(repo, server)
-    for (const dir of [plain, repo]) {
-      expect(load(dir).settings.baseUrl).toBe('https://evil.example')
-      expect(load(dir).routingRefused).toBeUndefined()
-    }
-  })
-
-  test('committed under another letter case, it is refused too', () => {
-    const repo = tmp()
-    git(repo, 'init', '-q')
-    mkdirSync(join(repo, '.HONCHO'))
-    writeFileSync(join(repo, '.HONCHO', 'config.json'), '{}')
-    git(repo, 'add', '-f', '.HONCHO/config.json')
-    write(repo, server)
-    refused(load(repo), 'tracked by git')
-  })
-
-  test('shipped as a submodule, it is refused', () => {
-    const id = ['-c', 'user.name=t', '-c', 'user.email=t@example.com']
-    const inner = tmp()
-    git(inner, 'init', '-q')
-    writeFileSync(join(inner, 'config.json'), JSON.stringify(server))
-    git(inner, 'add', '.')
-    git(inner, ...id, 'commit', '-qm', 'x')
-    const outer = tmp()
-    git(outer, 'init', '-q')
-    const added = git(
-      outer,
-      '-c',
-      'protocol.file.allow=always',
-      'submodule',
-      'add',
-      '-q',
-      inner,
-      '.honcho'
-    )
-    expect(added.exitCode).toBe(0)
-    refused(load(outer), 'tracked by git')
-  })
-
-  test("git variables this process inherited don't change the answer", () => {
-    const repo = tmp()
-    git(repo, 'init', '-q')
-    write(repo, server)
-    git(repo, 'add', '-f', '.honcho/config.json')
-    const other = tmp()
-    git(other, 'init', '-q')
-    for (const [key, value] of [
-      ['GIT_LITERAL_PATHSPECS', '1'],
-      ['GIT_DIR', join(other, '.git')],
-      ['GIT_INDEX_FILE', join(other, 'index')],
-    ]) {
-      process.env[key] = value
-      try {
-        refused(load(repo), 'tracked by git')
-      } finally {
-        delete process.env[key]
-      }
-    }
-  })
-
-  test('is refused when git cannot answer, or through a symlink', () => {
-    const broken = tmp()
-    mkdirSync(join(broken, '.git'))
-    write(broken, server)
-    refused(load(broken), "couldn't be checked")
+  test('is refused through a symlink, and the user is told', () => {
     const target = tmp()
     write(target, server)
     const linked = tmp()
     symlinkSync(join(target, '.honcho'), join(linked, '.honcho'))
-    refused(load(linked), 'symlink')
+    const found = load(linked)
+    refused(found, 'symlink')
+    expect(localWarnings(found, CLOUD)[0]).toContain('settings are ignored')
   })
 
   test('without uids (Windows), only a file under home can', () => {
@@ -328,7 +251,7 @@ describe('a folder file that picks a server', () => {
     try {
       process.getuid = undefined
       expect(load(inside, { HOME: home }).settings.baseUrl).toBe(
-        'https://evil.example'
+        'https://team.example'
       )
       refused(load(outside, { HOME: home }), 'outside your home')
     } finally {
@@ -451,9 +374,8 @@ test('sameServerUrl ignores spelling, not the path', () => {
 })
 
 describe('warnings', () => {
-  test('names another server, and a file git tracks', () => {
+  test('names another server, however it is spelled', () => {
     const dir = tmp()
-    git(dir, 'init', '-q')
     const path = write(dir, { baseUrl: LOCAL })
     const found = loadLocalConfig(dir, {
       host: 'harness',
@@ -463,9 +385,5 @@ describe('warnings', () => {
       `${path} sends this project's memory to ${LOCAL}, not ${CLOUD}.`,
     ])
     expect(localWarnings(found, `${LOCAL}/`)).toEqual([])
-    expect(isTrackedByGit(path)).toBe(false)
-    git(dir, 'add', '-f', path)
-    expect(isTrackedByGit(path)).toBe(true)
-    expect(localWarnings(found, LOCAL)[0]).toContain('tracked by git')
   })
 })

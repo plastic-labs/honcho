@@ -31,7 +31,6 @@ export { v01Reader } from './legacy/v01.js'
 export type { LocalConfig, LocalSettings } from './local.js'
 export {
   findLocalConfig,
-  isTrackedByGit,
   loadLocalConfig,
   localWarnings,
   readLocalSettings,

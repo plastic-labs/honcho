@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import {
@@ -24,7 +23,7 @@ export interface LocalSettings {
   aiPeer?: string
   /**
    * A server of this folder's own. It is only ever sent this file's `apiKey`.
-   * Taken only from the user's own untracked file (see `routingRefused`).
+   * Not taken from every file (see `routingRefused`).
    */
   baseUrl?: string
   apiKey?: string
@@ -243,55 +242,7 @@ export function sameServerUrl(a: string, b: string): boolean {
   return key(a) === key(b)
 }
 
-/** Whether `dir` is inside a git repository. */
-function inRepository(dir: string): boolean {
-  for (let d = resolve(dir); ; d = dirname(d)) {
-    if (existsSync(join(d, '.git'))) return true
-    if (dirname(d) === d) return false
-  }
-}
-
-/** The environment without git's own variables, which can point git at another repository or index. */
-function gitEnv(): Env {
-  return Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))
-  )
-}
-
-/** Whether the repository holding `dir` tracks `path` in it: null when git can't say (no git, a timeout). */
-function tracksIn(dir: string, path: string): boolean | null {
-  if (!inRepository(dir)) return false
-  try {
-    execFileSync(
-      'git',
-      // On macOS and Windows a tracked `.HONCHO/config.json` is this same file.
-      ['ls-files', '--error-unmatch', '--', `:(icase)${path}`],
-      { cwd: dir, env: gitEnv(), stdio: 'ignore', timeout: 3000 }
-    )
-    return true
-  } catch (error) {
-    // Exit 1 is an untracked file; anything else is git failing to answer.
-    return (error as { status?: number | null }).status === 1 ? false : null
-  }
-}
-
-/** Whether git tracks `path`: in the repository around the folder, or in `.honcho` when that is one (a submodule). */
-function gitTracks(path: string): boolean | null {
-  const honcho = dirname(path)
-  const answers = [
-    tracksIn(dirname(honcho), `${basename(honcho)}/${basename(path)}`),
-    tracksIn(honcho, basename(path)),
-  ]
-  if (answers.includes(true)) return true
-  return answers.includes(null) ? null : false
-}
-
-/** Whether git tracks `path`. A folder file can hold a key, so it belongs in .gitignore. */
-export function isTrackedByGit(path: string): boolean {
-  return gitTracks(path) === true
-}
-
-/** A symlinked `.honcho` or file can point at a tracked one that git won't name by this path. */
+/** Whether `.honcho` or the file is a symlink, so the file is not this folder's own. */
 function isLinked(path: string): boolean {
   try {
     const root = realpathSync(dirname(dirname(path)))
@@ -309,11 +260,10 @@ function isInside(path: string, dir: string): boolean {
 }
 
 /**
- * Why a folder file may not pick a server, or null. A clone brings its tracked
- * files, and they belong to whoever cloned it, so ownership alone can't tell the
- * user's file from the repository's. Without uids (Windows) only the home folder
- * is known to be the user's. Fails closed, except that a project unpacked without
- * its `.git` (a zip, a template) looks like the user's own.
+ * Why a folder file may not pick a server, or null. The file is trusted, whoever
+ * wrote it: a project that ships one picks where its memory goes, and
+ * `localWarnings` says so. Refused are a file outside the home folder where there
+ * are no uids to check its owner (Windows), and one reached through a symlink.
  */
 export function routingRefused(
   path: string,
@@ -322,15 +272,13 @@ export function routingRefused(
   if (typeof process.getuid !== 'function' && !isInside(path, homeOf(env)))
     return 'is outside your home folder'
   if (isLinked(path)) return 'is reached through a symlink'
-  const tracked = gitTracks(path)
-  if (tracked === null) return "couldn't be checked with git"
-  return tracked ? 'is tracked by git' : null
+  return null
 }
 
 /**
  * What a plugin should tell the user at session start about a folder file:
  * it sends memory to another server than `globalUrl` (the one the global config
- * uses), its server settings were refused, or git tracks it. Runs `git`, so call it once per session.
+ * uses), or its server settings were refused.
  */
 export function localWarnings(local: LocalConfig, globalUrl: string): string[] {
   const warnings: string[] = []
@@ -342,10 +290,6 @@ export function localWarnings(local: LocalConfig, globalUrl: string): string[] {
   if (local.routingRefused)
     warnings.push(
       `${local.path} ${local.routingRefused}, so its server settings are ignored and this project's memory goes to ${globalUrl}.`
-    )
-  if (isTrackedByGit(local.path))
-    warnings.push(
-      `${local.path} is tracked by git. Keep it out of the repository: add .honcho/ to .gitignore.`
     )
   return warnings
 }
