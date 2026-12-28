@@ -444,6 +444,18 @@ AGENTS: tuple[Agent, ...] = (
         paths=lambda: [_home() / ".cursor"],
     ),
     Agent(
+        id="antigravity",
+        name="Antigravity",
+        kind="suggest",
+        docs_url=f"{DOCS}/community/antigravity",
+        bins=("agy",),
+        # not ~/.gemini itself, which is also the Gemini CLI's
+        paths=lambda: [
+            _home() / ".gemini" / d
+            for d in ("antigravity", "antigravity-cli", "antigravity-ide")
+        ],
+    ),
+    Agent(
         id="claude-desktop",
         name="Claude Desktop",
         kind="suggest",
