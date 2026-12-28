@@ -783,6 +783,26 @@ honcho scope status <name>
 </Accordion>
 </AccordionGroup>
 
+## honcho script
+
+Experimental: Run a Python script that reads Honcho, and print what it prints.
+
+The script gets `honcho`, a Honcho SDK client for the workspace that only
+reads, and `parallel(fn, items)`. A peer or session that doesn't exist is an
+error; it is never created. The script is not sandboxed.
+
+```bash
+honcho script [<file>]
+```
+
+<ParamField path="file" type="string" default="-" />
+<ParamField path="--max-calls" type="string" default="1000">
+  Most Honcho requests the script may make.
+</ParamField>
+<ParamField path="--max-chars" type="string" default="24000">
+  Most characters of output to print.
+</ParamField>
+
 ## honcho session
 
 List, inspect, view, create, delete, and manage conversation sessions and their peers.

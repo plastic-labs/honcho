@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
+- `honcho script FILE` (experimental, needs `HONCHO_EXPERIMENTAL=1`) runs a Python script that reads Honcho and prints only what the script prints. The script gets `honcho`, an SDK client that refuses every write and raises on a missing peer or session instead of creating it, and `parallel(fn, items)`. `--max-calls` and `--max-chars` cap requests and output. It is not a sandbox.
 - `honcho workspace outline` prints a short text map of the workspace: its recently active peers, scopes and sessions, with counts and times. `--full` lists every one, with exact times, and `--json` prints the rows as data. A server without workspace outlines is an `UNSUPPORTED_SERVER` error. Raise the `honcho-ai` minimum with the release that adds `Honcho.outline()` (#1792)
 - `honcho ingest status` lists the peers held for review in a section of their own, with their accounts, held records and how long they've been held, and says how to link, release or discard them: the peers list shows only the 50 with the most records, which can leave a held peer out. `--json` adds `held_peers`. (#1773)
 - `honcho install` finds Google Antigravity and links to its setup guide, a community plugin (#1812)

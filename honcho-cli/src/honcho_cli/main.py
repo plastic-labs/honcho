@@ -22,6 +22,7 @@ from honcho_cli.commands.install import install
 from honcho_cli.commands.message import app as message_app
 from honcho_cli.commands.peer import app as peer_app
 from honcho_cli.commands.scope import app as scope_app
+from honcho_cli.commands.script import script
 from honcho_cli.commands.session import app as session_app
 from honcho_cli.commands.setup import doctor, init
 from honcho_cli.commands.stack import start, status, stop
@@ -89,6 +90,7 @@ app.command()(install)
 app.command()(start)
 app.command()(stop)
 app.command()(status)
+app.command()(script)
 
 
 @app.command("help", hidden=True)
