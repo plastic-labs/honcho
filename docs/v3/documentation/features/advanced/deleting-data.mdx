@@ -93,6 +93,21 @@ await session.delete();
 ```
 </CodeGroup>
 
+## Deleting a conclusion
+
+Deleting a conclusion also deletes every conclusion derived from it, however many
+steps away. A derived conclusion goes even if its other sources remain, because
+its text may still state the fact you deleted.
+
+What stays:
+
+- **The conclusions it was derived from.** Deleting goes from source to derived,
+  never back.
+- **Copies held for another observer or scope.** Each keeps its own conclusions,
+  so delete each copy.
+- **Peer cards and session summaries.** They aren't rewritten by a delete, and can
+  repeat a deleted fact until they are next rebuilt.
+
 ## Deleting a workspace
 
 A workspace can only be deleted once it has **no active sessions**. Deleting a

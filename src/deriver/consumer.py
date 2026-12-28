@@ -342,14 +342,15 @@ async def process_deletion(
 
             elif deletion_type == "observation":
                 try:
-                    await crud.delete_document_by_id(
+                    conclusions_deleted = await crud.delete_document_by_id(
                         db, workspace_name=workspace_name, document_id=resource_id
                     )
-                    conclusions_deleted = 1  # Single observation deleted
                     logger.info(
-                        "Successfully deleted observation %s in workspace %s",
+                        "Successfully deleted observation %s in workspace %s "
+                        + "(conclusions=%d)",
                         resource_id,
                         workspace_name,
+                        conclusions_deleted,
                     )
                 except ResourceNotFoundException as e:
                     # Document not found - may have already been deleted, treat as success

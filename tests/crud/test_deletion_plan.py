@@ -352,3 +352,159 @@ async def test_a_preview_keeps_a_lower_server_timeout(memory: Memory) -> None:
     )
     assert left is not None and 0 < left <= 700
     await memory.db.rollback()
+
+
+async def _delete_conclusion_and_compare(
+    client: TestClient, memory: Memory, target: str, *, derived: int
+) -> set[str]:
+    """Preview, delete, check they agree, and return what went."""
+    preview = await _preview(client, memory, f"/conclusions/{target}")
+    before = await memory.live()
+    assert client.delete(f"{memory.url}/conclusions/{target}").status_code == 204
+    after = await memory.live()
+    removed = {i: level for i, level in before.items() if i not in after}
+    assert preview["conclusions"] == _conclusions(removed, derived=derived)
+    return set(removed)
+
+
+async def test_a_conclusion_takes_everything_derived_from_it(
+    client: TestClient, memory: Memory
+) -> None:
+    session, _ = await memory.session()
+    target = await memory.conclusion(session)
+    kept = await memory.conclusion(session)
+    # Rests on one deleted source and one live one: it still states the deleted fact.
+    child = await memory.conclusion(None, level="deductive", sources=[target, kept])
+    grandchild = await memory.conclusion(None, level="inductive", sources=[child])
+    await memory.conclusion(None, level="deductive", sources=[kept])
+
+    removed = await _delete_conclusion_and_compare(client, memory, target, derived=2)
+    assert removed == {target, child, grandchild}
+
+
+async def test_a_derived_conclusion_leaves_its_sources(
+    client: TestClient, memory: Memory
+) -> None:
+    source = await memory.conclusion(None)
+    target = await memory.conclusion(None, level="deductive", sources=[source])
+    removed = await _delete_conclusion_and_compare(client, memory, target, derived=0)
+    assert removed == {target}
+
+
+async def test_a_cycle_of_sources_ends(client: TestClient, memory: Memory) -> None:
+    first = await memory.conclusion(None, level="deductive")
+    second = await memory.conclusion(None, level="deductive", sources=[first])
+    memory.db.add(
+        models.DocumentSource(
+            derived_id=first, source_id=second, workspace_name=memory.workspace
+        )
+    )
+    await memory.db.commit()
+    removed = await _delete_conclusion_and_compare(client, memory, first, derived=1)
+    assert removed == {first, second}
+
+
+@pytest.mark.parametrize("column", ["legacy", "source_ids", "premise_ids"])
+async def test_links_still_in_the_old_columns_are_followed(
+    client: TestClient, memory: Memory, column: str
+) -> None:
+    target = await memory.conclusion(None)
+    legacy: dict[str, Any] = (
+        {"legacy_source_ids": [target]}
+        if column == "legacy"
+        else {"internal_metadata": {column: [target]}}
+    )
+    child = await memory.conclusion(None, level="deductive", legacy=legacy)
+    grandchild = await memory.conclusion(None, level="inductive", sources=[child])
+    await memory.conclusion(None, legacy={"internal_metadata": {column: "not a list"}})
+
+    removed = await _delete_conclusion_and_compare(client, memory, target, derived=2)
+    assert removed == {target, child, grandchild}
+
+
+async def test_a_deleted_link_in_the_chain_is_followed(
+    client: TestClient, memory: Memory
+) -> None:
+    """A dream may have replaced the middle conclusion; what rests on it still stands."""
+    target = await memory.conclusion(None)
+    middle = await memory.conclusion(None, level="deductive", sources=[target])
+    last = await memory.conclusion(None, level="inductive", sources=[middle])
+    await memory.db.execute(
+        text("UPDATE documents SET deleted_at = now() WHERE id = :id"), {"id": middle}
+    )
+    await memory.db.commit()
+    removed = await _delete_conclusion_and_compare(client, memory, target, derived=1)
+    assert removed == {target, last}
+
+
+async def test_another_workspace_is_not_reached(
+    client: TestClient, memory: Memory
+) -> None:
+    target = await memory.conclusion(None)
+    workspace = models.Workspace(name=str(generate_nanoid()))
+    memory.db.add(workspace)
+    await memory.db.flush()
+    memory.db.add(models.Peer(name=memory.peer, workspace_name=workspace.name))
+    await memory.db.flush()
+    memory.db.add(
+        models.Collection(
+            workspace_name=workspace.name, observer=memory.peer, observed=memory.peer
+        )
+    )
+    await memory.db.commit()
+    other = Memory(memory.db, workspace.name, memory.peer)
+    outside = await other.conclusion(None, level="deductive", sources=[target])
+
+    removed = await _delete_conclusion_and_compare(client, memory, target, derived=0)
+    assert removed == {target}
+    assert set(await other.live()) == {outside}
+    response = client.delete(f"{memory.url}/conclusions/{outside}")
+    assert response.status_code == 404
+    assert set(await other.live()) == {outside}
+
+
+async def test_history_copies_of_derived_conclusions_go_too(
+    client: TestClient, memory: Memory
+) -> None:
+    target = await memory.conclusion(None)
+    child = await memory.conclusion(None, level="deductive", sources=[target])
+    unrelated = await memory.conclusion(None)
+    run = models.DreamRun(
+        id=str(generate_nanoid()),
+        workspace_name=memory.workspace,
+        observer=memory.peer,
+        observed=memory.peer,
+    )
+    memory.db.add(run)
+    await memory.db.flush()
+    for conclusion in (child, unrelated):
+        memory.db.add(
+            models.DreamRunChange(
+                run_id=run.id,
+                workspace_name=memory.workspace,
+                kind="removed",
+                specialist="deduction",
+                conclusion_id=conclusion,
+                content="a copy",
+                level="deductive",
+            )
+        )
+    await memory.db.commit()
+
+    assert client.delete(f"{memory.url}/conclusions/{target}").status_code == 204
+    kept = await memory.db.scalars(select(models.DreamRunChange.conclusion_id))
+    assert list(kept) == [unrelated]
+
+
+async def test_a_dreams_own_delete_leaves_derivations(memory: Memory) -> None:
+    source = await memory.conclusion(None)
+    child = await memory.conclusion(None, level="deductive", sources=[source])
+    await crud.delete_documents(
+        memory.db,
+        memory.workspace,
+        [source],
+        observer=memory.peer,
+        observed=memory.peer,
+    )
+    await memory.db.commit()
+    assert set(await memory.live()) == {child}
