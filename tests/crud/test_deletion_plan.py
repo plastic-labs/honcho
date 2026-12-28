@@ -839,3 +839,34 @@ async def test_a_confined_session_delete_leaves_conclusions_elsewhere(
 
     assert result.conclusions_deleted == 1
     assert set(await memory.live()) == {elsewhere, derived}
+
+
+async def test_a_preview_puts_the_transactions_timeout_back(memory: Memory) -> None:
+    await memory.db.execute(text("SET LOCAL statement_timeout = '45s'"))
+    session, _ = await memory.session()
+    await crud.preview_session_deletion(memory.db, memory.workspace, session)
+    left = await memory.db.scalar(text("SHOW statement_timeout"))
+    assert left == "45s"
+    await memory.db.rollback()
+
+
+async def test_a_slow_preview_does_not_refuse_a_session_keys_delete(
+    client: TestClient, memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings.AUTH, "USE_AUTH", True)
+    monkeypatch.setattr(settings.AUTH, "JWT_SECRET", "test-secret")
+    session, _ = await memory.session(messages=1)
+
+    async def too_slow(*_: Any) -> None:
+        raise DeletionPreviewTimeoutError()
+
+    monkeypatch.setattr(crud, "preview_session_deletion", too_slow)
+    token = create_jwt(JWTParams(w=memory.workspace, s=session))
+    headers = {"Authorization": f"Bearer {token}"}
+    path = f"{memory.url}/sessions/{session}"
+
+    # The queued delete is confined to the session, so no count is needed.
+    assert client.delete(path, headers=headers).status_code == 202
+    # A dry run is the count itself.
+    response = client.delete(path, params={"dry_run": "true"}, headers=headers)
+    assert response.status_code == 503

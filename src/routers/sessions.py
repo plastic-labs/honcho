@@ -18,6 +18,7 @@ from src.deriver.enqueue import enqueue_deletion
 from src.embedding_client import embedding_client
 from src.exceptions import (
     AuthenticationException,
+    DeletionPreviewTimeoutError,
     ResourceNotFoundException,
     ValidationException,
 )
@@ -475,12 +476,25 @@ async def delete_session(
     """
     if dry_run or jwt_params.s is not None:
         await crud.get_session(db, session_id, workspace_id)
-        preview = await crud.preview_session_deletion(db, workspace_id, session_id)
-        if jwt_params.s is not None and preview.would_delete.conclusions.derived:
+        try:
+            preview = await crud.preview_session_deletion(db, workspace_id, session_id)
+        except DeletionPreviewTimeoutError:
+            if dry_run:
+                raise
+            # The queued delete holds a session key to its own session whatever
+            # the preview would have said, so a slow count need not refuse it.
+            # The timeout aborted the transaction; nothing was written in it yet.
+            await db.rollback()
+            preview = None
+        if (
+            preview is not None
+            and jwt_params.s is not None
+            and preview.would_delete.conclusions.derived
+        ):
             raise AuthenticationException(
                 "Deleting this session reaches conclusions outside it and requires a workspace-level key"
             )
-        if dry_run:
+        if dry_run and preview is not None:
             return JSONResponse(preview.model_dump(mode="json", exclude_none=True))
 
     try:
