@@ -100,7 +100,8 @@ steps away. A derived conclusion goes even if its other sources remain, because
 its text may still state the fact you deleted.
 
 When you delete several conclusions in a row, one of them may already be gone with
-an earlier one. That delete returns `404`: treat it as done.
+an earlier one. Deleting it again succeeds and changes nothing. Once Honcho has
+cleaned up the deleted conclusion, usually minutes later, it returns `404` instead.
 
 What stays:
 

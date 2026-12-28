@@ -323,6 +323,33 @@ async def lock_session_conclusions(
     )
 
 
+async def require_deletable_conclusion(
+    db: AsyncSession, workspace_name: str, conclusion_id: str
+) -> None:
+    """Refuse a conclusion a delete has nothing to do with.
+
+    One already deleted is accepted until the reconciler sweeps its row. Deleting a
+    list would otherwise fail on each conclusion an earlier delete in it took.
+
+    Raises:
+        ResourceNotFoundException: If the workspace has neither a row, live or
+            deleted, nor a history copy with this ID
+    """
+    row = await db.scalar(
+        select(models.Document.id).where(
+            models.Document.tenant_id == models.scoped_tenant_id(),
+            models.Document.workspace_name == workspace_name,
+            models.Document.id == conclusion_id,
+        )
+    )
+    if row is None and not await has_conclusion_history(
+        db, workspace_name, conclusion_id
+    ):
+        raise ResourceNotFoundException(
+            f"Document {conclusion_id} not found or does not belong to workspace {workspace_name}"
+        )
+
+
 async def soft_delete_conclusions(
     db: AsyncSession, workspace_name: str, conclusion_ids: list[str]
 ) -> list[tuple[str, str, str]]:
@@ -386,10 +413,11 @@ async def preview_conclusion_deletion(
     """Count what deleting a conclusion would remove. Writes nothing.
 
     Raises:
-        ResourceNotFoundException: If the delete would find neither a live
-            conclusion nor a history copy with this ID
+        ResourceNotFoundException: If the delete would
     """
     async with _bounded(db):
+        await _bound_statement(db)
+        await require_deletable_conclusion(db, workspace_name, conclusion_id)
         conclusions = await _count_conclusions(
             db,
             and_(
@@ -398,14 +426,6 @@ async def preview_conclusion_deletion(
             ),
             await conclusion_closure_ids(db, workspace_name, conclusion_id),
         )
-        # The delete also accepts a conclusion a dream already removed, to erase
-        # the copy history kept. That one isn't live, so `direct` is 0.
-        if conclusions.direct == 0 and not await has_conclusion_history(
-            db, workspace_name, conclusion_id
-        ):
-            raise ResourceNotFoundException(
-                f"Document {conclusion_id} not found or does not belong to workspace {workspace_name}"
-            )
     return schemas.DeletionPreview(
         target=schemas.DeletionTarget(type="conclusion", id=conclusion_id),
         would_delete=schemas.DeletionPreviewCounts(conclusions=conclusions),
