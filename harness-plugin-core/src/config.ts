@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { v01Reader } from './legacy/v01.js'
+import type { LocalConfig } from './local.js'
 import { type OAuthTokens, updateConfigFile } from './oauth.js'
 
 /** Environment map shape; structurally identical to `process.env`, without depending on `@types/node` in consumers. */
@@ -69,10 +70,10 @@ export function normalizeBaseUrl(input: string): string {
 }
 
 /**
- * Highest wins: `HONCHO_*` env → `hosts.<host>` → `defaults` → built-in. Only
- * this host's block is read; a block not migrated yet is read as `migrateHost`
- * will write it (see `effectiveBlock`), so reading first never gives a different
- * answer. Credentials come from `pickCredential` / `ensureFreshCredential`.
+ * Highest wins: `HONCHO_*` env → `local` (a folder's own file, see local.ts) →
+ * `hosts.<host>` → `defaults` → built-in. In the global file only this host's block
+ * is read; one not migrated yet is read as `migrateHost` will write it (see
+ * `effectiveBlock`), so reading first never gives a different answer. Credentials come from `pickCredential` / `ensureFreshCredential`.
  */
 export function resolveConfig(
   file: unknown,
@@ -81,31 +82,39 @@ export function resolveConfig(
     env?: Env
     defaults?: { workspace?: string; aiPeer?: string }
     legacy?: LegacyReader
+    local?: LocalConfig | null
   }
 ): ResolvedConfig {
   const env = opts.env ?? process.env
   const { host } = opts
   const block = effectiveBlock(file, host, opts.legacy)
+  const local = opts.local?.settings ?? {}
   return {
     host,
     peerName:
       str(env.HONCHO_PEER_NAME) ??
+      local.peerName ??
       str(block.peerName) ??
       str(env.USER) ??
       str(env.USERNAME) ??
       'user',
     workspace:
       str(env.HONCHO_WORKSPACE) ??
+      local.workspace ??
       str(block.workspace) ??
       opts.defaults?.workspace ??
       host,
     aiPeer:
       str(env.HONCHO_AI_PEER) ??
+      local.aiPeer ??
       str(block.aiPeer) ??
       opts.defaults?.aiPeer ??
       host,
     baseUrl: normalizeBaseUrl(
-      str(env.HONCHO_BASE_URL) ?? str(block.baseUrl) ?? DEFAULT_BASE_URL
+      str(env.HONCHO_BASE_URL) ??
+        local.baseUrl ??
+        str(block.baseUrl) ??
+        DEFAULT_BASE_URL
     ),
     warnings: checkConfig(file).map((i) => i.message),
   }
@@ -159,6 +168,7 @@ export function loadConfig(opts: {
   env?: Env
   defaults?: { workspace?: string; aiPeer?: string }
   legacy?: LegacyReader
+  local?: LocalConfig | null
 }): ResolvedConfig {
   return resolveConfig(readConfigFile(opts.env), opts)
 }
