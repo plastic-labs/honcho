@@ -1,6 +1,7 @@
 import type { Message } from '@honcho-ai/sdk'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
+import { confirmSchema, previewResult } from '../deletion.js'
 import type { ToolContext } from '../types.js'
 import {
   failedResult,
@@ -145,17 +146,25 @@ export function register(server: McpServer, ctx: ToolContext) {
         destructiveHint: true,
       },
       description: [
-        'Delete a session and all its messages.',
-        'This cannot be undone.',
+        'Delete a session, all its messages, and the conclusions Honcho drew from them, including conclusions elsewhere that rest on those.',
+        'This cannot be undone. Without confirm: true, nothing is deleted and the result says how much would be.',
       ].join('\n'),
       inputSchema: {
         workspace_id: workspaceIdSchema(ctx),
         session_id: z.string().describe('The session to delete.'),
+        confirm: confirmSchema,
       },
     },
-    async ({ workspace_id, session_id }) => {
+    async ({ workspace_id, session_id, confirm }) => {
       try {
-        const session = await ctx.clientFor(workspace_id).session(session_id)
+        const honcho = ctx.clientFor(workspace_id)
+        if (!confirm) {
+          return await previewResult(
+            honcho,
+            `/v3/workspaces/${honcho.workspaceId}/sessions/${encodeURIComponent(session_id)}`
+          )
+        }
+        const session = await honcho.session(session_id)
         await session.delete()
         return textResult('Session deleted successfully')
       } catch (e) {
