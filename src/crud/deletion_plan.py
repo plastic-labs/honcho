@@ -51,8 +51,7 @@ async def _bounded(db: AsyncSession) -> AsyncGenerator[None]:
 
     `_bound_statement` caps each statement at the time left. That uses
     `SET LOCAL`, which needs a transaction: `db` must not be a read-only session.
-    A lower server `statement_timeout` is kept, and the setting the transaction had
-    is put back when the preview ends, so what runs after it keeps its own budget.
+    A lower server `statement_timeout` is kept.
     """
     server_ms = await db.scalar(
         text("SELECT setting::bigint FROM pg_settings WHERE name = 'statement_timeout'")
@@ -61,9 +60,6 @@ async def _bounded(db: AsyncSession) -> AsyncGenerator[None]:
     db.info[_DEADLINE] = time.monotonic() + budget_ms / 1000
     try:
         yield
-        await db.execute(
-            select(func.set_config("statement_timeout", f"{server_ms or 0}ms", True))
-        )
     except DBAPIError as e:
         if isinstance(e.orig, QueryCanceled):
             raise DeletionPreviewTimeoutError() from e

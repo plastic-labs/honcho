@@ -18,7 +18,6 @@ from src.deriver.enqueue import enqueue_deletion
 from src.embedding_client import embedding_client
 from src.exceptions import (
     AuthenticationException,
-    DeletionPreviewTimeoutError,
     ResourceNotFoundException,
     ValidationException,
 )
@@ -449,14 +448,14 @@ async def update_session(
     "/{session_id}",
     status_code=202,
     responses={200: {"model": schemas.DeletionPreview, "description": "Dry run"}},
+    dependencies=[
+        Depends(require_auth(workspace_name="workspace_id", session_name="session_id"))
+    ],
 )
 async def delete_session(
     workspace_id: str = Path(...),
     session_id: str = Path(...),
     dry_run: DeletionDryRun = False,
-    jwt_params: JWTParams = Depends(
-        require_auth(workspace_name="workspace_id", session_name="session_id")
-    ),
     db: AsyncSession = db,
 ):
     """
@@ -469,33 +468,11 @@ async def delete_session(
     This action cannot be undone.
 
     With `dry_run=true`, nothing is deleted and the response counts what would be.
-
-    A key scoped to this session may delete it only while no conclusion outside the
-    session rests on it. Past that the delete reaches the rest of the workspace's
-    memory, so it takes a workspace or admin key, with or without `dry_run`.
     """
-    if dry_run or jwt_params.s is not None:
+    if dry_run:
         await crud.get_session(db, session_id, workspace_id)
-        try:
-            preview = await crud.preview_session_deletion(db, workspace_id, session_id)
-        except DeletionPreviewTimeoutError:
-            if dry_run:
-                raise
-            # The queued delete holds a session key to its own session whatever
-            # the preview would have said, so a slow count need not refuse it.
-            # The timeout aborted the transaction; nothing was written in it yet.
-            await db.rollback()
-            preview = None
-        if (
-            preview is not None
-            and jwt_params.s is not None
-            and preview.would_delete.conclusions.derived
-        ):
-            raise AuthenticationException(
-                "Deleting this session reaches conclusions outside it and requires a workspace-level key"
-            )
-        if dry_run and preview is not None:
-            return JSONResponse(preview.model_dump(mode="json", exclude_none=True))
+        preview = await crud.preview_session_deletion(db, workspace_id, session_id)
+        return JSONResponse(preview.model_dump(mode="json", exclude_none=True))
 
     try:
         # Mark session as inactive immediately (fast operation)
@@ -509,7 +486,6 @@ async def delete_session(
             deletion_type="session",
             resource_id=session_id,
             db_session=db,
-            confined_to_session=jwt_params.s is not None,
         )
 
         await db.commit()

@@ -67,7 +67,7 @@ Keys can also be created programmatically. `POST /v3/keys` with an admin key ret
 Scoped keys are authorized by their narrowest claim and never widen to the whole workspace:
 
 - A **peer-scoped** key acts on its own peer, plus **read-only** access to the sessions its peer is an active member of (context, summaries, peers, its own per-session config, search, and message reads). It cannot write to those sessions or act on other peers.
-- A **session-scoped** key is confined to its own session and cannot reach peer routes. It can delete that session while nothing outside the session rests on it; a delete that would [also remove conclusions elsewhere that were derived from it](/v3/documentation/features/advanced/deleting-data#what-a-session-delete-does-to-conclusions) takes a workspace or admin key.
+- A **session-scoped** key is confined to its own session and cannot reach peer routes. It can delete that session, which also [deletes conclusions elsewhere that were derived from it](/v3/documentation/features/advanced/deleting-data#what-a-session-delete-does-to-conclusions).
 - Peer- and session-scoped keys **must carry their parent workspace** — creating one without a workspace is rejected.
 - On the chat endpoint, a peer-scoped key can only name sessions its peer is an active member of — both the `session_id` and every session in a [session allowlist](/v3/documentation/features/advanced/using-filters#scoping-recall-to-sessions). Naming any other session returns `401`. Workspace and admin keys pass the allowlist through as given.
 

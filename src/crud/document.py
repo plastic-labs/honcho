@@ -1365,17 +1365,9 @@ async def delete_documents(
     if session_name is not None:
         conditions.append(models.Document.session_name == session_name)
 
-    # Lock the rows in id order first. One UPDATE locks in scan order, which can
-    # cross another delete's id-ordered locks and deadlock with it.
-    locked = (
-        select(models.Document.id)
-        .where(*conditions)
-        .order_by(models.Document.id)
-        .with_for_update()
-    )
     stmt = (
         update(models.Document)
-        .where(models.Document.id.in_(locked), *conditions)
+        .where(*conditions)
         .values(deleted_at=func.now())
         .returning(
             models.Document.id,
