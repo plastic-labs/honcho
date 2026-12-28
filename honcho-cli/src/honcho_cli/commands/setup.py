@@ -18,6 +18,7 @@ from honcho import (
     AuthenticationError,
     Honcho,
     NotFoundError,
+    PermissionDeniedError,
 )
 from honcho import (
     ConnectionError as HonchoConnectionError,
@@ -102,6 +103,26 @@ def _test_connection(base_url: str, api_key: str) -> tuple[bool, str]:
         return False, f"API error ({e.status}): {e}"
     except Exception as e:
         return False, str(e)
+
+
+def _has_sessions(client: Honcho) -> bool:
+    """Whether the workspace is seen to hold a session, so that it must exist.
+
+    For a key that can't list workspaces. False means unknown: the session list
+    of a missing workspace is empty too, and a peer or session key can't read it.
+
+    Raises:
+        AuthenticationError: the server doesn't accept the key at all.
+    """
+    try:
+        return bool(client.sessions().items)
+    except (AuthenticationError, PermissionDeniedError):
+        # Any key but a named-scope one, which doctor never accepted, can read
+        # this listing, so an auth error here means the key is bad, not narrow.
+        # A server that predates it answers 404.
+        with contextlib.suppress(NotFoundError):
+            client.experimental_features()
+        return False
 
 
 def _experimental_features(base_url: str, api_key: str) -> str:
@@ -475,15 +496,18 @@ def doctor(
                 workspace_id=config.workspace_id,
                 default_headers=identity_headers(),
             )
-            # Without creating it. A key that can't list workspaces tries the
-            # session list instead, which is empty for a missing workspace.
+            # Without creating it.
             found = existing_workspace(client)
             never_create_workspace(client)
-            detail = config.workspace_id
-            if found is None and not client.sessions().items:
-                detail += " (empty or missing: this key can't list workspaces to check)"
+            confirmed = found is not None or _has_sessions(client)
             ws_ok = True
-            _add("Workspace reachable", True, detail)
+            _add(
+                "Workspace reachable",
+                True,
+                config.workspace_id
+                if confirmed
+                else f"{config.workspace_id} (this key can't confirm that it exists)",
+            )
         except Exception as e:
             _add("Workspace reachable", False, f"{config.workspace_id}: {e}")
         if ws_ok and client is not None:

@@ -115,6 +115,7 @@ class Server:
         self.exists = exists
         self.scoped_key = scoped_key  # the key cannot list workspaces
         self.requests: list[str] = []
+        self.answer = self.__call__
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         call = f"{request.method} {request.url.path}"
@@ -142,7 +143,10 @@ class Server:
 
     def honcho(self, **kwargs: Any) -> Honcho:
         url = str(kwargs["base_url"])
-        client = httpx.Client(transport=httpx.MockTransport(self), base_url=url)
+        client = httpx.Client(
+            transport=httpx.MockTransport(lambda request: self.answer(request)),
+            base_url=url,
+        )
         return Honcho(**kwargs, http_client=client)
 
 
@@ -244,11 +248,35 @@ def test_outline_tells_a_missing_workspace_from_a_missing_route(detail, code):
     assert code in result.output
 
 
-def test_doctor_says_a_scoped_key_could_not_check():
+@pytest.mark.parametrize("key", ["workspace", "peer", "invalid"])
+def test_doctor_with_a_key_that_cannot_list_workspaces(key, monkeypatch):
+    """A narrow key still passes, and is said not to confirm the workspace."""
+    monkeypatch.setenv("HONCHO_PEER_ID", "alice")
     server = Server(exists=False, scoped_key=True)
+    refused = {
+        "workspace": (),
+        "peer": ("/sessions/list", "/peers/list", "/queue/status"),
+        "invalid": ("/",),
+    }[key]
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        response = server(request)
+        path = request.url.path
+        if any(r == "/" or path.endswith(r) for r in refused):
+            return httpx.Response(401, json={"detail": "not permissioned"})
+        if path.endswith("/card"):
+            return httpx.Response(200, json={"peer_card": ["likes tea"]})
+        if path.endswith("/peers/list"):
+            return httpx.Response(401, json={"detail": "not permissioned"})
+        return response
+
+    monkeypatch.setattr(server, "answer", answer)
     checks = json.loads(_run(server, "doctor").stdout)["checks"]
-    detail = {c["check"]: c["detail"] for c in checks}["Workspace reachable"]
-    assert "empty or missing" in detail
+    by_name = {c["check"]: c for c in checks}
+    valid = key != "invalid"
+    assert by_name["Workspace reachable"]["ok"] is valid
+    assert ("can't confirm" in by_name["Workspace reachable"]["detail"]) is valid
+    assert by_name["Peer exists"]["ok"] is valid
     assert server.created == []
 
 
