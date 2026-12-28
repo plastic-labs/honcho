@@ -50,10 +50,27 @@ curl -X DELETE "$HONCHO_URL/v3/workspaces/my-app/sessions/session-1?dry_run=true
 }
 ```
 
+<CodeGroup>
+```python Python
+preview = session.delete(dry_run=True)
+print(preview.would_delete.conclusions.total)
+```
+
+```typescript TypeScript
+const preview = await session.delete({ dryRun: true });
+console.log(preview.wouldDelete.conclusions.total);
+```
+
+```bash CLI
+honcho session delete session-1 --dry-run
+```
+</CodeGroup>
+
 <Warning>
 Self-hosting? Servers up to and including 3.10.0 don't know `dry_run`: they
-ignore it and **perform the delete**. Check your server's version before relying
-on it.
+ignore it and **perform the delete**. Check your server's version before sending
+it yourself. The SDKs and CLI check for you, and send nothing to a server that
+doesn't support it.
 </Warning>
 
 A dry run fails wherever the delete would: `404` if the target doesn't exist, and
