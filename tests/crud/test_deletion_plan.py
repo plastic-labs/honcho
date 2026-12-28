@@ -1,0 +1,326 @@
+"""`dry_run` on the delete routes: it counts what the delete removes, and removes nothing."""
+
+from collections import Counter
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from nanoid import generate as generate_nanoid
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src import crud, models
+from src.crud import deletion_plan
+
+
+class Memory:
+    """A workspace with one collection, and helpers to fill it."""
+
+    def __init__(self, db: AsyncSession, workspace: str, peer: str) -> None:
+        self.db: AsyncSession = db
+        self.workspace: str = workspace
+        self.peer: str = peer
+
+    @property
+    def url(self) -> str:
+        return f"/v3/workspaces/{self.workspace}"
+
+    async def session(self, *, messages: int = 0) -> tuple[str, list[str]]:
+        session = models.Session(
+            name=str(generate_nanoid()), workspace_name=self.workspace
+        )
+        self.db.add(session)
+        await self.db.flush()
+        rows = [
+            models.Message(
+                session_name=session.name,
+                workspace_name=self.workspace,
+                peer_name=self.peer,
+                content=f"message {i}",
+                seq_in_session=i + 1,
+            )
+            for i in range(messages)
+        ]
+        self.db.add_all(rows)
+        await self.db.commit()
+        return session.name, [row.public_id for row in rows]
+
+    async def conclusion(
+        self,
+        session: str | None,
+        *,
+        level: str = "explicit",
+        sources: list[str] | None = None,
+        cites: list[str] | None = None,
+        legacy: dict[str, Any] | None = None,
+    ) -> str:
+        document = models.Document(
+            workspace_name=self.workspace,
+            observer=self.peer,
+            observed=self.peer,
+            content=str(generate_nanoid()),
+            embedding=[0.1] * 1536,
+            session_name=session,
+            level=level,
+            **(legacy or {}),
+        )
+        self.db.add(document)
+        await self.db.flush()
+        self.db.add_all(
+            models.DocumentSource(
+                derived_id=document.id,
+                source_id=source,
+                position=i,
+                workspace_name=self.workspace,
+            )
+            for i, source in enumerate(sources or [])
+        )
+        self.db.add_all(
+            models.ConclusionSourceMessage(
+                conclusion_id=document.id,
+                message_id=message,
+                position=i,
+                workspace_name=self.workspace,
+            )
+            for i, message in enumerate(cites or [])
+        )
+        await self.db.commit()
+        return document.id
+
+    async def live(self) -> dict[str, str]:
+        """Every live conclusion's level, by ID."""
+        rows = await self.db.execute(
+            select(models.Document.id, models.Document.level).where(
+                models.Document.workspace_name == self.workspace,
+                models.Document.deleted_at.is_(None),
+            )
+        )
+        return {row.id: row.level for row in rows}
+
+    async def snapshot(self) -> dict[str, Any]:
+        """What a dry run must leave alone."""
+        counts: dict[str, Any] = {
+            model.__tablename__: await self.db.scalar(
+                select(func.count()).select_from(model)
+            )
+            for model in (
+                models.Workspace,
+                models.Peer,
+                models.Session,
+                models.Message,
+                models.DocumentSource,
+                models.ConclusionSourceMessage,
+                models.DreamRunChange,
+                models.QueueItem,
+            )
+        }
+        counts["live"] = await self.live()
+        counts["active"] = await self.db.scalar(
+            select(func.count())
+            .select_from(models.Session)
+            .where(models.Session.is_active.is_(True))
+        )
+        return counts
+
+
+@pytest.fixture
+async def memory(
+    db_session: AsyncSession, sample_data: tuple[models.Workspace, models.Peer]
+) -> Memory:
+    workspace, peer = sample_data
+    db_session.add(
+        models.Collection(
+            workspace_name=workspace.name, observer=peer.name, observed=peer.name
+        )
+    )
+    await db_session.commit()
+    return Memory(db_session, workspace.name, peer.name)
+
+
+async def _preview(client: TestClient, memory: Memory, path: str) -> dict[str, Any]:
+    """The dry run's `would_delete`, having checked that it changed nothing."""
+    before = await memory.snapshot()
+    response = client.delete(f"{memory.url}{path}", params={"dry_run": "true"})
+    assert response.status_code == 200, response.text
+    assert await memory.snapshot() == before
+    body = response.json()
+    assert body["dry_run"] is True
+    return body["would_delete"]
+
+
+def _conclusions(removed: dict[str, str], *, derived: int = 0) -> dict[str, Any]:
+    return {
+        "total": len(removed),
+        "direct": len(removed) - derived,
+        "derived": derived,
+        "by_level": dict(Counter(removed.values())),
+    }
+
+
+async def test_session_preview_equals_the_delete(
+    client: TestClient, memory: Memory
+) -> None:
+    session, _ = await memory.session(messages=3)
+    other, _ = await memory.session(messages=2)
+    await memory.conclusion(session)
+    await memory.conclusion(session, level="deductive")
+    await memory.conclusion(other)
+
+    preview = await _preview(client, memory, f"/sessions/{session}")
+
+    before = await memory.live()
+    result = await crud.delete_session(memory.db, memory.workspace, session)
+    after = await memory.live()
+    removed = {i: level for i, level in before.items() if i not in after}
+    assert len(removed) == 2
+    assert preview == {
+        "sessions": 1,
+        "messages": result.messages_deleted,
+        "conclusions": _conclusions(removed),
+    }
+    assert result.messages_deleted == 3
+    assert result.conclusions_deleted == 2
+
+
+async def test_conclusion_preview_equals_the_delete(
+    client: TestClient, memory: Memory
+) -> None:
+    session, _ = await memory.session()
+    target = await memory.conclusion(session)
+    await memory.conclusion(session)
+
+    preview = await _preview(client, memory, f"/conclusions/{target}")
+
+    before = await memory.live()
+    assert client.delete(f"{memory.url}/conclusions/{target}").status_code == 204
+    after = await memory.live()
+    removed = {i: level for i, level in before.items() if i not in after}
+    assert set(removed) == {target}
+    assert preview == {
+        "sessions": 0,
+        "messages": 0,
+        "conclusions": _conclusions(removed),
+    }
+
+
+async def test_conclusion_preview_404s_when_the_delete_would(
+    client: TestClient, memory: Memory
+) -> None:
+    session, _ = await memory.session()
+    target = await memory.conclusion(session)
+    assert client.delete(f"{memory.url}/conclusions/{target}").status_code == 204
+    for conclusion in (target, "missing"):
+        response = client.delete(
+            f"{memory.url}/conclusions/{conclusion}", params={"dry_run": "true"}
+        )
+        assert response.status_code == 404
+
+
+async def test_workspace_preview_equals_the_delete(
+    client: TestClient, memory: Memory
+) -> None:
+    session, _ = await memory.session(messages=2)
+    await memory.conclusion(session)
+    await memory.conclusion(None, level="inductive")
+    await memory.db.execute(
+        text("UPDATE sessions SET is_active = false WHERE name = :name"),
+        {"name": session},
+    )
+    await memory.db.commit()
+
+    preview = await _preview(client, memory, "")
+
+    live = await memory.live()
+    result = await crud.delete_workspace(memory.db, memory.workspace)
+    assert preview == {
+        "peers": result.peers_deleted,
+        "sessions": result.sessions_deleted,
+        "messages": result.messages_deleted,
+        "conclusions": _conclusions(live),
+    }
+    assert result.conclusions_deleted == 2
+
+
+async def test_workspace_preview_with_active_sessions_is_a_409_with_counts(
+    client: TestClient, memory: Memory
+) -> None:
+    session, _ = await memory.session(messages=2)
+    await memory.conclusion(session)
+    before = await memory.snapshot()
+
+    refused = client.delete(memory.url)
+    response = client.delete(memory.url, params={"dry_run": "true"})
+
+    assert await memory.snapshot() == before
+    assert response.status_code == refused.status_code == 409
+    body = response.json()
+    assert body["detail"] == refused.json()["detail"]
+    counts = body["preview"]["would_delete"]
+    assert (counts["sessions"], counts["messages"]) == (1, 2)
+    assert counts["conclusions"]["total"] == 1
+
+
+async def test_preview_of_a_missing_or_deleted_target_is_a_404(
+    client: TestClient, memory: Memory
+) -> None:
+    session, _ = await memory.session()
+    assert client.delete(f"{memory.url}/sessions/{session}").status_code == 202
+    for url in (
+        f"{memory.url}/sessions/{session}",
+        f"{memory.url}/sessions/missing",
+        "/v3/workspaces/missing-workspace",
+    ):
+        assert client.delete(url, params={"dry_run": "true"}).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "dryrun=true",
+        "dryRun=true",
+        "dry-run=true",
+        "DRY_RUN=true",
+        "dry_run=true&x=1",
+        "dry_run=true&dry_run=false",
+        "dry_run=perhaps",
+        "dry_run=",
+    ],
+)
+async def test_a_misspelled_dry_run_deletes_nothing(
+    client: TestClient, memory: Memory, query: str
+) -> None:
+    session, _ = await memory.session(messages=1)
+    conclusion = await memory.conclusion(session)
+    before = await memory.snapshot()
+    for path in (f"/sessions/{session}", f"/conclusions/{conclusion}", ""):
+        response = client.delete(f"{memory.url}{path}?{query}")
+        assert response.status_code == 422, (path, response.text)
+    assert await memory.snapshot() == before
+
+
+async def test_dry_run_false_deletes(client: TestClient, memory: Memory) -> None:
+    session, _ = await memory.session()
+    conclusion = await memory.conclusion(session)
+    response = client.delete(
+        f"{memory.url}/conclusions/{conclusion}", params={"dry_run": "false"}
+    )
+    assert response.status_code == 204
+    assert await memory.live() == {}
+
+
+async def test_a_preview_that_runs_out_of_time_is_a_503(
+    client: TestClient, memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session, _ = await memory.session()
+
+    async def slow(db: AsyncSession, *_: Any) -> int:
+        await db.execute(text("SELECT pg_sleep(5)"))
+        return 0
+
+    monkeypatch.setattr(deletion_plan, "_PREVIEW_STATEMENT_TIMEOUT_MS", 50)
+    monkeypatch.setattr(deletion_plan, "_count", slow)
+    response = client.delete(
+        f"{memory.url}/sessions/{session}", params={"dry_run": "true"}
+    )
+    assert response.status_code == 503
+    assert "Nothing was deleted" in response.json()["detail"]

@@ -23,6 +23,47 @@ To remove a peer from one conversation without deleting anything, use
 [remove peers from session](/v3/api-reference/endpoint/sessions/remove-peers-from-session)
 instead.
 
+## Previewing a delete
+
+Add `dry_run=true` to a session, workspace or conclusion delete to see what it
+would remove. Nothing is deleted, and the response is `200` with counts:
+
+```bash
+curl -X DELETE "$HONCHO_URL/v3/workspaces/my-app/sessions/session-1?dry_run=true" \
+  -H "Authorization: Bearer $HONCHO_API_KEY"
+```
+
+```json
+{
+  "dry_run": true,
+  "target": {"type": "session", "id": "session-1"},
+  "would_delete": {
+    "sessions": 1,
+    "messages": 200,
+    "conclusions": {
+      "total": 1633,
+      "direct": 1633,
+      "derived": 0,
+      "by_level": {"explicit": 1633}
+    }
+  }
+}
+```
+
+<Warning>
+Self-hosting? Servers up to and including 3.10.0 don't know `dry_run`: they
+ignore it and **perform the delete**. Check your server's version before relying
+on it.
+</Warning>
+
+A dry run fails wherever the delete would: `404` if the target doesn't exist, and
+`409` for a workspace with active sessions, with the counts under `preview` in the
+response. The counts are a snapshot, so messages and conclusions written before
+the real delete runs can change them.
+
+These three endpoints reject any other query parameter with a `422`, so a
+misspelled `dry_run` never deletes by accident.
+
 ## Deleting a session
 
 ```bash

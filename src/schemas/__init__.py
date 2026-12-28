@@ -11,6 +11,11 @@ from src.schemas.api import (
     ConclusionCreate,
     ConclusionGet,
     ConclusionQuery,
+    DeletionConflictPreview,
+    DeletionPreview,
+    DeletionPreviewConclusions,
+    DeletionPreviewCounts,
+    DeletionTarget,
     DialecticOptions,
     DialecticResponse,
     DialecticStreamChunk,
@@ -167,6 +172,11 @@ from src.schemas.internal import (
 )
 
 __all__ = [
+    "DeletionConflictPreview",
+    "DeletionPreview",
+    "DeletionPreviewConclusions",
+    "DeletionPreviewCounts",
+    "DeletionTarget",
     # configuration
     "DialecticConfiguration",
     "DreamConfiguration",

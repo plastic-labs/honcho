@@ -1,7 +1,7 @@
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import Depends
+from fastapi import Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import settings
@@ -13,6 +13,7 @@ from src.db import (
     request_context,
     tenant_context,
 )
+from src.exceptions import ValidationException
 
 
 async def get_db():
@@ -177,3 +178,29 @@ async def service_db(operation_name: str | None = None, *, read_only: bool = Fal
 
 db: AsyncSession = Depends(get_db)
 read_db: AsyncSession = Depends(get_read_db)
+
+
+async def deletion_dry_run(
+    request: Request,
+    dry_run: bool = Query(
+        False,
+        description="Delete nothing, and return how much this request would delete."
+        + " A server older than this parameter ignores it and deletes.",
+    ),
+) -> bool:
+    """The `dry_run` of a delete request, refusing any parameter that isn't it.
+
+    A misspelled `dry_run` that was ignored would delete what the caller only
+    meant to count, so a delete route using this accepts no other query parameter.
+    """
+    names = [name for name, _ in request.query_params.multi_items()]
+    unknown = sorted(set(names) - {"dry_run"})
+    if unknown:
+        raise ValidationException(
+            f"Unknown query parameter(s): {', '.join(unknown)}. This route accepts only `dry_run`. Nothing was deleted."
+        )
+    if len(names) > 1:
+        raise ValidationException(
+            "`dry_run` was sent more than once. Nothing was deleted."
+        )
+    return dry_run

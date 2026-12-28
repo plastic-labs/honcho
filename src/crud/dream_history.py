@@ -433,6 +433,23 @@ async def delete_session_history(
     )
 
 
+async def has_conclusion_history(
+    db: AsyncSession, workspace_name: str, conclusion_id: str
+) -> bool:
+    """Whether history keeps a copy that `erase_conclusion_history` would delete."""
+    copy_id = await db.scalar(
+        select(models.DreamRunChange.id)
+        .where(
+            models.DreamRunChange.tenant_id == models.scoped_tenant_id(),
+            models.DreamRunChange.workspace_name == workspace_name,
+            models.DreamRunChange.kind == "removed",
+            models.DreamRunChange.conclusion_id == conclusion_id,
+        )
+        .limit(1)
+    )
+    return copy_id is not None
+
+
 async def erase_conclusion_history(
     db: AsyncSession, workspace_name: str, conclusion_id: str
 ) -> int:

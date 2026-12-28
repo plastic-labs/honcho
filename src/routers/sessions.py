@@ -5,6 +5,7 @@ from contextlib import suppress
 from time import perf_counter
 
 from fastapi import APIRouter, Body, Depends, Path, Query, Response
+from fastapi.responses import JSONResponse
 from fastapi_pagination.bases import AbstractParams
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,7 +13,7 @@ from src import config, crud, schemas
 from src.cache.client import safe_cache_delete
 from src.crud.message import get_peer_session_names
 from src.crud.session import session_cache_key
-from src.dependencies import db, read_db
+from src.dependencies import db, deletion_dry_run, read_db
 from src.deriver.enqueue import enqueue_deletion
 from src.embedding_client import embedding_client
 from src.exceptions import (
@@ -446,6 +447,7 @@ async def update_session(
 @router.delete(
     "/{session_id}",
     status_code=202,
+    responses={200: {"model": schemas.DeletionPreview, "description": "Dry run"}},
     dependencies=[
         Depends(require_auth(workspace_name="workspace_id", session_name="session_id"))
     ],
@@ -453,6 +455,7 @@ async def update_session(
 async def delete_session(
     workspace_id: str = Path(...),
     session_id: str = Path(...),
+    dry_run: bool = Depends(deletion_dry_run),
     db: AsyncSession = db,
 ):
     """
@@ -462,7 +465,14 @@ async def delete_session(
     deletion of all related data happens asynchronously via the queue with retry support.
 
     This action cannot be undone.
+
+    With `dry_run=true`, nothing is deleted and the response counts what would be.
     """
+    if dry_run:
+        await crud.get_session(db, session_id, workspace_id)
+        preview = await crud.preview_session_deletion(db, workspace_id, session_id)
+        return JSONResponse(preview.model_dump(mode="json", exclude_none=True))
+
     try:
         # Mark session as inactive immediately (fast operation)
         session = await crud.get_session(db, session_id, workspace_id)

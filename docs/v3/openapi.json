@@ -276,7 +276,7 @@
           "workspaces"
         ],
         "summary": "Delete Workspace",
-        "description": "Delete a Workspace. This accepts the deletion request and processes it in the background,\npermanently deleting all peers, messages, conclusions, and other resources associated\nwith the workspace.\n\nReturns 409 Conflict if the workspace contains active sessions.\nDelete all sessions first, then delete the workspace.\n\nThis action cannot be undone.",
+        "description": "Delete a Workspace. This accepts the deletion request and processes it in the background,\npermanently deleting all peers, messages, conclusions, and other resources associated\nwith the workspace.\n\nReturns 409 Conflict if the workspace contains active sessions.\nDelete all sessions first, then delete the workspace.\n\nThis action cannot be undone.\n\nWith `dry_run=true`, nothing is deleted and the response counts what would be.\nWhile active sessions remain that is still a 409, with the counts in `preview`.",
         "operationId": "delete_workspace_v3_workspaces__workspace_id__delete",
         "security": [
           {
@@ -292,6 +292,18 @@
               "type": "string",
               "title": "Workspace Id"
             }
+          },
+          {
+            "name": "dry_run",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Delete nothing, and return how much this request would delete. A server older than this parameter ignores it and deletes.",
+              "default": false,
+              "title": "Dry Run"
+            },
+            "description": "Delete nothing, and return how much this request would delete. A server older than this parameter ignores it and deletes."
           }
         ],
         "responses": {
@@ -300,6 +312,34 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "200": {
+            "description": "Dry run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletionPreview"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Active sessions remain. A dry run's body also carries `preview`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DeletionConflictPreview"
+                    }
+                  ],
+                  "title": "Response 409 Delete Workspace V3 Workspaces  Workspace Id  Delete"
+                }
               }
             }
           },
@@ -1921,7 +1961,7 @@
           "sessions"
         ],
         "summary": "Delete Session",
-        "description": "Delete a Session and all associated messages.\n\nThe Session is marked as inactive immediately and returns 202 Accepted. The actual\ndeletion of all related data happens asynchronously via the queue with retry support.\n\nThis action cannot be undone.",
+        "description": "Delete a Session and all associated messages.\n\nThe Session is marked as inactive immediately and returns 202 Accepted. The actual\ndeletion of all related data happens asynchronously via the queue with retry support.\n\nThis action cannot be undone.\n\nWith `dry_run=true`, nothing is deleted and the response counts what would be.",
         "operationId": "delete_session_v3_workspaces__workspace_id__sessions__session_id__delete",
         "security": [
           {
@@ -1946,6 +1986,18 @@
               "type": "string",
               "title": "Session Id"
             }
+          },
+          {
+            "name": "dry_run",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Delete nothing, and return how much this request would delete. A server older than this parameter ignores it and deletes.",
+              "default": false,
+              "title": "Dry Run"
+            },
+            "description": "Delete nothing, and return how much this request would delete. A server older than this parameter ignores it and deletes."
           }
         ],
         "responses": {
@@ -1954,6 +2006,16 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "200": {
+            "description": "Dry run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletionPreview"
+                }
               }
             }
           },
@@ -6777,7 +6839,7 @@
           "conclusions"
         ],
         "summary": "Delete Conclusion",
-        "description": "Delete a single Conclusion by ID.\n\nAlso deletes any copy Representation History kept of it, so it reads as\n`unavailable` in every dream that references it. A conclusion a dream has\nalready removed can be deleted this way too. This action cannot be undone.",
+        "description": "Delete a single Conclusion by ID.\n\nAlso deletes any copy Representation History kept of it, so it reads as\n`unavailable` in every dream that references it. A conclusion a dream has\nalready removed can be deleted this way too. This action cannot be undone.\n\nWith `dry_run=true`, nothing is deleted and the response counts what would be.",
         "operationId": "delete_conclusion_v3_workspaces__workspace_id__conclusions__conclusion_id__delete",
         "security": [
           {
@@ -6802,11 +6864,33 @@
               "type": "string",
               "title": "Conclusion Id"
             }
+          },
+          {
+            "name": "dry_run",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Delete nothing, and return how much this request would delete. A server older than this parameter ignores it and deletes.",
+              "default": false,
+              "title": "Dry Run"
+            },
+            "description": "Delete nothing, and return how much this request would delete. A server older than this parameter ignores it and deletes."
           }
         ],
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "200": {
+            "description": "Dry run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletionPreview"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -8982,6 +9066,143 @@
           "items"
         ],
         "title": "CursorPage[Workspace]"
+      },
+      "DeletionConflictPreview": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "preview": {
+            "$ref": "#/components/schemas/DeletionPreview"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail",
+          "preview"
+        ],
+        "title": "DeletionConflictPreview",
+        "description": "A dry run of a delete that would be refused: why, and what it would remove."
+      },
+      "DeletionPreview": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "const": true,
+            "title": "Dry Run",
+            "default": true
+          },
+          "target": {
+            "$ref": "#/components/schemas/DeletionTarget"
+          },
+          "would_delete": {
+            "$ref": "#/components/schemas/DeletionPreviewCounts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "target",
+          "would_delete"
+        ],
+        "title": "DeletionPreview",
+        "description": "The answer to a delete sent with `dry_run=true`. Nothing was deleted.\n\nA snapshot: what is written before the real delete runs can change the counts."
+      },
+      "DeletionPreviewConclusions": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "default": 0
+          },
+          "direct": {
+            "type": "integer",
+            "title": "Direct",
+            "description": "The conclusion named, or those stored under the session or workspace named",
+            "default": 0
+          },
+          "derived": {
+            "type": "integer",
+            "title": "Derived",
+            "description": "Conclusions elsewhere that rest on the deleted ones",
+            "default": 0
+          },
+          "by_level": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "explicit",
+                "deductive",
+                "inductive",
+                "contradiction"
+              ]
+            },
+            "type": "object",
+            "title": "By Level",
+            "description": "`total`, by conclusion level"
+          }
+        },
+        "type": "object",
+        "title": "DeletionPreviewConclusions",
+        "description": "The conclusions a delete would remove, every observer's and scope's copy included."
+      },
+      "DeletionPreviewCounts": {
+        "properties": {
+          "peers": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peers",
+            "description": "Scopes included. Given for a workspace only: no other delete removes peers"
+          },
+          "sessions": {
+            "type": "integer",
+            "title": "Sessions",
+            "default": 0
+          },
+          "messages": {
+            "type": "integer",
+            "title": "Messages",
+            "default": 0
+          },
+          "conclusions": {
+            "$ref": "#/components/schemas/DeletionPreviewConclusions"
+          }
+        },
+        "type": "object",
+        "title": "DeletionPreviewCounts",
+        "description": "How many of each primitive a delete would remove."
+      },
+      "DeletionTarget": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "workspace",
+              "session",
+              "conclusion"
+            ],
+            "title": "Type"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "type",
+          "id"
+        ],
+        "title": "DeletionTarget",
+        "description": "What a delete request names."
       },
       "DialecticConfiguration": {
         "properties": {
