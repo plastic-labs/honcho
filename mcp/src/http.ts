@@ -119,6 +119,23 @@ function withCors(response: Response): Response {
   })
 }
 
+/**
+ * Starts an event stream with an SSE comment, which clients ignore.
+ *
+ * Bun doesn't end the response headers until the body's first byte, and the
+ * standalone GET stream has none until the server has something to send, so a
+ * client that waits for the full headers would hang.
+ */
+function withOpeningComment(response: Response): Response {
+  if (!response.body) return response
+  const opened = new TransformStream<Uint8Array, Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(': connected\n\n'))
+    },
+  })
+  return new Response(response.body.pipeThrough(opened), response)
+}
+
 function jsonResponse(
   body: unknown,
   status: number,
@@ -240,6 +257,9 @@ async function handleMcp(request: Request): Promise<Response> {
       // client refreshes. A call that passed before the token died keeps
       // its result; a write it already made must not look like a failure.
       if (mine.rejected) return rejectedToken(request)
+      if (request.method === 'GET' && response.ok) {
+        return withCors(withOpeningComment(response))
+      }
       return withCors(response)
     }
   }

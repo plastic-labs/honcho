@@ -9,6 +9,13 @@ This package versions independently of the Honcho API, `@honcho-ai/sdk`, and hos
 
 ## [Unreleased]
 
+### Fixed
+
+- The HTTP host sends the headers of a session's GET stream as soon as it opens.
+  Bun held them back until the first event, so clients that wait for them,
+  such as the Antigravity CLI and Go reverse proxies, hung while connecting
+  (#1632)
+
 ## [3.5.1] - 2026-12-23
 
 ### Fixed

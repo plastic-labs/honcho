@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { connect } from 'node:net'
 import { fetch } from './http.ts'
 
 const origin = 'http://127.0.0.1:3000'
@@ -115,6 +116,59 @@ test('unknown or expired session ID returns 404 so clients can reinitialize', as
   // POST with no session ID at all and a non-initialize body stays 400.
   const noSession = await mcpPost({}, pingBody)
   expect(noSession.status).toBe(400)
+})
+
+/** Bytes a raw client gets from the standalone GET stream before `done` or 2s. */
+async function readGetStream(
+  port: number,
+  headers: Record<string, string>,
+  done: (received: string) => boolean
+): Promise<string> {
+  const socket = connect(port, '127.0.0.1')
+  const lines = Object.entries(headers).map(([k, v]) => `${k}: ${v}\r\n`)
+  socket.write(
+    `GET /mcp HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n${lines.join('')}\r\n`
+  )
+  let received = ''
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(resolve, 2000)
+    socket.on('error', reject)
+    socket.on('data', (chunk) => {
+      received += chunk.toString()
+      if (!done(received)) return
+      clearTimeout(timer)
+      resolve()
+    })
+  })
+  socket.destroy()
+  return received
+}
+
+test('the standalone GET stream completes its headers before any event', async () => {
+  // Over a real socket: Bun holds back the blank line that ends the headers
+  // until the body's first byte, which a Response object doesn't show.
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch })
+  try {
+    const auth = { Authorization: 'Bearer key-get-stream' }
+    const init = await mcpPost(auth, initializeBody)
+    const headers = {
+      ...auth,
+      'mcp-session-id': init.headers.get('mcp-session-id')!,
+    }
+    const headersDone = (received: string) => received.includes('\r\n\r\n')
+
+    const first = await readGetStream(server.port, headers, headersDone)
+    expect(first).toStartWith('HTTP/1.1 200')
+    expect(headersDone(first)).toBe(true)
+
+    // A session has one GET stream at a time, so a client that dropped can
+    // only reconnect if the disconnect reached the transport.
+    await Bun.sleep(100)
+    const again = await readGetStream(server.port, headers, headersDone)
+    expect(again).toStartWith('HTTP/1.1 200')
+  } finally {
+    server.stop(true)
+  }
 })
 
 test('MCP requests disable the idle timeout', async () => {
