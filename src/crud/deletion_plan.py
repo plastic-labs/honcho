@@ -5,12 +5,13 @@ The preview and the delete must choose the same rows. A change to what
 here too; tests/crud/test_deletion_plan.py compares the two.
 """
 
+import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
 
 from psycopg.errors import QueryCanceled
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,31 +20,49 @@ from src.crud.dream_history import has_conclusion_history
 from src.exceptions import DeletionPreviewTimeoutError, ResourceNotFoundException
 from src.utils.types import DocumentLevel
 
-_PREVIEW_STATEMENT_TIMEOUT_MS = 30_000
+# Under the 60 s the SDKs wait, so a caller gets the 503 and not a timeout of its own.
+_PREVIEW_BUDGET_MS = 30_000
+_DEADLINE = "deletion_preview_deadline"
 
 
 @asynccontextmanager
 async def _bounded(db: AsyncSession) -> AsyncGenerator[None]:
-    """Cap each statement of a preview, so a huge target can't run on unattended.
+    """Give a whole preview one time budget, so a huge target can't run on unattended.
 
-    `SET LOCAL` needs a transaction, so `db` must not be a read-only session.
+    `_bound_statement` caps each statement at the time left. That uses
+    `SET LOCAL`, which needs a transaction: `db` must not be a read-only session.
+    A lower server `statement_timeout` is kept.
     """
-    await db.execute(
-        select(
-            func.set_config(
-                "statement_timeout", f"{_PREVIEW_STATEMENT_TIMEOUT_MS}ms", True
-            )
-        )
+    server_ms = await db.scalar(
+        text("SELECT setting::bigint FROM pg_settings WHERE name = 'statement_timeout'")
     )
+    budget_ms = min(_PREVIEW_BUDGET_MS, server_ms or _PREVIEW_BUDGET_MS)
+    db.info[_DEADLINE] = time.monotonic() + budget_ms / 1000
     try:
         yield
     except DBAPIError as e:
         if isinstance(e.orig, QueryCanceled):
             raise DeletionPreviewTimeoutError() from e
         raise
+    finally:
+        db.info.pop(_DEADLINE, None)
+
+
+async def _bound_statement(db: AsyncSession) -> None:
+    """Cap the next statement at a preview's remaining time. A no-op in a delete."""
+    deadline = db.info.get(_DEADLINE)
+    if deadline is None:
+        return
+    remaining_ms = int((deadline - time.monotonic()) * 1000)
+    if remaining_ms <= 0:
+        raise DeletionPreviewTimeoutError()
+    await db.execute(
+        select(func.set_config("statement_timeout", f"{remaining_ms}ms", True))
+    )
 
 
 async def _count(db: AsyncSession, model: Any, *conditions: ColumnElement[bool]) -> int:
+    await _bound_statement(db)
     # select_from names the model, so the tenant predicate hook applies.
     return int(
         await db.scalar(select(func.count()).select_from(model).where(*conditions)) or 0
@@ -53,6 +72,7 @@ async def _count(db: AsyncSession, model: Any, *conditions: ColumnElement[bool])
 async def _count_conclusions(
     db: AsyncSession, *conditions: ColumnElement[bool]
 ) -> schemas.DeletionPreviewConclusions:
+    await _bound_statement(db)
     rows = await db.execute(
         select(models.Document.level, func.count())
         .where(

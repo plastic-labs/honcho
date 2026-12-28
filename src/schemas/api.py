@@ -2275,7 +2275,11 @@ class DeletionTarget(BaseModel):
 
 
 class DeletionPreviewConclusions(BaseModel):
-    """The conclusions a delete would remove, every observer's and scope's copy included."""
+    """The conclusions a delete would remove.
+
+    For a session or workspace that is every observer's and scope's copy. For a
+    conclusion it is the one named and those derived from it, not other copies.
+    """
 
     total: int = 0
     direct: int = Field(
@@ -2284,7 +2288,7 @@ class DeletionPreviewConclusions(BaseModel):
     )
     derived: int = Field(
         default=0,
-        description="Conclusions elsewhere that rest on the deleted ones",
+        description="Other conclusions derived from those or, for a session, citing its messages",
     )
     by_level: dict[DocumentLevel, int] = Field(
         default_factory=dict, description="`total`, by conclusion level"

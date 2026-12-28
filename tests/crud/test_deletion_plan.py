@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models
 from src.crud import deletion_plan
+from src.exceptions import DeletionPreviewTimeoutError
 
 
 class Memory:
@@ -317,10 +318,37 @@ async def test_a_preview_that_runs_out_of_time_is_a_503(
         await db.execute(text("SELECT pg_sleep(5)"))
         return 0
 
-    monkeypatch.setattr(deletion_plan, "_PREVIEW_STATEMENT_TIMEOUT_MS", 50)
+    monkeypatch.setattr(deletion_plan, "_PREVIEW_BUDGET_MS", 50)
     monkeypatch.setattr(deletion_plan, "_count", slow)
     response = client.delete(
         f"{memory.url}/sessions/{session}", params={"dry_run": "true"}
     )
     assert response.status_code == 503
     assert "Nothing was deleted" in response.json()["detail"]
+
+
+async def test_a_previews_statements_share_one_time_budget(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each count fits the budget alone; together they don't."""
+
+    async def slow(db: AsyncSession, *_: Any) -> int:
+        await deletion_plan._bound_statement(db)  # pyright: ignore[reportPrivateUsage]
+        await db.execute(text("SELECT pg_sleep(0.3)"))
+        return 0
+
+    monkeypatch.setattr(deletion_plan, "_PREVIEW_BUDGET_MS", 500)
+    monkeypatch.setattr(deletion_plan, "_count", slow)
+    with pytest.raises(DeletionPreviewTimeoutError):
+        await crud.preview_workspace_deletion(memory.db, memory.workspace)
+    await memory.db.rollback()
+
+
+async def test_a_preview_keeps_a_lower_server_timeout(memory: Memory) -> None:
+    await memory.db.execute(text("SET LOCAL statement_timeout = '700ms'"))
+    await crud.preview_workspace_deletion(memory.db, memory.workspace)
+    left = await memory.db.scalar(
+        text("SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout'")
+    )
+    assert left is not None and 0 < left <= 700
+    await memory.db.rollback()
