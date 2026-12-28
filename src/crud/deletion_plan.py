@@ -10,15 +10,15 @@ still hold.
 """
 
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
 from typing import Any
 
 from psycopg.errors import QueryCanceled
 from sqlalchemy import (
-    CTE,
     ColumnElement,
     Select,
+    SQLColumnExpression,
     and_,
     any_,
     case,
@@ -28,7 +28,7 @@ from sqlalchemy import (
     or_,
     select,
     text,
-    union_all,
+    union,
     update,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TEXT
@@ -90,7 +90,7 @@ async def _count(db: AsyncSession, model: Any, *conditions: ColumnElement[bool])
 
 
 async def _count_conclusions(
-    db: AsyncSession, direct: ColumnElement[bool], closure: CTE | None = None
+    db: AsyncSession, direct: ColumnElement[bool], closure: Iterable[str] | None = None
 ) -> schemas.DeletionPreviewConclusions:
     """Count the live conclusions matching `direct`, plus the rest of `closure`."""
     document = models.Document
@@ -102,7 +102,7 @@ async def _count_conclusions(
     if closure is None:
         stmt = stmt.where(direct)
     else:
-        stmt = stmt.join(closure, closure.c.id == document.id)
+        stmt = stmt.where(document.id == _array(closure))
     await _bound_statement(db)
     rows = (await db.execute(stmt.group_by(document.level, is_direct))).tuples().all()
 
@@ -119,31 +119,45 @@ async def _count_conclusions(
     )
 
 
-def _source_edges(workspace_name: str) -> Select[tuple[str, str]]:
-    """Every (derived_id, source_id) link recorded in a workspace.
+def _array(ids: Iterable[str]) -> ColumnElement[Any]:
+    # One array parameter: an IN list would hit Postgres's parameter limit.
+    return any_(cast(list(ids), ARRAY(TEXT)))
 
-    Links not yet moved out of the documents' JSONB columns are read from there,
-    in the order `Document.source_ids` tries them. The filter is the predicate of
-    the partial index ix_documents_legacy_sources_pending, written as literals so
-    the planner can match it: with nothing left to move, that side costs nothing.
+
+def _elements(*links: SQLColumnExpression[Any]) -> ColumnElement[str]:
+    """The ids in the first of these JSONB values that is an array."""
+    return func.jsonb_array_elements_text(
+        case(
+            *((func.jsonb_typeof(link) == "array", link) for link in links),
+            else_=cast(literal_column("'[]'"), JSONB),
+        )
+    )
+
+
+def _derived_from(workspace_name: str, source_ids: Iterable[str]) -> Select[tuple[str]]:
+    """The conclusions one step from these: those that name one as a source.
+
+    Three places record a link:
+
+    - `document_sources`.
+    - The documents' JSONB columns, for links not yet moved out of them. The filter
+      is the predicate of the partial index ix_documents_legacy_sources_tenant,
+      written as literals so the planner can match it.
+    - Representation History, for conclusions dreams created. It outlives the first
+      two: once a dream removes a conclusion, the reconciler soon deletes its row and
+      links, but what was derived from it stands.
     """
+    sources = _array(source_ids)
+    link = models.DocumentSource
     document = models.Document
     metadata = document.internal_metadata
     pending = (
         select(
             document.id.label("derived_id"),
-            func.jsonb_array_elements_text(
-                case(
-                    *(
-                        (func.jsonb_typeof(links) == "array", links)
-                        for links in (
-                            document.legacy_source_ids,
-                            metadata["source_ids"],
-                            metadata["premise_ids"],
-                        )
-                    ),
-                    else_=cast(literal_column("'[]'"), JSONB),
-                )
+            _elements(
+                document.legacy_source_ids,
+                metadata["source_ids"],
+                metadata["premise_ids"],
             ).label("source_id"),
         )
         .where(
@@ -154,45 +168,58 @@ def _source_edges(workspace_name: str) -> Select[tuple[str, str]]:
                 metadata.op("?|")(literal_column("ARRAY['source_ids', 'premise_ids']")),
             ),
         )
-        .cte("pending_edges")
+        .subquery("pending")
     )
-    source = models.DocumentSource
-    edges = union_all(
-        select(source.derived_id, source.source_id).where(
-            source.tenant_id == models.scoped_tenant_id(),
-            source.workspace_name == workspace_name,
+    created = models.DreamRunChange
+    history = (
+        select(
+            created.conclusion_id.label("derived_id"),
+            _elements(created.source_ids).label("source_id"),
+        )
+        .where(
+            created.tenant_id == models.scoped_tenant_id(),
+            created.workspace_name == workspace_name,
+            created.kind == "created",
+        )
+        .subquery("history")
+    )
+    found = union(
+        select(link.derived_id.label("id")).where(
+            link.tenant_id == models.scoped_tenant_id(),
+            link.workspace_name == workspace_name,
+            link.source_id == sources,
         ),
-        select(pending.c.derived_id, pending.c.source_id),
-    ).subquery("edges")
-    return select(edges.c.derived_id, edges.c.source_id)
+        select(pending.c.derived_id).where(pending.c.source_id == sources),
+        select(history.c.derived_id).where(history.c.source_id == sources),
+    ).subquery("found")
+    return select(found.c.id)
 
 
-def _closure(workspace_name: str, seeds: Select[tuple[str]]) -> CTE:
-    """The seed conclusions and everything derived from them, at any depth.
+async def _closure(
+    db: AsyncSession, workspace_name: str, seeds: Iterable[str]
+) -> set[str]:
+    """The seed conclusions and everything derived from them, through any recorded link.
 
     A conclusion is in as soon as one of its sources is, whatever its others are:
-    text that states a deleted fact must not outlive it. Soft-deleted
-    conclusions are followed too, since what was derived from them still stands.
+    text that states a deleted fact must not outlive it. Conclusions already
+    deleted are followed too, since what was derived from them still stands.
     """
-    edges = _source_edges(workspace_name).subquery("source_edges")
-    closure = seeds.cte("closure", recursive=True)
-    # UNION, not UNION ALL: it drops ids already found, which ends a cycle.
-    return closure.union(
-        select(edges.c.derived_id).join(closure, closure.c.id == edges.c.source_id)
-    )
-
-
-def _conclusion_closure(workspace_name: str, conclusion_id: str) -> CTE:
-    # The id itself, not its row: a conclusion a dream removed may have none left.
-    return _closure(workspace_name, select(cast(conclusion_id, TEXT).label("id")))
+    closure = set(seeds)
+    # One query per step, not a recursive CTE: Postgres won't use the source_id
+    # index inside one, and reads every link in the workspace at each step.
+    step = closure
+    while step:
+        await _bound_statement(db)
+        step = set(await db.scalars(_derived_from(workspace_name, step))) - closure
+        closure |= step
+    return closure
 
 
 async def conclusion_closure_ids(
     db: AsyncSession, workspace_name: str, conclusion_id: str
 ) -> list[str]:
     """A conclusion's id and those of every conclusion derived from it."""
-    closure = _conclusion_closure(workspace_name, conclusion_id)
-    return list((await db.scalars(select(closure.c.id))).all())
+    return list(await _closure(db, workspace_name, [conclusion_id]))
 
 
 async def soft_delete_conclusions(
@@ -213,8 +240,7 @@ async def soft_delete_conclusions(
         .where(
             tenant_match,
             document.workspace_name == workspace_name,
-            # One array parameter: an IN list would hit Postgres's parameter limit.
-            document.id == any_(cast(conclusion_ids, ARRAY(TEXT))),
+            document.id == _array(conclusion_ids),
             document.deleted_at.is_(None),
         )
         .order_by(document.id)
@@ -272,7 +298,7 @@ async def preview_conclusion_deletion(
                 models.Document.workspace_name == workspace_name,
                 models.Document.id == conclusion_id,
             ),
-            _conclusion_closure(workspace_name, conclusion_id),
+            await conclusion_closure_ids(db, workspace_name, conclusion_id),
         )
         # The delete also accepts a conclusion a dream already removed, to erase
         # the copy history kept. That one isn't live, so `direct` is 0.

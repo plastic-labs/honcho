@@ -99,14 +99,25 @@ Deleting a conclusion also deletes every conclusion derived from it, however man
 steps away. A derived conclusion goes even if its other sources remain, because
 its text may still state the fact you deleted.
 
+When you delete several conclusions in a row, one of them may already be gone with
+an earlier one. That delete returns `404`: treat it as done.
+
 What stays:
 
 - **The conclusions it was derived from.** Deleting goes from source to derived,
   never back.
 - **Copies held for another observer or scope.** Each keeps its own conclusions,
   so delete each copy.
-- **Peer cards and session summaries.** They aren't rewritten by a delete, and can
-  repeat a deleted fact until they are next rebuilt.
+- **Conclusions whose link to it is gone.** Honcho sometimes replaces a conclusion
+  with a better one and removes the original, along with its links. The links of
+  what a dream removed are kept in
+  Representation History, but not those of what was replaced as a duplicate
+  while messages were processed, or removed with history turned off. What was
+  derived through one of those stays: list and delete it directly.
+- **Peer cards, session summaries and the messages themselves.** A conclusion
+  delete doesn't change them, and later updates can carry a deleted fact forward.
+  Set the peer card yourself to correct it, and delete the session to remove its
+  messages and summaries.
 
 ## Deleting a workspace
 

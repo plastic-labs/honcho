@@ -87,6 +87,48 @@ class Memory:
         await self.db.commit()
         return document.id
 
+    async def dream_removes(
+        self, conclusion: str, *, sources: list[str] | None = None
+    ) -> None:
+        """Remove a conclusion as a dream does, then sweep its row as the reconciler does."""
+        document = (
+            await self.db.scalars(
+                select(models.Document).where(models.Document.id == conclusion)
+            )
+        ).one()
+        run = models.DreamRun(
+            id=str(generate_nanoid()),
+            workspace_name=self.workspace,
+            observer=self.peer,
+            observed=self.peer,
+        )
+        self.db.add(run)
+        await self.db.flush()
+        if sources:
+            self.db.add(
+                models.DreamRunChange(
+                    run_id=run.id,
+                    workspace_name=self.workspace,
+                    kind="created",
+                    conclusion_id=conclusion,
+                    level=document.level,
+                    source_ids=sources,
+                )
+            )
+        self.db.add(
+            models.DreamRunChange(
+                run_id=run.id,
+                workspace_name=self.workspace,
+                kind="removed",
+                conclusion_id=conclusion,
+                level=document.level,
+                content="a copy",
+                session_name=document.session_name,
+            )
+        )
+        await self.db.delete(document)
+        await self.db.commit()
+
     async def live(self) -> dict[str, str]:
         """Every live conclusion's level, by ID."""
         rows = await self.db.execute(
@@ -435,6 +477,23 @@ async def test_a_deleted_link_in_the_chain_is_followed(
     await memory.db.commit()
     removed = await _delete_conclusion_and_compare(client, memory, target, derived=1)
     assert removed == {target, last}
+
+
+async def test_a_link_the_reconciler_swept_is_followed(
+    client: TestClient, memory: Memory
+) -> None:
+    """The middle conclusion's row and its links are gone; only history has them."""
+    target = await memory.conclusion(None)
+    kept = await memory.conclusion(None)
+    middle = await memory.conclusion(None, level="deductive", sources=[target])
+    last = await memory.conclusion(None, level="inductive", sources=[middle])
+    unrelated = await memory.conclusion(None, level="deductive", sources=[kept])
+    await memory.dream_removes(middle, sources=[target])
+    await memory.dream_removes(unrelated, sources=[kept])
+
+    removed = await _delete_conclusion_and_compare(client, memory, target, derived=1)
+    assert removed == {target, last}
+    assert set(await memory.live()) == {kept}
 
 
 async def test_another_workspace_is_not_reached(
