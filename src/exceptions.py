@@ -327,6 +327,14 @@ class UpstreamLLMError(HonchoException):
 
 
 @final
+class DeletionPreviewTimeoutError(HonchoException):
+    """Raised when counting what a delete would remove takes too long."""
+
+    status_code = 503
+    detail = "The deletion preview timed out. Nothing was deleted."
+
+
+@final
 class SearchTimeoutError(HonchoException):
     """Raised when a message search exceeds ``DB.SEARCH_STATEMENT_TIMEOUT_MS``.
 

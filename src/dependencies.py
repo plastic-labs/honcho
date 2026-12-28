@@ -1,7 +1,8 @@
 import uuid
 from contextlib import asynccontextmanager
+from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import settings
@@ -177,3 +178,12 @@ async def service_db(operation_name: str | None = None, *, read_only: bool = Fal
 
 db: AsyncSession = Depends(get_db)
 read_db: AsyncSession = Depends(get_read_db)
+
+
+DeletionDryRun = Annotated[
+    bool,
+    Query(
+        description="Delete nothing, and return how much this request would delete."
+        + " A server older than this parameter ignores it and deletes.",
+    ),
+]

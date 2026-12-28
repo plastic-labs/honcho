@@ -8,6 +8,11 @@ from .collection import (
     record_explicit_documents,
     update_collection_internal_metadata,
 )
+from .deletion_plan import (
+    preview_conclusion_deletion,
+    preview_session_deletion,
+    preview_workspace_deletion,
+)
 from .deriver import (
     cleanup_stale_work_units,
     get_deriver_metrics,
@@ -128,6 +133,10 @@ from .workspace import (
 from .write_receipt import get_receipt
 
 __all__ = [
+    # Deletion previews
+    "preview_conclusion_deletion",
+    "preview_session_deletion",
+    "preview_workspace_deletion",
     "get_workspace_stats",
     "get_active_peers",
     "WorkspaceStats",
