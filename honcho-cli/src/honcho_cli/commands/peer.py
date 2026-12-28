@@ -68,7 +68,7 @@ def list_peers(
 ) -> None:
     """List all peers in the workspace."""
     handle_cmd_flags(json_output=json_output, workspace=workspace)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         raw_peers = _raw_list(client.peers())
@@ -112,7 +112,7 @@ def inspect(
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, peer=peer)
     pid = _get_peer_id(peer_id)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         p, checked = existing_peer(client, pid)
@@ -165,7 +165,7 @@ def card(
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, peer=peer)
     pid = _get_peer_id(peer_id)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         p, _ = existing_peer(client, pid)
@@ -223,7 +223,7 @@ def chat(
         json_output=json_output, workspace=workspace, peer=peer, session=session
     )
     pid = _get_peer_id(None)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
     scope_names = parse_csv_repeatable(scope, kind="scope", flag="--scope")
     session_allowlist = parse_csv_repeatable(
         sessions, kind="session", flag="--sessions"
@@ -280,7 +280,7 @@ def search(
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, peer=peer)
     pid = _get_peer_id(None)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         p, _ = existing_peer(client, pid)
@@ -364,7 +364,7 @@ def get_metadata(
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, peer=peer)
     pid = _get_peer_id(peer_id)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         p, checked = existing_peer(client, pid)
@@ -437,7 +437,7 @@ def representation(
         json_output=json_output, workspace=workspace, peer=peer, session=session
     )
     pid = _get_peer_id(peer_id)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         p, _ = existing_peer(client, pid)
