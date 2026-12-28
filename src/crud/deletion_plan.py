@@ -147,6 +147,7 @@ def _derived_from(workspace_name: str, source_ids: Iterable[str]) -> Select[tupl
       two: once a dream removes a conclusion, the reconciler soon deletes its row and
       links, but what was derived from it stands.
     """
+    source_ids = list(source_ids)
     sources = _array(source_ids)
     link = models.DocumentSource
     document = models.Document
@@ -180,6 +181,9 @@ def _derived_from(workspace_name: str, source_ids: Iterable[str]) -> Select[tupl
             created.tenant_id == models.scoped_tenant_id(),
             created.workspace_name == workspace_name,
             created.kind == "created",
+            # Names a source among these: lets the GIN index pick the rows, which
+            # the unnested ids alone can't.
+            created.source_ids.op("?|")(cast(list(source_ids), ARRAY(TEXT))),
         )
         .subquery("history")
     )

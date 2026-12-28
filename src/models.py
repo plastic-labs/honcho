@@ -1649,6 +1649,13 @@ class DreamRunChange(Base, TenantPartitioned):
             "conclusion_id",
             postgresql_where=text("kind = 'removed'"),
         ),
+        # Deleting a conclusion walks to those derived from it through these links.
+        Index(
+            "ix_dream_run_changes_created_sources",
+            "source_ids",
+            postgresql_using="gin",
+            postgresql_where=text("kind = 'created'"),
+        ),
         # Session deletion removes the copies that session produced.
         Index(
             "ix_dream_run_changes_session",
