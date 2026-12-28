@@ -77,7 +77,7 @@ def list_sessions(
 ) -> None:
     """List sessions in the workspace."""
     handle_cmd_flags(json_output=json_output, workspace=workspace)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     peer = None
     if peer_id:
@@ -172,7 +172,7 @@ def inspect(
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         sess, checked = existing_session(client, sid)
@@ -375,7 +375,7 @@ def view(
     tail = last if last is not None else DEFAULT_PAGE_SIZE
     page_size = size if size is not None else DEFAULT_PAGE_SIZE
 
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         # Read-only: client.session() is a get-or-create POST.
@@ -461,7 +461,7 @@ def context(
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         sess, _ = existing_session(client, sid)
@@ -496,7 +496,7 @@ def summaries(
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         sess, _ = existing_session(client, sid)
@@ -535,7 +535,7 @@ def receipt(
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
-    client, _ = get_client()
+    client, _ = get_client(must_exist=True)
     # Read-only: client.session() is a get-or-create POST, which would recreate
     # a deleted session and hide its receipts. Not existing_session either: a
     # deleted session's receipts still read, as erased. Build the handle directly.
@@ -576,7 +576,7 @@ def delete(
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
     # Before the prompt, and without creating it: client.session() would
     # create a missing session only to delete it.
     try:
@@ -632,7 +632,7 @@ def session_peers(
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         sess, _ = existing_session(client, sid)
@@ -679,10 +679,10 @@ def remove_peers(
 
     handle_cmd_flags(json_output=json_output, workspace=workspace)
     sid = _get_session_id(session_id)
-    client, config = get_client()
-    sess = client.session(sid)
+    client, config = get_client(must_exist=True)
 
     try:
+        sess, _ = existing_session(client, sid)
         sess.remove_peers(list(peer_ids))
         print_result({"session_id": sid, "removed_peers": peer_ids})
     except Exception as e:
@@ -708,7 +708,7 @@ def search(
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         sess, _ = existing_session(client, sid)
@@ -758,7 +758,7 @@ def representation(
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         sess, _ = existing_session(client, sid)
@@ -797,7 +797,7 @@ def get_metadata(
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         sess, checked = existing_session(client, sid)

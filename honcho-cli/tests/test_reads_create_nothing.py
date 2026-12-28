@@ -1,0 +1,231 @@
+"""Commands that only read or delete never create a workspace, session or peer.
+
+Each runs through the real ``get_client`` and SDK client over a mock transport
+that records every request.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+from unittest.mock import patch
+
+import click
+import httpx
+import pytest
+import typer
+from honcho import Honcho
+from honcho_cli.main import app
+from typer.testing import CliRunner
+
+pytestmark = pytest.mark.real_lookup
+
+WS = "ws1"
+GET_OR_CREATE = {
+    "POST /v3/workspaces",
+    f"POST /v3/workspaces/{WS}/sessions",
+    f"POST /v3/workspaces/{WS}/peers",
+    f"POST /v3/workspaces/{WS}/scopes",
+}
+
+#: Every command that must not create, with arguments that reach the server.
+READS_AND_DELETES = {
+    "workspace inspect": [],
+    "workspace outline": [],
+    "workspace chat": ["q"],
+    "workspace search": ["q"],
+    "workspace queue-status": [],
+    "peer list": [],
+    "peer inspect": ["ghost"],
+    "peer card": ["ghost"],
+    "peer chat": ["q", "-p", "ghost"],
+    "peer search": ["q", "-p", "ghost"],
+    "peer get-metadata": ["ghost"],
+    "peer representation": ["ghost"],
+    "session list": [],
+    "session inspect": ["ghost"],
+    "session view": ["ghost"],
+    "session context": ["ghost"],
+    "session summaries": ["ghost"],
+    "session receipt": ["r1", "ghost"],
+    "session peers": ["ghost"],
+    "session search": ["q", "ghost"],
+    "session representation": ["alice", "ghost"],
+    "session get-metadata": ["ghost"],
+    "session delete": ["ghost", "--yes"],
+    "session remove-peers": ["ghost", "alice"],
+    "message list": ["ghost"],
+    "message get": ["m1", "-s", "ghost"],
+    "conclusion list": ["-p", "ghost"],
+    "conclusion search": ["q", "-p", "ghost"],
+    "conclusion get": ["c1"],
+    "conclusion derived": ["c1"],
+    "conclusion delete": ["c1", "-p", "ghost", "--yes"],
+    "scope list": [],
+    "scope inspect": ["ghost"],
+    "scope sessions": ["ghost"],
+    "scope add-sessions": ["ghost", "s1"],
+    "scope remove-session": ["ghost", "s1"],
+    "scope status": ["ghost"],
+    "dream list": [],
+    "dream inspect": ["d1"],
+}
+
+#: Commands that may create, or are covered by tests of their own.
+OTHERS = {
+    "workspace list",
+    "workspace create",
+    "workspace delete",
+    "workspace replay",
+    "peer create",
+    "peer set-metadata",
+    "peer exclude",
+    "peer include",
+    "session create",
+    "session add-peers",
+    "session set-metadata",
+    "session exclude",
+    "session include",
+    "message create",
+    "conclusion create",
+    "scope create",
+}
+
+#: Commands that name a session or peer, which the server says is missing.
+NAMES_A_GHOST = [
+    name
+    for name, args in READS_AND_DELETES.items()
+    # Scopes have no get-or-create read, and a receipt outlives its session.
+    if "ghost" in args and not name.startswith("scope") and name != "session receipt"
+]
+
+
+class Server:
+    """An in-memory API with one workspace at most, and nothing in it."""
+
+    def __init__(self, *, exists: bool = True, scoped_key: bool = False) -> None:
+        self.exists = exists
+        self.scoped_key = scoped_key  # the key cannot list workspaces
+        self.requests: list[str] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        call = f"{request.method} {request.url.path}"
+        self.requests.append(call)
+        if call == "POST /v3/workspaces/list" and self.scoped_key:
+            return httpx.Response(401, json={"detail": "admin key required"})
+        if request.url.path.endswith("/list"):
+            items: list[dict[str, Any]] = []
+            if call == "POST /v3/workspaces/list" and self.exists:
+                items = [
+                    {
+                        "id": WS,
+                        "metadata": {"k": "v"},
+                        "configuration": {},
+                        "created_at": "2026-01-01T00:00:00Z",
+                    }
+                ]
+            page = {"items": items, "total": len(items), "page": 1, "size": 50}
+            return httpx.Response(200, json={**page, "pages": 1})
+        return httpx.Response(404, json={"detail": "not found"})
+
+    @property
+    def created(self) -> list[str]:
+        return [r for r in self.requests if r in GET_OR_CREATE]
+
+    def honcho(self, **kwargs: Any) -> Honcho:
+        url = str(kwargs["base_url"])
+        client = httpx.Client(transport=httpx.MockTransport(self), base_url=url)
+        return Honcho(**kwargs, http_client=client)
+
+
+@pytest.fixture(autouse=True)
+def _config(tmp_path, monkeypatch):
+    f = tmp_path / "config.json"
+    f.write_text(json.dumps({"apiKey": "k", "environmentUrl": "http://honcho.test"}))
+    monkeypatch.setattr("honcho_cli.config.CONFIG_DIR", tmp_path)
+    monkeypatch.setattr("honcho_cli.config.CONFIG_FILE", f)
+    monkeypatch.setattr("honcho_cli.commands.setup.CONFIG_FILE", f)
+    for name in [k for k in os.environ if k.startswith("HONCHO_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("HONCHO_WORKSPACE_ID", WS)
+
+
+def _run(server: Server, *args: str):
+    with (
+        patch("honcho_cli.common.Honcho", server.honcho),
+        patch("honcho_cli.commands.setup.Honcho", server.honcho),
+        patch("honcho_cli.commands.workspace.Honcho", server.honcho),
+    ):
+        return CliRunner().invoke(app, [*args, "--json"])
+
+
+def _run_named(server: Server, name: str):
+    return _run(server, *name.split(), *READS_AND_DELETES[name])
+
+
+def test_every_command_is_listed():
+    """A new command has to be sorted into one of the two lists above."""
+    root = typer.main.get_command(app)
+    assert isinstance(root, click.Group)
+    groups = {name.split()[0] for name in READS_AND_DELETES}
+    commands = {
+        f"{group} {name}"
+        for group in groups
+        for name in root.commands[group].commands  # pyright: ignore[reportAttributeAccessIssue]
+    }
+    assert commands == READS_AND_DELETES.keys() | OTHERS
+
+
+@pytest.mark.parametrize("name", READS_AND_DELETES)
+def test_missing_workspace_is_not_found(name):
+    server = Server(exists=False)
+    result = _run_named(server, name)
+    assert result.exit_code == 1, result.output
+    assert "WORKSPACE_NOT_FOUND" in result.output
+    assert server.requests == ["POST /v3/workspaces/list"]
+
+
+@pytest.mark.parametrize("name", NAMES_A_GHOST)
+def test_missing_session_or_peer_is_not_created(name):
+    server = Server()
+    result = _run_named(server, name)
+    assert result.exit_code == 1, result.output
+    assert "NOT_FOUND" in result.output
+    assert server.created == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    # Reading a workspace's settings without listing workspaces is a
+    # get-or-create, the only one a scoped key still sends.
+    [name for name in READS_AND_DELETES if name != "workspace inspect"],
+)
+def test_scoped_key_never_creates(name):
+    """With a key that cannot list workspaces, the server answers the read.
+
+    It can still list this workspace's sessions and peers.
+    """
+    server = Server(exists=False, scoped_key=True)
+    _run_named(server, name)
+    assert server.created == []
+    assert len(server.requests) > 1
+
+
+def test_workspace_inspect_reads_settings_from_the_list():
+    server = Server()
+    result = _run(server, "workspace", "inspect", WS)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["metadata"] == {"k": "v"}
+    assert server.created == []
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_doctor_creates_nothing(exists, monkeypatch):
+    monkeypatch.setenv("HONCHO_PEER_ID", "ghost")
+    server = Server(exists=exists)
+    result = _run(server, "doctor")
+    checks = {c["check"]: c for c in json.loads(result.stdout)["checks"]}
+    assert checks["Workspace reachable"]["ok"] is exists
+    assert checks["Peer exists"]["ok"] is False
+    assert server.created == []

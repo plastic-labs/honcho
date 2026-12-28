@@ -38,6 +38,11 @@ from honcho_cli.config import (
     OAuthTokens,
     identity_headers,
 )
+from honcho_cli.lookup import (
+    existing_peer,
+    existing_workspace,
+    never_create_workspace,
+)
 from honcho_cli.output import print_error, print_result, set_json_mode, use_json
 
 _console = Console(stderr=True)
@@ -470,7 +475,12 @@ def doctor(
                 workspace_id=config.workspace_id,
                 default_headers=identity_headers(),
             )
-            client.get_configuration()
+            # Without creating it. A key that can't list workspaces gets the
+            # answer from the session list instead.
+            found = existing_workspace(client)
+            never_create_workspace(client)
+            if found is None:
+                client.sessions()
             ws_ok = True
             _add("Workspace reachable", True, config.workspace_id)
         except Exception as e:
@@ -489,7 +499,7 @@ def doctor(
     if config.peer_id:
         if ws_ok and client is not None:
             try:
-                client.peer(config.peer_id).get_card()
+                existing_peer(client, config.peer_id)[0].get_card()
                 _add("Peer exists", True, config.peer_id)
             except Exception as e:
                 _add("Peer exists", False, f"{config.peer_id}: {e}")
