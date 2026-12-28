@@ -191,5 +191,6 @@ What stays:
 
 Session and workspace deletion accept any key scoped to that workspace — an
 admin key is not required. Deleting a session additionally accepts a
-session-scoped key. That delete also removes the derived conclusions described
-above, which are stored outside the session, and its dry run counts them.
+session-scoped key, as long as no conclusion outside the session rests on it. Once
+one does, the delete would reach the rest of the workspace's memory, so it takes a
+workspace or admin key; a session-scoped key gets a 401, on the dry run too.

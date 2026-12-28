@@ -16,6 +16,7 @@ from src.config import settings
 from src.crud import deletion_plan
 from src.db import tenant_context
 from src.exceptions import DeletionPreviewTimeoutError
+from src.security import JWTParams, create_jwt
 
 
 class Memory:
@@ -765,3 +766,44 @@ async def test_another_tenants_conclusions_are_not_reached(
     assert result.conclusions_deleted == 2
     live = await db.execute(text("SELECT id FROM documents WHERE deleted_at IS NULL"))
     assert {row.id for row in live} == set(ids["tenant-b"].values())
+
+
+async def test_a_session_key_cannot_delete_or_count_beyond_its_session(
+    client: TestClient, memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings.AUTH, "USE_AUTH", True)
+    monkeypatch.setattr(settings.AUTH, "JWT_SECRET", "test-secret")
+    reaching, messages = await memory.session(messages=1)
+    contained, _ = await memory.session(messages=1)
+    other, other_messages = await memory.session(messages=1)
+    # Stored under another session, but drawn from the first one's messages.
+    await memory.conclusion(other, cites=[messages[0], other_messages[0]])
+    await memory.conclusion(contained)
+    before = await memory.snapshot()
+
+    def headers(session: str | None) -> dict[str, str]:
+        params = JWTParams(w=memory.workspace, s=session)
+        return {"Authorization": f"Bearer {create_jwt(params)}"}
+
+    path = f"{memory.url}/sessions/{reaching}"
+    for dry_run in (True, False):
+        response = client.delete(
+            path,
+            params={"dry_run": "true"} if dry_run else None,
+            headers=headers(reaching),
+        )
+        assert response.status_code == 401, response.text
+    assert await memory.snapshot() == before
+
+    # Within its own session the key still works: nothing outside rests on it.
+    response = client.delete(
+        f"{memory.url}/sessions/{contained}", headers=headers(contained)
+    )
+    assert response.status_code == 202, response.text
+
+    # A workspace key reaches the same preview and the same delete.
+    response = client.delete(path, params={"dry_run": "true"}, headers=headers(None))
+    assert response.status_code == 200, response.text
+    assert response.json()["would_delete"]["conclusions"]["derived"] == 1
+    response = client.delete(path, headers=headers(None))
+    assert response.status_code == 202, response.text

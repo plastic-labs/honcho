@@ -1961,7 +1961,7 @@
           "sessions"
         ],
         "summary": "Delete Session",
-        "description": "Delete a Session, its messages, and the conclusions drawn from them, including\nconclusions stored elsewhere that were derived from those.\n\nThe Session is marked as inactive immediately and returns 202 Accepted. The actual\ndeletion of all related data happens asynchronously via the queue with retry support.\n\nThis action cannot be undone.\n\nWith `dry_run=true`, nothing is deleted and the response counts what would be.",
+        "description": "Delete a Session, its messages, and the conclusions drawn from them, including\nconclusions stored elsewhere that were derived from those.\n\nThe Session is marked as inactive immediately and returns 202 Accepted. The actual\ndeletion of all related data happens asynchronously via the queue with retry support.\n\nThis action cannot be undone.\n\nWith `dry_run=true`, nothing is deleted and the response counts what would be.\n\nA key scoped to this session may delete it only while no conclusion outside the\nsession rests on it. Past that the delete reaches the rest of the workspace's\nmemory, so it takes a workspace or admin key, with or without `dry_run`.",
         "operationId": "delete_session_v3_workspaces__workspace_id__sessions__session_id__delete",
         "security": [
           {

@@ -448,14 +448,14 @@ async def update_session(
     "/{session_id}",
     status_code=202,
     responses={200: {"model": schemas.DeletionPreview, "description": "Dry run"}},
-    dependencies=[
-        Depends(require_auth(workspace_name="workspace_id", session_name="session_id"))
-    ],
 )
 async def delete_session(
     workspace_id: str = Path(...),
     session_id: str = Path(...),
     dry_run: DeletionDryRun = False,
+    jwt_params: JWTParams = Depends(
+        require_auth(workspace_name="workspace_id", session_name="session_id")
+    ),
     db: AsyncSession = db,
 ):
     """
@@ -468,11 +468,20 @@ async def delete_session(
     This action cannot be undone.
 
     With `dry_run=true`, nothing is deleted and the response counts what would be.
+
+    A key scoped to this session may delete it only while no conclusion outside the
+    session rests on it. Past that the delete reaches the rest of the workspace's
+    memory, so it takes a workspace or admin key, with or without `dry_run`.
     """
-    if dry_run:
+    if dry_run or jwt_params.s is not None:
         await crud.get_session(db, session_id, workspace_id)
         preview = await crud.preview_session_deletion(db, workspace_id, session_id)
-        return JSONResponse(preview.model_dump(mode="json", exclude_none=True))
+        if jwt_params.s is not None and preview.would_delete.conclusions.derived:
+            raise AuthenticationException(
+                "Deleting this session reaches conclusions outside it and requires a workspace-level key"
+            )
+        if dry_run:
+            return JSONResponse(preview.model_dump(mode="json", exclude_none=True))
 
     try:
         # Mark session as inactive immediately (fast operation)
