@@ -238,7 +238,10 @@ async def _session_closure(
     """The conclusions stored under a session, and everything its deletion reaches.
 
     That is those, the conclusions citing its messages, and all derived from either.
+    A conclusion a dream removed still counts as the session's: its row is gone, but
+    Representation History names the session, and what it supported stands.
     """
+    change = models.DreamRunChange
     citation = models.ConclusionSourceMessage
     message = models.Message
     await _bound_statement(db)
@@ -268,7 +271,20 @@ async def _session_closure(
             )
         )
     )
-    return stored, await _closure(db, workspace_name, stored | citing)
+    await _bound_statement(db)
+    removed = {
+        conclusion_id
+        for conclusion_id in await db.scalars(
+            select(change.conclusion_id).where(
+                change.tenant_id == models.scoped_tenant_id(),
+                change.workspace_name == workspace_name,
+                change.session_name == session_name,
+                change.kind == "removed",
+            )
+        )
+        if conclusion_id is not None
+    }
+    return stored, await _closure(db, workspace_name, stored | citing | removed)
 
 
 async def session_derived_conclusion_ids(
@@ -280,6 +296,31 @@ async def session_derived_conclusion_ids(
     """
     stored, closure = await _session_closure(db, workspace_name, session_name)
     return list(closure - stored)
+
+
+async def lock_session_conclusions(
+    db: AsyncSession, workspace_name: str, session_name: str, derived_ids: list[str]
+) -> None:
+    """Lock every conclusion a session's deletion will write, in id order.
+
+    It writes the derived ones and then the session's own, which are not in one id
+    order. Without this it could deadlock with a conclusion delete, or with the
+    deletion of a session whose conclusions cite this one's messages.
+    """
+    document = models.Document
+    await db.execute(
+        select(document.id)
+        .where(
+            document.tenant_id == models.scoped_tenant_id(),
+            document.workspace_name == workspace_name,
+            or_(
+                document.session_name == session_name,
+                document.id == _array(derived_ids),
+            ),
+        )
+        .order_by(document.id)
+        .with_for_update()
+    )
 
 
 async def soft_delete_conclusions(

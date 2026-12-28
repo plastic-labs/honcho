@@ -182,10 +182,14 @@ What stays:
   through the API without a `session_id`. List and delete them directly.
 - **Conclusions derived by work already running.** A dream that read the session
   before the delete can still write a conclusion afterwards.
-- **Peer cards.** They can repeat a deleted fact until they are next rebuilt.
+- **Conclusions whose link to the session is gone.** See
+  [Deleting a conclusion](#deleting-a-conclusion).
+- **Peer cards.** A delete doesn't change them, and later updates can carry a deleted
+  fact forward. Set the card yourself to correct it.
 
 ## Permissions
 
 Session and workspace deletion accept any key scoped to that workspace — an
 admin key is not required. Deleting a session additionally accepts a
-session-scoped key.
+session-scoped key. That delete also removes the derived conclusions described
+above, which are stored outside the session, and its dry run counts them.

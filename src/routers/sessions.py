@@ -459,7 +459,8 @@ async def delete_session(
     db: AsyncSession = db,
 ):
     """
-    Delete a Session, its messages, and the conclusions drawn from them.
+    Delete a Session, its messages, and the conclusions drawn from them, including
+    conclusions stored elsewhere that were derived from those.
 
     The Session is marked as inactive immediately and returns 202 Accepted. The actual
     deletion of all related data happens asynchronously via the queue with retry support.

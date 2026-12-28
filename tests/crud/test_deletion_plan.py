@@ -1,5 +1,6 @@
 """`dry_run` on the delete routes: it counts what the delete removes, and removes nothing."""
 
+import asyncio
 from collections import Counter
 from typing import Any
 
@@ -8,7 +9,7 @@ from fastapi.testclient import TestClient
 from nanoid import generate as generate_nanoid
 from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src import crud, models
 from src.config import settings
@@ -57,8 +58,10 @@ class Memory:
         sources: list[str] | None = None,
         cites: list[str] | None = None,
         legacy: dict[str, Any] | None = None,
+        conclusion_id: str | None = None,
     ) -> str:
         document = models.Document(
+            id=conclusion_id or str(generate_nanoid()),
             workspace_name=self.workspace,
             observer=self.peer,
             observed=self.peer,
@@ -618,6 +621,51 @@ async def test_a_session_takes_what_rests_on_it_elsewhere(
     assert list(copies) == [kept]
 
 
+async def test_a_session_takes_what_rested_on_a_conclusion_a_dream_removed(
+    client: TestClient, memory: Memory
+) -> None:
+    session, _ = await memory.session()
+    stored = await memory.conclusion(session)
+    derived = await memory.conclusion(None, level="deductive", sources=[stored])
+    await memory.dream_removes(stored)
+
+    preview = await _preview(client, memory, f"/sessions/{session}")
+    assert preview["conclusions"] == _conclusions({derived: "deductive"}, derived=1)
+    result = await crud.delete_session(memory.db, memory.workspace, session)
+    assert result.conclusions_deleted == 1
+    assert await memory.live() == {}
+
+
+async def test_a_session_delete_locks_conclusions_in_id_order(
+    memory: Memory, db_engine: AsyncEngine
+) -> None:
+    """Another writer that locks in id order gets past it, not into a deadlock."""
+    session, _ = await memory.session()
+    first = await memory.conclusion(session, conclusion_id="A" * 21)
+    last = await memory.conclusion(
+        None, level="deductive", sources=[first], conclusion_id="z" * 21
+    )
+    lock = text("SELECT id FROM documents WHERE id = :id FOR UPDATE")
+    async with AsyncSession(db_engine) as other:
+        await other.execute(lock, {"id": first})
+        deletion = asyncio.create_task(
+            crud.delete_session(memory.db, memory.workspace, session)
+        )
+        waiting = text(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
+            + " AND datname = current_database()"
+        )
+        # Autocommit: a transaction would keep seeing its first read of this view.
+        async with asyncio.timeout(10), db_engine.connect() as watcher:
+            await watcher.execution_options(isolation_level="AUTOCOMMIT")
+            while not await watcher.scalar(waiting):
+                await asyncio.sleep(0.02)
+        await other.execute(lock, {"id": last})
+        await other.rollback()
+        result = await deletion
+    assert result.conclusions_deleted == 2
+
+
 async def test_a_session_of_the_same_name_in_another_workspace_is_untouched(
     client: TestClient, memory: Memory
 ) -> None:
@@ -686,7 +734,6 @@ async def test_another_tenants_conclusions_are_not_reached(
                 observer=peer,
                 observed=peer,
                 content=name,
-                embedding=[0.1] * 1536,
                 session_name=stored_in,
                 tenant_id=tenant,
             )
