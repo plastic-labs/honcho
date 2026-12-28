@@ -27,6 +27,7 @@ from honcho_cli.config import (
     get_client_kwargs,
     identity_headers,
 )
+from honcho_cli.lookup import existing_workspace, never_create_workspace
 from honcho_cli.output import print_error, set_json_mode
 from honcho_cli.validation import validate_resource_id
 
@@ -123,13 +124,17 @@ def maybe_refresh_token(config: CLIConfig) -> None:
     raise typer.Exit(1)
 
 
-def get_client(*, require_workspace: bool = True):
+def get_client(*, require_workspace: bool = True, must_exist: bool = False):
     """Create a Honcho client from resolved config.
 
     By default, refuses to build a client when no workspace is scoped — the
     SDK's get-or-create semantics would otherwise silently operate on an empty
     workspace. Commands that legitimately run without a workspace (e.g.
     ``workspace list``) pass ``require_workspace=False``.
+
+    Commands that only read or delete pass ``must_exist=True``: a missing
+    workspace is then a ``WORKSPACE_NOT_FOUND`` error, and the client never
+    creates one.
     """
     config = get_resolved_config()
     if require_workspace and not config.workspace_id:
@@ -139,7 +144,17 @@ def get_client(*, require_workspace: bool = True):
         )
         raise typer.Exit(1)
     maybe_refresh_token(config)
-    return Honcho(**get_client_kwargs(config)), config
+    client = Honcho(**get_client_kwargs(config))
+    if must_exist:
+        # Imported here because the commands import this module.
+        from honcho_cli.commands.workspace import _handle_error
+
+        try:
+            existing_workspace(client)
+        except Exception as e:
+            _handle_error(e, "workspace", config.workspace_id)
+        never_create_workspace(client)
+    return client, config
 
 
 def same_instance(url_a: str, url_b: str) -> bool:
