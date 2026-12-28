@@ -78,7 +78,7 @@ It can set `workspace`, `peerName`, `aiPeer`, `baseUrl`, `apiKey`, `dashboardUrl
 - The file is trusted, including its `baseUrl`, `apiKey` and `dashboardUrl`, so a developer can switch servers and keys between projects. **Don't commit it**: add `.honcho/` to `.gitignore`. It can hold a key, and everyone who clones the project would send their memory to its server. The other way round, a project you download can bring its own file, and the `localWarnings` notice is the only sign of it.
 - Those three settings are ignored in a file reached through a symlink, and on Windows in one outside the home folder. `routingRefused` says why, and the other settings still apply.
 - A `hosts.<host>` block that names its own server doesn't inherit the flat `apiKey` or `dashboardUrl`.
-- `localWarnings(local, globalUrl)` returns what to show at session start: memory going to another server, or refused server settings.
+- `localWarnings(local, globalUrl)` returns what to show at session start: memory going to another server, the file's own `apiKey` in use on the global server, or refused server settings.
 - A file that can't be read sets `invalid` and gives no settings. Memory meant for its own workspace would otherwise land in the shared one, so a plugin should pause rather than carry on.
 
 Where the folder is one the agent can write to, pass `fields` to limit what it accepts, for example `fields: ['workspace', 'aiPeer']`. Anything else the file sets is listed in `ignored`.

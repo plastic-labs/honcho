@@ -278,14 +278,18 @@ export function routingRefused(
 /**
  * What a plugin should tell the user at session start about a folder file:
  * it sends memory to another server than `globalUrl` (the one the global config
- * uses), or its server settings were refused.
+ * uses) or to another account on that server, or its server settings were refused.
  */
 export function localWarnings(local: LocalConfig, globalUrl: string): string[] {
   const warnings: string[] = []
-  const { baseUrl } = local.settings
+  const { baseUrl, apiKey } = local.settings
   if (baseUrl && !sameServerUrl(baseUrl, globalUrl))
     warnings.push(
       `${local.path} sends this project's memory to ${baseUrl}, not ${globalUrl}.`
+    )
+  else if (apiKey)
+    warnings.push(
+      `${local.path} has its own API key, so this project's memory goes to that key's account unless HONCHO_API_KEY is set.`
     )
   if (local.routingRefused)
     warnings.push(

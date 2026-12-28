@@ -386,4 +386,14 @@ describe('warnings', () => {
     ])
     expect(localWarnings(found, `${LOCAL}/`)).toEqual([])
   })
+
+  test("names the file's own key on the global server, but not a plain workspace", () => {
+    expect(localWarnings(local({ apiKey: 'k' }), CLOUD)).toEqual([
+      expect.stringContaining('has its own API key'),
+    ])
+    expect(
+      localWarnings(local({ apiKey: 'k', baseUrl: LOCAL }), CLOUD)
+    ).toEqual([expect.stringContaining(`memory to ${LOCAL}`)])
+    expect(localWarnings(local({ workspace: 'w' }), CLOUD)).toEqual([])
+  })
 })
