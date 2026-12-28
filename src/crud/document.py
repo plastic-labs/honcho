@@ -21,7 +21,7 @@ from src.crud.collection import (
     record_explicit_documents,
 )
 from src.crud.deletion_plan import (
-    conclusion_closure_ids,
+    lock_conclusion_closure,
     require_deletable_conclusion,
     soft_delete_conclusions,
 )
@@ -1365,9 +1365,17 @@ async def delete_documents(
     if session_name is not None:
         conditions.append(models.Document.session_name == session_name)
 
+    # Locked in id order, as a user's conclusion delete locks its closure: the two
+    # overlap, and a plain `IN (...)` update would lock in scan order.
+    locked_in_order = (
+        select(models.Document.id)
+        .where(*conditions)
+        .order_by(models.Document.id)
+        .with_for_update()
+    )
     stmt = (
         update(models.Document)
-        .where(*conditions)
+        .where(models.Document.id.in_(locked_in_order))
         .values(deleted_at=func.now())
         .returning(
             models.Document.id,
@@ -1424,7 +1432,7 @@ async def delete_document_by_id(
             deleted, nor a history copy with this ID
     """
     await require_deletable_conclusion(db, workspace_name, document_id)
-    ids = await conclusion_closure_ids(db, workspace_name, document_id)
+    ids = await lock_conclusion_closure(db, workspace_name, document_id)
     deleted = await soft_delete_conclusions(db, workspace_name, ids)
 
     # After the documents, the order a dream takes them in when it removes one.

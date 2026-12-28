@@ -178,16 +178,31 @@ To remove those, list and delete them directly:
 
 <CodeGroup>
 ```python Python
+from honcho import NotFoundError
+
 for conclusion in alice.conclusions.list():
-    alice.conclusions.delete(conclusion.id)
+    try:
+        alice.conclusions.delete(conclusion.id)
+    except NotFoundError:
+        pass  # an earlier delete in this loop already took it
 ```
 
 ```typescript TypeScript
+import { NotFoundError } from "@honcho-ai/sdk";
+
 for (const conclusion of await alice.conclusions.list()) {
-  await alice.conclusions.delete(conclusion.id);
+  try {
+    await alice.conclusions.delete(conclusion.id);
+  } catch (error) {
+    if (!(error instanceof NotFoundError)) throw error;
+    // an earlier delete in this loop already took it
+  }
 }
 ```
 </CodeGroup>
+
+Deleting a conclusion also deletes what was derived from it, so a later id in the
+list may already be gone: see [Deleting a conclusion](#deleting-a-conclusion).
 
 Deleting the whole workspace removes conclusions at every level and needs no
 follow-up.

@@ -222,6 +222,37 @@ async def conclusion_closure_ids(
     return list(await _closure(db, workspace_name, [conclusion_id]))
 
 
+async def lock_conclusion_closure(
+    db: AsyncSession, workspace_name: str, conclusion_id: str
+) -> list[str]:
+    """A conclusion's closure, with its live rows locked in id order.
+
+    The closure is read before it is locked, so a conclusion committed in between
+    that names a locked one as a source is missed. The closure is read again after
+    each lock and the new ids locked, until a read finds nothing new. One committed
+    after the final read is still missed: that takes a creation that refuses a
+    deleted source.
+    """
+    document = models.Document
+    ids = await _closure(db, workspace_name, [conclusion_id])
+    while True:
+        await db.execute(
+            select(document.id)
+            .where(
+                document.tenant_id == models.scoped_tenant_id(),
+                document.workspace_name == workspace_name,
+                document.id == _array(sorted(ids)),
+                document.deleted_at.is_(None),
+            )
+            .order_by(document.id)
+            .with_for_update(key_share=True)
+        )
+        wider = await _closure(db, workspace_name, ids)
+        if wider == ids:
+            return sorted(ids)
+        ids = wider
+
+
 async def require_deletable_conclusion(
     db: AsyncSession, workspace_name: str, conclusion_id: str
 ) -> None:
