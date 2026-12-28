@@ -13,7 +13,7 @@ from src import config, crud, schemas
 from src.cache.client import safe_cache_delete
 from src.crud.message import get_peer_session_names
 from src.crud.session import session_cache_key
-from src.dependencies import db, deletion_dry_run, read_db
+from src.dependencies import DeletionDryRun, db, read_db
 from src.deriver.enqueue import enqueue_deletion
 from src.embedding_client import embedding_client
 from src.exceptions import (
@@ -455,7 +455,7 @@ async def update_session(
 async def delete_session(
     workspace_id: str = Path(...),
     session_id: str = Path(...),
-    dry_run: bool = Depends(deletion_dry_run),
+    dry_run: DeletionDryRun = False,
     db: AsyncSession = db,
 ):
     """

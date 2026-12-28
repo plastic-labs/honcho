@@ -61,8 +61,8 @@ A dry run fails wherever the delete would: `404` if the target doesn't exist, an
 response. The counts are a snapshot, so messages and conclusions written before
 the real delete runs can change them.
 
-These three endpoints reject any other query parameter with a `422`, so a
-misspelled `dry_run` never deletes by accident.
+Unknown query parameters are ignored, so a misspelled `dry_run` **performs the
+delete**.
 
 ## Deleting a session
 

@@ -6,7 +6,7 @@ from fastapi_pagination.bases import AbstractParams
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, schemas
-from src.dependencies import db, deletion_dry_run, read_db
+from src.dependencies import DeletionDryRun, db, read_db
 from src.exceptions import ResourceNotFoundException, ValidationException
 from src.security import require_auth
 from src.telemetry.events import EmbeddingCallPurpose
@@ -176,7 +176,7 @@ async def get_conclusion(
 async def delete_conclusion(
     workspace_id: str = Path(...),
     conclusion_id: str = Path(...),
-    dry_run: bool = Depends(deletion_dry_run),
+    dry_run: DeletionDryRun = False,
     db: AsyncSession = db,
 ) -> JSONResponse | None:
     """

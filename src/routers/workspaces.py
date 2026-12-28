@@ -15,7 +15,7 @@ from src.config import settings
 from src.crud.ingest_dry_run import end_dry_run
 from src.crud.message import get_peer_session_names
 from src.crud.outline import get_outline_rows
-from src.dependencies import db, deletion_dry_run, read_db, tracked_db
+from src.dependencies import DeletionDryRun, db, read_db, tracked_db
 from src.deriver.enqueue import enqueue_deletion, enqueue_dream
 from src.dialectic.chat import workspace_chat, workspace_chat_stream
 from src.exceptions import (
@@ -169,7 +169,7 @@ async def update_workspace(
 )
 async def delete_workspace(
     workspace_id: str = Path(...),
-    dry_run: bool = Depends(deletion_dry_run),
+    dry_run: DeletionDryRun = False,
     db: AsyncSession = db,
 ):
     """

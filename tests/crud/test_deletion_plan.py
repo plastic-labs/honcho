@@ -60,7 +60,6 @@ class Memory:
             observer=self.peer,
             observed=self.peer,
             content=str(generate_nanoid()),
-            embedding=[0.1] * 1536,
             session_name=session,
             level=level,
             **(legacy or {}),
@@ -274,29 +273,30 @@ async def test_preview_of_a_missing_or_deleted_target_is_a_404(
         assert client.delete(url, params={"dry_run": "true"}).status_code == 404
 
 
-@pytest.mark.parametrize(
-    "query",
-    [
-        "dryrun=true",
-        "dryRun=true",
-        "dry-run=true",
-        "DRY_RUN=true",
-        "dry_run=true&x=1",
-        "dry_run=true&dry_run=false",
-        "dry_run=perhaps",
-        "dry_run=",
-    ],
-)
-async def test_a_misspelled_dry_run_deletes_nothing(
-    client: TestClient, memory: Memory, query: str
+async def test_an_unreadable_dry_run_deletes_nothing(
+    client: TestClient, memory: Memory
 ) -> None:
     session, _ = await memory.session(messages=1)
     conclusion = await memory.conclusion(session)
     before = await memory.snapshot()
     for path in (f"/sessions/{session}", f"/conclusions/{conclusion}", ""):
-        response = client.delete(f"{memory.url}{path}?{query}")
-        assert response.status_code == 422, (path, response.text)
+        for value in ("perhaps", ""):
+            response = client.delete(f"{memory.url}{path}?dry_run={value}")
+            assert response.status_code == 422, (path, response.text)
     assert await memory.snapshot() == before
+
+
+async def test_other_query_parameters_are_ignored(
+    client: TestClient, memory: Memory
+) -> None:
+    """The SDKs add their `default_query` to every request, deletes included."""
+    session, _ = await memory.session()
+    conclusion = await memory.conclusion(session)
+    url = f"{memory.url}/conclusions/{conclusion}"
+    preview = client.delete(url, params={"dry_run": "true", "team": "a"})
+    assert preview.status_code == 200
+    assert client.delete(url, params={"team": "a"}).status_code == 204
+    assert await memory.live() == {}
 
 
 async def test_dry_run_false_deletes(client: TestClient, memory: Memory) -> None:
