@@ -18,7 +18,7 @@ delete, no trash, and no restore.
 
 **Peers and individual messages cannot be deleted.** To remove a peer's data,
 delete the sessions it participated in, then delete its remaining conclusions
-(see [Conclusions outlive their sessions](#conclusions-outlive-their-sessions)).
+(see [What a session delete does to conclusions](#what-a-session-delete-does-to-conclusions)).
 To remove a peer from one conversation without deleting anything, use
 [remove peers from session](/v3/api-reference/endpoint/sessions/remove-peers-from-session)
 instead.
@@ -42,9 +42,9 @@ curl -X DELETE "$HONCHO_URL/v3/workspaces/my-app/sessions/session-1?dry_run=true
     "messages": 200,
     "conclusions": {
       "total": 1633,
-      "direct": 1633,
-      "derived": 0,
-      "by_level": {"explicit": 1633}
+      "direct": 1621,
+      "derived": 12,
+      "by_level": {"explicit": 1400, "deductive": 200, "inductive": 33}
     }
   }
 }
@@ -73,7 +73,7 @@ curl -X DELETE "$HONCHO_URL/v3/workspaces/my-app/sessions/session-1" \
 
 The session is marked inactive immediately and the endpoint returns `202
 Accepted`. The cascade — messages, message embeddings, queued reasoning work,
-session-scoped conclusions, and peer associations — is processed in the
+conclusions, and peer associations — is processed in the
 background with retries.
 
 Because the work is asynchronous, a `202` means *accepted*, not *finished*. The
@@ -161,35 +161,28 @@ await honcho.deleteWorkspace("my-app");
 Deleting a workspace removes every peer, session, message, conclusion,
 collection, embedding, webhook endpoint, and queued task belonging to it.
 
-## Conclusions outlive their sessions
+## What a session delete does to conclusions
 
-This is the most common surprise. Deleting a session does **not** erase
-everything Honcho learned in it.
+Deleting a session removes what Honcho learned from it:
 
-- **Explicit conclusions** — direct facts drawn from messages — are tied to the
-  session they came from and are deleted with it.
-- **Derived conclusions** (deductive, inductive, contradiction) are consolidations
-  that may draw on several sessions. They are stored at the workspace level with
-  no owning session, so they survive session deletion and stay in the peer's
-  [representation](/v3/documentation/core-concepts/representation).
+- **Conclusions stored under the session**, such as the direct facts drawn from its
+  messages.
+- **Derived conclusions** (deductive, inductive, contradiction) that rest on any of
+  those, or that cite one of the session's messages. They are stored at the
+  workspace level and may draw on several sessions. They go even if their other
+  sources remain, because their text may still state something from the deleted
+  session.
 
-To remove those, list and delete them directly:
+[Preview the delete](#previewing-a-delete) to see how many of each would go: they are
+counted as `direct` and `derived`.
 
-<CodeGroup>
-```python Python
-for conclusion in alice.conclusions.list():
-    alice.conclusions.delete(conclusion.id)
-```
+What stays:
 
-```typescript TypeScript
-for (const conclusion of await alice.conclusions.list()) {
-  await alice.conclusions.delete(conclusion.id);
-}
-```
-</CodeGroup>
-
-Deleting the whole workspace removes conclusions at every level and needs no
-follow-up.
+- **Conclusions with no recorded link to the session**, including those written
+  through the API without a `session_id`. List and delete them directly.
+- **Conclusions derived by work already running.** A dream that read the session
+  before the delete can still write a conclusion afterwards.
+- **Peer cards.** They can repeat a deleted fact until they are next rebuilt.
 
 ## Permissions
 

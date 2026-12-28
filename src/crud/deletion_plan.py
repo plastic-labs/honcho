@@ -222,6 +222,66 @@ async def conclusion_closure_ids(
     return list(await _closure(db, workspace_name, [conclusion_id]))
 
 
+def _stored_under_session(
+    workspace_name: str, session_name: str
+) -> ColumnElement[bool]:
+    return and_(
+        models.Document.tenant_id == models.scoped_tenant_id(),
+        models.Document.workspace_name == workspace_name,
+        models.Document.session_name == session_name,
+    )
+
+
+async def _session_closure(
+    db: AsyncSession, workspace_name: str, session_name: str
+) -> tuple[set[str], set[str]]:
+    """The conclusions stored under a session, and everything its deletion reaches.
+
+    That is those, the conclusions citing its messages, and all derived from either.
+    """
+    citation = models.ConclusionSourceMessage
+    message = models.Message
+    await _bound_statement(db)
+    stored = set(
+        await db.scalars(
+            select(models.Document.id).where(
+                _stored_under_session(workspace_name, session_name)
+            )
+        )
+    )
+    await _bound_statement(db)
+    citing = set(
+        await db.scalars(
+            select(citation.conclusion_id)
+            .join(
+                message,
+                and_(
+                    message.tenant_id == citation.tenant_id,
+                    message.public_id == citation.message_id,
+                ),
+            )
+            .where(
+                citation.tenant_id == models.scoped_tenant_id(),
+                citation.workspace_name == workspace_name,
+                message.workspace_name == workspace_name,
+                message.session_name == session_name,
+            )
+        )
+    )
+    return stored, await _closure(db, workspace_name, stored | citing)
+
+
+async def session_derived_conclusion_ids(
+    db: AsyncSession, workspace_name: str, session_name: str
+) -> list[str]:
+    """The conclusions a session's deletion reaches that aren't stored under it.
+
+    Read it before deleting the session's messages: their citations go with them.
+    """
+    stored, closure = await _session_closure(db, workspace_name, session_name)
+    return list(closure - stored)
+
+
 async def soft_delete_conclusions(
     db: AsyncSession, workspace_name: str, conclusion_ids: list[str]
 ) -> list[tuple[str, str, str]]:
@@ -267,12 +327,9 @@ async def preview_session_deletion(
             models.Message.workspace_name == workspace_name,
             models.Message.session_name == session_name,
         )
+        _, closure = await _session_closure(db, workspace_name, session_name)
         conclusions = await _count_conclusions(
-            db,
-            and_(
-                models.Document.workspace_name == workspace_name,
-                models.Document.session_name == session_name,
-            ),
+            db, _stored_under_session(workspace_name, session_name), closure
         )
     return schemas.DeletionPreview(
         target=schemas.DeletionTarget(type="session", id=session_name),

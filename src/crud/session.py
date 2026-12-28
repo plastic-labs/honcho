@@ -41,11 +41,19 @@ from src.cache.client import (
     safe_cache_set,
 )
 from src.config import settings
+from src.crud.collection import invalidate_collection_cache
+from src.crud.deletion_plan import (
+    session_derived_conclusion_ids,
+    soft_delete_conclusions,
+)
 from src.crud.deriver import (
     active_queue_session_match,
     delete_queue_items_and_claims,
 )
-from src.crud.dream_history import delete_session_history
+from src.crud.dream_history import (
+    delete_session_history,
+    erase_conclusion_history,
+)
 from src.crud.ingest_fence import take_session_fences, take_workspace_fence
 from src.crud.lifecycle import (
     live_message_row,
@@ -713,7 +721,9 @@ async def delete_session(
     - Queue items
     - Message embeddings (batched)
     - Documents (theory-of-mind data, batched)
-    - Representation History copies of the session's removed conclusions
+    - Documents elsewhere that cite the session's messages or derive from any of
+      these (soft-deleted; the reconciler removes them and their vectors)
+    - Representation History copies of the removed conclusions
     - Messages (batched)
     - Session peer associations
     - The session itself
@@ -865,6 +875,13 @@ async def delete_session(
             )
         )
 
+        # Conclusions elsewhere that rest on this session's. Chosen before the
+        # deletes below, which cascade away the links they are found by.
+        derived_ids = await session_derived_conclusion_ids(
+            db, workspace_name, session_name
+        )
+        derived_deleted = await soft_delete_conclusions(db, workspace_name, derived_ids)
+
         # Delete Document entries associated with this session in batches
         conclusions_deleted = await _batch_delete_matching(
             db,
@@ -893,7 +910,9 @@ async def delete_session(
         # was removing one of them holds its row until it commits the copy, so
         # the document delete above waits for that commit and this one sees it.
         # After the messages and before the session row, the order workspace
-        # deletion takes them in.
+        # deletion takes them in. The derived conclusions' copies go first: that
+        # erase locks dream runs, which come before the changes under them.
+        await erase_conclusion_history(db, workspace_name, derived_ids)
         await delete_session_history(db, workspace_name, session_name)
 
         # Finally, delete the session itself
@@ -902,6 +921,8 @@ async def delete_session(
 
         # Invalidate session cache
         await safe_cache_delete(session_cache_key(workspace_name, session_name))
+        for observer, observed in {(row[1], row[2]) for row in derived_deleted}:
+            await invalidate_collection_cache(workspace_name, observer, observed)
 
         logger.debug("Session %s and all associated data deleted", session_name)
     except Exception as e:
@@ -951,7 +972,7 @@ async def delete_session(
 
     return SessionDeletionResult(
         messages_deleted=messages_deleted,
-        conclusions_deleted=conclusions_deleted,
+        conclusions_deleted=conclusions_deleted + len(derived_deleted),
     )
 
 
