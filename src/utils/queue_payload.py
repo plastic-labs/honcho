@@ -219,11 +219,16 @@ def create_deletion_payload(
     confined_to_session: bool = False,
 ) -> dict[str, Any]:
     """Create a deletion payload."""
-    return DeletionPayload(
+    payload = DeletionPayload(
         deletion_type=deletion_type,
         resource_id=resource_id,
         confined_to_session=confined_to_session,
     ).model_dump(mode="json", exclude_none=True)
+    # Only a session key's delete carries the flag, so every other delete still
+    # parses on a worker that predates it (payloads forbid unknown fields).
+    if not confined_to_session:
+        del payload["confined_to_session"]
+    return payload
 
 
 def create_payload(

@@ -870,3 +870,14 @@ async def test_a_slow_preview_does_not_refuse_a_session_keys_delete(
     # A dry run is the count itself.
     response = client.delete(path, params={"dry_run": "true"}, headers=headers)
     assert response.status_code == 503
+
+
+def test_only_a_confined_deletion_payload_carries_the_flag() -> None:
+    from src.utils.queue_payload import create_deletion_payload
+
+    plain = create_deletion_payload("session", "s")
+    assert "confined_to_session" not in plain
+    assert set(plain) == {"task_type", "deletion_type", "resource_id"}
+    assert create_deletion_payload("session", "s", confined_to_session=True)[
+        "confined_to_session"
+    ]
