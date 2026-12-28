@@ -1,4 +1,5 @@
 import { API_VERSION } from './api-version'
+import { previewDeletion } from './deletion'
 import type { HonchoHTTPClient } from './http/client'
 import { Message } from './message'
 import { Page } from './pagination'
@@ -9,6 +10,7 @@ import type { Scope } from './scope'
 import { SessionContext, SessionSummaries } from './session_context'
 import type {
   CursorPageResponse,
+  DeletionPreview,
   MessageResponse,
   PageResponse,
   PeerResponse,
@@ -768,10 +770,24 @@ export class Session {
   /**
    * Delete this session.
    *
-   * Makes an API call to permanently delete the session and all its messages.
-   * This action cannot be undone.
+   * Makes an API call to permanently delete the session, all its messages, and
+   * the conclusions drawn from it. This action cannot be undone.
+   *
+   * @param options.dryRun - Delete nothing, and return what the delete would
+   *                         remove. A server older than this option ignores it
+   *                         and deletes.
    */
-  async delete(): Promise<void> {
+  async delete(options?: { dryRun?: false }): Promise<void>
+  async delete(options: { dryRun: true }): Promise<DeletionPreview>
+  async delete(options?: {
+    dryRun?: boolean
+  }): Promise<DeletionPreview | void> {
+    if (options?.dryRun) {
+      return previewDeletion(
+        this._http,
+        `/${API_VERSION}/workspaces/${this.workspaceId}/sessions/${this.id}`
+      )
+    }
     await this._delete()
   }
 

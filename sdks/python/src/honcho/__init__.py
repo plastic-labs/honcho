@@ -46,6 +46,7 @@ from .aio import (
     WorkspaceConclusionsAio,
 )
 from .api_types import (
+    DeletionPreview,
     DreamConclusionRef,
     DreamCreatedConclusion,
     DreamPeerCardChange,
@@ -199,6 +200,7 @@ __all__ = [
     "SessionContext",
     "SessionSummaries",
     "Summary",
+    "DeletionPreview",
     "WorkspaceOutline",
     # Deprecated aliases
     "ConclusionScope",

@@ -558,6 +558,45 @@ class ConclusionResponse(BaseModel):
     created_at: datetime.datetime
 
 
+class DeletionTarget(BaseModel):
+    """What a delete names."""
+
+    type: Literal["workspace", "session", "conclusion"]
+    id: str
+
+
+class DeletionPreviewConclusions(BaseModel):
+    """The conclusions a delete would remove."""
+
+    total: int
+    direct: int
+    """The conclusion named, or those stored under the session or workspace named."""
+    derived: int
+    """Conclusions elsewhere that rest on the deleted ones."""
+    by_level: dict[str, int]
+
+
+class DeletionPreviewCounts(BaseModel):
+    """How many of each primitive a delete would remove."""
+
+    peers: int | None = None
+    """Given for a workspace only: no other delete removes peers."""
+    sessions: int
+    messages: int
+    conclusions: DeletionPreviewConclusions
+
+
+class DeletionPreview(BaseModel):
+    """What a delete would remove, from `delete(dry_run=True)`. Nothing was deleted.
+
+    A snapshot: what is written before the real delete runs can change the counts.
+    """
+
+    dry_run: Literal[True]
+    target: DeletionTarget
+    would_delete: DeletionPreviewCounts
+
+
 class ConclusionCreateParams(BaseModel):
     """Parameters for creating a conclusion."""
 

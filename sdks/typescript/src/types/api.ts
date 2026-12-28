@@ -539,6 +539,46 @@ export type ConclusionLevel =
   | 'inductive'
   | 'contradiction'
 
+/** What a delete would remove, as the server sends it. See `DeletionPreview`. */
+export interface DeletionPreviewResponse {
+  dry_run: true
+  target: DeletionPreview['target']
+  would_delete: {
+    peers?: number
+    sessions: number
+    messages: number
+    conclusions: {
+      total: number
+      direct: number
+      derived: number
+      by_level: Record<string, number>
+    }
+  }
+}
+
+/**
+ * What a delete would remove, from `delete({ dryRun: true })`. Nothing was deleted.
+ *
+ * A snapshot: what is written before the real delete runs can change the counts.
+ */
+export interface DeletionPreview {
+  target: { type: 'workspace' | 'session' | 'conclusion'; id: string }
+  wouldDelete: {
+    /** Given for a workspace only: no other delete removes peers. */
+    peers?: number
+    sessions: number
+    messages: number
+    conclusions: {
+      total: number
+      /** The conclusion named, or those stored under the session or workspace named. */
+      direct: number
+      /** Conclusions elsewhere that rest on the deleted ones. */
+      derived: number
+      byLevel: Record<string, number>
+    }
+  }
+}
+
 export interface ConclusionResponse {
   id: string
   content: string

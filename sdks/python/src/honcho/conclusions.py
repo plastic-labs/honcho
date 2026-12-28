@@ -4,12 +4,18 @@
 from __future__ import annotations
 
 import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, overload
 
 from pydantic import BaseModel
 
-from .api_types import ConclusionLevel, ConclusionResponse, RepresentationResponse
+from .api_types import (
+    ConclusionLevel,
+    ConclusionResponse,
+    DeletionPreview,
+    RepresentationResponse,
+)
 from .base import SessionBase
+from .deletion import preview_deletion
 from .http import NotFoundError, routes
 from .pagination import SyncPage, cursor_query
 from .utils import resolve_id
@@ -548,13 +554,31 @@ class ConclusionsView:
             reverse=reverse,
         )
 
-    def delete(self, conclusion_id: str) -> None:
+    @overload
+    def delete(
+        self, conclusion_id: str, *, dry_run: Literal[False] = False
+    ) -> None: ...
+
+    @overload
+    def delete(
+        self, conclusion_id: str, *, dry_run: Literal[True]
+    ) -> DeletionPreview: ...
+
+    def delete(
+        self, conclusion_id: str, *, dry_run: bool = False
+    ) -> DeletionPreview | None:
         """
-        Delete a conclusion by ID.
+        Delete a conclusion by ID, and every conclusion derived from it.
 
         Args:
             conclusion_id: The ID of the conclusion to delete
+            dry_run: Delete nothing, and return what the delete would remove. A
+                server older than this option ignores it and deletes.
         """
+        if dry_run:
+            return preview_deletion(
+                self._honcho._http, routes.conclusion(self.workspace_id, conclusion_id)
+            )
         self._honcho._ensure_workspace()
         self._honcho._http.delete(routes.conclusion(self.workspace_id, conclusion_id))
 

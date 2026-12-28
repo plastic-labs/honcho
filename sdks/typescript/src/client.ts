@@ -1,5 +1,6 @@
 import { API_VERSION } from './api-version'
 import { WorkspaceConclusions } from './conclusions'
+import { previewDeletion } from './deletion'
 import { HonchoHTTPClient } from './http/client'
 import { NotFoundError } from './http/errors'
 import {
@@ -14,6 +15,7 @@ import { Session } from './session'
 import type {
   ChatResponse,
   CursorPageResponse,
+  DeletionPreview,
   DreamRun,
   DreamRunDetail,
   ExperimentalFeature,
@@ -1305,9 +1307,31 @@ export class Honcho {
    * Makes an API call to delete the specified workspace.
    *
    * @param workspaceId - The ID of the workspace to delete
+   * @param options.dryRun - Delete nothing, and return what the delete would
+   *                         remove. A server older than this option ignores it
+   *                         and deletes. While active sessions remain, both
+   *                         throw a `ConflictError`; a dry run's `body` carries
+   *                         the server's counts under `preview`.
    * @returns Promise that resolves when the workspace is deleted
    */
-  async deleteWorkspace(workspaceId: string): Promise<void> {
+  async deleteWorkspace(
+    workspaceId: string,
+    options?: { dryRun?: false }
+  ): Promise<void>
+  async deleteWorkspace(
+    workspaceId: string,
+    options: { dryRun: true }
+  ): Promise<DeletionPreview>
+  async deleteWorkspace(
+    workspaceId: string,
+    options?: { dryRun?: boolean }
+  ): Promise<DeletionPreview | void> {
+    if (options?.dryRun) {
+      return previewDeletion(
+        this._http,
+        `/${API_VERSION}/workspaces/${workspaceId}`
+      )
+    }
     await this._deleteWorkspace(workspaceId)
   }
 
