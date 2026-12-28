@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import Counter
+from collections.abc import Coroutine
 from typing import Any
 
 import pytest
@@ -183,6 +184,23 @@ async def memory(
     )
     await db_session.commit()
     return Memory(db_session, workspace.name, peer.name)
+
+
+async def _start_blocked(
+    engine: AsyncEngine, deletion: Coroutine[Any, Any, Any]
+) -> asyncio.Task[Any]:
+    """Start a delete and return once it waits on a lock the caller holds."""
+    task = asyncio.create_task(deletion)
+    waiting = text(
+        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
+        + " AND datname = current_database()"
+    )
+    # Autocommit: a transaction would keep seeing its first read of this view.
+    async with asyncio.timeout(10), engine.connect() as watcher:
+        await watcher.execution_options(isolation_level="AUTOCOMMIT")
+        while not await watcher.scalar(waiting):
+            await asyncio.sleep(0.02)
+    return task
 
 
 async def _preview(client: TestClient, memory: Memory, path: str) -> dict[str, Any]:
@@ -662,18 +680,9 @@ async def test_a_session_delete_locks_conclusions_in_id_order(
     lock = text("SELECT id FROM documents WHERE id = :id FOR UPDATE")
     async with AsyncSession(db_engine) as other:
         await other.execute(lock, {"id": first})
-        deletion = asyncio.create_task(
-            crud.delete_session(memory.db, memory.workspace, session)
+        deletion = await _start_blocked(
+            db_engine, crud.delete_session(memory.db, memory.workspace, session)
         )
-        waiting = text(
-            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
-            + " AND datname = current_database()"
-        )
-        # Autocommit: a transaction would keep seeing its first read of this view.
-        async with asyncio.timeout(10), db_engine.connect() as watcher:
-            await watcher.execution_options(isolation_level="AUTOCOMMIT")
-            while not await watcher.scalar(waiting):
-                await asyncio.sleep(0.02)
         await other.execute(lock, {"id": last})
         await other.rollback()
         result = await deletion
@@ -779,3 +788,81 @@ async def test_another_tenants_conclusions_are_not_reached(
     assert result.conclusions_deleted == 2
     live = await db.execute(text("SELECT id FROM documents WHERE deleted_at IS NULL"))
     assert {row.id for row in live} == set(ids["tenant-b"].values())
+
+
+async def test_a_conclusion_derived_during_the_delete_goes_too(
+    memory: Memory, db_engine: AsyncEngine
+) -> None:
+    target = await memory.conclusion(None)
+    kept = await memory.conclusion(None)
+    lock = text("SELECT id FROM documents WHERE id = :id FOR UPDATE")
+    async with (
+        AsyncSession(db_engine) as holder,
+        AsyncSession(db_engine, expire_on_commit=False) as dream,
+    ):
+        await holder.execute(lock, {"id": target})
+        deletion = await _start_blocked(
+            db_engine,
+            crud.delete_document_by_id(memory.db, memory.workspace, target),
+        )
+        writer = Memory(dream, memory.workspace, memory.peer)
+        child = await writer.conclusion(None, level="deductive", sources=[target])
+        await writer.conclusion(None, level="inductive", sources=[child])
+        await holder.rollback()
+        assert await deletion == 3
+    assert set(await memory.live()) == {kept}
+
+
+async def test_a_dreams_delete_locks_conclusions_in_id_order(
+    memory: Memory, db_engine: AsyncEngine
+) -> None:
+    """As a user's delete does, so the two can't deadlock."""
+    # Stored last to first, so a table scan meets them in the wrong order.
+    last = await memory.conclusion(None, conclusion_id="z" * 21)
+    first = await memory.conclusion(None, conclusion_id="A" * 21)
+    for scan in ("enable_indexscan", "enable_bitmapscan"):
+        await memory.db.execute(text(f"SET LOCAL {scan} = off"))
+    async with AsyncSession(db_engine) as other:
+        await other.execute(
+            text("SELECT id FROM documents WHERE id = :id FOR UPDATE"), {"id": first}
+        )
+        deletion = await _start_blocked(
+            db_engine,
+            crud.delete_documents(
+                memory.db,
+                memory.workspace,
+                [last, first],
+                observer=memory.peer,
+                observed=memory.peer,
+            ),
+        )
+        # Raises if the waiting delete already holds the later one.
+        await other.execute(
+            text("SELECT id FROM documents WHERE id = :id FOR UPDATE NOWAIT"),
+            {"id": last},
+        )
+        await other.rollback()
+        assert len(await deletion) == 2
+
+
+async def test_a_conclusion_derived_during_a_session_delete_goes_too(
+    memory: Memory, db_engine: AsyncEngine
+) -> None:
+    session, messages = await memory.session(messages=1)
+    stored = await memory.conclusion(session)
+    kept = await memory.conclusion(None)
+    lock = text("SELECT id FROM documents WHERE id = :id FOR UPDATE")
+    async with (
+        AsyncSession(db_engine) as holder,
+        AsyncSession(db_engine, expire_on_commit=False) as dream,
+    ):
+        await holder.execute(lock, {"id": stored})
+        deletion = await _start_blocked(
+            db_engine, crud.delete_session(memory.db, memory.workspace, session)
+        )
+        writer = Memory(dream, memory.workspace, memory.peer)
+        await writer.conclusion(None, level="deductive", sources=[stored])
+        await writer.conclusion(None, cites=messages)
+        await holder.rollback()
+        assert (await deletion).conclusions_deleted == 3
+    assert set(await memory.live()) == {kept}

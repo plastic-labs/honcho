@@ -15,6 +15,7 @@ from honcho_cli.common import (
     get_resolved_config,
     handle_cmd_flags,
 )
+from honcho_cli.lookup import existing_peer
 from honcho_cli.output import print_error, print_result, status, use_json
 from honcho_cli.validation import validate_resource_id
 
@@ -125,9 +126,11 @@ def list_conclusions(
     handle_cmd_flags(json_output=json_output, workspace=workspace, peer=peer)
     _validate_level(level)
     observer = _require_observer(observer)
-    client, config = get_client()
-
-    p = client.peer(observer)
+    client, config = get_client(must_exist=True)
+    try:
+        p, _ = existing_peer(client, observer)
+    except Exception as e:
+        _handle_error(e, "peer", observer)
 
     filters: dict[str, Any] = {}
     if level:
@@ -173,9 +176,11 @@ def search(
     handle_cmd_flags(json_output=json_output, workspace=workspace, peer=peer)
     _validate_level(level)
     observer = _require_observer(observer)
-    client, config = get_client()
-
-    p = client.peer(observer)
+    client, config = get_client(must_exist=True)
+    try:
+        p, _ = existing_peer(client, observer)
+    except Exception as e:
+        _handle_error(e, "peer", observer)
 
     try:
         scope = p.conclusions_of(observed) if observed else p.conclusions
@@ -209,7 +214,7 @@ def get(
     """
 
     handle_cmd_flags(json_output=json_output, workspace=workspace)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     for cid in conclusion_ids:
         validate_resource_id(cid, "conclusion")
@@ -252,7 +257,7 @@ def derived(
 
     handle_cmd_flags(json_output=json_output, workspace=workspace)
     validate_resource_id(conclusion_id, "conclusion")
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         page = client.conclusions.list(
@@ -342,7 +347,7 @@ def delete(
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, peer=peer)
     validate_resource_id(conclusion_id, "conclusion")
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     if not observer:
         observer = config.peer_id
@@ -353,7 +358,10 @@ def delete(
         )
         raise typer.Exit(1)
 
-    p = client.peer(observer)
+    try:
+        p, _ = existing_peer(client, observer)
+    except Exception as e:
+        _handle_error(e, "peer", observer)
 
     if not yes:
         # SDK doesn't expose a get-by-id on ConclusionScope, so we can't

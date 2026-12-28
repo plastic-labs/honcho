@@ -287,40 +287,72 @@ async def _session_closure(
     return stored, await _closure(db, workspace_name, stored | citing | removed)
 
 
-async def session_derived_conclusion_ids(
+async def lock_session_closure(
     db: AsyncSession, workspace_name: str, session_name: str
 ) -> list[str]:
-    """The conclusions a session's deletion reaches that aren't stored under it.
-
-    Read it before deleting the session's messages: their citations go with them.
-    """
-    stored, closure = await _session_closure(db, workspace_name, session_name)
-    return list(closure - stored)
-
-
-async def lock_session_conclusions(
-    db: AsyncSession, workspace_name: str, session_name: str, derived_ids: list[str]
-) -> None:
     """Lock every conclusion a session's deletion will write, in id order.
 
-    It writes the derived ones and then the session's own, which are not in one id
-    order. Without this it could deadlock with a conclusion delete, or with the
+    The deletion writes the derived ones and then the session's own, which are not in
+    one id order. Without this it could deadlock with a conclusion delete, or with the
     deletion of a session whose conclusions cite this one's messages.
+
+    Reads the closure again after each lock, as `lock_conclusion_closure` does. Call
+    it before deleting the session's messages: their citations go with them.
+
+    Returns:
+        The ids of the conclusions that aren't stored under the session.
     """
     document = models.Document
-    await db.execute(
-        select(document.id)
-        .where(
-            document.tenant_id == models.scoped_tenant_id(),
-            document.workspace_name == workspace_name,
-            or_(
-                document.session_name == session_name,
-                document.id == _array(derived_ids),
-            ),
+    stored, closure = await _session_closure(db, workspace_name, session_name)
+    while True:
+        await db.execute(
+            select(document.id)
+            .where(
+                document.tenant_id == models.scoped_tenant_id(),
+                document.workspace_name == workspace_name,
+                or_(
+                    document.session_name == session_name,
+                    document.id == _array(closure),
+                ),
+            )
+            .order_by(document.id)
+            .with_for_update()
         )
-        .order_by(document.id)
-        .with_for_update()
-    )
+        stored, wider = await _session_closure(db, workspace_name, session_name)
+        if wider == closure:
+            return list(closure - stored)
+        closure = wider
+
+
+async def lock_conclusion_closure(
+    db: AsyncSession, workspace_name: str, conclusion_id: str
+) -> list[str]:
+    """A conclusion's closure, with its live rows locked in id order.
+
+    The closure is read before it is locked, so a conclusion committed in between
+    that names a locked one as a source is missed. The closure is read again after
+    each lock and the new ids locked, until a read finds nothing new. One committed
+    after the final read is still missed: that takes a creation that refuses a
+    deleted source.
+    """
+    document = models.Document
+    ids = await _closure(db, workspace_name, [conclusion_id])
+    while True:
+        await db.execute(
+            select(document.id)
+            .where(
+                document.tenant_id == models.scoped_tenant_id(),
+                document.workspace_name == workspace_name,
+                document.id == _array(sorted(ids)),
+                document.deleted_at.is_(None),
+            )
+            .order_by(document.id)
+            .with_for_update(key_share=True)
+        )
+        wider = await _closure(db, workspace_name, ids)
+        if wider == ids:
+            return sorted(ids)
+        ids = wider
 
 
 async def require_deletable_conclusion(

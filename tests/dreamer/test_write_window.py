@@ -16,7 +16,7 @@ from src.dreamer.specialists import (
 )
 from src.llm import HonchoLLMCallResponse
 from src.utils.agent_tools import get_tool_handler
-from src.utils.types import ToolResult, set_current_iteration
+from src.utils.types import ToolResult, iteration_scope, set_current_iteration
 
 
 @pytest.mark.parametrize(
@@ -56,8 +56,11 @@ def test_deduction_and_induction_offer_get_source_messages(specialist: Any):
 def test_get_source_messages_is_refused_in_the_write_window():
     assert "get_source_messages" in SEARCH_TOOL_NAMES
     refuse = _handler_resolver(11, {})
-    set_current_iteration(11)
-    assert refuse("get_source_messages") is not get_tool_handler("get_source_messages")
+    # A sync test shares its worker's context: undo the set for the tests after it.
+    with iteration_scope():
+        set_current_iteration(11)
+        refused = refuse("get_source_messages")
+    assert refused is not get_tool_handler("get_source_messages")
 
 
 @pytest.mark.asyncio

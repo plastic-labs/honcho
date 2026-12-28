@@ -544,6 +544,19 @@ async def db_engine(worker_id: str):
         settings.DB.CONNECTION_URI = previous_uri
         settings.DB.OWNER_CONNECTION_URI = previous_owner_uri
 
+    # Vector searches here are exact, not approximate. _clear_all_tables uses DELETE,
+    # which leaves its rows in an HNSW index until a vacuum. After a few hundred, and
+    # an autoanalyze that makes the planner choose that index, a search spends its
+    # whole candidate list on them and misses the live rows. A test would then pass
+    # or fail by what ran before it. test_pgvector_peer_liveness.py covers HNSW, in
+    # a database of its own.
+    async with engine.begin() as conn:
+        for index in (
+            "ix_documents_embedding_hnsw",
+            "ix_message_embeddings_embedding_hnsw",
+        ):
+            await conn.exec_driver_sql(f'DROP INDEX "public"."{index}"')
+
     # The app's own sessionmakers (tracked_db, workers) use this database too,
     # with the read-only one in AUTOCOMMIT as in production.
     # The cross-tenant service factories (service_db) too: flag-off they are the

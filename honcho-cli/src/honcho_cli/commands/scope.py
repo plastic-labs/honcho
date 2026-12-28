@@ -103,7 +103,7 @@ def list_scopes(
 ) -> None:
     """List scopes in the workspace."""
     handle_cmd_flags(json_output=json_output, workspace=workspace)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         items = [_scope_dict(s) for s in _scopes(client)]
@@ -167,7 +167,7 @@ def inspect(
     """Inspect a scope: metadata, member sessions, and backfill state."""
     handle_cmd_flags(json_output=json_output, workspace=workspace)
     name = validate_resource_id(name, "scope")
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         scope = _find_scope(client, name)
@@ -193,7 +193,7 @@ def scope_sessions(
     """List the sessions that are members of a scope (longest-standing first)."""
     handle_cmd_flags(json_output=json_output, workspace=workspace)
     name = validate_resource_id(name, "scope")
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         scope = _find_scope(client, name)
@@ -230,7 +230,7 @@ def add_sessions(
     handle_cmd_flags(json_output=json_output, workspace=workspace)
     name = validate_resource_id(name, "scope")
     ids = parse_csv_repeatable(session_ids, kind="session", flag="session_ids")
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         scope = _find_scope(client, name)
@@ -253,7 +253,7 @@ def remove_session(
     handle_cmd_flags(json_output=json_output, workspace=workspace)
     name = validate_resource_id(name, "scope")
     sid = validate_resource_id(session_id, "session")
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         scope = _find_scope(client, name)
@@ -274,7 +274,7 @@ def status(
     """Per-session backfill state. Recall through the scope is complete once nothing is pending."""
     handle_cmd_flags(json_output=json_output, workspace=workspace)
     name = validate_resource_id(name, "scope")
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         scope = _find_scope(client, name)

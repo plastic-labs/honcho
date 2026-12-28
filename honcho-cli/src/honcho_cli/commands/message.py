@@ -12,6 +12,7 @@ from honcho_cli._help import HonchoTyperGroup
 from honcho_cli.commands.session import _fetch_recent_messages, _get_session_id
 from honcho_cli.commands.workspace import _handle_error
 from honcho_cli.common import add_common_options, get_client, handle_cmd_flags
+from honcho_cli.lookup import existing_session
 from honcho_cli.output import print_error, print_result, status
 from honcho_cli.validation import validate_resource_id
 
@@ -53,8 +54,11 @@ def list_messages(
     if last < 1:
         print_error("INVALID_FLAGS", "--last must be >= 1", {"last": last})
         raise typer.Exit(1)
-    client, config = get_client()
-    sess = client.session(sid)
+    client, config = get_client(must_exist=True)
+    try:
+        sess, _ = existing_session(client, sid)
+    except Exception as e:
+        _handle_error(e, "session", sid)
 
     try:
         filters = {"peer_id": config.peer_id} if config.peer_id else None
@@ -181,10 +185,13 @@ def get_message(
     handle_cmd_flags(json_output=json_output, workspace=workspace)
     validate_resource_id(message_id, "message")
     sid = _get_session_id(session_id)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
+    try:
+        sess, _ = existing_session(client, sid)
+    except Exception as e:
+        _handle_error(e, "session", sid)
 
     try:
-        sess = client.session(sid)
         msg = sess.get_message(message_id)
 
         print_result(

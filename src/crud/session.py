@@ -43,8 +43,7 @@ from src.cache.client import (
 from src.config import settings
 from src.crud.collection import invalidate_collection_cache
 from src.crud.deletion_plan import (
-    lock_session_conclusions,
-    session_derived_conclusion_ids,
+    lock_session_closure,
     soft_delete_conclusions,
 )
 from src.crud.deriver import (
@@ -878,10 +877,7 @@ async def delete_session(
 
         # Conclusions elsewhere that rest on this session's. Chosen before the
         # deletes below, which cascade away the links they are found by.
-        derived_ids = await session_derived_conclusion_ids(
-            db, workspace_name, session_name
-        )
-        await lock_session_conclusions(db, workspace_name, session_name, derived_ids)
+        derived_ids = await lock_session_closure(db, workspace_name, session_name)
         derived_deleted = await soft_delete_conclusions(db, workspace_name, derived_ids)
 
         # Delete Document entries associated with this session in batches
