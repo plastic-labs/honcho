@@ -20,13 +20,16 @@ from src.crud.collection import (
     invalidate_collection_cache,
     record_explicit_documents,
 )
-from src.crud.deletion_plan import conclusion_closure_ids, soft_delete_conclusions
+from src.crud.deletion_plan import (
+    lock_conclusion_closure,
+    require_deletable_conclusion,
+    soft_delete_conclusions,
+)
 from src.crud.dream_history import (
     CreatedConclusion,
     DreamHistoryTarget,
     RemovedConclusion,
     erase_conclusion_history,
-    has_conclusion_history,
     record_created,
     record_removed,
 )
@@ -1362,9 +1365,17 @@ async def delete_documents(
     if session_name is not None:
         conditions.append(models.Document.session_name == session_name)
 
+    # Locked in id order, as a user's conclusion delete locks its closure: the two
+    # overlap, and a plain `IN (...)` update would lock in scan order.
+    locked_in_order = (
+        select(models.Document.id)
+        .where(*conditions)
+        .order_by(models.Document.id)
+        .with_for_update()
+    )
     stmt = (
         update(models.Document)
-        .where(*conditions)
+        .where(models.Document.id.in_(locked_in_order))
         .values(deleted_at=func.now())
         .returning(
             models.Document.id,
@@ -1417,20 +1428,12 @@ async def delete_document_by_id(
         The number of live documents deleted
 
     Raises:
-        ResourceNotFoundException: If neither a live document nor a history copy
-            with this ID exists in the workspace
+        ResourceNotFoundException: If the workspace has neither a row, live or
+            deleted, nor a history copy with this ID
     """
-    has_history = await has_conclusion_history(db, workspace_name, document_id)
-    ids = await conclusion_closure_ids(db, workspace_name, document_id)
+    await require_deletable_conclusion(db, workspace_name, document_id)
+    ids = await lock_conclusion_closure(db, workspace_name, document_id)
     deleted = await soft_delete_conclusions(db, workspace_name, ids)
-
-    if not has_history and all(
-        deleted_id != document_id for deleted_id, _, _ in deleted
-    ):
-        await db.rollback()
-        raise ResourceNotFoundException(
-            f"Document {document_id} not found or does not belong to workspace {workspace_name}"
-        )
 
     # After the documents, the order a dream takes them in when it removes one.
     await erase_conclusion_history(db, workspace_name, ids)

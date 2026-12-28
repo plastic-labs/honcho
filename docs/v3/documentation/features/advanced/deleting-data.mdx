@@ -117,7 +117,8 @@ steps away. A derived conclusion goes even if its other sources remain, because
 its text may still state the fact you deleted.
 
 When you delete several conclusions in a row, one of them may already be gone with
-an earlier one. That delete returns `404`: treat it as done.
+an earlier one. Deleting it again succeeds and changes nothing. Once Honcho has
+cleaned up the deleted conclusion, usually minutes later, it returns `404` instead.
 
 What stays:
 
@@ -125,6 +126,8 @@ What stays:
   never back.
 - **Copies held for another observer or scope.** Each keeps its own conclusions,
   so delete each copy.
+- **Conclusions a dream is still writing.** One that read this conclusion before the
+  delete can save what it derived just afterwards.
 - **Conclusions whose link to it is gone.** Honcho sometimes replaces a conclusion
   with a better one and removes the original, along with its links. The links of
   what a dream removed are kept in
@@ -185,10 +188,9 @@ Deleting a session removes what Honcho learned from it:
 - **Conclusions stored under the session**, such as the direct facts drawn from its
   messages.
 - **Derived conclusions** (deductive, inductive, contradiction) that rest on any of
-  those, or that cite one of the session's messages. They are stored at the
-  workspace level and may draw on several sessions. They go even if their other
-  sources remain, because their text may still state something from the deleted
-  session.
+  those, or that cite one of the session's messages. They may draw on several
+  sessions and be stored under another. They go even if their other sources remain,
+  because their text may still state something from the deleted session.
 
 [Preview the delete](#previewing-a-delete) to see how many of each would go: they are
 counted as `direct` and `derived`.

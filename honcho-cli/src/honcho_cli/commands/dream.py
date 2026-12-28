@@ -112,7 +112,7 @@ def list_dreams(
         raise typer.Exit(1)
     if observer:
         validate_resource_id(observer, "peer")
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         # An unset peer is "" in config; "" would filter to no peer at all.
@@ -313,7 +313,7 @@ def inspect(
     """
     handle_cmd_flags(json_output=json_output, workspace=workspace)
     validate_resource_id(run_id, "dream")
-    client, _config = get_client()
+    client, _config = get_client(must_exist=True)
 
     try:
         detail = client.get_dream(run_id)

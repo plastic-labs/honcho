@@ -35,6 +35,7 @@ from honcho_cli.common import (
 )
 from honcho_cli.config import identity_headers
 from honcho_cli.experimental import require as require_experimental
+from honcho_cli.lookup import existing_workspace, never_create_workspace
 from honcho_cli.output import print_error, print_json, print_result, status, use_json
 from honcho_cli.recall import (
     parse_csv_repeatable,
@@ -72,30 +73,6 @@ def _raw_list(page) -> list[Any]:
             break
         items.extend(page._raw_items)
     return items
-
-
-def _workspace_exists(client: Honcho) -> bool | None:
-    """Whether the client's workspace exists, without creating it.
-
-    Looks the workspace up in the workspace list, which needs an admin key.
-    Every other SDK read on a workspace goes through a get-or-create, so it
-    cannot answer this.
-
-    Returns:
-        True or False, or None when the key cannot list workspaces and the
-        answer is unknown.
-    """
-    try:
-        page = client.workspaces(
-            filters={"id": client.workspace_id}, size=replay_lib.PAGE_SIZE
-        )
-        while page is not None:
-            if any(w.id == client.workspace_id for w in page._raw_items):
-                return True
-            page = page.get_next_page()
-    except (AuthenticationError, PermissionDeniedError):
-        return None
-    return False
 
 
 @app.command("list")
@@ -189,8 +166,12 @@ def inspect(
         client = _with_workspace(client, workspace_id)
 
     try:
-        ws_config = client.get_configuration()
-        ws_metadata = client.get_metadata()
+        found = existing_workspace(client)
+        never_create_workspace(client)
+        # Both reads are get-or-creates, so they are only for a key that
+        # cannot list workspaces.
+        ws_config = found.configuration if found else client.get_configuration()
+        ws_metadata = found.metadata if found else client.get_metadata()
         peer_page = client.peers()
         session_page = client.sessions()
 
@@ -239,13 +220,15 @@ def outline(
     handle_cmd_flags(json_output=json_output, workspace=workspace)
 
     wid = _get_workspace_id(None)
-    client, _ = get_client()
+    client, _ = get_client(must_exist=True)
 
     try:
         result = client.outline(full=full)
-    except NotFoundError:
-        # The SDK creates a missing workspace first, so it's the route that is
-        # missing.
+    except NotFoundError as e:
+        # A key that can't list workspaces learns here that its workspace is
+        # missing: the server names it. A missing route is a bare "Not Found".
+        if f"Workspace {wid}" in str(e):
+            _handle_error(e, "workspace", wid)
         print_error(
             "UNSUPPORTED_SERVER",
             "This Honcho server doesn't have workspace outlines. Upgrade it to use this command.",
@@ -318,15 +301,9 @@ def delete(
     # other SDK read runs a get-or-create first, so it would create a missing
     # workspace, even on a dry run.
     try:
-        exists = _workspace_exists(ws_client)
+        found = existing_workspace(ws_client)
     except Exception as e:
         _handle_error(e, "workspace", workspace_id)
-    if exists is False:
-        _handle_error(
-            NotFoundError(f"Workspace '{workspace_id}' not found"),
-            "workspace",
-            workspace_id,
-        )
 
     # Always fetch sessions for dry-run or cascade
     try:
@@ -348,7 +325,7 @@ def delete(
             "session_ids": [s.id for s in raw_sessions],
             "warning": "This action cannot be undone.",
         }
-        if exists is None:
+        if found is None:
             plan["note"] = (
                 "This API key cannot list workspaces, so the dry run could not "
                 "confirm that the workspace exists. Nothing was created."
@@ -433,7 +410,7 @@ def chat(
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     wid = _get_workspace_id(None)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
     scope_names = parse_csv_repeatable(scope, kind="scope", flag="--scope")
     session_id = config.session_id or None
     reject_incompatible_recall(
@@ -487,7 +464,7 @@ def search(
     handle_cmd_flags(json_output=json_output, workspace=workspace)
 
     wid = _get_workspace_id(None)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         results = client.search(query, limit=limit)
@@ -527,7 +504,7 @@ def queue_status(
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
 
     _get_workspace_id(None)
-    client, config = get_client()
+    client, config = get_client(must_exist=True)
 
     try:
         result = client.queue_status(

@@ -668,7 +668,7 @@ class TestReadsDoNotCreate:
         ],
     )
     def test_delete_dry_run_only_counts(self, cfg, command):
-        server = ResourceServer(sessions={"s1": {}})
+        server = ResourceServer(sessions={"s1": {}}, peers={"alice": {}})
         result = self._run(server, *command, "--dry-run")
         assert result.exit_code == 0, result.output
         counts = json.loads(result.output)["would_delete"]["conclusions"]
@@ -676,7 +676,7 @@ class TestReadsDoNotCreate:
         assert not any(r.startswith("DELETE") for r in server.requests)
         assert server.created == []
 
-        older = ResourceServer(sessions={"s1": {}}, dry_run=False)
+        older = ResourceServer(sessions={"s1": {}}, peers={"alice": {}}, dry_run=False)
         result = self._run(older, *command, "--dry-run")
         assert result.exit_code == 1
         assert not any(r.startswith("DELETE") for r in older.requests)
@@ -690,7 +690,9 @@ class TestReadsDoNotCreate:
     )
     def test_prompt_preview_that_deleted_stops_before_the_confirm(self, cfg, command):
         """A server that ignores `dry_run` has deleted by the time of the prompt."""
-        server = ResourceServer(sessions={"s1": {}}, honors_dry_run=False)
+        server = ResourceServer(
+            sessions={"s1": {}}, peers={"alice": {}}, honors_dry_run=False
+        )
         with (
             patch("honcho_cli.commands.session.use_json", return_value=False),
             patch("honcho_cli.commands.conclusion.use_json", return_value=False),

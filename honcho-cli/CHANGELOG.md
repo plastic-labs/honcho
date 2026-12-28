@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - `honcho ingest status` shows derived and failed records next to queued ones, and `honcho ingest derive --watch` follows the workspace's released records ("48 derived · 10 to go") instead of every queued work unit, ending with how many were derived and failed once the queue is empty too. Against a server that doesn't report derived records it follows the queue as before (#1762)
 - `honcho ingest` says same peer for the same-person suggestion kind: `ingest status` lists "2 same peer (1 high)", `--kind same_peer` replaces `--kind same_person`, and suggestion and decision output use the new kind (#1765)
 
+### Fixed
+
+- Commands that only read or delete no longer create the workspace they're pointed at. The SDK get-or-creates the workspace before its first request, so `honcho workspace chat`, `peer list` or any other read with a mistyped `-w` created an empty workspace and answered from it. A missing workspace is now a `WORKSPACE_NOT_FOUND` error. `honcho message list` and `get`, `honcho conclusion list`, `search` and `delete`, and `honcho session remove-peers` no longer create a missing session or peer either, and `honcho doctor` reports a missing workspace or peer instead of creating it. A key that can't list workspaces skips the check and gets the server's answer; with one, `honcho workspace inspect` can still create its own workspace, and `honcho peer chat` a missing peer
+
 ## [0.8.0] - 2026-12-14
 
 ### Added
