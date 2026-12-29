@@ -156,6 +156,7 @@ History follows the same deletion rules as the conclusions it describes:
 
 - Deleting a conclusion through the API also deletes any copy history kept of it: runs that reference it show it as `unavailable`. This works for a conclusion a dream already removed, so its recorded text can be erased too.
 - Deleting a session deletes the recorded text of conclusions that came from that session.
+- Either deletion also deletes the cards dreams recorded for each observer and peer that lost a conclusion.
 - Setting a peer card through the API deletes the cards dreams recorded for that observer and peer, so text the new card replaces is no longer readable in history. The runs still report `peer_card_updated`.
 - Deleting a workspace deletes all of its history.
 

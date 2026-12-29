@@ -208,6 +208,7 @@ def _preview(kind: str, target: str, *, derived: int = 0) -> dict[str, Any]:
                 "derived": derived,
                 "by_level": {"explicit": 3 + derived},
             },
+            "peer_cards": 2,
         },
     }
 

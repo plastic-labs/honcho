@@ -553,6 +553,7 @@ export interface DeletionPreviewResponse {
       derived: number
       by_level: Record<string, number>
     }
+    peer_cards?: number
   }
 }
 
@@ -576,6 +577,11 @@ export interface DeletionPreview {
       derived: number
       byLevel: Record<string, number>
     }
+    /**
+     * Peer cards that would be cleared of what dreams wrote and rebuilt from what remains.
+     * Not given for a workspace: its cards go with its peers.
+     */
+    peerCards?: number
   }
 }
 

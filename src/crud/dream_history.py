@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import datetime
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -21,6 +21,7 @@ from sqlalchemy import (
     any_,
     delete,
     literal,
+    or_,
     select,
     tuple_,
     update,
@@ -453,22 +454,73 @@ async def has_conclusion_history(
     return copy_id is not None
 
 
+def _copies_of(conclusion_ids: Iterable[str]) -> ColumnElement[bool]:
+    return and_(
+        models.DreamRunChange.kind == "removed",
+        # One array parameter: an IN list would hit Postgres's parameter limit.
+        models.DreamRunChange.conclusion_id
+        == any_(sql_cast(list(conclusion_ids), ARRAY(TEXT))),
+    )
+
+
+async def conclusion_history_pairs(
+    db: AsyncSession, workspace_name: str, conclusion_ids: Iterable[str]
+) -> set[tuple[str, str]]:
+    """The (observer, observed) of each conclusion history keeps a copy of."""
+    tenant_id = models.scoped_tenant_id()
+    rows = await db.execute(
+        select(models.DreamRun.observer, models.DreamRun.observed)
+        .join(
+            models.DreamRunChange,
+            and_(
+                models.DreamRunChange.tenant_id == models.DreamRun.tenant_id,
+                models.DreamRunChange.run_id == models.DreamRun.id,
+            ),
+        )
+        .where(
+            models.DreamRun.tenant_id == tenant_id,
+            models.DreamRunChange.tenant_id == tenant_id,
+            models.DreamRunChange.workspace_name == workspace_name,
+            _copies_of(conclusion_ids),
+        )
+        .distinct()
+    )
+    return {(row.observer, row.observed) for row in rows}
+
+
 async def erase_conclusion_history(
-    db: AsyncSession, workspace_name: str, conclusion_ids: list[str]
+    db: AsyncSession,
+    workspace_name: str,
+    conclusion_ids: Iterable[str],
+    *,
+    card_pairs: Iterable[tuple[str, str]] = (),
 ) -> int:
     """Delete the copies history keeps of removed conclusions. The caller commits.
 
     For a user-requested deletion: afterwards the conclusions read as
-    `unavailable` everywhere history references them. Returns the copies deleted.
+    `unavailable` everywhere history references them. The cards recorded for the
+    (observer, observed) `card_pairs` go too, in the same pass, so the runs of both
+    are locked in one id order. Returns the rows deleted.
     """
     tenant_id = models.scoped_tenant_id()
+    erased = _copies_of(conclusion_ids)
+    if pairs := sorted(card_pairs):
+        card_runs = select(models.DreamRun.id).where(
+            models.DreamRun.tenant_id == tenant_id,
+            models.DreamRun.workspace_name == workspace_name,
+            tuple_(models.DreamRun.observer, models.DreamRun.observed).in_(pairs),
+        )
+        erased = or_(
+            erased,
+            and_(
+                models.DreamRunChange.kind == "peer_card",
+                models.DreamRunChange.run_id.in_(card_runs),
+            ),
+        )
     copies = (
         models.DreamRunChange.tenant_id == tenant_id,
         models.DreamRunChange.workspace_name == workspace_name,
-        models.DreamRunChange.kind == "removed",
-        # One array parameter: an IN list would hit Postgres's parameter limit.
-        models.DreamRunChange.conclusion_id
-        == any_(sql_cast(conclusion_ids, ARRAY(TEXT))),
+        erased,
     )
     # The copies' runs first, in id order: workspace deletion and the prune lock
     # runs before the changes that cascade from them.

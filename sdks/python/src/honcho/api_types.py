@@ -584,6 +584,9 @@ class DeletionPreviewCounts(BaseModel):
     sessions: int
     messages: int
     conclusions: DeletionPreviewConclusions
+    peer_cards: int | None = None
+    """Peer cards that would be cleared of what dreams wrote and rebuilt from what remains.
+    Not given for a workspace: its cards go with its peers."""
 
 
 class DeletionPreview(BaseModel):

@@ -168,6 +168,10 @@ When dreaming edits a full card, an edit that would go past 40 facts is refused 
 If you manually set a peer card, it **replaces** the entire card--it does not merge with existing facts. Make sure to include all facts you want to keep when calling `set_card()`.
 </Warning>
 
+## When You Delete Data
+
+Deleting a session or conclusion clears what dreams wrote on the cards that may state it, and a dream rebuilds them from the conclusions that remain. Entries you added through the API stay. See [What a delete does to peer cards](/v3/documentation/features/advanced/deleting-data#what-a-delete-does-to-peer-cards).
+
 ## Configuration
 
 Peer card behavior is controlled through the [configuration hierarchy](/v3/documentation/features/advanced/reasoning-configuration). You can independently toggle whether agents **use** existing peer cards and whether they **create/update** them.

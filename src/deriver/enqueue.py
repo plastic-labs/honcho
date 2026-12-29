@@ -4,13 +4,15 @@ from collections.abc import Awaitable, Callable
 from typing import Any, Literal, TypeVar
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import exists, func, insert, select
+from sqlalchemy import exists, func, insert, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models, schemas
 from src.config import settings
 from src.crud.ingest_dry_run import end_dry_run, still_the_workspace
+from src.crud.peer_card import CARD_CLEARED_BY_DELETION
 from src.crud.write_receipt import stage_write_receipt
 from src.dependencies import service_db, tracked_db
 from src.dreamer.dream_scheduler import get_dream_scheduler
@@ -665,6 +667,43 @@ def create_dream_record(
         "workspace_name": workspace_name,
         "message_id": None,
     }
+
+
+async def insert_card_rebuilds(
+    db_session: AsyncSession, workspace_name: str, pairs: list[tuple[str, str]]
+) -> None:
+    """Queue a rebuild of each (observer, observed) card, in the caller's transaction.
+
+    Skips a card that already has a `card_refresh` queued or running; once that is
+    processed, `crud.requeue_card_rebuild` queues the rebuild if it is still needed.
+    """
+    if not pairs:
+        return
+    records = [
+        create_dream_record(
+            workspace_name,
+            observer=observer,
+            observed=observed,
+            dream_type=schemas.DreamType.CARD_REFRESH,
+            trigger_reason=CARD_CLEARED_BY_DELETION,
+            rebuild=True,
+        )
+        for observer, observed in pairs
+    ]
+    await db_session.execute(
+        pg_insert(QueueItem)
+        .values(
+            # The key order `_insert_queue_records` inserts in, for the same reason.
+            sorted(
+                _stamp_tenant_id(records), key=lambda record: record["work_unit_key"]
+            )
+        )
+        .on_conflict_do_nothing(
+            index_elements=[QueueItem.work_unit_key],
+            # The predicate of `uq_queue_dream_pending_work_unit_key`.
+            index_where=text("task_type = 'dream' AND processed = false"),
+        )
+    )
 
 
 async def enqueue_dream(

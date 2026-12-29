@@ -243,6 +243,7 @@ async def test_session_preview_equals_the_delete(
         "sessions": 1,
         "messages": result.messages_deleted,
         "conclusions": _conclusions(removed),
+        "peer_cards": 0,
     }
     assert result.messages_deleted == 3
     assert result.conclusions_deleted == 2
@@ -266,6 +267,7 @@ async def test_conclusion_preview_equals_the_delete(
         "sessions": 0,
         "messages": 0,
         "conclusions": _conclusions(removed),
+        "peer_cards": 0,
     }
 
 

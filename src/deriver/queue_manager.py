@@ -21,7 +21,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func
 
-from src import models
+from src import crud, models
 from src.cache.client import close_cache, init_cache
 from src.config import settings
 from src.crud.deriver import (
@@ -40,7 +40,7 @@ from src.crud.write_receipt import (
     receipt_tenant_id,
 )
 from src.db import tenant_context
-from src.dependencies import service_db
+from src.dependencies import service_db, tracked_db
 from src.deriver.consumer import (
     process_item,
     process_representation_batch,
@@ -56,7 +56,7 @@ from src.reconciler import (
     get_reconciler_scheduler,
     set_reconciler_scheduler,
 )
-from src.schemas import ResolvedConfiguration
+from src.schemas import DreamType, ResolvedConfiguration
 from src.telemetry import prometheus_metrics
 from src.telemetry.sentry import initialize_sentry
 from src.utils.queue_payload import RETRY_ATTEMPTS_PAYLOAD_KEY
@@ -668,6 +668,33 @@ class QueueManager:
     # Queue Worker Logic #
     ######################
 
+    async def _requeue_card_rebuild(self, work_unit: ParsedWorkUnit) -> None:
+        """Queue the rebuild for a deletion that landed during a `card_refresh`."""
+        if (
+            work_unit.workspace_name is None
+            or work_unit.observer is None
+            or work_unit.observed is None
+        ):
+            return
+        try:
+            async with tracked_db("dream.requeue_card_rebuild") as db:
+                await crud.requeue_card_rebuild(
+                    db,
+                    work_unit.workspace_name,
+                    observer=work_unit.observer,
+                    observed=work_unit.observed,
+                )
+                await db.commit()
+        except Exception:  # noqa: BLE001
+            # The item is processed. The card stays cleared, and the next deletion
+            # for it queues the rebuild again.
+            logger.exception(
+                "Could not requeue the peer card rebuild of %s/%s/%s",
+                work_unit.workspace_name,
+                work_unit.observer,
+                work_unit.observed,
+            )
+
     async def _handle_processing_error(
         self,
         error: Exception,
@@ -903,6 +930,8 @@ class QueueManager:
                                     [queue_item], work_unit_key
                                 )
                                 queue_item_count += 1
+                                if work_unit.dream_type == DreamType.CARD_REFRESH:
+                                    await self._requeue_card_rebuild(work_unit)
                             except Exception as e:
                                 if await self._handle_processing_error(
                                     e,

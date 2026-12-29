@@ -2337,6 +2337,11 @@ class DeletionPreviewCounts(BaseModel):
     conclusions: DeletionPreviewConclusions = Field(
         default_factory=DeletionPreviewConclusions
     )
+    peer_cards: int | None = Field(
+        default=None,
+        description="Peer cards that would be cleared of what dreams wrote and rebuilt from"
+        + " the conclusions that remain. Not given for a workspace: its cards go with its peers",
+    )
 
 
 class DeletionPreview(BaseModel):

@@ -542,15 +542,19 @@ The target observee has no peer card yet. {self.empty_peer_card_instruction}
                     await crud.get_peer(db, workspace_name, observed)
 
                 # Fetch current peer card to inject into prompt (saves a tool call).
-                # Skipped when inject_peer_card is False (card-refresh rebuild
-                # mode): the card must be reconstructed from observations only.
+                # A card-refresh rebuild sees only the entries the user set, which
+                # stay: the rest must be reconstructed from observations.
                 current_peer_card: list[str] | None = None
-                if peer_card_enabled and self.inject_peer_card:
+                if peer_card_enabled:
                     # From the row: a cached card can be older than the guard.
                     card_state = await crud.get_peer_card_state(
                         db, workspace_name, observer=observer, observed=observed
                     )
-                    current_peer_card = card_state.card
+                    current_peer_card = (
+                        card_state.card
+                        if self.inject_peer_card
+                        else card_state.user_entries
+                    )
 
                 memory_counts: str | None = None
                 if working_memory:
@@ -623,6 +627,7 @@ The target observee has no peer card yet. {self.empty_peer_card_instruction}
                 session_name=session_name,
                 message_session_allowlist=message_session_allowlist,
                 peer_card_guard=peer_card_guard,
+                rebuilding_peer_card=not self.inject_peer_card,
                 include_observation_ids=True,
                 configuration=configuration,
                 run_id=run_id,
@@ -1337,7 +1342,18 @@ Refresh the peer card and nothing else. You cannot create or delete observations
         )
 
         if self.rebuild:
-            return f"""{target_observee_context}Rebuild the peer card from scratch.
+            user_entries = ""
+            if peer_card:
+                lines = "\n".join(f"- {line}" for line in peer_card)
+                user_entries = f"""
+## ENTRIES THE USER SET
+
+{lines}
+
+These stay on the card whatever you write. Build around them, and don't repeat them.
+
+"""
+            return f"""{target_observee_context}{user_entries}Rebuild the peer card from scratch.
 
 The previous card is not shown and must not be assumed: reconstruct it from the evidence available now. Follow the REBUILD MODE process — session summaries to find candidates, then recent conclusions and searches to confirm them, keeping only entries a current conclusion supports — and call `update_peer_card` once with the complete list.
 

@@ -36,7 +36,8 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models, schemas
-from src.crud.dream_history import has_conclusion_history
+from src.crud.dream_history import conclusion_history_pairs, has_conclusion_history
+from src.crud.peer_card import count_cards_to_clear
 from src.exceptions import DeletionPreviewTimeoutError, ResourceNotFoundException
 from src.utils.types import DocumentLevel
 
@@ -287,9 +288,34 @@ async def _session_closure(
     return stored, await _closure(db, workspace_name, stored | citing | removed)
 
 
+async def conclusion_pairs(
+    db: AsyncSession, workspace_name: str, conclusion_ids: Iterable[str]
+) -> set[tuple[str, str]]:
+    """The (observer, observed) whose peer card may rest on one of these conclusions.
+
+    Counts live conclusions and those history keeps a copy of. One already deleted has
+    neither, so deleting it again doesn't clear a card rebuilt since.
+    """
+    document = models.Document
+    await _bound_statement(db)
+    rows = await db.execute(
+        select(document.observer, document.observed)
+        .where(
+            document.tenant_id == models.scoped_tenant_id(),
+            document.workspace_name == workspace_name,
+            document.id == _array(conclusion_ids),
+            document.deleted_at.is_(None),
+        )
+        .distinct()
+    )
+    live = {(row.observer, row.observed) for row in rows}
+    await _bound_statement(db)
+    return live | await conclusion_history_pairs(db, workspace_name, conclusion_ids)
+
+
 async def lock_session_closure(
     db: AsyncSession, workspace_name: str, session_name: str
-) -> list[str]:
+) -> tuple[list[str], set[str]]:
     """Lock every conclusion a session's deletion will write, in id order.
 
     The deletion writes the derived ones and then the session's own, which are not in
@@ -300,7 +326,8 @@ async def lock_session_closure(
     it before deleting the session's messages: their citations go with them.
 
     Returns:
-        The ids of the conclusions that aren't stored under the session.
+        The ids of the conclusions that aren't stored under the session, and of all
+        the deletion reaches.
     """
     document = models.Document
     stored, closure = await _session_closure(db, workspace_name, session_name)
@@ -320,7 +347,7 @@ async def lock_session_closure(
         )
         stored, wider = await _session_closure(db, workspace_name, session_name)
         if wider == closure:
-            return list(closure - stored)
+            return list(closure - stored), closure
         closure = wider
 
 
@@ -416,6 +443,14 @@ async def soft_delete_conclusions(
     return [(row.id, row.observer, row.observed) for row in result]
 
 
+async def _count_peer_cards(
+    db: AsyncSession, workspace_name: str, conclusion_ids: Iterable[str]
+) -> int:
+    pairs = await conclusion_pairs(db, workspace_name, conclusion_ids)
+    await _bound_statement(db)
+    return await count_cards_to_clear(db, workspace_name, pairs)
+
+
 async def preview_session_deletion(
     db: AsyncSession, workspace_name: str, session_name: str
 ) -> schemas.DeletionPreview:
@@ -431,10 +466,14 @@ async def preview_session_deletion(
         conclusions = await _count_conclusions(
             db, _stored_under_session(workspace_name, session_name), closure
         )
+        peer_cards = await _count_peer_cards(db, workspace_name, closure)
     return schemas.DeletionPreview(
         target=schemas.DeletionTarget(type="session", id=session_name),
         would_delete=schemas.DeletionPreviewCounts(
-            sessions=1, messages=messages, conclusions=conclusions
+            sessions=1,
+            messages=messages,
+            conclusions=conclusions,
+            peer_cards=peer_cards,
         ),
     )
 
@@ -450,17 +489,21 @@ async def preview_conclusion_deletion(
     async with _bounded(db):
         await _bound_statement(db)
         await require_deletable_conclusion(db, workspace_name, conclusion_id)
+        closure = await conclusion_closure_ids(db, workspace_name, conclusion_id)
         conclusions = await _count_conclusions(
             db,
             and_(
                 models.Document.workspace_name == workspace_name,
                 models.Document.id == conclusion_id,
             ),
-            await conclusion_closure_ids(db, workspace_name, conclusion_id),
+            closure,
         )
+        peer_cards = await _count_peer_cards(db, workspace_name, closure)
     return schemas.DeletionPreview(
         target=schemas.DeletionTarget(type="conclusion", id=conclusion_id),
-        would_delete=schemas.DeletionPreviewCounts(conclusions=conclusions),
+        would_delete=schemas.DeletionPreviewCounts(
+            conclusions=conclusions, peer_cards=peer_cards
+        ),
     )
 
 

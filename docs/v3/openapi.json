@@ -9174,6 +9174,18 @@
           },
           "conclusions": {
             "$ref": "#/components/schemas/DeletionPreviewConclusions"
+          },
+          "peer_cards": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peer Cards",
+            "description": "Peer cards that would be cleared of what dreams wrote and rebuilt from the conclusions that remain. Not given for a workspace: its cards go with its peers"
           }
         },
         "type": "object",

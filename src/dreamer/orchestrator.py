@@ -21,10 +21,12 @@ from typing import Any
 
 import sentry_sdk
 from nanoid import generate as generate_nanoid
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models
 from src.config import settings
+from src.crud.peer_card import CARD_CLEARED_BY_DELETION, PeerCardGuard
 from src.dependencies import tracked_db
 from src.dreamer.dream_scheduler import (
     WORK_LIST_BACKLOG_KEY,
@@ -482,6 +484,32 @@ async def run_dream(
     )
 
 
+async def _start_card_rebuild(
+    workspace_name: str, guard: PeerCardGuard, *, observer: str, observed: str
+) -> bool:
+    """Start a rebuild. Returns whether a cleared card needs a model run.
+
+    With no conclusion left there is nothing to build from, and the card stays cleared.
+    """
+    pair = {"observer": observer, "observed": observed}
+    async with tracked_db("dream.card_rebuild_start") as db:
+        waiting = await crud.start_card_rebuild(db, workspace_name, guard, **pair)
+        any_left = waiting and await db.scalar(
+            select(models.Document.id)
+            .where(
+                models.Document.workspace_name == workspace_name,
+                models.Document.observer == observer,
+                models.Document.observed == observed,
+                models.Document.deleted_at.is_(None),
+            )
+            .limit(1)
+        )
+        if waiting and not any_left:
+            await crud.finish_card_rebuild(db, workspace_name, guard, **pair)
+        await db.commit()
+        return bool(any_left)
+
+
 async def run_card_refresh_dream(
     workspace_name: str,
     observer: str,
@@ -550,6 +578,15 @@ async def run_card_refresh_dream(
             f"[{run_id}] Peer card creation disabled for {workspace_name}, skipping card refresh"
         )
         return None
+    needed = rebuild and await _start_card_rebuild(
+        workspace_name, peer_card_guard, observer=observer, observed=observed
+    )
+    # Several deletions can queue rebuilds that one run serves.
+    if trigger_reason == CARD_CLEARED_BY_DELETION and not needed:
+        logger.info(
+            f"[{run_id}] No peer card to rebuild for {workspace_name}/{observer}/{observed}"
+        )
+        return None
 
     specialist_success = False
     specialist_result: SpecialistResult | None = None
@@ -593,6 +630,16 @@ async def run_card_refresh_dream(
                 task_name, "card_refresh_result", specialist_result.content, "blob"
             )
             specialist_success = specialist_result.success
+            if rebuild and specialist_success:
+                async with tracked_db("dream.card_rebuilt") as db:
+                    await crud.finish_card_rebuild(
+                        db,
+                        workspace_name,
+                        peer_card_guard,
+                        observer=observer,
+                        observed=observed,
+                    )
+                    await db.commit()
         except Exception as e:
             # Exception (not BaseException) — CancelledError must propagate so
             # the worker can shut down; the finally still emits the run event.
