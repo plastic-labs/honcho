@@ -131,6 +131,16 @@ class ConnectionError(HonchoError):
         super().__init__(message, code="connection_error")
 
 
+class DeletionPerformedError(HonchoError):
+    """Error thrown when a delete sent with `dry_run` was performed anyway.
+
+    The server is older than `dry_run`: it ignored the option and deleted.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, code="deletion_performed")
+
+
 def create_error_from_response(
     status: int,
     message: str,

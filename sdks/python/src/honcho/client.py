@@ -8,13 +8,14 @@ import logging
 import os
 import weakref
 from collections.abc import Generator, Iterable, Mapping, Sequence
-from typing import Any, Literal
+from typing import Any, Literal, overload
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, validate_call
 
 from .aio import HonchoAio
 from .api_types import (
+    DeletionPreview,
     DreamRunDetailResponse,
     DreamRunResponse,
     ExperimentalFeature,
@@ -51,6 +52,7 @@ from .api_types import (
 )
 from .base import PeerBase, ScopeBase, SessionBase
 from .conclusions import WorkspaceConclusions
+from .deletion import preview_deletion
 from .http import AsyncHonchoHTTPClient, HonchoHTTPClient, routes
 from .http.exceptions import NotFoundError
 from .ingest import derive_body, estimate_query, ingest_batches, offset_results
@@ -905,13 +907,25 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
         return SyncPage(data, WorkspaceResponse, transform, fetch_next, fetch_cursor)
 
+    @overload
+    def delete_workspace(
+        self, workspace_id: str, *, dry_run: Literal[False] = False
+    ) -> None: ...
+
+    @overload
+    def delete_workspace(
+        self, workspace_id: str, *, dry_run: Literal[True]
+    ) -> DeletionPreview: ...
+
     @validate_call
     def delete_workspace(
         self,
         workspace_id: str = Field(
             ..., min_length=1, description="ID of the workspace to delete"
         ),
-    ) -> None:
+        *,
+        dry_run: bool = False,
+    ) -> DeletionPreview | None:
         """
         Delete a workspace.
 
@@ -919,7 +933,13 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
         Args:
             workspace_id: The ID of the workspace to delete
+            dry_run: Delete nothing, and return what the delete would remove.
+                Raises if the server is too old to preview deletes. While active
+                sessions remain, both raise a `ConflictError`; a dry run's `body`
+                carries the counts under `preview`.
         """
+        if dry_run:
+            return preview_deletion(self._http, routes.workspace(workspace_id))
         self._http.delete(routes.workspace(workspace_id))
 
     @validate_call(config=ConfigDict(arbitrary_types_allowed=True))

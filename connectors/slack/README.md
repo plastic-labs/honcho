@@ -91,7 +91,7 @@ each private channel is added on purpose.
 | `container` | the channel: `id` and `name` |
 | `author` | the account, with its display name, its username as `handle`, its other names as `aliases`, its profile email, and `bot` for bots, apps and Slackbot. An integration posting without an account of its own is named for the integration |
 | `participants` | the accounts its text mentions, by ID, and, for a thread reply, whoever started the thread |
-| `content` | the text as written with mentions as names: `@Maya Ortiz`, `#random` for a public or selected channel, `@eng` for a user group Slack labels (one nothing names stays as sent); when empty, its blocks' text; then attachments' text and a `[file: name]` line per file |
+| `content` | the text as written with mentions as names: `@Maya Ortiz`, `#random` for a public or selected channel, `@eng` for a user group Slack labels (one nothing names stays as sent); a link as its address, or `label (address)` when its label isn't the address; Slack's `&amp;`, `&lt;` and `&gt;` as the characters they stand for; when empty, its blocks' text; then attachments' text and a `[file: name]` line per file |
 | `metadata` | `url`, the link to the message; `slack_channel_id` and `slack_ts`; `reply_to` and `thread` (the parent's `source_id`) for a thread reply (the parent itself has neither); `broadcast` for a reply also sent to the channel; `slack_subtype`, `files`, `truncated` |
 
 **Attached text files.** Markdown and plain text files up to 1 MB are downloaded
@@ -109,3 +109,8 @@ deleted thread parent, aren't records.
 Names, in mentions too, are as of the read. A message read again after someone
 it mentions was renamed has different text, so ingest refuses it
 (`content_conflict`) and keeps the stored one.
+
+The same goes for messages imported before links were written as addresses and
+Slack's escapes undone: read again, one with a link or an `&`, `<` or `>` comes
+back as `content_conflict` and keeps its stored form. To store them as they read
+now, delete the imported sessions (`honcho ingest reset`) and import again.

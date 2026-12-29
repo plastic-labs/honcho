@@ -3,12 +3,13 @@
 A link changes which person an account maps to, and ingest follows a confirmed
 binding even to a peer it didn't create, so every later import follows it.
 
-During the workspace's dry run (`crud.ingest_dry_run`), a link also moves what
-is already stored: every record the merged people authored becomes the kept
-person's, and the kept person takes their places in sessions. An unlink moves
-the account's records back the same way. Nothing reads a stored record to build
-memory before the dry run ends, and a stored record has no embedding yet, so
-nothing derived from the old author can outlive the move. Once the dry run has
+While every source of the accounts involved is in its dry run
+(`crud.ingest_dry_run`), a link also moves what is already stored: every record
+the merged people authored becomes the kept person's, and the kept person takes
+their places in sessions. An unlink moves the account's records back the same
+way. Nothing reads a stored record to build memory before its source's dry run
+ends, and a stored record has no embedding yet, so nothing derived from the old
+author can outlive the move. Once the dry run of any of those sources has
 ended, the merged people must have nothing imported (no messages, no session
 memberships), so the import is reset first (`reset_import`), then linked, then
 imported again. Either way, nothing may have been derived about them.
@@ -30,12 +31,15 @@ from typing import Any
 
 from sqlalchemy import case, delete, exists, func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import array as pg_array
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql import ColumnElement
 
 from src import models, schemas
 from src.config import settings
 from src.crud.ingest_decisions import log_decision
+from src.crud.ingest_dry_run import read_dry_run
 from src.crud.ingest_fence import take_workspace_fence
 from src.crud.ingest_hold import (
     HoldOutcome,
@@ -56,31 +60,82 @@ from src.exceptions import (
 )
 
 RESET_FIRST = (
-    " The workspace's dry run has ended, so stored records can't move: reset the"
+    " The dry run of a source of these accounts has ended, so stored records"
+    + " can't move: reset the"
     + " import with POST /ingest/reset (`honcho ingest reset`), link, then import"
     + " again."
 )
 
 
-async def in_dry_run(db: AsyncSession, workspace_name: str) -> bool:
-    """Whether the workspace is an auto workspace still in its dry run.
+async def in_dry_run(
+    db: AsyncSession,
+    workspace_name: str,
+    *,
+    peers: Sequence[str] = (),
+    binding_ids: Sequence[str] = (),
+) -> bool:
+    """Whether a move of these people's and accounts' records is in the dry run.
 
-    Read under the workspace fence, which ending the dry run takes exclusive.
+    True for an auto workspace where every source of an account of `peers`, and
+    of the accounts `binding_ids`, is still in its dry run, and nothing has
+    been released for derivation in a session holding their records (a release
+    of another source takes a session it shares whole). Read under the workspace fence,
+    which ending a dry run and releasing records take. Each caller passes the
+    people and accounts it passes `lock_memberships`, so both agree.
     """
-    workspace = models.Workspace
-    row = (
+    state = await read_dry_run(db, workspace_name)
+    if state is None or not state.auto or state.derived_at is not None:
+        return False
+    if not state.ended:
+        # Nothing has been released: every release ends a dry run first.
+        return True
+    tenant_id = models.scoped_tenant_id()
+    binding = models.IngestPeerBinding
+    matches: list[ColumnElement[bool]] = []
+    if peers:
+        matches.append(binding.peer_name.in_(list(peers)))
+    if binding_ids:
+        matches.append(binding.id.in_(list(binding_ids)))
+    if not matches:
+        return True
+    accounts = (
         await db.execute(
-            select(workspace.auto_enabled_at, workspace.ingest_derived_at).where(
-                workspace.tenant_id == models.scoped_tenant_id(),
-                workspace.name == workspace_name,
+            select(binding.id, binding.source, binding.source_instance).where(
+                binding.tenant_id == tenant_id,
+                binding.workspace_name == workspace_name,
+                or_(*matches),
             )
         )
-    ).one_or_none()
-    return (
-        row is not None
-        and row.auto_enabled_at is not None
-        and row.ingest_derived_at is None
+    ).all()
+    if not state.on_for_all((a.source, a.source_instance) for a in accounts):
+        return False
+    ids = sorted({a.id for a in accounts})
+    if not ids:
+        return True
+    # The sessions their records are in, released whole or in part: the
+    # deriver reads a session's earlier messages as context, so a released
+    # record of any account there may have read theirs.
+    record = models.IngestRecord
+    theirs = select(record.session_name).where(
+        record.tenant_id == tenant_id,
+        record.workspace_name == workspace_name,
+        record.session_name.is_not(None),
+        or_(
+            record.author_binding_id.in_(ids),
+            record.participant_binding_ids.has_any(pg_array(ids)),
+        ),
     )
+    released = await db.scalar(
+        select(
+            exists().where(
+                record.tenant_id == tenant_id,
+                record.workspace_name == workspace_name,
+                record.derivation.in_(("pending", "queued")),
+                record.session_name.in_(theirs),
+            )
+        )
+    )
+    return not released
 
 
 async def lock_memberships(
@@ -97,7 +152,7 @@ async def lock_memberships(
     the exclusive workspace fence and before any row lock; outside the dry run
     nothing moves, and it takes nothing.
     """
-    if not await in_dry_run(db, workspace_name):
+    if not await in_dry_run(db, workspace_name, peers=peers, binding_ids=binding_ids):
         return
     tenant_id = models.scoped_tenant_id()
     sessions: set[str] = set()
@@ -671,7 +726,8 @@ async def link_peers_logged(
     # After the dry run, held people linked into one who isn't held are released
     # onto them: the membership locks their records' sessions need come first.
     release_ids: list[str] = []
-    if not await in_dry_run(db, workspace_name):
+    dry_run = await in_dry_run(db, workspace_name, peers=names)
+    if not dry_run:
         held = await held_peers(db, workspace_name, merge_names)
         if held and keep_name not in await held_peers(db, workspace_name, [keep_name]):
             by_peer = await held_bindings(db, workspace_name, held)
@@ -690,7 +746,6 @@ async def link_peers_logged(
             f"Peer {keep_name} was merged into another peer; link into that one"
         )
     binding = models.IngestPeerBinding
-    dry_run = await in_dry_run(db, workspace_name)
     moved_records = 0
     moved_sessions: set[str] = set()
     snapshots: list[dict[str, Any]] = []
@@ -886,7 +941,9 @@ async def unlink_binding(
         raise ConflictException(
             "The person this account was linked from no longer exists"
         )
-    dry_run = await in_dry_run(db, workspace_name)
+    dry_run = await in_dry_run(
+        db, workspace_name, peers=[peer_name], binding_ids=[binding.id]
+    )
     if not dry_run:
         record = models.IngestRecord
         imported = await db.scalar(

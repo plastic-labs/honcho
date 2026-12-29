@@ -112,7 +112,7 @@ honcho stop --wipe     # also delete volumes
 | `honcho session search <id> <query>` | Search messages in a session |
 | `honcho session representation <id>` | Peer representation in a session |
 | `honcho session get-metadata <id>` / `set-metadata` | Metadata operations |
-| `honcho session delete <id>` | Destructive; requires `--yes` |
+| `honcho session delete <id>` | Destructive; requires `--yes`. `--dry-run` shows what would be deleted and deletes nothing |
 
 ### Scopes
 
@@ -140,7 +140,7 @@ honcho stop --wipe     # also delete volumes
 | `honcho conclusion list` | List conclusions (filter with `--observer` / `--observed`) |
 | `honcho conclusion search <query>` | Semantic search (filter with `--observer` / `--observed`) |
 | `honcho conclusion create` | Create a conclusion |
-| `honcho conclusion delete <id>` | Delete a conclusion |
+| `honcho conclusion delete <id>` | Delete a conclusion. `--dry-run` shows what would be deleted and deletes nothing |
 
 ### Dreams (Representation History)
 

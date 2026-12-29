@@ -1,5 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
+import { confirmSchema, previewResult } from '../deletion.js'
 import type { ToolContext } from '../types.js'
 import {
   failedResult,
@@ -306,9 +307,10 @@ export function register(server: McpServer, ctx: ToolContext) {
         destructiveHint: true,
       },
       description: [
-        'Delete a specific conclusion by ID.',
+        'Delete a specific conclusion by ID, and every conclusion derived from it.',
         'Use query_conclusions or list_conclusions to find the ID first.',
         'Use this to remove incorrect or outdated knowledge.',
+        'This cannot be undone. Without confirm: true, nothing is deleted and the result says how much would be.',
       ].join('\n'),
       inputSchema: {
         workspace_id: workspaceIdSchema(ctx),
@@ -317,11 +319,25 @@ export function register(server: McpServer, ctx: ToolContext) {
           .string()
           .describe('The peer the conclusion is about.'),
         conclusion_id: z.string().describe('The conclusion to delete.'),
+        confirm: confirmSchema,
       },
     },
-    async ({ workspace_id, peer_id, target_peer_id, conclusion_id }) => {
+    async ({
+      workspace_id,
+      peer_id,
+      target_peer_id,
+      conclusion_id,
+      confirm,
+    }) => {
       try {
-        const peer = await ctx.clientFor(workspace_id).peer(peer_id)
+        const honcho = ctx.clientFor(workspace_id)
+        if (!confirm) {
+          return await previewResult(
+            honcho,
+            `/v3/workspaces/${honcho.workspaceId}/conclusions/${encodeURIComponent(conclusion_id)}`
+          )
+        }
+        const peer = await honcho.peer(peer_id)
         const scope = peer.conclusionsOf(target_peer_id)
         await scope.delete(conclusion_id)
         return textResult('Conclusion deleted successfully')

@@ -539,6 +539,46 @@ export type ConclusionLevel =
   | 'inductive'
   | 'contradiction'
 
+/** What a delete would remove, as the server sends it. See `DeletionPreview`. */
+export interface DeletionPreviewResponse {
+  dry_run: true
+  target: DeletionPreview['target']
+  would_delete: {
+    peers?: number
+    sessions: number
+    messages: number
+    conclusions: {
+      total: number
+      direct: number
+      derived: number
+      by_level: Record<string, number>
+    }
+  }
+}
+
+/**
+ * What a delete would remove, from `delete({ dryRun: true })`. Nothing was deleted.
+ *
+ * A snapshot: what is written before the real delete runs can change the counts.
+ */
+export interface DeletionPreview {
+  target: { type: 'workspace' | 'session' | 'conclusion'; id: string }
+  wouldDelete: {
+    /** Given for a workspace only: no other delete removes peers. */
+    peers?: number
+    sessions: number
+    messages: number
+    conclusions: {
+      total: number
+      /** The conclusion named, or those stored under the session or workspace named. */
+      direct: number
+      /** Other conclusions derived from those or, for a session, citing its messages. */
+      derived: number
+      byLevel: Record<string, number>
+    }
+  }
+}
+
 export interface ConclusionResponse {
   id: string
   content: string
@@ -809,6 +849,29 @@ export interface IngestStatusResponse {
   sessions_being_deleted?: number
   suggestions?: IngestSuggestionCountsResponse
   sources?: IngestSyncSourceResponse[]
+  dry_runs?: IngestSourceDryRunResponse[]
+}
+
+export interface IngestSourceDryRunResponse {
+  source: string
+  source_instance: string
+  dry_run: boolean
+}
+
+/**
+ * Whether one source instance is still in its dry run.
+ *
+ * @experimental Ingest may change or stop working without notice.
+ */
+export interface IngestSourceDryRun {
+  source: string
+  sourceInstance: string
+  /**
+   * Still on: its waiting records can be edited and deleted, and
+   * `derive: 'auto'` keeps them for review. A derive of this source, or of the
+   * whole workspace, ends it.
+   */
+  dryRun: boolean
 }
 
 export interface IngestSyncSourceResponse {
@@ -917,6 +980,11 @@ export interface IngestStatus {
   suggestions: IngestSuggestionCounts
   /** The sources connectors follow, with each one's last sync. */
   sources: IngestSyncSource[]
+  /**
+   * Every source instance with records or a connector following it, and
+   * whether its dry run is still on.
+   */
+  dryRuns: IngestSourceDryRun[]
 }
 
 /** Open suggestions by kind and stage, and whether a refresh is under way. */
@@ -1235,6 +1303,7 @@ export interface IngestEstimateResponse {
     source: string
     source_instance: string
     first_import: IngestEstimateTotalsResponse
+    dry_run?: boolean
     pace: {
       days: number
       window_end: string | null
@@ -1283,6 +1352,8 @@ export interface IngestEstimateSource {
   /** Deferred records that will be derived. */
   firstImport: IngestEstimateTotals
   pace: IngestEstimatePace[]
+  /** This source instance is still in its dry run: a derive of it ends it. */
+  dryRun: boolean
 }
 
 /**
@@ -1297,7 +1368,10 @@ export interface IngestEstimate {
   }
   /** When the estimate was read: pass it to `ingestDerive({ createdBefore })`. */
   asOf: Date
-  /** The workspace's dry run is still on. Any derive ends it for every source. */
+  /**
+   * The derive this estimate is for would end a dry run still on: with
+   * `source`, of one of its instances; without, of any source.
+   */
   dryRun: boolean
 }
 

@@ -331,7 +331,7 @@ def test_a_link_preview_is_not_the_authors_words() -> None:
 
     assert record is not None
     assert record["content"] == (
-        "<https://github.com/plastic-labs/honcho|linky>\nBuild #42\npassed"
+        "linky (https://github.com/plastic-labs/honcho)\nBuild #42\npassed"
     )
 
 
@@ -417,3 +417,145 @@ def test_an_ordered_list_in_blocks_keeps_its_numbers() -> None:
 
     assert record is not None
     assert record["content"] == "1. first\n2. second"
+
+
+def _content(text: str) -> str:
+    record = to_record(message("1.000001", "U1JESS", text), DEV, TEAM, USERS)
+    assert record is not None
+    return record["content"]
+
+
+def test_a_link_is_written_as_its_address() -> None:
+    assert _content("see <https://example.com/a?x=1&amp;y=2>") == (
+        "see https://example.com/a?x=1&y=2"
+    )
+    # A label that is the address, or the start of it, adds nothing.
+    assert _content(
+        "<https://x.com/someone/status/1?s=20|x.com/someone/status/1?s=20>"
+    ) == ("https://x.com/someone/status/1?s=20")
+    assert _content("<https://openrouter.ai/blog/zdr/|openrouter.ai/blog/zdr>") == (
+        "https://openrouter.ai/blog/zdr/"
+    )
+    assert _content("<https://example.com/very/long/path|example.com/very/lo…>") == (
+        "https://example.com/very/long/path"
+    )
+    assert _content("<mailto:sam@example.com|sam@example.com>") == "sam@example.com"
+
+
+def test_a_link_with_its_own_label_keeps_both() -> None:
+    assert _content("read <https://docs.example.com/guide|the guide> first") == (
+        "read the guide (https://docs.example.com/guide) first"
+    )
+
+
+def test_slacks_escapes_are_undone_after_its_markup_is_read() -> None:
+    assert _content("Tom &amp; Jerry &lt;3 a &gt; b") == "Tom & Jerry <3 a > b"
+    assert _content("written as &amp;lt; in html") == "written as &lt; in html"
+    # Escaped text is text, never markup: this was typed, not a mention.
+    assert _content("type &lt;@U2MAYA&gt; to mention <@U2MAYA>") == (
+        "type <@U2MAYA> to mention @Maya Ortiz"
+    )
+
+
+def test_a_link_beside_a_mention_stays_apart_from_it() -> None:
+    assert _content("<@U9CI><https://example.com>") == "@CI https://example.com"
+
+
+def test_an_email_link_with_its_own_label_keeps_the_address() -> None:
+    assert _content("<mailto:help@example.com|the help desk>") == (
+        "the help desk (help@example.com)"
+    )
+
+
+def test_text_slack_doesnt_escape_is_kept_as_written() -> None:
+    shared = message(
+        "1.000001",
+        "U1JESS",
+        "notes",
+        files=[{"id": "F1", "name": "Q&amp;A <draft>.txt", "mode": "hosted"}],
+    )
+    record = to_record(shared, DEV, TEAM, USERS)
+    assert record is not None
+    assert record["content"] == "notes\n[file: Q&amp;A <draft>.txt]"
+
+    blocks = [
+        {
+            "type": "rich_text",
+            "elements": [
+                {
+                    "type": "rich_text_section",
+                    "elements": [
+                        {"type": "text", "text": "Tom &amp; Jerry, typed <@U2MAYA> "},
+                        {"type": "user", "user_id": "U2MAYA"},
+                    ],
+                }
+            ],
+        }
+    ]
+    record = to_record(
+        message("1.000002", "U1JESS", "", blocks=blocks), DEV, TEAM, USERS
+    )
+    assert record is not None
+    assert record["content"] == "Tom &amp; Jerry, typed <@U2MAYA> @Maya Ortiz"
+    assert [p["id"] for p in record["participants"]] == ["U2MAYA"]
+
+
+def test_a_mention_after_a_link_stays_apart_from_it() -> None:
+    assert _content("<https://example.com><@U9CI>") == "https://example.com @CI"
+
+
+def test_a_name_from_a_profile_is_written_as_it_is() -> None:
+    odd = {"id": "U7ODD", "name": "odd", "profile": {"real_name": "CI &amp; CD <ops>"}}
+    record = to_record(
+        message("1.000001", "U1JESS", "thanks <@U7ODD> in <#C5OPS>"),
+        DEV,
+        TEAM,
+        {**USERS, "U7ODD": odd},
+        channels={"C5OPS": "ops&amp;dev"},
+    )
+    assert record is not None
+    assert record["content"] == "thanks @CI &amp; CD <ops> in #ops&amp;dev"
+    assert record["participants"][0]["name"] == "CI &amp; CD <ops>"
+
+
+def test_a_rich_text_link_is_written_whatever_its_scheme() -> None:
+    blocks = [
+        {
+            "type": "rich_text",
+            "elements": [
+                {
+                    "type": "rich_text_section",
+                    "elements": [
+                        {
+                            "type": "link",
+                            "url": "slack://channel?id=C1",
+                            "text": "Open",
+                        },
+                        {"type": "text", "text": " and "},
+                        {"type": "link", "url": "https://example.com/a"},
+                    ],
+                }
+            ],
+        }
+    ]
+    record = to_record(
+        message("1.000002", "U1JESS", "", blocks=blocks), DEV, TEAM, USERS
+    )
+    assert record is not None
+    assert record["content"] == "Open (slack://channel?id=C1) and https://example.com/a"
+
+
+def test_a_whole_label_that_starts_the_address_is_kept() -> None:
+    assert _content("<https://github.com/acme|git>") == "git (https://github.com/acme)"
+    assert _content("see <https://docs.example.com/guide|docs>") == (
+        "see docs (https://docs.example.com/guide)"
+    )
+    # The address itself as the label, in any case, adds nothing.
+    assert _content("<https://example.com|Example.com>") == "https://example.com"
+
+
+def test_a_link_of_any_scheme_in_the_text_is_written_out() -> None:
+    assert _content("call <tel:+15551234567|555-123-4567>") == (
+        "call 555-123-4567 (tel:+15551234567)"
+    )
+    assert _content("<slack://channel?id=C1|Open>") == "Open (slack://channel?id=C1)"

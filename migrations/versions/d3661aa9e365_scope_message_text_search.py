@@ -1,7 +1,7 @@
 """narrow message text search by session, author and time inside the search function
 
 Revision ID: d3661aa9e365
-Revises: 8c41d7e9a2f6
+Revises: b7e2c4a9d1f3
 Create Date: 2026-12-23
 
 ``message_text_matches_page`` only knew the tenant and workspace, so it ranked
@@ -26,7 +26,7 @@ from alembic import op
 from migrations.utils import get_schema
 
 revision: str = "d3661aa9e365"
-down_revision: str | None = "8c41d7e9a2f6"
+down_revision: str | None = "b7e2c4a9d1f3"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

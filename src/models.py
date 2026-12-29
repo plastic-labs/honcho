@@ -348,10 +348,10 @@ class Workspace(Base, TenantPartitioned):
     auto_enabled_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    # When an auto workspace started deriving, which ends its dry run: edits and
-    # deletes of imported records are refused after it, and `derive: "auto"`
-    # queues. Set once, under the exclusive ingest fence, and never cleared: a
-    # reset doesn't undo memory already built.
+    # When an auto workspace started deriving all at once, which ends the dry
+    # run of every source (`crud.ingest_dry_run`); a derive of one source ends
+    # only that source's (`IngestDerivedSource`). Set once, under the exclusive
+    # ingest fence, and never cleared: a reset doesn't undo memory already built.
     ingest_derived_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -2052,6 +2052,46 @@ class IngestSuggestion(Base, TenantPartitioned):
         CheckConstraint(
             "status IN ('open', 'applied', 'accepted', 'dismissed')",
             name="status_valid",
+        ),
+        {"postgresql_partition_by": "HASH (tenant_id)"},
+    )
+
+
+@final
+class IngestDerivedSource(Base, TenantPartitioned):
+    """A source instance of an auto workspace whose dry run has ended.
+
+    A source's dry run ends the first time a derive takes its records on their
+    own (`POST /ingest/derive` with `source`, or an ingest batch sent with
+    `derive: "now"`); `workspaces.ingest_derived_at` ends every source's at
+    once. Written under the exclusive ingest fence and never deleted but with
+    its workspace: a reset doesn't undo memory already built.
+    """
+
+    __tablename__: str = "ingest_derived_sources"
+
+    tenant_id: Mapped[str] = mapped_column(
+        TEXT,
+        ForeignKey("tenants.tenant_id"),
+        nullable=False,
+        default=_default_tenant_id,
+    )
+    id: Mapped[str] = mapped_column(TEXT, default=generate_nanoid)
+    workspace_name: Mapped[str] = mapped_column(TEXT, nullable=False)
+    source: Mapped[str] = mapped_column(TEXT, nullable=False)
+    source_instance: Mapped[str] = mapped_column(TEXT, nullable=False)
+    derived_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__: tuple[Any, ...] = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        UniqueConstraint(
+            "tenant_id",
+            "workspace_name",
+            "source",
+            "source_instance",
+            name="uq_ingest_derived_sources_source",
         ),
         {"postgresql_partition_by": "HASH (tenant_id)"},
     )

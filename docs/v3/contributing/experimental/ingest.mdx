@@ -115,19 +115,19 @@ console.log(released.pending, released.remaining);
 
 ### The dry run: edits and deletes
 
-Until the workspace first derives, it's in its **dry run**: nothing has read the records to build memory, so changes to them are free.
+Each source instance (`source`, `source_instance`) starts in its own **dry run**: nothing has read its records to build memory, so changes to them are free.
 
 - **An edit** is the record sent again with a later `revised_at`. During the dry run it replaces the text and metadata (`updated`); who wrote it, who took part and where keep their first values. The same text with a later `revised_at` only moves the revision forward.
 - **A delete** names the record: `{"op": "delete", "source", "source_instance", "source_id"}`, with `revised_at` when the source says when. During the dry run the message is removed and a tombstone kept (`deleted`), so the record never comes back, even in a later import or after a reset. A delete for a record not seen yet leaves a tombstone too. A delete is final.
 - **One record, once per batch.** When a batch holds the same record more than once, only its newest version is processed; older ones are `superseded`.
 
-The dry run ends the first time the workspace starts deriving: `ingest_derive()`, records sent with `derive="now"` (deletes alone don't count: there's nothing to derive), a message written through the regular message routes, or a dream scheduled by hand. It ends for good: after it, edits and deletes are refused (`edited_after_derivation`) and the stored version stays. Changing memory that's already built is planned work.
+A source's dry run ends the first time a derive takes its records: `ingest_derive(source=...)`, or records of it sent with `derive="now"` (deletes alone don't count: there's nothing to derive). Every source's dry run ends at once, the sources not imported yet included, the first time the workspace as a whole starts deriving: `ingest_derive()` without `source`, a message written through the regular message routes, or a dream scheduled by hand. A dry run ends for good: after it, edits and deletes of that source's records are refused (`edited_after_derivation`) and the stored version stays. Changing memory that's already built is planned work. `ingest_status().dry_runs` lists each source instance and whether its dry run is on.
 
 While in the dry run, deferred records have no embeddings yet: they're found by text search, and embedded when they're released.
 
 ### Following a source live
 
-A connector that follows a source sends records as they arrive with `derive="auto"`: `later` during the dry run, `now` after it, so it never needs to know which phase the workspace is in. It saves where it has got to in Honcho, so a restart on any machine carries on from there:
+A connector that follows a source sends records as they arrive with `derive="auto"`: `later` during its source's dry run, `now` after it, so it never needs to know which phase the source is in. A batch that mixes sources is `later` while any of them is in its dry run. It saves where it has got to in Honcho, so a restart on any machine carries on from there:
 
 <CodeGroup>
 ```python Python
@@ -219,11 +219,11 @@ await honcho.ingestDerive({ createdBefore: estimate.asOf });
 ```
 </CodeGroup>
 
-`ingest_derive(source="linear")` releases one source: the waiting records of every session holding a record of it, whole. Any derive ends the dry run for the whole workspace, not only for that source: followers using `derive: "auto"` start deriving every source's new records as they arrive, and records still waiting can no longer be edited or deleted (`estimate.dry_run` says whether it is still on). So review every source first, derive one to check its cost against the estimate, then derive the rest.
+`ingest_derive(source="linear")` releases one source: the waiting records of every session holding a record of it, whole. It ends the dry run of that source's instances only (of one with `source_instance`): its follower's `derive: "auto"` records start deriving as they arrive and its waiting records can no longer be edited, while the other sources stay in theirs. So you can derive one source to check its cost against the estimate and keep reviewing the rest. A session that holds records of several sources is released whole, so the other sources' records in it are derived too, though those sources stay in their dry run. Once anything in a session has been released, the deriver may read the session's waiting records as context, so they can no longer be edited or deleted, and a link no longer moves the records of an account any of whose records has been released. Each estimate source says whether it is in its dry run (`dry_run`), and `estimate.dry_run` whether the derive it is for would end one.
 
 ## One person, several accounts
 
-The same peer can show up as two accounts: Alex on Discord and alexdev on GitHub. Linking them makes every account of the other peers map to the first. During the dry run, before anything is derived, a link also moves the records already stored for review to the first peer, with their sessions; the result says how many (`moved_records`). `ingest_unlink()` takes one account back out the same way, with its records.
+The same peer can show up as two accounts: Alex on Discord and alexdev on GitHub. Linking them makes every account of the other peers map to the first. While every source of their accounts is in its dry run, before anything is derived, a link also moves the records already stored for review to the first peer, with their sessions; the result says how many (`moved_records`). `ingest_unlink()` takes one account back out the same way, with its records.
 
 <CodeGroup>
 ```python Python
@@ -237,11 +237,11 @@ console.log(linked.movedRecords);
 ```
 </CodeGroup>
 
-After the dry run a link never moves what was already imported: it is refused while the peers being merged have imported messages, so you reset, link, and import again, and it is refused once anything has been derived about them. A peer held for review (below) has nothing imported yet: linked into someone, their held records are written onto that peer. A link in the dry run is refused too when a peer being merged has messages that aren't stored records, such as ones written through the messages API. A reset deletes the imported sessions in the background, with their messages; peers, their exclusions and links stay, and a session's own settings go with it.
+Once the dry run of any source of their accounts has ended, a link never moves what was already imported: it is refused while the peers being merged have imported messages, so you reset, link, and import again, and it is refused once anything has been derived about them. A peer held for review (below) has nothing imported yet: linked into someone, their held records are written onto that peer. A link in the dry run is refused too when a peer being merged has messages that aren't stored records, such as ones written through the messages API. A reset deletes the imported sessions in the background, with their messages; peers, their exclusions and links stay, and a session's own settings go with it.
 
 ### New accounts after the dry run
 
-Once the dry run has ended, a live source keeps bringing in accounts the workspace hasn't seen: a new teammate, or someone already known with a new GitHub account. An account first seen after the dry run is **held**: its records wait for review (`derivation: "held"`), written nowhere, so nothing reads or derives them and the account isn't added to any session, as an author or a participant. Its later records wait too. Explicit `peer_id` authors and accounts the source marks as bots are never held, nor are the accounts of the batch that ends the dry run. A batch sent with `derive="now"` ends the dry run before it writes; if its write then fails, the dry run stays ended, and resending the same batch still counts as the batch that ended it.
+Once a source's dry run has ended, a live source keeps bringing in accounts the workspace hasn't seen: a new teammate, or someone already known with a new GitHub account. An account first seen after its source's dry run is **held**: its records wait for review (`derivation: "held"`), written nowhere, so nothing reads or derives them and the account isn't added to any session, as an author or a participant. Its later records wait too. Explicit `peer_id` authors and accounts the source marks as bots are never held, nor are the accounts of the batch that ends their source's dry run. A batch sent with `derive="now"` ends its sources' dry runs before it writes; if its write then fails, they stay ended, and resending the same batch still counts as the batch that ended them.
 
 At each refresh the organizer reads held records like stored ones. It links a held account it is confident is someone already in the workspace (a `high` same-peer suggestion), keeping that person and writing the held records onto them, unless the workspace sets `organizer.apply` to false. A held account no suggestion names is released as a new person once it has waited the workspace's hold window, one hour by default. A held account an uncertain suggestion names waits for a person, who can link it, release it, or discard it:
 

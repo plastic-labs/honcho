@@ -33,6 +33,7 @@ from sqlalchemy.exc import DBAPIError
 from src import models
 from src.cache.client import safe_cache_delete
 from src.config import ConfiguredModelSettings, resolve_model_config, settings
+from src.crud.ingest_dry_run import read_dry_run
 from src.crud.ingest_hold import (
     HoldOutcome,
     after_release,
@@ -399,6 +400,9 @@ async def refresh_suggestions(workspace_name: str) -> None:
             logger.info("Not organizing %s: no such auto workspace", workspace_name)
             return
         workspace_id, configuration, derived_at = workspace.tuple()
+        # Accounts are held only after a source's dry run.
+        dry_run = await read_dry_run(db, workspace_name)
+        holds_possible = dry_run is not None and not dry_run.untouched
         inputs = await load_inputs(db, workspace_name)
         retained = await open_high_pairs(db, workspace_name)
         # Taken back only in the dry run; after it they wait for steering.
@@ -515,7 +519,7 @@ async def refresh_suggestions(workspace_name: str) -> None:
         await apply_confident(workspace_name) if organizer_applies(configuration) else 0
     )
     released_new = 0
-    if derived_at is not None:
+    if holds_possible:
         released_new = await settle_held(
             workspace_name,
             configuration,

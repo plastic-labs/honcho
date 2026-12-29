@@ -98,6 +98,7 @@ _RLS_REQUIRED_TABLES: tuple[str, ...] = (
     "ingest_suggestions",
     "ingest_sync_states",
     "ingest_decisions",
+    "ingest_derived_sources",
     "write_receipts",
     "write_receipt_entries",
 )

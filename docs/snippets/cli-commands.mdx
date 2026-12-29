@@ -28,7 +28,7 @@ honcho conclusion create <content>
 </ParamField>
 </Accordion>
 <Accordion title="delete">
-Delete a conclusion.
+Delete a conclusion, and every conclusion derived from it.
 
 ```bash
 honcho conclusion delete <conclusion_id>
@@ -43,6 +43,9 @@ honcho conclusion delete <conclusion_id>
 </ParamField>
 <ParamField path="--yes" type="boolean">
   Skip confirmation. Short alias: `-y`.
+</ParamField>
+<ParamField path="--dry-run" type="boolean">
+  Show what would be deleted without deleting.
 </ParamField>
 </Accordion>
 <Accordion title="derived">
@@ -230,8 +233,9 @@ Experimental: Derive the records imported with `--derive later`.
 Shows the estimate and asks before releasing anything; `--yes` skips the
 question, and is needed without a terminal. Releases only what the estimate
 counted: records arriving while you read it wait for the next derive. Any
-derive ends the workspace's dry run, for every source. Exclusions made before
-this apply; changes made after it only affect records released later.
+derive ends the dry run of what it takes: with `--source`, that source's
+instances; without, every source's. Exclusions made before this apply;
+changes made after it only affect records released later.
 
 ```bash
 honcho ingest derive
@@ -292,8 +296,8 @@ shows them. Records are sent the way `ingest import` sends a file: deriving
 later, and holding back bot records no person interacted with, judged one
 container at a time. With `--follow`, a source that can follows its source
 live: it catches up from the position it saved, then sends new records,
-edits and deletes as they happen, deriving `auto` (later during the dry run,
-as they arrive after it), until stopped. `--derive`, `--bots`, `--follow`,
+edits and deletes as they happen, deriving `auto` (later during the
+source's dry run, as they arrive after it), until stopped. `--derive`, `--bots`, `--follow`,
 `--bot-window`, `-w` and `--json` are this command's own; everything else
 goes to the source.
 
@@ -303,7 +307,7 @@ honcho ingest from [<source>]
 
 <ParamField path="source" type="string" />
 <ParamField path="--derive" type="string">
-  later (default): store without deriving until `honcho ingest derive`; now: derive as records arrive, which ends the dry run; auto: later during the dry run, now after it (default: later; auto with --follow).
+  later (default): store without deriving until `honcho ingest derive`; now: derive as records arrive, which ends their source's dry run; auto: later during the source's dry run, now after it (default: later; auto with --follow).
 </ParamField>
 <ParamField path="--bots" type="string">
   Bot records to import. interacted (default): only those a person replied to or mentioned the bot about; all; none (a source whose bot records are its content sets its own).
@@ -336,7 +340,7 @@ honcho ingest import <file>
 
 <ParamField path="file" type="string" required />
 <ParamField path="--derive" type="string" default="later">
-  later (default): store without deriving until `honcho ingest derive`; now: derive as records arrive, which ends the dry run; auto: later during the dry run, now after it.
+  later (default): store without deriving until `honcho ingest derive`; now: derive as records arrive, which ends their source's dry run; auto: later during the source's dry run, now after it.
 </ParamField>
 <ParamField path="--bots" type="string" default="interacted">
   Bot records to import. interacted (default): only those a person replied to or mentioned the bot about; all; none.
@@ -829,7 +833,10 @@ honcho session create <session_id>
 </ParamField>
 </Accordion>
 <Accordion title="delete">
-Delete a session and all its data. Destructive — requires --yes or interactive confirm.
+Delete a session and all its data. Use --dry-run first to see what will be deleted.
+
+That includes the conclusions drawn from it, and those derived from them.
+Destructive — requires --yes or interactive confirm.
 
 ```bash
 honcho session delete [<session_id>]
@@ -838,6 +845,9 @@ honcho session delete [<session_id>]
 <ParamField path="session_id" type="string" />
 <ParamField path="--yes" type="boolean">
   Skip confirmation. Short alias: `-y`.
+</ParamField>
+<ParamField path="--dry-run" type="boolean">
+  Show what would be deleted without deleting.
 </ParamField>
 </Accordion>
 <Accordion title="exclude">

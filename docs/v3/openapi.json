@@ -1961,7 +1961,7 @@
           "sessions"
         ],
         "summary": "Delete Session",
-        "description": "Delete a Session, its messages, and the conclusions drawn from them.\n\nThe Session is marked as inactive immediately and returns 202 Accepted. The actual\ndeletion of all related data happens asynchronously via the queue with retry support.\n\nThis action cannot be undone.\n\nWith `dry_run=true`, nothing is deleted and the response counts what would be.",
+        "description": "Delete a Session, its messages, and the conclusions drawn from them, including\nconclusions stored elsewhere that were derived from those.\n\nThe Session is marked as inactive immediately and returns 202 Accepted. The actual\ndeletion of all related data happens asynchronously via the queue with retry support.\n\nThis action cannot be undone.\n\nWith `dry_run=true`, nothing is deleted and the response counts what would be.",
         "operationId": "delete_session_v3_workspaces__workspace_id__sessions__session_id__delete",
         "security": [
           {
@@ -4212,7 +4212,7 @@
           "ingest"
         ],
         "summary": "Derive",
-        "description": "Derive records that were ingested with `derive: \"later\"`.\n\nEach call releases up to 1,000 deferred records, a session at a time, and\nqueues their derivation. Call again until `remaining` is 0. The body, when\ngiven, narrows what is released and counted: one source's sessions, whole,\nand records stored before a time. Any derive ends the workspace's dry run,\nfor every source. Configuration and observers are resolved when a record is\nqueued, not when it was ingested. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Derive records that were ingested with `derive: \"later\"`.\n\nEach call releases up to 1,000 deferred records, a session at a time, and\nqueues their derivation. Call again until `remaining` is 0. The body, when\ngiven, narrows what is released and counted: one source's sessions, whole,\nand records stored before a time. A derive with `source` ends the dry run of\nthat source's instances (that one with `source_instance`); one without ends\nevery source's. Configuration and observers are resolved when a record is\nqueued, not when it was ingested. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "derive_v3_workspaces__workspace_id__ingest_derive_post",
         "security": [
           {
@@ -4841,7 +4841,7 @@
           "ingest"
         ],
         "summary": "Link",
-        "description": "Link imported peers into one.\n\nEvery account of the other peers maps to the first from now on, so every\nlater import puts their records on one person. During the dry run, the\nrecords already stored move too: the kept peer becomes their author and\ntakes the merged peers' places in sessions (`moved_records`,\n`sessions`). Once the dry run has ended nothing already imported moves:\nthe peers being merged must have no imported messages, so reset the\nimport (`POST /ingest/reset`), link, then import again. Either way,\nnothing may have been derived about them. Logged in\n`GET /ingest/decisions`. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
+        "description": "Link imported peers into one.\n\nEvery account of the other peers maps to the first from now on, so every\nlater import puts their records on one person. While every source of\ntheir accounts is in its dry run, the records already stored move too: the\nkept peer becomes their author and takes the merged peers' places in\nsessions (`moved_records`, `sessions`). Once the dry run of any of those\nsources has ended nothing already imported moves:\nthe peers being merged must have no imported messages, so reset the\nimport (`POST /ingest/reset`), link, then import again. Either way,\nnothing may have been derived about them. Logged in\n`GET /ingest/decisions`. Only workspace and admin keys may call it.\n\nExperimental: ingest may change or stop working without notice.",
         "operationId": "link_v3_workspaces__workspace_id__ingest_link_post",
         "security": [
           {
@@ -6839,7 +6839,7 @@
           "conclusions"
         ],
         "summary": "Delete Conclusion",
-        "description": "Delete a single Conclusion by ID.\n\nAlso deletes any copy Representation History kept of it, so it reads as\n`unavailable` in every dream that references it. A conclusion a dream has\nalready removed can be deleted this way too. This action cannot be undone.\n\nWith `dry_run=true`, nothing is deleted and the response counts what would be.",
+        "description": "Delete a Conclusion by ID, and every Conclusion derived from it.\n\nAlso deletes any copy Representation History kept of them, so they read as\n`unavailable` in every dream that references them. A conclusion a dream has\nalready removed can be deleted this way too. This action cannot be undone.\n\nWith `dry_run=true`, nothing is deleted and the response counts what would be.",
         "operationId": "delete_conclusion_v3_workspaces__workspace_id__conclusions__conclusion_id__delete",
         "security": [
           {
@@ -10008,7 +10008,7 @@
               "auto"
             ],
             "title": "Derive",
-            "description": "`now` queues derivation, which ends the workspace's dry run. `later` stores the records without queuing derivation; POST /ingest/derive queues them. `auto` is `later` during the dry run and `now` after it, for a connector following a source live",
+            "description": "`now` queues derivation, which ends the dry run of the records' sources. `later` stores the records without queuing derivation; POST /ingest/derive queues them. `auto` is `later` while any of the records' sources is in its dry run and `now` after, for a connector following a source live",
             "default": "now"
           },
           "records": {
@@ -10326,7 +10326,7 @@
           "dry_run": {
             "type": "boolean",
             "title": "Dry Run",
-            "description": "The workspace's dry run is still on. Any derive ends it for every source"
+            "description": "The derive this estimate is for would end a dry run still on: with `source`, of one of its instances; without, of any source, including ones not imported yet"
           }
         },
         "type": "object",
@@ -10418,6 +10418,12 @@
             },
             "type": "array",
             "title": "Pace"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "description": "This source instance is still in its dry run: a derive of it ends it",
+            "default": false
           }
         },
         "type": "object",
@@ -10560,7 +10566,7 @@
           "moved_records": {
             "type": "integer",
             "title": "Moved Records",
-            "description": "Stored records that now have the kept peer as author: during the dry run, a link moves the merged peers' records instead of waiting for the next import",
+            "description": "Stored records that now have the kept peer as author: while every source of their accounts is in its dry run, a link moves the merged peers' records instead of waiting for the next import",
             "default": 0
           },
           "sessions": {
@@ -11009,7 +11015,7 @@
           "source_id"
         ],
         "title": "IngestRecordDelete",
-        "description": "A record the source deleted.\n\nDuring the workspace's dry run its message is removed and a tombstone kept,\nso the record never comes back; a delete for a record not seen yet leaves a\ntombstone too. After the dry run it's refused. A delete is final: a later\nversion of the record is refused."
+        "description": "A record the source deleted.\n\nDuring its source's dry run its message is removed and a tombstone kept,\nso the record never comes back; a delete for a record not seen yet leaves a\ntombstone too. After that dry run it's refused. A delete is final: a later\nversion of the record is refused."
       },
       "IngestRecordResult": {
         "properties": {
@@ -11218,6 +11224,31 @@
         "title": "IngestSessionSummary",
         "description": "A session created for an imported container."
       },
+      "IngestSourceDryRun": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "source_instance": {
+            "type": "string",
+            "title": "Source Instance"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "description": "Still on: its waiting records can be edited and deleted, and `derive: \"auto\"` keeps them for review. A derive of this source, or of the whole workspace, ends it"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "source_instance",
+          "dry_run"
+        ],
+        "title": "IngestSourceDryRun",
+        "description": "Whether one source instance is still in its dry run."
+      },
       "IngestStatus": {
         "properties": {
           "records": {
@@ -11277,6 +11308,14 @@
             "type": "array",
             "title": "Sources",
             "description": "The sources connectors follow, with each one's last sync"
+          },
+          "dry_runs": {
+            "items": {
+              "$ref": "#/components/schemas/IngestSourceDryRun"
+            },
+            "type": "array",
+            "title": "Dry Runs",
+            "description": "Every source instance with records or a connector following it, and whether its dry run is still on"
           }
         },
         "type": "object",
@@ -11921,7 +11960,7 @@
           "moved_records": {
             "type": "integer",
             "title": "Moved Records",
-            "description": "Stored records that went back to the account's peer: during the dry run, an unlink moves them instead of waiting for the next import",
+            "description": "Stored records that went back to the account's peer: while every source of the peer's accounts is in its dry run, an unlink moves them instead of waiting for the next import",
             "default": 0
           },
           "sessions": {

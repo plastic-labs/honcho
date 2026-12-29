@@ -46,6 +46,7 @@ from .aio import (
     WorkspaceConclusionsAio,
 )
 from .api_types import (
+    DeletionPreview,
     DreamConclusionRef,
     DreamCreatedConclusion,
     DreamPeerCardChange,
@@ -76,6 +77,7 @@ from .api_types import (
     IngestSuggestionAccepted,
     IngestSuggestionSession,
     IngestSuggestionUndone,
+    IngestSourceDryRun,
     IngestSyncSource,
     IngestSyncState,
     IngestUnlinkResponse,
@@ -102,6 +104,7 @@ from .http.exceptions import (
     BadRequestError,
     ConflictError,
     ConnectionError,
+    DeletionPerformedError,
     HonchoError,
     NotFoundError,
     PermissionDeniedError,
@@ -181,6 +184,7 @@ __all__ = [
     "IngestSuggestionSession",
     "IngestPeer",
     "IngestRecordCounts",
+    "IngestSourceDryRun",
     "IngestSyncSource",
     "IngestSyncState",
     "IngestRecordResult",
@@ -199,6 +203,7 @@ __all__ = [
     "SessionContext",
     "SessionSummaries",
     "Summary",
+    "DeletionPreview",
     "WorkspaceOutline",
     # Deprecated aliases
     "ConclusionScope",
@@ -220,6 +225,7 @@ __all__ = [
     "BadRequestError",
     "ConflictError",
     "ConnectionError",
+    "DeletionPerformedError",
     "HonchoError",
     "NotFoundError",
     "PermissionDeniedError",

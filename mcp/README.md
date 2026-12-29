@@ -44,6 +44,8 @@ Set `X-Honcho-Plugin` on the connection to name whatever configured it: `<name>/
 
 **Conclusions:** `list_conclusions`, `query_conclusions`, `create_conclusions`, `delete_conclusion`
 
+`delete_session` and `delete_conclusion` take `confirm`. Without `confirm: true` they delete nothing and return how much would be deleted. Call them again with `confirm: true` to delete.
+
 **System:** `schedule_dream`, `list_dreams` and `get_dream` (what each dream changed: created and removed conclusions and the peer card before and after; workspace or admin key), `get_queue_status`
 
 ## Architecture

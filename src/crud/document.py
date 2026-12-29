@@ -15,7 +15,16 @@ from sqlalchemy.sql.functions import func
 
 from src import models, schemas
 from src.config import settings
-from src.crud.collection import get_or_create_collection, record_explicit_documents
+from src.crud.collection import (
+    get_or_create_collection,
+    invalidate_collection_cache,
+    record_explicit_documents,
+)
+from src.crud.deletion_plan import (
+    lock_conclusion_closure,
+    require_deletable_conclusion,
+    soft_delete_conclusions,
+)
 from src.crud.dream_history import (
     CreatedConclusion,
     DreamHistoryTarget,
@@ -1356,9 +1365,17 @@ async def delete_documents(
     if session_name is not None:
         conditions.append(models.Document.session_name == session_name)
 
+    # Locked in id order, as a user's conclusion delete locks its closure: the two
+    # overlap, and a plain `IN (...)` update would lock in scan order.
+    locked_in_order = (
+        select(models.Document.id)
+        .where(*conditions)
+        .order_by(models.Document.id)
+        .with_for_update()
+    )
     stmt = (
         update(models.Document)
-        .where(*conditions)
+        .where(models.Document.id.in_(locked_in_order))
         .values(deleted_at=func.now())
         .returning(
             models.Document.id,
@@ -1392,13 +1409,14 @@ async def delete_document_by_id(
     db: AsyncSession,
     workspace_name: str,
     document_id: str,
-) -> None:
+) -> int:
     """
-    Soft-delete a document by ID and workspace, and erase its history copies.
+    Soft-delete a document and every document derived from it, and erase their
+    history copies.
 
-    Sets deleted_at timestamp to mark the document as deleted. The reconciliation
+    Sets deleted_at timestamp to mark the documents as deleted. The reconciliation
     job handles vector store cleanup and hard deletion from the database. Any
-    copy Representation History kept of it is deleted in the same transaction,
+    copy Representation History kept of them is deleted in the same transaction,
     so a conclusion a dream already removed can still be erased this way.
 
     Args:
@@ -1406,29 +1424,24 @@ async def delete_document_by_id(
         workspace_name: Name of the workspace
         document_id: ID of the document to delete
 
+    Returns:
+        The number of live documents deleted
+
     Raises:
-        ResourceNotFoundException: If neither a live document nor a history copy
-            with this ID exists in the workspace
+        ResourceNotFoundException: If the workspace has neither a row, live or
+            deleted, nor a history copy with this ID
     """
-    update_stmt = (
-        update(models.Document)
-        .where(
-            models.Document.id == document_id,
-            models.Document.workspace_name == workspace_name,
-            models.Document.deleted_at.is_(None),
-        )
-        .values(deleted_at=func.now())
-    )
-    result = cast(CursorResult[Any], await db.execute(update_stmt))
-    # After the document, the order a dream takes them in when it removes one.
-    erased = await erase_conclusion_history(db, workspace_name, document_id)
+    await require_deletable_conclusion(db, workspace_name, document_id)
+    ids = await lock_conclusion_closure(db, workspace_name, document_id)
+    deleted = await soft_delete_conclusions(db, workspace_name, ids)
 
-    if result.rowcount == 0 and erased == 0:
-        raise ResourceNotFoundException(
-            f"Document {document_id} not found or does not belong to workspace {workspace_name}"
-        )
-
+    # After the documents, the order a dream takes them in when it removes one.
+    await erase_conclusion_history(db, workspace_name, ids)
     await db.commit()
+
+    for observer, observed in {(row[1], row[2]) for row in deleted}:
+        await invalidate_collection_cache(workspace_name, observer, observed)
+    return len(deleted)
 
 
 async def create_observations(

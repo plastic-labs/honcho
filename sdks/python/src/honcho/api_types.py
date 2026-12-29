@@ -558,6 +558,45 @@ class ConclusionResponse(BaseModel):
     created_at: datetime.datetime
 
 
+class DeletionTarget(BaseModel):
+    """What a delete names."""
+
+    type: Literal["workspace", "session", "conclusion"]
+    id: str
+
+
+class DeletionPreviewConclusions(BaseModel):
+    """The conclusions a delete would remove."""
+
+    total: int
+    direct: int
+    """The conclusion named, or those stored under the session or workspace named."""
+    derived: int
+    """Other conclusions derived from those or, for a session, citing its messages."""
+    by_level: dict[str, int]
+
+
+class DeletionPreviewCounts(BaseModel):
+    """How many of each primitive a delete would remove."""
+
+    peers: int | None = None
+    """Given for a workspace only: no other delete removes peers."""
+    sessions: int
+    messages: int
+    conclusions: DeletionPreviewConclusions
+
+
+class DeletionPreview(BaseModel):
+    """What a delete would remove, from `delete(dry_run=True)`. Nothing was deleted.
+
+    A snapshot: what is written before the real delete runs can change the counts.
+    """
+
+    dry_run: Literal[True]
+    target: DeletionTarget
+    would_delete: DeletionPreviewCounts
+
+
 class ConclusionCreateParams(BaseModel):
     """Parameters for creating a conclusion."""
 
@@ -1002,6 +1041,20 @@ class IngestSyncState(IngestSyncSource):
     """Changes on every save: pass it back to save only if nothing else has."""
 
 
+class IngestSourceDryRun(BaseModel):
+    """Whether one source instance is still in its dry run.
+
+    Experimental: ingest may change or stop working without notice.
+    """
+
+    source: str
+    source_instance: str
+    dry_run: bool
+    """Still on: its waiting records can be edited and deleted, and
+    ``derive="auto"`` keeps them for review. A derive of this source, or of the
+    whole workspace, ends it."""
+
+
 class IngestStatusResponse(BaseModel):
     """What the workspace's imports produced, for review before deriving."""
 
@@ -1027,6 +1080,9 @@ class IngestStatusResponse(BaseModel):
     """Open suggestions about the imports."""
     sources: list[IngestSyncSource] = Field(default_factory=list)
     """The sources connectors follow, with each one's last sync."""
+    dry_runs: list[IngestSourceDryRun] = Field(default_factory=list)
+    """Every source instance with records or a connector following it, and
+    whether its dry run is still on."""
 
 
 class IngestAccount(BaseModel):
@@ -1293,6 +1349,8 @@ class IngestEstimateSource(BaseModel):
     first_import: IngestEstimateTotals
     """Deferred records that will be derived."""
     pace: list[IngestEstimatePace]
+    dry_run: bool = False
+    """This source instance is still in its dry run: a derive of it ends it."""
 
 
 class IngestEstimateTotalPace(BaseModel):
@@ -1318,7 +1376,8 @@ class IngestEstimateResponse(BaseModel):
     as_of: datetime.datetime
     """When the estimate was read: pass it to ``ingest_derive(created_before=...)``."""
     dry_run: bool
-    """The workspace's dry run is still on. Any derive ends it for every source."""
+    """The derive this estimate is for would end a dry run still on: with
+    ``source``, of one of its instances; without, of any source."""
 
 
 # ==============================================================================

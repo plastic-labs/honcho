@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models, schemas
 from src.config import settings
+from src.crud.ingest_dry_run import read_dry_run, workspace_sources
 from src.crud.ingest_suggestions import refreshing_clause, suggestion_counts
 from src.crud.ingest_sync import list_sync_states
 from src.exceptions import (
@@ -479,7 +480,27 @@ async def get_ingest_status(
             )
             for state in await list_sync_states(db, workspace_name)
         ],
+        dry_runs=await _dry_runs(db, workspace_name),
     )
+
+
+async def _dry_runs(
+    db: AsyncSession, workspace_name: str
+) -> list[schemas.IngestSourceDryRun]:
+    """Each source instance the workspace has, and whether its dry run is on."""
+    state = await read_dry_run(db, workspace_name)
+    if state is None:
+        return []
+    return [
+        schemas.IngestSourceDryRun(
+            source=source,
+            source_instance=source_instance,
+            dry_run=state.on(source, source_instance),
+        )
+        for source, source_instance in sorted(
+            await workspace_sources(db, workspace_name)
+        )
+    ]
 
 
 async def _queued_by_outcome(db: AsyncSession, workspace_name: str) -> dict[str, int]:

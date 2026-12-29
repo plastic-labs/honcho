@@ -416,6 +416,19 @@ async def _conclusion_delete(db: AsyncSession, source_id: str) -> list[Any]:
     return list(deleted)
 
 
+async def _conclusion_delete_by_id(db: AsyncSession, source_id: str) -> list[Any]:
+    return [await crud.delete_document_by_id(db, "w", source_id)]
+
+
+async def _deletion_previews(db: AsyncSession, source_id: str) -> list[Any]:
+    previews = [
+        await crud.preview_conclusion_deletion(db, "w", source_id),
+        await crud.preview_session_deletion(db, "w", "s"),
+        await crud.preview_workspace_deletion(db, "w"),
+    ]
+    return [preview.would_delete.model_dump() for preview in previews]
+
+
 async def _graph_read(db: AsyncSession, _source_id: str) -> list[Any]:
     cols = await graph_crud.get_graph_columns(db, "w", None, None, 1_000)
     texts = await graph_crud.get_graph_text(db, "w", cols.ids)
@@ -503,6 +516,8 @@ _CASES: dict[str, _Case] = {
     "ingest estimate": _ingest_estimate,
     "ingest link and reset": _ingest_link_and_reset,
     "conclusion soft delete": _conclusion_delete,
+    "conclusion delete by id": _conclusion_delete_by_id,
+    "deletion previews": _deletion_previews,
     "scope removal explicit soft delete": _scope_removal_soft_delete,
     "observer collections metadata merge": _observer_collections_merge,
     "session delete": _session_delete,

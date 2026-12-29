@@ -1413,7 +1413,7 @@ async def accept_suggestion(
         order = _kept_order(row, peers, facts)
         if (
             actor == "organizer"
-            and not await in_dry_run(db, workspace_name)
+            and not await in_dry_run(db, workspace_name, peers=order)
             and not (len(order) > 1 and set(order[1:]) <= facts.held)
         ):
             raise refused
@@ -1591,10 +1591,15 @@ async def _take_back(
             + (" undone" if reason is None else " dropped")
             + f"; {suggestion_id} is a {row.status} {row.kind} suggestion"
         )
-    if not await in_dry_run(db, workspace_name):
+    if not await in_dry_run(
+        db,
+        workspace_name,
+        peers=[kept] if kept is not None else [],
+        binding_ids=[m["subject"] for m in moved],
+    ):
         raise ConflictException(
-            "The workspace's dry run has ended: a link can't be undone once memory"
-            + " may have been built from it."
+            "The dry run of a source of this link has ended: a link can't be"
+            + " undone once memory may have been built from it."
         )
     if kept is None or not moved:
         # No logged decision moved an account (a link made before decisions were
