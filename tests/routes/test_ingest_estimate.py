@@ -14,9 +14,14 @@ from src.security import JWTParams, create_jwt
 NOW = datetime.datetime(2026, 12, 1, tzinfo=datetime.UTC)
 
 
-def _workspace(client: TestClient, *, auto: bool = True) -> str:
+def _workspace(
+    client: TestClient, *, auto: bool = True, organizer_apply: bool | None = None
+) -> str:
     name = f"ws-{generate_nanoid(size=10).replace('_', 'a')}"
-    response = client.post("/v3/workspaces", json={"id": name, "auto": auto})
+    body: dict[str, Any] = {"id": name, "auto": auto}
+    if organizer_apply is not None:
+        body["configuration"] = {"organizer": {"apply": organizer_apply}}
+    response = client.post("/v3/workspaces", json=body)
     assert response.status_code in (200, 201), response.text
     return name
 
@@ -273,3 +278,55 @@ async def test_estimate_counts_the_accounts_the_organizer_linked(
         for s in _estimate(client, workspace)["sources"]
     }
     assert linked == {"discord": 0, "github": 0}
+
+
+@pytest.mark.asyncio
+async def test_estimate_counts_the_accounts_an_organizer_link_carried_along(
+    client: TestClient,
+) -> None:
+    from src.organizer.run import refresh_suggestions
+
+    workspace = _workspace(client, organizer_apply=False)
+    records = [
+        {
+            **_record("discord", "guild1"),
+            "author": {"id": "u1", "name": "Dana", "email": "dana@team.example"},
+        },
+        {
+            **_record("github", "org1"),
+            "author": {"id": "g1", "name": "Dana Lee", "email": "dana@team.example"},
+        },
+        {**_record("slack", "team1"), "author": {"id": "s1", "name": "dl"}},
+    ]
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={"derive": "later", "records": records},
+    )
+    assert response.status_code == 200, response.text
+    peers = {
+        a["id"]: p["peer_id"]
+        for p in client.get(f"/v3/workspaces/{workspace}/ingest/peers").json()["items"]
+        for a in p["accounts"]
+    }
+    # A person links the Slack account into Dana's Discord person by hand.
+    linked = client.post(
+        f"/v3/workspaces/{workspace}/ingest/link",
+        json={"peers": [peers["u1"], peers["s1"]]},
+    )
+    assert linked.status_code == 200, linked.text
+    # Then the organizer merges that person, Slack account and all, into the
+    # GitHub one, whose fuller name ("Dana Lee") is kept.
+    configured = client.put(
+        f"/v3/workspaces/{workspace}",
+        json={"configuration": {"organizer": {"apply": True}}},
+    )
+    assert configured.status_code == 200, configured.text
+
+    await refresh_suggestions(workspace)
+
+    counts = {
+        s["source"]: s["organizer_linked"]
+        for s in _estimate(client, workspace)["sources"]
+    }
+    assert counts["slack"] == 1
+    assert counts["discord"] == 1 and counts["github"] == 1
