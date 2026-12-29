@@ -1,13 +1,15 @@
 """`dry_run` on the delete routes: it counts what the delete removes, and removes nothing."""
 
+import asyncio
 from collections import Counter
+from collections.abc import Coroutine
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from nanoid import generate as generate_nanoid
 from sqlalchemy import func, select, text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src import crud, models
 from src.crud import deletion_plan
@@ -54,8 +56,10 @@ class Memory:
         sources: list[str] | None = None,
         cites: list[str] | None = None,
         legacy: dict[str, Any] | None = None,
+        conclusion_id: str | None = None,
     ) -> str:
         document = models.Document(
+            id=conclusion_id or str(generate_nanoid()),
             workspace_name=self.workspace,
             observer=self.peer,
             observed=self.peer,
@@ -86,6 +90,48 @@ class Memory:
         )
         await self.db.commit()
         return document.id
+
+    async def dream_removes(
+        self, conclusion: str, *, sources: list[str] | None = None
+    ) -> None:
+        """Remove a conclusion as a dream does, then sweep its row as the reconciler does."""
+        document = (
+            await self.db.scalars(
+                select(models.Document).where(models.Document.id == conclusion)
+            )
+        ).one()
+        run = models.DreamRun(
+            id=str(generate_nanoid()),
+            workspace_name=self.workspace,
+            observer=self.peer,
+            observed=self.peer,
+        )
+        self.db.add(run)
+        await self.db.flush()
+        if sources:
+            self.db.add(
+                models.DreamRunChange(
+                    run_id=run.id,
+                    workspace_name=self.workspace,
+                    kind="created",
+                    conclusion_id=conclusion,
+                    level=document.level,
+                    source_ids=sources,
+                )
+            )
+        self.db.add(
+            models.DreamRunChange(
+                run_id=run.id,
+                workspace_name=self.workspace,
+                kind="removed",
+                conclusion_id=conclusion,
+                level=document.level,
+                content="a copy",
+                session_name=document.session_name,
+            )
+        )
+        await self.db.delete(document)
+        await self.db.commit()
 
     async def live(self) -> dict[str, str]:
         """Every live conclusion's level, by ID."""
@@ -135,6 +181,23 @@ async def memory(
     )
     await db_session.commit()
     return Memory(db_session, workspace.name, peer.name)
+
+
+async def _start_blocked(
+    engine: AsyncEngine, deletion: Coroutine[Any, Any, Any]
+) -> asyncio.Task[Any]:
+    """Start a delete and return once it waits on a lock the caller holds."""
+    task = asyncio.create_task(deletion)
+    waiting = text(
+        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
+        + " AND datname = current_database()"
+    )
+    # Autocommit: a transaction would keep seeing its first read of this view.
+    async with asyncio.timeout(10), engine.connect() as watcher:
+        await watcher.execution_options(isolation_level="AUTOCOMMIT")
+        while not await watcher.scalar(waiting):
+            await asyncio.sleep(0.02)
+    return task
 
 
 async def _preview(client: TestClient, memory: Memory, path: str) -> dict[str, Any]:
@@ -206,14 +269,28 @@ async def test_conclusion_preview_equals_the_delete(
 async def test_conclusion_preview_404s_when_the_delete_would(
     client: TestClient, memory: Memory
 ) -> None:
-    session, _ = await memory.session()
-    target = await memory.conclusion(session)
-    assert client.delete(f"{memory.url}/conclusions/{target}").status_code == 204
-    for conclusion in (target, "missing"):
-        response = client.delete(
-            f"{memory.url}/conclusions/{conclusion}", params={"dry_run": "true"}
-        )
-        assert response.status_code == 404
+    swept = await memory.conclusion(None)
+    assert client.delete(f"{memory.url}/conclusions/{swept}").status_code == 204
+    await memory.db.execute(text("DELETE FROM documents WHERE id = :id"), {"id": swept})
+    await memory.db.commit()
+    for conclusion in (swept, "missing"):
+        url = f"{memory.url}/conclusions/{conclusion}"
+        assert client.delete(url, params={"dry_run": "true"}).status_code == 404
+        assert client.delete(url).status_code == 404
+
+
+async def test_deleting_a_list_succeeds_when_one_took_another(
+    client: TestClient, memory: Memory
+) -> None:
+    premise = await memory.conclusion(None)
+    derived = await memory.conclusion(None, level="deductive", sources=[premise])
+    kept = await memory.conclusion(None)
+    assert client.delete(f"{memory.url}/conclusions/{premise}").status_code == 204
+
+    preview = await _preview(client, memory, f"/conclusions/{derived}")
+    assert preview["conclusions"]["total"] == 0
+    assert client.delete(f"{memory.url}/conclusions/{derived}").status_code == 204
+    assert set(await memory.live()) == {kept}
 
 
 async def test_workspace_preview_equals_the_delete(
@@ -352,3 +429,231 @@ async def test_a_preview_keeps_a_lower_server_timeout(memory: Memory) -> None:
     )
     assert left is not None and 0 < left <= 700
     await memory.db.rollback()
+
+
+async def _delete_conclusion_and_compare(
+    client: TestClient, memory: Memory, target: str, *, derived: int
+) -> set[str]:
+    """Preview, delete, check they agree, and return what went."""
+    preview = await _preview(client, memory, f"/conclusions/{target}")
+    before = await memory.live()
+    assert client.delete(f"{memory.url}/conclusions/{target}").status_code == 204
+    after = await memory.live()
+    removed = {i: level for i, level in before.items() if i not in after}
+    assert preview["conclusions"] == _conclusions(removed, derived=derived)
+    return set(removed)
+
+
+async def test_a_conclusion_takes_everything_derived_from_it(
+    client: TestClient, memory: Memory
+) -> None:
+    session, _ = await memory.session()
+    target = await memory.conclusion(session)
+    kept = await memory.conclusion(session)
+    # Rests on one deleted source and one live one: it still states the deleted fact.
+    child = await memory.conclusion(None, level="deductive", sources=[target, kept])
+    grandchild = await memory.conclusion(None, level="inductive", sources=[child])
+    await memory.conclusion(None, level="deductive", sources=[kept])
+
+    removed = await _delete_conclusion_and_compare(client, memory, target, derived=2)
+    assert removed == {target, child, grandchild}
+
+
+async def test_a_derived_conclusion_leaves_its_sources(
+    client: TestClient, memory: Memory
+) -> None:
+    source = await memory.conclusion(None)
+    target = await memory.conclusion(None, level="deductive", sources=[source])
+    removed = await _delete_conclusion_and_compare(client, memory, target, derived=0)
+    assert removed == {target}
+
+
+async def test_a_cycle_of_sources_ends(client: TestClient, memory: Memory) -> None:
+    first = await memory.conclusion(None, level="deductive")
+    second = await memory.conclusion(None, level="deductive", sources=[first])
+    memory.db.add(
+        models.DocumentSource(
+            derived_id=first, source_id=second, workspace_name=memory.workspace
+        )
+    )
+    await memory.db.commit()
+    removed = await _delete_conclusion_and_compare(client, memory, first, derived=1)
+    assert removed == {first, second}
+
+
+@pytest.mark.parametrize("column", ["legacy", "source_ids", "premise_ids"])
+async def test_links_still_in_the_old_columns_are_followed(
+    client: TestClient, memory: Memory, column: str
+) -> None:
+    target = await memory.conclusion(None)
+    legacy: dict[str, Any] = (
+        {"legacy_source_ids": [target]}
+        if column == "legacy"
+        else {"internal_metadata": {column: [target]}}
+    )
+    child = await memory.conclusion(None, level="deductive", legacy=legacy)
+    grandchild = await memory.conclusion(None, level="inductive", sources=[child])
+    await memory.conclusion(None, legacy={"internal_metadata": {column: "not a list"}})
+
+    removed = await _delete_conclusion_and_compare(client, memory, target, derived=2)
+    assert removed == {target, child, grandchild}
+
+
+async def test_a_deleted_link_in_the_chain_is_followed(
+    client: TestClient, memory: Memory
+) -> None:
+    """A dream may have replaced the middle conclusion; what rests on it still stands."""
+    target = await memory.conclusion(None)
+    middle = await memory.conclusion(None, level="deductive", sources=[target])
+    last = await memory.conclusion(None, level="inductive", sources=[middle])
+    await memory.db.execute(
+        text("UPDATE documents SET deleted_at = now() WHERE id = :id"), {"id": middle}
+    )
+    await memory.db.commit()
+    removed = await _delete_conclusion_and_compare(client, memory, target, derived=1)
+    assert removed == {target, last}
+
+
+async def test_a_link_the_reconciler_swept_is_followed(
+    client: TestClient, memory: Memory
+) -> None:
+    """The middle conclusion's row and its links are gone; only history has them."""
+    target = await memory.conclusion(None)
+    kept = await memory.conclusion(None)
+    middle = await memory.conclusion(None, level="deductive", sources=[target])
+    last = await memory.conclusion(None, level="inductive", sources=[middle])
+    unrelated = await memory.conclusion(None, level="deductive", sources=[kept])
+    await memory.dream_removes(middle, sources=[target])
+    await memory.dream_removes(unrelated, sources=[kept])
+
+    removed = await _delete_conclusion_and_compare(client, memory, target, derived=1)
+    assert removed == {target, last}
+    assert set(await memory.live()) == {kept}
+
+
+async def test_another_workspace_is_not_reached(
+    client: TestClient, memory: Memory
+) -> None:
+    target = await memory.conclusion(None)
+    workspace = models.Workspace(name=str(generate_nanoid()))
+    memory.db.add(workspace)
+    await memory.db.flush()
+    memory.db.add(models.Peer(name=memory.peer, workspace_name=workspace.name))
+    await memory.db.flush()
+    memory.db.add(
+        models.Collection(
+            workspace_name=workspace.name, observer=memory.peer, observed=memory.peer
+        )
+    )
+    await memory.db.commit()
+    other = Memory(memory.db, workspace.name, memory.peer)
+    outside = await other.conclusion(None, level="deductive", sources=[target])
+
+    removed = await _delete_conclusion_and_compare(client, memory, target, derived=0)
+    assert removed == {target}
+    assert set(await other.live()) == {outside}
+    response = client.delete(f"{memory.url}/conclusions/{outside}")
+    assert response.status_code == 404
+    assert set(await other.live()) == {outside}
+
+
+async def test_history_copies_of_derived_conclusions_go_too(
+    client: TestClient, memory: Memory
+) -> None:
+    target = await memory.conclusion(None)
+    child = await memory.conclusion(None, level="deductive", sources=[target])
+    unrelated = await memory.conclusion(None)
+    run = models.DreamRun(
+        id=str(generate_nanoid()),
+        workspace_name=memory.workspace,
+        observer=memory.peer,
+        observed=memory.peer,
+    )
+    memory.db.add(run)
+    await memory.db.flush()
+    for conclusion in (child, unrelated):
+        memory.db.add(
+            models.DreamRunChange(
+                run_id=run.id,
+                workspace_name=memory.workspace,
+                kind="removed",
+                specialist="deduction",
+                conclusion_id=conclusion,
+                content="a copy",
+                level="deductive",
+            )
+        )
+    await memory.db.commit()
+
+    assert client.delete(f"{memory.url}/conclusions/{target}").status_code == 204
+    kept = await memory.db.scalars(select(models.DreamRunChange.conclusion_id))
+    assert list(kept) == [unrelated]
+
+
+async def test_a_dreams_own_delete_leaves_derivations(memory: Memory) -> None:
+    source = await memory.conclusion(None)
+    child = await memory.conclusion(None, level="deductive", sources=[source])
+    await crud.delete_documents(
+        memory.db,
+        memory.workspace,
+        [source],
+        observer=memory.peer,
+        observed=memory.peer,
+    )
+    await memory.db.commit()
+    assert set(await memory.live()) == {child}
+
+
+async def test_a_conclusion_derived_during_the_delete_goes_too(
+    memory: Memory, db_engine: AsyncEngine
+) -> None:
+    target = await memory.conclusion(None)
+    kept = await memory.conclusion(None)
+    lock = text("SELECT id FROM documents WHERE id = :id FOR UPDATE")
+    async with (
+        AsyncSession(db_engine) as holder,
+        AsyncSession(db_engine, expire_on_commit=False) as dream,
+    ):
+        await holder.execute(lock, {"id": target})
+        deletion = await _start_blocked(
+            db_engine,
+            crud.delete_document_by_id(memory.db, memory.workspace, target),
+        )
+        writer = Memory(dream, memory.workspace, memory.peer)
+        child = await writer.conclusion(None, level="deductive", sources=[target])
+        await writer.conclusion(None, level="inductive", sources=[child])
+        await holder.rollback()
+        assert await deletion == 3
+    assert set(await memory.live()) == {kept}
+
+
+async def test_a_dreams_delete_locks_conclusions_in_id_order(
+    memory: Memory, db_engine: AsyncEngine
+) -> None:
+    """As a user's delete does, so the two can't deadlock."""
+    # Stored last to first, so a table scan meets them in the wrong order.
+    last = await memory.conclusion(None, conclusion_id="z" * 21)
+    first = await memory.conclusion(None, conclusion_id="A" * 21)
+    for scan in ("enable_indexscan", "enable_bitmapscan"):
+        await memory.db.execute(text(f"SET LOCAL {scan} = off"))
+    async with AsyncSession(db_engine) as other:
+        await other.execute(
+            text("SELECT id FROM documents WHERE id = :id FOR UPDATE"), {"id": first}
+        )
+        deletion = await _start_blocked(
+            db_engine,
+            crud.delete_documents(
+                memory.db,
+                memory.workspace,
+                [last, first],
+                observer=memory.peer,
+                observed=memory.peer,
+            ),
+        )
+        # Raises if the waiting delete already holds the later one.
+        await other.execute(
+            text("SELECT id FROM documents WHERE id = :id FOR UPDATE NOWAIT"),
+            {"id": last},
+        )
+        await other.rollback()
+        assert len(await deletion) == 2

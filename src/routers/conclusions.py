@@ -180,10 +180,10 @@ async def delete_conclusion(
     db: AsyncSession = db,
 ) -> JSONResponse | None:
     """
-    Delete a single Conclusion by ID.
+    Delete a Conclusion by ID, and every Conclusion derived from it.
 
-    Also deletes any copy Representation History kept of it, so it reads as
-    `unavailable` in every dream that references it. A conclusion a dream has
+    Also deletes any copy Representation History kept of them, so they read as
+    `unavailable` in every dream that references them. A conclusion a dream has
     already removed can be deleted this way too. This action cannot be undone.
 
     With `dry_run=true`, nothing is deleted and the response counts what would be.
