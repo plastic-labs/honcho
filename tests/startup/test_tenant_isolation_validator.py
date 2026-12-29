@@ -493,7 +493,7 @@ def test_assert_search_function_names_the_repair() -> None:
             SearchFunction(True, "honcho_app", False, False, True), schema="public"
         )
     assert "'honcho_app'" in str(exc.value)
-    assert "public.message_text_matches_page(text, text, text, text, boolean," in str(
+    assert "public.message_text_search_page(text, text, text, text, boolean," in str(
         exc.value
     )
 
