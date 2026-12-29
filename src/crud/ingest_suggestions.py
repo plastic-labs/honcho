@@ -136,6 +136,14 @@ def _record_rows(workspace_name: str) -> Select[Any]:
 
 
 _HELD = models.IngestRecord.held_message
+# How much record text one refresh reads, newest first, so a workspace's size
+# bounds the memory its text takes. Every record is read, so the rules see all
+# of who talks to whom (a missing reply is what keeps two people's accounts
+# apart); once the newer records' text has used the budget, the database sends
+# a record without its text, which is evidence the rules don't have for a link,
+# never against one.
+MAX_POST_TEXT_CHARS = 50_000_000
+
 _RECORD_AT = func.coalesce(
     models.Message.created_at,
     _HELD["created_at"].astext.cast(DateTime(timezone=True)),
@@ -345,16 +353,24 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
         (_RECORD_CONTENT.op("~*")(pattern), _RECORD_CONTENT),
         else_="",
     )
+    # Newest first: a record's text is sent while the text of it and every newer
+    # record fits the budget, so the rest never leaves the database.
+    newest_first = (_RECORD_AT.desc(), record.id.desc())
+    text_so_far = func.sum(func.char_length(text)).over(
+        order_by=newest_first, rows=(None, 0)
+    )
     post_rows = await db.execute(
-        _record_rows(workspace_name).add_columns(
+        _record_rows(workspace_name)
+        .add_columns(
             record.author_binding_id,
             message.peer_name,
             _RECORD_AT,
             _RECORD_URL,
             record.participant_binding_ids,
-            text,
+            case((text_so_far <= MAX_POST_TEXT_CHARS, text), else_=""),
             record.session_name,
         )
+        .order_by(*newest_first)
     )
     posts = [
         Post(
@@ -373,6 +389,8 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
             post_rows.tuples()
         )
     ]
+    # Oldest first, as they were written.
+    posts.reverse()
     return Inputs(accounts=accounts, posts=posts, snapshots=snapshots)
 
 

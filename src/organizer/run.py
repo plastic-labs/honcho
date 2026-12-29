@@ -434,7 +434,11 @@ async def refresh_suggestions(workspace_name: str) -> None:
         )
 
     clock = time.monotonic()
-    comparison = compare(inputs.accounts, inputs.posts, dismissed)
+    # The rules are plain Python over every account and record: they run in a
+    # thread, so a large workspace never stalls the deriver's event loop.
+    comparison = await asyncio.to_thread(
+        compare, inputs.accounts, inputs.posts, dismissed
+    )
     enabled = organizer_model_enabled(configuration)
     ran = await model_judgments(workspace_name, enabled, inputs.accounts, inputs.posts)
     judgments = ran.judgments if ran is not None else {}
@@ -462,17 +466,24 @@ async def refresh_suggestions(workspace_name: str) -> None:
         retained = [pair for pair in retained if not unlinkable.intersection(pair)]
     # Checked with the `high` suggestions still open from earlier refreshes:
     # accepting them all must not join two people either.
-    found, demoted = suggest_from(comparison, retained, judgments)
+    found, demoted = await asyncio.to_thread(
+        suggest_from, comparison, retained, judgments
+    )
     withdrawn = sorted(stale)
 
-    found_bots = bots.find_bots(inputs.accounts, inputs.posts, bot_samples, excluded)
+    found_bots = await asyncio.to_thread(
+        bots.find_bots, inputs.accounts, inputs.posts, bot_samples, excluded
+    )
     bot_authors = (
         {a.key for a in inputs.accounts if a.bot}
         | accepted
         | {f.subject for f in found_bots if f.confidence == "high"}
     ) - not_bots
-    noisy = bots.noisy_sessions(
-        {s.session_id: s.modeled for s in sessions}, inputs.posts, bot_authors
+    noisy = await asyncio.to_thread(
+        bots.noisy_sessions,
+        {s.session_id: s.modeled for s in sessions},
+        inputs.posts,
+        bot_authors,
     )
     session_snapshots = {
         s.session_id: {

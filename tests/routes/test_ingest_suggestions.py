@@ -3,6 +3,7 @@
 import datetime
 import json
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -712,7 +713,8 @@ def _roster(*groups: list[tuple[str, str]]) -> Any:
             if line.startswith(" "):
                 continue
             number, source, names = line.split(" | ")[:3]
-            for name in names.split(", "):
+            # Names are JSON strings: `"Sam", "samwise"`.
+            for name in json.loads(f"[{names}]"):
                 numbers[(source, name)] = int(number)
         found = [
             Group(ids=[numbers[k] for k in group], reason="one person")
@@ -2109,3 +2111,65 @@ async def test_a_pair_already_on_one_peer_needs_no_review(
     assert client.get(status_url).json()["suggestions"]["rules"]["high"] == 1
     [again] = _suggestions(client, workspace, confidence="high")
     assert (again["id"], again["linked"]) == (high["id"], False)
+
+
+@pytest.mark.asyncio
+async def test_the_rules_run_off_the_event_loop(client: TestClient) -> None:
+    import asyncio
+
+    from src.organizer import bots, identity
+
+    ran_on_loop: list[str] = []
+
+    def off_loop(name: str, fn: Any) -> Any:
+        def run(*args: Any, **kwargs: Any) -> Any:
+            try:
+                asyncio.get_running_loop()
+                ran_on_loop.append(name)
+            except RuntimeError:
+                pass
+            return fn(*args, **kwargs)
+
+        return run
+
+    workspace = _workspace(client)
+    _import(client, workspace)
+    with (
+        patch("src.organizer.run.compare", off_loop("compare", identity.compare)),
+        patch(
+            "src.organizer.run.suggest_from",
+            off_loop("suggest_from", identity.suggest_from),
+        ),
+        patch("src.organizer.bots.find_bots", off_loop("find_bots", bots.find_bots)),
+        patch(
+            "src.organizer.bots.noisy_sessions",
+            off_loop("noisy_sessions", bots.noisy_sessions),
+        ),
+    ):
+        await _refresh(client, workspace)
+    assert ran_on_loop == []
+    assert _suggestions(client, workspace, confidence="high")
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_reads_the_newest_text_up_to_its_budget(
+    client: TestClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.crud import ingest_suggestions
+    from src.crud.ingest_suggestions import load_inputs
+
+    workspace = _workspace(client)
+    _import(client, workspace)
+    everything = await load_inputs(db_session, workspace)
+    assert len(everything.posts) == 4
+    assert [p.at for p in everything.posts] == sorted(p.at for p in everything.posts)
+    claim = next(p for p in everything.posts if "alexdev" in p.text)
+
+    # Past the text budget a record keeps its author, time and links, not its text.
+    monkeypatch.setattr(ingest_suggestions, "MAX_POST_TEXT_CHARS", len(claim.text) - 1)
+    short = await load_inputs(db_session, workspace)
+    assert len(short.posts) == 4
+    assert all(p.text == "" for p in short.posts)
+    monkeypatch.setattr(ingest_suggestions, "MAX_POST_TEXT_CHARS", len(claim.text))
+    kept = await load_inputs(db_session, workspace)
+    assert any(p.text == claim.text for p in kept.posts)
