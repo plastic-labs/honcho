@@ -1351,6 +1351,9 @@ class IngestEstimateSource(BaseModel):
     pace: list[IngestEstimatePace]
     dry_run: bool = False
     """This source instance is still in its dry run: a derive of it ends it."""
+    organizer_linked: int = 0
+    """Its accounts in links the organizer applied on its own (suggestions with
+    status ``applied``), to check before deriving."""
 
 
 class IngestEstimateTotalPace(BaseModel):

@@ -48,7 +48,7 @@ from src.crud.ingest import (
 from src.crud.ingest_decisions import decisions_query, record_account
 from src.crud.ingest_decisions import to_schema as decision_schema
 from src.crud.ingest_dry_run import SourceKey, read_dry_run, workspace_sources
-from src.crud.ingest_estimate import first_import, pace
+from src.crud.ingest_estimate import first_import, organizer_linked, pace
 from src.crud.ingest_hold import (
     HoldOutcome,
     after_release,
@@ -442,6 +442,7 @@ async def estimate(
         if source is not None
         else dry_run.auto and dry_run.derived_at is None
     )
+    linked = await organizer_linked(db, workspace_id)
     sources: list[schemas.IngestEstimateSource] = []
     for key in sorted({*first, *paced}, key=lambda k: (k.source, k.source_instance)):
         totals = first.get(key)
@@ -467,6 +468,7 @@ async def estimate(
                     for d in windows
                 ],
                 dry_run=dry_run.on(key.source, key.source_instance),
+                organizer_linked=linked.get(key, 0),
             )
         )
     return schemas.IngestEstimate(

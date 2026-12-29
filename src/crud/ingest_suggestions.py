@@ -1376,12 +1376,13 @@ async def accept_suggestion(
     as link does.
 
     A person's accept marks it `accepted`, which also confirms one the
-    organizer applied. The organizer (`actor="organizer"`) acts only on an
-    open, `high`, `same_peer` suggestion, and marks it `applied`: during the
-    dry run, or after it when everyone it would merge away is held for review
-    (the held records are released onto the kept person, and what that wrote
-    is appended to `released`). Anything else is refused, and the suggestion
-    is left as it was.
+    organizer applied. A person linking someone held for review into someone
+    releases the held records onto the kept person, and what that wrote is
+    appended to `released`. The organizer (`actor="organizer"`) acts only on an
+    open, `high`, `same_peer` suggestion whose people's every source is still in
+    its dry run (`in_dry_run`), and marks it `applied`. Anything else is
+    refused, and the suggestion is left as it was: after the dry run, every
+    link is a person's.
 
     Raises:
         ResourceNotFoundException: no such suggestion, or its account or session
@@ -1405,8 +1406,8 @@ async def accept_suggestion(
         )
     refused = ConflictException(
         "The organizer applies only open, high, same_peer suggestions, during"
-        + " the dry run or for people held for review; "
-        + f"{suggestion_id} is left for a person"
+        + f" the dry run of every source involved; {suggestion_id} is left for a"
+        + " person"
     )
     if actor == "organizer" and (
         row.status != "open" or row.kind != "same_peer" or row.confidence != "high"
@@ -1429,10 +1430,8 @@ async def accept_suggestion(
             )
         facts = await _peer_facts(db, workspace_name, peers.values())
         order = _kept_order(row, peers, facts)
-        if (
-            actor == "organizer"
-            and not await in_dry_run(db, workspace_name, peers=order)
-            and not (len(order) > 1 and set(order[1:]) <= facts.held)
+        if actor == "organizer" and not await in_dry_run(
+            db, workspace_name, peers=order
         ):
             raise refused
         if len(order) > 1:

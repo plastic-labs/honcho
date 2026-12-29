@@ -13,10 +13,12 @@ writes the suggestions in one short transaction (`crud.ingest_suggestions`).
 Last, during the dry run, it takes back each link it applied whose two
 accounts now talk to each other (`drop_contradicted`), then applies every open
 `high` `same_peer` suggestion, each in a transaction of its own, unless the
-workspace sets `organizer.apply` to false (`apply_confident`); after the dry
-run, only the ones linking people held for review into someone. Then, after the
-dry run, it releases each held person no suggestion names once its hold window
-has passed, and records when the next window ends (`settle_held`). A workspace
+workspace sets `organizer.apply` to false (`apply_confident`). It applies only
+links whose people's every source is still in its dry run: after a source's dry
+run, every link into its accounts is a person's to make. Then, after the dry
+run, it releases each held person no suggestion names once its hold window has
+passed, and records when the next window ends (`settle_held`); one a
+suggestion names waits for a person. A workspace
 that is gone or isn't an auto workspace has nothing to organize. Experimental.
 """
 
@@ -113,9 +115,9 @@ async def apply_confident(workspace_name: str) -> int:
 
     Strongest first, each in a transaction of its own, so one the link refuses
     (or that an earlier one made moot) stays open for a person and the rest
-    still apply. After the dry run `accept_suggestion` lets the organizer link
-    only people held for review into someone, which releases their records;
-    it refuses the rest.
+    still apply. `accept_suggestion` refuses the organizer every link whose
+    people's sources aren't all still in their dry run, so those stay open for
+    a person.
     """
     table = models.IngestSuggestion
     async with tracked_db("organize_apply_read", read_only=True) as db:

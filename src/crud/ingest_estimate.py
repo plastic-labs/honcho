@@ -30,13 +30,16 @@ from sqlalchemy import (
     Select,
     any_,
     case,
+    column,
     false,
     func,
     literal,
     null,
     select,
     true,
+    union,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models
@@ -344,3 +347,71 @@ async def pace(
             )
         paced[SourceKey(src, instance)] = entries
     return paced
+
+
+async def organizer_linked(
+    db: AsyncSession, workspace_name: str
+) -> dict[SourceKey, int]:
+    """Each source instance's accounts in links the organizer applied on its own.
+
+    The accounts of the workspace's `applied` same-peer suggestions, and every
+    account their links moved along with them (an account linked into a merged
+    person moves too, as its decision's `moved_bindings` records), by the source
+    instance each was imported from: links no person has accepted, undone or
+    dismissed since. A derive's prompt names them, so the dry-run review looks
+    at them before deriving makes them hard to take back.
+    """
+    tenant_id = models.scoped_tenant_id()
+    suggestion, decision = models.IngestSuggestion, models.IngestDecision
+    applied = [
+        suggestion.tenant_id == tenant_id,
+        suggestion.workspace_name == workspace_name,
+        suggestion.kind == "same_peer",
+        suggestion.status == "applied",
+    ]
+    named = func.jsonb_array_elements(suggestion.accounts).table_valued(
+        column("value", JSONB)
+    )
+    moved = func.jsonb_array_elements(decision.moved_bindings).table_valued(
+        column("value", JSONB)
+    )
+    accounts = union(
+        select(
+            named.c.value["subject"].astext.label("subject"),
+            named.c.value["source"].astext.label("source"),
+            named.c.value["source_instance"].astext.label("source_instance"),
+        )
+        .select_from(suggestion)
+        .join(named, true())
+        .where(*applied),
+        select(
+            moved.c.value["subject"].astext,
+            moved.c.value["source"].astext,
+            moved.c.value["source_instance"].astext,
+        )
+        .select_from(decision)
+        .join(
+            suggestion,
+            (suggestion.tenant_id == decision.tenant_id)
+            & (suggestion.id == decision.suggestion_id),
+        )
+        .join(moved, true())
+        .where(
+            *applied,
+            decision.tenant_id == tenant_id,
+            decision.workspace_name == workspace_name,
+            decision.action == "applied",
+        ),
+    ).subquery()
+    rows = await db.execute(
+        select(
+            accounts.c.source,
+            accounts.c.source_instance,
+            func.count(accounts.c.subject.distinct()),
+        ).group_by(accounts.c.source, accounts.c.source_instance)
+    )
+    return {
+        SourceKey(source=s, source_instance=i): n
+        for s, i, n in rows.tuples()
+        if s is not None and i is not None
+    }

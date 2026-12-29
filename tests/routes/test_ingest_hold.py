@@ -556,7 +556,7 @@ async def test_accepting_keeps_the_established_person(
 
 
 @pytest.mark.asyncio
-async def test_the_organizer_may_accept_for_a_held_person_after_the_dry_run(
+async def test_the_organizer_may_not_accept_for_a_held_person_after_the_dry_run(
     client: TestClient, db_session: AsyncSession
 ) -> None:
     workspace = _derived_workspace(client)
@@ -568,14 +568,19 @@ async def test_the_organizer_may_accept_for_a_held_person_after_the_dry_run(
         db_session, workspace, await _binding(db_session, workspace, "g1"), dana
     )
 
-    row, result = await accept_suggestion(
-        db_session, workspace, suggestion, None, actor="organizer"
-    )
-    await db_session.commit()
+    with pytest.raises(ConflictException):
+        await accept_suggestion(
+            db_session, workspace, suggestion, None, actor="organizer"
+        )
+    await db_session.rollback()
 
-    assert row.status == "applied"
-    assert result is not None and result.peer_id == dana.peer_name
-    assert (await _record_row(db_session, held["record_id"])).derivation == "pending"
+    status = await db_session.scalar(
+        select(models.IngestSuggestion.status).where(
+            models.IngestSuggestion.id == suggestion
+        )
+    )
+    assert status == "open"
+    assert (await _record_row(db_session, held["record_id"])).derivation == "held"
 
 
 @pytest.mark.asyncio
@@ -653,25 +658,75 @@ async def test_the_organizer_reads_held_records(client: TestClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_organizer_links_a_held_account_after_the_dry_run(
+async def test_a_held_account_matching_someone_waits_for_a_person(
     client: TestClient, db_session: AsyncSession
 ) -> None:
-    workspace = _derived_workspace(client)
+    workspace = _derived_workspace(client, hold_minutes=0)
     [held] = _send(
         client, workspace, _record(2, DANA_LEE, "PR: fix the parser", "github")
     )
-    dana = (await _binding(db_session, workspace, "u1")).peer_name
 
     await refresh_suggestions(workspace)
 
-    row = await _record_row(db_session, held["record_id"])
-    assert row.derivation in ("pending", "queued")
-    message = await db_session.scalar(
-        select(models.Message).where(models.Message.public_id == row.message_public_id)
+    # After the dry run the organizer links no one: the match is a suggestion,
+    # and the account waits for a person past its window.
+    assert (await _record_row(db_session, held["record_id"])).derivation == "held"
+    [found] = _suggestions(client, workspace, kind="same_peer")
+    assert {a["id"] for a in found["accounts"]} == {"u1", "g1"}
+    assert (found["confidence"], found["status"]) == ("high", "open")
+    assert _suggestions(client, workspace, status="applied") == []
+
+
+IMPOSTOR = {"id": "u9", "name": "Dana", "email": "dana@team.example"}
+RILEY_GH = {"id": "g3", "name": "Riley", "email": "riley@team.example"}
+RILEY_LINEAR = {"id": "l3", "name": "Riley", "email": "riley@team.example"}
+
+
+@pytest.mark.asyncio
+async def test_an_account_new_to_a_source_past_its_dry_run_is_never_linked_by_the_organizer(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client, hold_minutes=0)
+    # Discord's dry run ends with Dana's batch; GitHub's is still on.
+    _send(client, workspace, _record(1, DANA, "Morning!"), derive="now")
+    _send(client, workspace, _record(2, RILEY_GH, "PR: docs", "github"))
+    [impostor] = _send(client, workspace, _record(3, IMPOSTOR, "Hi, it's Dana"))
+
+    await refresh_suggestions(workspace)
+
+    assert (await _record_row(db_session, impostor["record_id"])).derivation == "held"
+    named = [
+        s
+        for s in _suggestions(client, workspace, kind="same_peer", status="all")
+        if "u9" in {a["id"] for a in s["accounts"]}
+    ]
+    assert named and all(s["status"] == "open" for s in named)
+    impostor_binding = await _binding(db_session, workspace, "u9")
+    dana_binding = await _binding(db_session, workspace, "u1")
+    assert impostor_binding.peer_name != dana_binding.peer_name
+
+
+@pytest.mark.asyncio
+async def test_the_organizer_links_accounts_whose_sources_are_all_in_their_dry_run(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client)
+    # Discord's dry run ends; GitHub's and Linear's are still on.
+    _send(client, workspace, _record(1, DANA, "Morning!"), derive="now")
+    _send(
+        client,
+        workspace,
+        _record(2, RILEY_GH, "PR: docs", "github"),
+        _record(3, RILEY_LINEAR, "Filed the docs issue", "linear"),
     )
-    assert message is not None and message.peer_name == dana
+
+    await refresh_suggestions(workspace)
+
     [applied] = _suggestions(client, workspace, status="applied")
-    assert {a["id"] for a in applied["accounts"]} == {"u1", "g1"}
+    assert {a["id"] for a in applied["accounts"]} == {"g3", "l3"}
+    gh = await _binding(db_session, workspace, "g3")
+    linear = await _binding(db_session, workspace, "l3")
+    assert gh.peer_name == linear.peer_name
 
 
 @pytest.mark.asyncio
