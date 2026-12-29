@@ -84,6 +84,7 @@ export type {
   IngestRecordResult,
   IngestResult,
   IngestSession,
+  IngestSourceDryRun,
   IngestStatus,
   IngestSuggestion,
   IngestSuggestionAccepted,

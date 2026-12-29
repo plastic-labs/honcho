@@ -299,7 +299,7 @@
       "additionalProperties": false
     },
     "IngestRecordDelete": {
-      "description": "A record the source deleted.\n\nDuring the workspace's dry run its message is removed and a tombstone kept,\nso the record never comes back; a delete for a record not seen yet leaves a\ntombstone too. After the dry run it's refused. A delete is final: a later\nversion of the record is refused.",
+      "description": "A record the source deleted.\n\nDuring its source's dry run its message is removed and a tombstone kept,\nso the record never comes back; a delete for a record not seen yet leaves a\ntombstone too. After that dry run it's refused. A delete is final: a later\nversion of the record is refused.",
       "properties": {
         "op": {
           "const": "delete",

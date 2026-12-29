@@ -485,20 +485,21 @@ async def test_count_deferred_applies_the_same_filters(
     )
 
 
-async def test_source_filtered_release_still_ends_the_dry_run(
+async def test_source_filtered_release_ends_only_that_sources_dry_run(
     client: TestClient, db_session: AsyncSession
 ) -> None:
+    from src.crud.ingest_dry_run import read_dry_run
+
     workspace = _workspace(client)
     _ingest(client, workspace, _record(), _github(), derive="later")
 
     await ingest_crud.release_deferred(db_session, workspace, source="github")
 
-    derived_at = await db_session.scalar(
-        select(models.Workspace.ingest_derived_at).where(
-            models.Workspace.name == workspace
-        )
-    )
-    assert derived_at is not None
+    state = await read_dry_run(db_session, workspace)
+    assert state is not None
+    assert state.derived_at is None
+    assert not state.on("github", "org1")
+    assert state.on("discord", "guild1")
 
 
 async def test_a_mixed_session_stays_selected_across_release_batches(

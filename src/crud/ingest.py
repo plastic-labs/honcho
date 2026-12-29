@@ -17,8 +17,8 @@ This module is the ingest write transaction. In order:
 7. Insert the messages under each session's sequence lock, mark the records
    `pending` (or `deferred`), and commit.
 
-After the dry run, an account first seen is held while the workspace's policy is
-on (`crud.ingest_hold`): its records are claimed `held`, with their message kept
+After its source's dry run, an account first seen is held while the workspace's
+policy is on (`crud.ingest_hold`): its records are claimed `held`, with their message kept
 on the record instead of written, and it isn't added to any session. A record by
 an account a person discarded is claimed `discarded` and nothing is kept.
 
@@ -34,7 +34,7 @@ import datetime
 import hashlib
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from logging import getLogger
 from typing import Any, Literal, NamedTuple, cast
@@ -56,7 +56,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models, schemas
 from src.cache.client import safe_cache_delete
-from src.crud.ingest_dry_run import end_dry_run
+from src.crud.ingest_dry_run import (
+    DryRun,
+    SourceKey,
+    end_dry_run,
+    read_dry_run,
+    workspace_sources,
+)
 from src.crud.ingest_estimate import session_in, source_sessions
 from src.crud.ingest_fence import take_session_fences, take_workspace_fence
 from src.crud.ingest_hold import holds_new_accounts
@@ -325,7 +331,7 @@ class IngestResult:
     # Authors of the created messages, whose pending dreams are cancelled.
     authors: set[str] = field(default_factory=set)
     # What the batch's `derive` resolved to under the fence: `auto` is `later`
-    # during the workspace's dry run and `now` after it.
+    # while any of the batch's sources is in its dry run and `now` after.
     derive: Literal["now", "later"] = "later"
 
 
@@ -453,23 +459,40 @@ def _unique_items(
     return unique, repeats, superseded
 
 
-async def in_dry_run_now(db: AsyncSession, workspace_name: str) -> bool:
-    """Whether the workspace is in its dry run, read without a lock."""
-    return (
-        await db.scalar(
-            select(models.Workspace.ingest_derived_at.is_(None)).where(
-                models.Workspace.tenant_id == models.scoped_tenant_id(),
-                models.Workspace.name == workspace_name,
-            )
-        )
-        is True
+def batch_sources(batch: schemas.IngestBatch) -> frozenset[SourceKey]:
+    """The source instances of a batch's records to store (not its deletes)."""
+    return frozenset(
+        (record.source, record.source_instance)
+        for record in batch.records
+        if isinstance(record, schemas.IngestRecordCreate)
     )
 
 
+async def in_dry_run_now(
+    db: AsyncSession, workspace_name: str, sources: frozenset[SourceKey]
+) -> frozenset[SourceKey]:
+    """Which of `sources` are still in their dry run, read without a lock."""
+    state = await read_dry_run(db, workspace_name)
+    if state is None:
+        return frozenset()
+    return frozenset(key for key in sources if state.on(*key))
+
+
 UNWRITTEN_INITIAL_BATCHES = "ingest_unwritten_initial_batches"
-"""The workspace `internal_metadata` key naming batches that ended its dry run
-and then failed to write: their retries are still the initial import."""
+"""The workspace `internal_metadata` key naming batches that ended dry runs and
+then failed to write: each entry is a batch's fingerprint and the sources it
+was the initial import of (`_unwritten_entry`), whose accounts its retry still
+doesn't hold. A bare fingerprint names every source of its batch."""
 _KEPT_UNWRITTEN_BATCHES = 20
+
+
+def _source_digest(source: SourceKey) -> str:
+    return hashlib.sha256("\x1f".join(source).encode()).hexdigest()[:16]
+
+
+def _unwritten_entry(fingerprint: str, sources: Iterable[SourceKey]) -> str:
+    """One entry per batch, so the oldest batches are let go whole."""
+    return f"{fingerprint}:{'.'.join(sorted(_source_digest(s) for s in sources))}"
 
 
 def batch_fingerprint(batch: schemas.IngestBatch) -> str:
@@ -483,19 +506,24 @@ def batch_fingerprint(batch: schemas.IngestBatch) -> str:
 
 
 async def remember_unwritten_initial_batch(
-    db: AsyncSession, workspace_name: str, fingerprint: str
+    db: AsyncSession,
+    workspace_name: str,
+    fingerprint: str,
+    sources: Iterable[SourceKey],
 ) -> None:
-    """Note a batch that may have ended the dry run and then failed; commits.
+    """Note a batch that may have ended `sources`' dry runs and failed; commits.
 
-    A batch that derives now ends the dry run in a transaction of its own
-    before it writes, so a failed write leaves the dry run ended with nothing
-    of the batch stored, and its retry would arrive after the dry run, its
-    accounts held as new ones. A batch with a noted fingerprint still counts
-    as the one that ended it. Only a workspace whose dry run has ended is
-    noted, and only the latest few fingerprints are kept; a stale one matches
-    nothing but that same batch, which after a successful retry is all
+    A batch that derives now ends its sources' dry runs in a transaction of
+    its own before it writes, so a failed write leaves them ended with nothing
+    of the batch stored, and its retry would arrive after them, its accounts
+    held as new ones. A retry of a noted batch still counts as the initial
+    import of the sources noted with it, and only of those: a source whose dry
+    run had ended before the batch still holds its new accounts. Only an auto
+    workspace is noted, and only the latest few entries are kept; a stale one
+    matches nothing but that same batch, which after a successful retry is all
     duplicates.
     """
+    entry = _unwritten_entry(fingerprint, sources)
     workspace = models.Workspace
     row = (
         await db.execute(
@@ -504,7 +532,6 @@ async def remember_unwritten_initial_batch(
                 workspace.tenant_id == models.scoped_tenant_id(),
                 workspace.name == workspace_name,
                 workspace.auto_enabled_at.is_not(None),
-                workspace.ingest_derived_at.is_not(None),
             )
             .with_for_update()
         )
@@ -514,8 +541,14 @@ async def remember_unwritten_initial_batch(
         return
     metadata: dict[str, Any] = row.internal_metadata or {}
     noted = cast(list[Any], metadata.get(UNWRITTEN_INITIAL_BATCHES) or [])
-    kept: list[str] = [f for f in noted if isinstance(f, str) and f != fingerprint]
-    kept = [*kept, fingerprint][-_KEPT_UNWRITTEN_BATCHES:]
+    kept: list[str] = [
+        f
+        for f in noted
+        if isinstance(f, str)
+        and f != fingerprint
+        and not f.startswith(f"{fingerprint}:")
+    ]
+    kept = [*kept, entry][-_KEPT_UNWRITTEN_BATCHES:]
     await db.execute(
         update(workspace)
         .where(workspace.tenant_id == models.scoped_tenant_id(), workspace.id == row.id)
@@ -531,17 +564,30 @@ async def remember_unwritten_initial_batch(
     await db.commit()
 
 
-async def _is_unwritten_initial_batch(
-    db: AsyncSession, workspace_name: str, batch: schemas.IngestBatch
-) -> bool:
-    """Whether this batch is the retry of one that ended the dry run and failed."""
+async def _unwritten_sources(
+    db: AsyncSession,
+    workspace_name: str,
+    batch: schemas.IngestBatch,
+    sources: frozenset[SourceKey],
+) -> frozenset[SourceKey]:
+    """Of `sources`, those a failed earlier attempt of this batch was the
+    initial import of (`remember_unwritten_initial_batch`)."""
     noted = await db.scalar(
         select(models.Workspace.internal_metadata[UNWRITTEN_INITIAL_BATCHES]).where(
             models.Workspace.tenant_id == models.scoped_tenant_id(),
             models.Workspace.name == workspace_name,
         )
     )
-    return isinstance(noted, list) and batch_fingerprint(batch) in noted
+    if not isinstance(noted, list):
+        return frozenset()
+    fingerprint = batch_fingerprint(batch)
+    if fingerprint in noted:
+        return sources
+    digests: set[str] = set()
+    for entry in cast(list[Any], noted):
+        if isinstance(entry, str) and entry.startswith(f"{fingerprint}:"):
+            digests.update(entry.split(":", 1)[1].split("."))
+    return frozenset(s for s in sources if _source_digest(s) in digests)
 
 
 async def ingest_batch(
@@ -549,14 +595,14 @@ async def ingest_batch(
     workspace_name: str,
     batch: schemas.IngestBatch,
     *,
-    began_in_dry_run: bool | None = None,
+    began_in_dry_run: frozenset[SourceKey] | None = None,
 ) -> IngestResult:
     """Run the ingest write transaction for one batch and commit it.
 
-    `began_in_dry_run` is whether the workspace was in its dry run when the
-    request began, read once before its first attempt: a batch that derives
-    now from the dry run is the initial import, whose accounts aren't held, and
-    a retry after the first attempt ended the dry run must still know it.
+    `began_in_dry_run` is which of the batch's sources were in their dry run
+    when the request began, read once before its first attempt: a batch that
+    derives now ends those, and is their initial import, whose accounts aren't
+    held; a retry after the first attempt ended them must still know it.
     Unset, it's read here.
 
     Raises:
@@ -570,11 +616,10 @@ async def ingest_batch(
             For these two, nothing was committed and the caller retries the whole
             batch, which is safe because records dedup on their identity.
     """
-    # Deriving now ends the workspace's dry run, in a transaction of its own
-    # before this one. A batch of deletes alone has nothing to derive.
-    wants_now = batch.derive == "now" and any(
-        isinstance(record, schemas.IngestRecordCreate) for record in batch.records
-    )
+    # Deriving now ends the dry run of the batch's sources, in a transaction of
+    # its own before this one. A batch of deletes alone has nothing to derive.
+    creates = batch_sources(batch)
+    wants_now = batch.derive == "now" and bool(creates)
     tenant_id = models.scoped_tenant_id()
     prepared = _prepare(batch)
     upserts = [r for r in prepared if isinstance(r, _Record)]
@@ -588,16 +633,19 @@ async def ingest_batch(
     unique, repeats, superseded = _unique_items(prepared)
     pre_fence = await _classify_stored(db, tenant_id, workspace_name, unique, {}, {})
     derives_now = wants_now and bool(pre_fence.remaining or pre_fence.changes)
-    # Whether this batch ends the dry run: its accounts are the initial import,
-    # so none is held. Two batches ending it at once both count as the initial
-    # import.
+    # The sources whose dry run this batch ends: their accounts are the initial
+    # import, so none is held. Two batches ending one at once both count as its
+    # initial import.
     if began_in_dry_run is None:
-        began_in_dry_run = await in_dry_run_now(db, workspace_name)
-    ends_dry_run = derives_now and (
-        began_in_dry_run or await _is_unwritten_initial_batch(db, workspace_name, batch)
-    )
+        began_in_dry_run = await in_dry_run_now(db, workspace_name, creates)
+    ending: frozenset[SourceKey] = frozenset()
     if derives_now:
-        await end_dry_run(db, workspace_name)
+        ending = began_in_dry_run
+        if began_in_dry_run != creates:
+            ending |= await _unwritten_sources(
+                db, workspace_name, batch, creates - began_in_dry_run
+            )
+        await end_dry_run(db, workspace_name, creates)
     results: dict[int, schemas.IngestRecordResult] = {}
     outcome = IngestResult(results=[])
     # The stored row each identity was classified against, so a repeat inside the
@@ -636,7 +684,6 @@ async def ingest_batch(
             select(
                 models.Workspace.id,
                 models.Workspace.auto_enabled_at,
-                models.Workspace.ingest_derived_at,
                 models.Workspace.configuration,
             ).where(
                 models.Workspace.tenant_id == tenant_id,
@@ -651,23 +698,32 @@ async def ingest_batch(
             f"Workspace {workspace_name} isn't an auto workspace. Ingest writes"
             + " only to auto workspaces: create one with auto: true."
         )
-    in_dry_run = workspace.ingest_derived_at is None
+    dry_run = await read_dry_run(db, workspace_name)
+    if dry_run is None:
+        raise ResourceNotFoundException(f"Workspace {workspace_name} not found")
+    # Whether any of the batch's sources is still in its dry run.
+    in_dry_run = any(dry_run.on(*key) for key in creates)
     if derives_now and in_dry_run:
-        # The dry run was ended above; a workspace deleted and created again
-        # since is in a new one, which the retry ends too.
+        # The dry runs were ended above; a workspace deleted and created again
+        # since is in new ones, which the retry ends too.
         raise IngestRaced
+    # `auto` derives once every source of the batch is past its dry run.
     outcome.derive = (
         "later"
         if batch.derive == "later" or (batch.derive == "auto" and in_dry_run)
         else "now"
     )
-    # Accounts first seen after the dry run are held. Not in the batch that ends
-    # it: those are the initial import, as the dry run's accounts are.
-    hold = (
-        not in_dry_run
-        and not ends_dry_run
-        and holds_new_accounts(workspace.configuration)
-    )
+    # Accounts first seen after their source's dry run are held. Not in the
+    # batch that ends it: those are the initial import, as the dry run's
+    # accounts are.
+    holds = holds_new_accounts(workspace.configuration)
+
+    def hold_for(key: BindingKey | str) -> bool:
+        if not holds or not isinstance(key, BindingKey):
+            return False
+        source = (key.source, key.source_instance)
+        return not dry_run.on(*source) and source not in ending
+
     # Explicit peers again, against the workspace held under the fence: the one
     # checked above may since have been deleted and created again.
     await _validate_explicit_peers(db, tenant_id, workspace_name, upserts)
@@ -700,7 +756,7 @@ async def ingest_batch(
         tenant_id,
         workspace_name,
         classified,
-        in_dry_run=in_dry_run,
+        dry_run=dry_run,
         results=results,
     )
 
@@ -763,7 +819,13 @@ async def ingest_batch(
     ):
         try:
             peer = await _ensure_peer(
-                db, tenant_id, workspace_name, key, outcome, bot=key in bots, hold=hold
+                db,
+                tenant_id,
+                workspace_name,
+                key,
+                outcome,
+                bot=key in bots,
+                hold=hold_for(key),
             )
         except _Refused as refused:
             peer_names[key] = refused
@@ -1014,14 +1076,14 @@ async def _apply_changes(
     workspace_name: str,
     classified: _Classified,
     *,
-    in_dry_run: bool,
+    dry_run: DryRun,
     results: dict[int, schemas.IngestRecordResult],
 ) -> None:
     """Apply edits, newer revisions and deletes, under the exclusive workspace fence.
 
     A newer revision with the same content only moves `revised_at` forward. An
-    edit or a delete changes a record only during the dry run, and only while
-    its message has never been embedded and its session is active; otherwise
+    edit or a delete changes a record only during its source's dry run, and
+    only while its message has never been embedded and its session is active; otherwise
     it's refused and nothing changes. An edit replaces the text, metadata and
     revision; who wrote it, who took part and where keep their first values.
     A held record has no message yet, so it takes edits and deletes at any time
@@ -1062,13 +1124,37 @@ async def _apply_changes(
         if session_names
         else ()
     )
+    # Sessions where a record has been released for derivation: a session can
+    # hold records of several sources (explicit `session_id`s), and the deriver
+    # reads a session's earlier messages as context, so a record still waiting
+    # there may already have been read.
+    started = set(
+        (
+            await db.scalars(
+                select(record.session_name)
+                .where(
+                    record.tenant_id == tenant_id,
+                    record.workspace_name == workspace_name,
+                    record.session_name.in_(session_names),
+                    record.derivation.in_(("pending", "queued")),
+                )
+                .distinct()
+            )
+        ).all()
+        if session_names
+        else ()
+    )
 
-    def refusal(row: _StoredRecord) -> IngestRejectionReason | None:
+    def refusal(
+        row: _StoredRecord, source: str, source_instance: str
+    ) -> IngestRejectionReason | None:
         if row.derivation == "discarded":
             return None
         if row.derivation == "held":
             return None if row.session_name in active else "session_inactive"
-        if not in_dry_run or row.derivation != "deferred":
+        if not dry_run.on(source, source_instance) or row.derivation != "deferred":
+            return "edited_after_derivation"
+        if row.session_name in started:
             return "edited_after_derivation"
         if row.message_public_id is None or row.message_public_id in embedded:
             return "edited_after_derivation"
@@ -1086,7 +1172,9 @@ async def _apply_changes(
             )
             results[r.index] = _duplicate(r.index, row)
             continue
-        if (reason := refusal(row)) is not None:
+        if (
+            reason := refusal(row, r.record.source, r.record.source_instance)
+        ) is not None:
             results[r.index] = _rejected(r.index, reason)
             continue
         held = row.derivation == "held"
@@ -1154,7 +1242,7 @@ async def _apply_changes(
         classified.deletes, key=lambda c: c[1].id if c[1] is not None else ""
     ):
         unwritten = row is not None and row.derivation in ("held", "discarded")
-        if not in_dry_run and not unwritten:
+        if not dry_run.on(d.record.source, d.record.source_instance) and not unwritten:
             results[d.index] = _rejected(d.index, "edited_after_derivation")
             continue
         if row is None:
@@ -1184,7 +1272,9 @@ async def _apply_changes(
                 derivation="deleted",
             )
             continue
-        if (reason := refusal(row)) is not None:
+        if (
+            reason := refusal(row, d.record.source, d.record.source_instance)
+        ) is not None:
             results[d.index] = _rejected(d.index, reason)
             continue
         await db.execute(
@@ -2232,8 +2322,9 @@ async def release_deferred(
     """Make up to `limit` (default DERIVE_BATCH) deferred records `pending`, and commit.
 
     `source`, `source_instance` and `created_before` narrow what is taken, as
-    `_deferred` describes. Any release ends the workspace's dry run, for every
-    source.
+    `_deferred` describes. A release with `source` ends the dry run of that
+    source's instances (that one with `source_instance`); one without ends
+    every source's.
 
     Records are taken a session at a time, in session name order, and in
     message order within a session. The fence comes first, as for an ingest
@@ -2246,9 +2337,14 @@ async def release_deferred(
         DBAPIError: A lock timeout or another transient failure; nothing was
             committed and the caller may retry.
     """
-    # Releasing is deriving: it ends the workspace's dry run first, in a
+    # Releasing is deriving: it ends the dry runs it derives first, in a
     # transaction of its own.
-    await end_dry_run(db, workspace_name)
+    ending = (
+        None
+        if source is None
+        else await workspace_sources(db, workspace_name, source, source_instance)
+    )
+    await end_dry_run(db, workspace_name, ending)
     tenant_id = models.scoped_tenant_id()
     record = models.IngestRecord
     workspace_id = await db.scalar(
@@ -2309,15 +2405,20 @@ async def release_deferred(
 
     await take_workspace_fence(db, workspace_name, mode="shared")
     await take_session_fences(db, workspace_name, {session for _, session in picked})
-    # The dry run was ended above; a workspace deleted and created again since
-    # is in a new one, which the retry ends too.
-    derived_at = await db.scalar(
-        select(models.Workspace.ingest_derived_at).where(
-            models.Workspace.tenant_id == tenant_id,
-            models.Workspace.name == workspace_name,
+    # The dry runs were ended above; a workspace deleted and created again since
+    # is in new ones, and an instance of the source stored since is in its
+    # own, which the retry ends too.
+    state = await read_dry_run(db, workspace_name)
+    if state is None or (
+        state.derived_at is None
+        if source is None
+        else any(
+            state.on(*key)
+            for key in await workspace_sources(
+                db, workspace_name, source, source_instance
+            )
         )
-    )
-    if derived_at is None:
+    ):
         raise IngestRaced
     # Released records get their embedding rows now; a record stored before
     # deferral skipped embedding may have them already.
