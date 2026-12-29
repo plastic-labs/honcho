@@ -46,6 +46,7 @@ from .aio import (
     WorkspaceConclusionsAio,
 )
 from .api_types import (
+    DeletionPreview,
     DreamConclusionRef,
     DreamCreatedConclusion,
     DreamPeerCardChange,
@@ -102,6 +103,7 @@ from .http.exceptions import (
     BadRequestError,
     ConflictError,
     ConnectionError,
+    DeletionPerformedError,
     HonchoError,
     NotFoundError,
     PermissionDeniedError,
@@ -199,6 +201,7 @@ __all__ = [
     "SessionContext",
     "SessionSummaries",
     "Summary",
+    "DeletionPreview",
     "WorkspaceOutline",
     # Deprecated aliases
     "ConclusionScope",
@@ -220,6 +223,7 @@ __all__ = [
     "BadRequestError",
     "ConflictError",
     "ConnectionError",
+    "DeletionPerformedError",
     "HonchoError",
     "NotFoundError",
     "PermissionDeniedError",

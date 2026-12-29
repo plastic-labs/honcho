@@ -57,7 +57,7 @@ Every action starts as **Allowed**, including writes and deletes. Paperclip clas
 | --- | --- |
 | Read | Tools that get, list, search, or query, such as `get_peer_context`, `list_conclusions`, and `search`. |
 | Write | Tools that create or add data, such as `create_session` and `add_messages_to_session`. Tools Paperclip cannot classify also count as writes, including `chat` and `workspace_chat`. |
-| Destructive | `delete_session`, `delete_conclusion`, `remove_peers_from_session`, and `remove_session_from_scope`. |
+| Destructive | `delete_session`, `delete_conclusion`, `remove_peers_from_session`, and `remove_session_from_scope`. `delete_session` and `delete_conclusion` delete nothing until called again with `confirm: true`. |
 
 Set the destructive actions to **Ask first** or **Off** unless agents should delete memory on their own. Because `chat` and `workspace_chat` count as writes, setting every write to **Ask first** also adds an approval step to recall through those tools.
 

@@ -1,4 +1,5 @@
 import { API_VERSION } from './api-version'
+import { previewDeletion } from './deletion'
 import type { HonchoHTTPClient } from './http/client'
 import { NotFoundError } from './http/errors'
 import { Page } from './pagination'
@@ -7,6 +8,7 @@ import type {
   ConclusionLevel,
   ConclusionResponse,
   CursorPageResponse,
+  DeletionPreview,
   PageResponse,
   RepresentationOptions,
   RepresentationResponse,
@@ -491,9 +493,30 @@ export class ConclusionsView {
   }
 
   /**
-   * Delete a conclusion by ID.
+   * Delete a conclusion by ID, and every conclusion derived from it.
+   *
+   * @param options.dryRun - Delete nothing, and return what the delete would
+   *                         remove. Throws if the server is too old to
+   *                         preview deletes.
    */
-  async delete(conclusionId: string): Promise<void> {
+  async delete(
+    conclusionId: string,
+    options?: { dryRun?: false }
+  ): Promise<void>
+  async delete(
+    conclusionId: string,
+    options: { dryRun: true }
+  ): Promise<DeletionPreview>
+  async delete(
+    conclusionId: string,
+    options?: { dryRun?: boolean }
+  ): Promise<DeletionPreview | void> {
+    if (options?.dryRun) {
+      return previewDeletion(
+        this._http,
+        `/${API_VERSION}/workspaces/${this.workspaceId}/conclusions/${conclusionId}`
+      )
+    }
     await this._delete(conclusionId)
   }
 
