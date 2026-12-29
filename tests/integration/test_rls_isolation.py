@@ -582,6 +582,25 @@ def test_text_indexes_lead_with_the_tenant_and_workspace(rls_engine: Engine) -> 
         assert "tenant_id" in index_cond and "workspace_name" in index_cond, plan
 
 
+def test_apply_tenant_isolation_grants_the_kept_legacy_search_function(
+    rls_engine: Engine,
+) -> None:
+    """A rollback to the previous release must still find EXECUTE on its function."""
+    with rls_engine.begin() as conn:
+        apply_tenant_isolation(conn, schema="public", app_role=_RLS_ROLE)
+        granted = conn.execute(
+            text(
+                "SELECT has_function_privilege(:role, p.oid, 'EXECUTE'),"
+                + " has_function_privilege(:stranger, p.oid, 'EXECUTE')"
+                + " FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
+                + " WHERE n.nspname = 'public'"
+                + " AND p.proname = 'message_text_matches_page'"
+            ),
+            {"role": _RLS_ROLE, "stranger": _STRANGER_ROLE},
+        ).one()
+    assert granted == (True, False)
+
+
 def test_apply_tenant_isolation_is_idempotent(rls_engine: Engine) -> None:
     with rls_engine.begin() as conn:
         apply_tenant_isolation(conn, schema="public", app_role=_RLS_ROLE)

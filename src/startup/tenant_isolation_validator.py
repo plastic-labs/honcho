@@ -622,6 +622,12 @@ def _assert_no_partition_access(accessible: list[str], *, schema: str) -> None:
         )
 
 
+# The function the previous release calls, kept until a later migration drops it.
+_LEGACY_MESSAGE_TEXT_MATCHES = "message_text_matches_page"
+_LEGACY_MESSAGE_TEXT_MATCHES_ARGS = (
+    "(text, text, text, text, boolean, double precision,"
+    + " timestamp with time zone, bigint, integer)"
+)
 _TENANT_POLICY = "tenant_isolation"
 _TENANT_PREDICATE = "tenant_id = current_setting('app.tenant', true)"
 
@@ -680,3 +686,14 @@ def apply_tenant_isolation(
         + MESSAGE_TEXT_MATCHES_ARGS
     )
     connection.execute(text(f"GRANT EXECUTE ON FUNCTION {function} TO {roles}"))
+    # The previous release's function stays for one release so a rollback to that
+    # image still boots; its boot check needs the roles to hold EXECUTE on it.
+    legacy = (
+        f"{preparer.quote_schema(schema)}.{_LEGACY_MESSAGE_TEXT_MATCHES}"
+        + _LEGACY_MESSAGE_TEXT_MATCHES_ARGS
+    )
+    if connection.execute(
+        text("SELECT to_regprocedure(:signature) IS NOT NULL"),
+        {"signature": legacy},
+    ).scalar_one():
+        connection.execute(text(f"GRANT EXECUTE ON FUNCTION {legacy} TO {roles}"))
