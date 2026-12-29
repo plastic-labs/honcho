@@ -310,7 +310,10 @@ async def benchmark(db: AsyncSession, *, plans: bool) -> None:
             flush=True,
         )
         if plans:
-            print("\n".join(await nested_plans(db, *captured[0])))
+            # The first call of the search function: a perspective's membership
+            # read comes before it.
+            call = next(c for c in captured if models.MESSAGE_TEXT_MATCHES in c[0])
+            print("\n".join(await nested_plans(db, *call)))
 
 
 async def main() -> None:
