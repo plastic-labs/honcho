@@ -274,3 +274,26 @@ def test_an_opening_cut_off_by_a_long_link_is_no_evidence_of_a_template() -> Non
     posts = _posts("1", [f"{link} {p}" for p in prose])
     found = _run([account], posts)
     assert "templated" not in found.get("1", ("", []))[1]
+
+
+def test_an_opening_inside_a_span_the_cut_splits_is_no_evidence_of_a_template() -> None:
+    account = _account("1", "Robin")
+    # A code span read whole is one variable; past the cut, its literal start
+    # would fill the opening and make six different messages look alike.
+    code = "`" + "select id, name from accounts where active " * 30 + "`"
+    prose = ["see this", "what do you think", "lunch after", "ugh", "nice", "ok then"]
+    posts = _posts("1", [f"{code} {p}" for p in prose])
+    found = _run([account], posts)
+    assert "templated" not in found.get("1", ("", []))[1]
+
+
+def test_an_opening_inside_a_token_the_cut_splits_is_no_evidence_of_a_template() -> (
+    None
+):
+    account = _account("1", "Robin")
+    # A path read whole is one variable; cut before its slash, it isn't.
+    path = "z" * 1_200 + "/b"
+    prose = ["see this", "what do you think", "lunch after", "ugh", "nice", "ok then"]
+    posts = _posts("1", [f"{path} {p}" for p in prose])
+    found = _run([account], posts)
+    assert "templated" not in found.get("1", ("", []))[1]

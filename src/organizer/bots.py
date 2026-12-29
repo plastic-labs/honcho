@@ -174,13 +174,24 @@ def _name_evidence(account: Account) -> Evidence | None:
 def _skeleton(line: str) -> str | None:
     """How a line opens: its first characters with links and variables blanked.
 
-    None when the line is longer than the patterns read and what they read
-    blanks to less than an opening: how it opens is unknown, as a link that
-    long hides the text after it.
+    None when how it opens is unknown. In a line longer than the patterns read,
+    the cut can split a token or a bold or code span, which read whole would be
+    one variable: the split token is left out, and the opening is unknown when
+    a span is left open, or when what is left blanks to less than an opening
+    (a link that long hides the text after it).
     """
-    blanked = _VARIABLE.sub("#", _URL.sub("<url>", line[:_SKELETON_READ].casefold()))
+    read = line[:_SKELETON_READ]
+    cut = len(line) > _SKELETON_READ
+    if cut and not line[_SKELETON_READ].isspace():
+        end = len(read)
+        while end and not read[end - 1].isspace():
+            end -= 1
+        read = read[:end]
+    blanked = _VARIABLE.sub("#", _URL.sub("<url>", read.casefold()))
+    if cut and ("`" in blanked or "**" in blanked):
+        return None
     opening = " ".join(blanked.split())[:_OPENING_CHARS]
-    if len(line) > _SKELETON_READ and len(opening) < _OPENING_CHARS:
+    if cut and len(opening) < _OPENING_CHARS:
         return None
     return opening
 
