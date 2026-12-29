@@ -83,8 +83,19 @@ def verify_scope_message_text_search(verifier: MigrationVerifier) -> None:
             ).scalars()
         )
 
-    assert page("NULL, NULL, NULL, NULL") == [2, 1]
-    assert page("ARRAY['s'], NULL, NULL, NULL") == [1]
-    assert page("NULL, ARRAY['q'], NULL, NULL") == [2]
-    assert page("NULL, NULL, '2026-01-15T00:00:00Z', NULL") == [2]
-    assert page("NULL, NULL, NULL, '2026-01-01T00:00:00Z'") == [1]
+    no_windows = "NULL, NULL, NULL"
+    assert page(f"NULL, NULL, NULL, NULL, {no_windows}") == [2, 1]
+    assert page(f"ARRAY['s'], NULL, NULL, NULL, {no_windows}") == [1]
+    assert page(f"NULL, ARRAY['q'], NULL, NULL, {no_windows}") == [2]
+    assert page(f"NULL, NULL, '2026-01-15T00:00:00Z', NULL, {no_windows}") == [2]
+    assert page(f"NULL, NULL, NULL, '2026-01-01T00:00:00Z', {no_windows}") == [1]
+    member_since = (
+        "ARRAY['s'], ARRAY['2025-12-01T00:00:00Z']::timestamptz[],"
+        + " ARRAY[NULL]::timestamptz[]"
+    )
+    left_before = (
+        "ARRAY['s'], ARRAY['2025-12-01T00:00:00Z']::timestamptz[],"
+        + " ARRAY['2025-12-31T00:00:00Z']::timestamptz[]"
+    )
+    assert page(f"NULL, NULL, NULL, NULL, {member_since}") == [1]
+    assert page(f"NULL, NULL, NULL, NULL, {left_before}") == []

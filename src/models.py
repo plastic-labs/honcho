@@ -664,8 +664,9 @@ class Message(Base, TenantPartitioned):
 MESSAGE_TEXT_MATCHES = "message_text_search_page"
 MESSAGE_TEXT_MATCHES_ARGS = (
     "(text, text, text, text, boolean, text[], text[],"
-    + " timestamp with time zone, timestamp with time zone, double precision,"
-    + " timestamp with time zone, bigint, integer)"
+    + " timestamp with time zone, timestamp with time zone,"
+    + " text[], timestamp with time zone[], timestamp with time zone[],"
+    + " double precision, timestamp with time zone, bigint, integer)"
 )
 
 
@@ -680,9 +681,13 @@ def message_text_matches_ddl(schema: str) -> tuple[str, ...]:
     RLS, checks the tenant itself, and can use the content indexes.
 
     Besides the query it takes the conditions a search's filters impose on
-    session, author and creation time (NULL for none), so Postgres plans them
-    together with the text match and can start from whichever index is most
-    selective. The caller still applies its full filter to the rows returned.
+    session, author and creation time, and the membership windows of a peer
+    whose perspective the search takes: a message is kept only if it was written
+    in one of those sessions while the peer was a member (``p_window_sessions``,
+    ``p_window_from`` and ``p_window_to``, one entry per membership, ``to`` NULL
+    for one still open). NULL imposes nothing. Postgres plans them together with
+    the text match and can start from whichever index is most selective. The
+    caller still applies its full filter to the rows returned.
     """
     name = f'"{schema}".{MESSAGE_TEXT_MATCHES}'
     create = f"""
@@ -690,6 +695,8 @@ CREATE OR REPLACE FUNCTION {name}(
     p_tenant text, p_workspace text, p_query text, p_pattern text, p_use_fts boolean,
     p_sessions text[], p_peers text[],
     p_created_from timestamp with time zone, p_created_to timestamp with time zone,
+    p_window_sessions text[], p_window_from timestamp with time zone[],
+    p_window_to timestamp with time zone[],
     p_after_rank double precision, p_after_created_at timestamp with time zone,
     p_after_id bigint,
     p_limit integer
@@ -725,6 +732,13 @@ BEGIN
     IF p_created_to IS NOT NULL THEN
         scope := scope || ' AND m.created_at <= $11';
     END IF;
+    IF p_window_sessions IS NOT NULL THEN
+        scope := scope || ' AND EXISTS (SELECT 1 FROM unnest($12, $13, $14)'
+            || ' AS w(session_name, joined_at, left_at)'
+            || ' WHERE w.session_name = m.session_name'
+            || ' AND m.created_at >= w.joined_at'
+            || ' AND (w.left_at IS NULL OR m.created_at <= w.left_at))';
+    END IF;
     IF p_after_id IS NOT NULL THEN
         after := ' AND (' || rank_expr || ', m.created_at, m.id) < ($4, $5, $6)';
     END IF;
@@ -735,7 +749,8 @@ BEGIN
         || scope || ' AND (' || match || ')' || after
         || ' ORDER BY 3 DESC, m.created_at DESC, m.id DESC LIMIT $7'
         USING p_workspace, p_pattern, p_query, p_after_rank, p_after_created_at,
-            p_after_id, p_limit, p_sessions, p_peers, p_created_from, p_created_to;
+            p_after_id, p_limit, p_sessions, p_peers, p_created_from, p_created_to,
+            p_window_sessions, p_window_from, p_window_to;
 END
 $$
 """  # nosec B608

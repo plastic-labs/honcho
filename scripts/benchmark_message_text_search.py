@@ -105,6 +105,10 @@ async def seed(db: AsyncSession) -> None:
     await db.execute(text("ANALYZE"))
 
 
+# The cases whose statement takes a peer's perspective, and that peer.
+PERSPECTIVES = {"membership window": "p0"}
+
+
 def cases() -> list[tuple[str, str, Select[tuple[models.Message]]]]:
     message = models.Message
     stmt = select(message).where(live_message_row())
@@ -161,6 +165,33 @@ def cases() -> list[tuple[str, str, Select[tuple[models.Message]]]]:
             "two authors, not one session",
             "deploy",
             filtered({"peer_id": {"in": ["p7", "p8"]}, "NOT": [{"session_id": "s5"}]}),
+        ),
+        (
+            "session OR session",
+            "deploy",
+            filtered({"OR": [{"session_id": "s5"}, {"session_id": "s6"}]}),
+        ),
+        (
+            "author OR author",
+            "deploy",
+            filtered({"OR": [{"peer_id": "p7"}, {"peer_id": "p8"}]}),
+        ),
+        (
+            "window OR window",
+            "deploy",
+            filtered(
+                {
+                    "OR": [
+                        since(timedelta(days=1)),
+                        {
+                            "created_at": {
+                                "gte": (now - timedelta(days=31)).isoformat(),
+                                "lte": (now - timedelta(days=30)).isoformat(),
+                            }
+                        },
+                    ]
+                }
+            ),
         ),
         (
             "session OR date",
@@ -254,7 +285,14 @@ async def benchmark(db: AsyncSession, *, plans: bool) -> None:
                 captured.clear()
                 event.listen(conn.sync_connection, "before_cursor_execute", capture)
             start = time.perf_counter()
-            rows = await _fulltext_search(db, query, stmt, 20, WORKSPACE)
+            rows = await _fulltext_search(
+                db,
+                query,
+                stmt,
+                20,
+                WORKSPACE,
+                peer_perspective=PERSPECTIVES.get(label),
+            )
             elapsed = (time.perf_counter() - start) * 1000
             if trial == 0:
                 event.remove(conn.sync_connection, "before_cursor_execute", capture)

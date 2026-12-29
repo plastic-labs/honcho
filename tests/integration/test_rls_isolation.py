@@ -345,6 +345,7 @@ def _matches(
     peers: list[str] | None = None,
     created_from: object = None,
     created_to: object = None,
+    windows: list[tuple[str, object, object]] | None = None,
 ) -> list[tuple[int, object, float]]:
     id_, created_at, rank = after if after is not None else (None, None, None)
     rows = conn.execute(
@@ -352,6 +353,8 @@ def _matches(
             f"SELECT * FROM {MESSAGE_TEXT_MATCHES}(:t, 'ws-search', :q, :p, true,"
             + " CAST(:sessions AS text[]), CAST(:peers AS text[]),"
             + " CAST(:created_from AS timestamptz), CAST(:created_to AS timestamptz),"
+            + " CAST(:window_sessions AS text[]), CAST(:window_from AS timestamptz[]),"
+            + " CAST(:window_to AS timestamptz[]),"
             + " CAST(:rank AS double precision), CAST(:created_at AS timestamptz),"
             + " CAST(:id AS bigint), :limit)"
         ),
@@ -363,6 +366,9 @@ def _matches(
             "peers": peers,
             "created_from": created_from,
             "created_to": created_to,
+            "window_sessions": None if windows is None else [w[0] for w in windows],
+            "window_from": None if windows is None else [w[1] for w in windows],
+            "window_to": None if windows is None else [w[2] for w in windows],
             "rank": rank,
             "created_at": created_at,
             "id": id_,
@@ -459,6 +465,39 @@ def test_search_function_narrows_by_session_author_and_time(
     assert set(from_middle) == set(range(3500, 4001))
     assert set(to_middle) == set(range(1001, 3501))
     assert at_middle == [3500]
+
+
+def test_search_function_narrows_by_membership_windows(rls_engine: Engine) -> None:
+    raw = rls_engine.connect()
+    conn = raw.execution_options(isolation_level="AUTOCOMMIT")
+    try:
+        conn.execute(text(f"SET ROLE {_RLS_ROLE}"))
+        _bind_tenant(conn, "t-search-1")
+        times = {
+            row[0]: row[1]
+            for row in _matches(conn, "t-search-1", "filler message", limit=5000)
+        }
+        early, middle = times[1500], times[3500]
+
+        def matched(windows: list[tuple[str, object, object]]) -> list[int]:
+            return _ids(
+                _matches(
+                    conn, "t-search-1", "filler message", limit=5000, windows=windows
+                )
+            )
+
+        still_member = matched([("s", middle, None)])
+        left_at_middle = matched([("s", times[1001], middle)])
+        two_memberships = matched([("s", times[1001], early), ("s", middle, None)])
+        other_session = matched([("other", times[1001], None)])
+        conn.execute(text("RESET ROLE"))
+    finally:
+        raw.close()
+
+    assert set(still_member) == set(range(3500, 4001))
+    assert set(left_at_middle) == set(range(1001, 3501))
+    assert set(two_memberships) == set(range(1001, 1501)) | set(range(3500, 4001))
+    assert other_session == []
 
 
 def test_search_function_skips_deleted_messages(rls_engine: Engine) -> None:

@@ -426,3 +426,243 @@ async def test_matching_messages_stops_when_the_budget_runs_out(
             )
         )
     assert db.queries == 3
+
+
+def test_scope_unions_the_sessions_and_authors_every_branch_of_an_or_names() -> None:
+    stmt = _search_stmt(
+        {
+            "AND": [
+                {"OR": [{"session_id": "a"}, {"session_id": {"in": ["b", "c"]}}]},
+                {
+                    "OR": [
+                        {"peer_id": "p"},
+                        {"AND": [{"peer_id": "q"}, {"metadata": {"x": 1}}]},
+                    ]
+                },
+            ]
+        }
+    )
+
+    scope = message_text_scope(stmt)
+
+    assert scope.sessions == ["a", "b", "c"]
+    assert scope.peers == ["p", "q"]
+
+
+def test_scope_spans_the_windows_every_branch_of_an_or_bounds() -> None:
+    t0, t1, t2, t3 = (datetime(2026, 1, d, tzinfo=UTC) for d in (1, 5, 9, 20))
+    stmt = _search_stmt(
+        {
+            "OR": [
+                {"created_at": {"gte": t1, "lte": t2}},
+                {"created_at": {"gte": t0, "lt": t3}},
+            ]
+        }
+    )
+
+    scope = message_text_scope(stmt)
+
+    assert (scope.created_from, scope.created_to) == (t0, t3)
+
+
+def test_scope_leaves_a_side_unbounded_that_one_branch_leaves_open() -> None:
+    t0, t1 = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 2, 1, tzinfo=UTC)
+    stmt = _search_stmt(
+        {"OR": [{"created_at": {"gte": t1}}, {"created_at": {"gte": t0, "lte": t1}}]}
+    )
+
+    scope = message_text_scope(stmt)
+
+    assert (scope.created_from, scope.created_to) == (t0, None)
+
+
+def test_scope_reads_an_or_beside_the_conditions_every_row_meets() -> None:
+    stmt = _search_stmt(
+        {"peer_id": "p", "OR": [{"session_id": "a"}, {"session_id": "b"}]}
+    )
+
+    assert message_text_scope(stmt) == MessageTextScope(
+        sessions=["a", "b"], peers=["p"]
+    )
+
+
+def test_scope_reads_an_or_nested_in_an_or() -> None:
+    stmt = _search_stmt(
+        {
+            "OR": [
+                {"session_id": "a"},
+                {"OR": [{"session_id": "b"}, {"session_id": "c"}]},
+            ]
+        }
+    )
+
+    assert message_text_scope(stmt).sessions == ["a", "b", "c"]
+
+
+@pytest.mark.parametrize(
+    "filters",
+    [
+        {"OR": [{"session_id": "a"}, {"metadata": {"source": "slack"}}]},
+        {"OR": [{"session_id": "a"}, {"NOT": [{"session_id": "b"}]}]},
+        {
+            "OR": [
+                {"created_at": {"gte": "2026-01-01T00:00:00+00:00"}},
+                {"peer_id": "p"},
+            ]
+        },
+    ],
+)
+def test_scope_leaves_out_what_some_branch_of_an_or_does_not_bound(
+    filters: dict[str, Any],
+) -> None:
+    assert message_text_scope(_search_stmt(filters)) == MessageTextScope()
+
+
+def test_a_span_is_unbounded_where_its_times_cannot_be_ordered() -> None:
+    from src.utils.search import _outermost  # pyright: ignore[reportPrivateUsage]
+
+    naive, aware = datetime(2026, 1, 1), datetime(2026, 1, 2, tzinfo=UTC)
+
+    assert _outermost([naive, aware], earliest=True) is None
+    assert _outermost(["not a time", aware], earliest=True) is None
+    assert _outermost(["2026-01-03T00:00:00+00:00", aware], earliest=True) is aware
+    assert _outermost(["2026-01-03T00:00:00+00:00", aware], earliest=False) == (
+        "2026-01-03T00:00:00+00:00"
+    )
+
+
+def test_page_passes_the_membership_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "MULTI_TENANT", True)
+    joined = datetime(2026, 1, 1, tzinfo=UTC)
+    left = datetime(2026, 2, 1, tzinfo=UTC)
+    scope = MessageTextScope(
+        sessions=["a", "b"], windows=[("a", joined, left), ("b", joined, None)]
+    )
+    sql, params = _with_tenant(
+        lambda: _compile(
+            message_text_page("w", "hi", use_fts=True, after=None, limit=7, scope=scope)
+        )
+    )
+    assert "AS TIMESTAMP WITH TIME ZONE[])" in sql
+    assert list(params.values()) == [
+        "tenant-a",
+        "w",
+        "hi",
+        "%hi%",
+        True,
+        ["a", "b"],
+        ["a", "b"],
+        [joined, joined],
+        [left, None],
+        7,
+    ]
+
+
+def test_the_search_functions_revision_creates_the_function_the_models_declare() -> (
+    None
+):
+    """The newest revision that defines the search function keeps a frozen copy of
+    it; until a later revision replaces the function, the copy and the models agree."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).parents[2]
+        / "migrations/versions/d3661aa9e365_scope_message_text_search.py"
+    )
+    spec = importlib.util.spec_from_file_location("d3661aa9e365", path)
+    assert spec is not None and spec.loader is not None
+    revision = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(revision)
+
+    assert revision.MESSAGE_TEXT_MATCHES == models.MESSAGE_TEXT_MATCHES
+    assert revision.MESSAGE_TEXT_MATCHES_ARGS == models.MESSAGE_TEXT_MATCHES_ARGS
+    assert revision.message_text_matches_ddl("s") == models.message_text_matches_ddl(
+        "s"
+    )
+
+
+@pytest.mark.asyncio
+async def test_matching_messages_narrows_the_pages_to_a_perspectives_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.utils import search as search_module
+
+    monkeypatch.setattr(settings, "MULTI_TENANT", True)
+    joined = datetime(2026, 1, 1, tzinfo=UTC)
+    windows = [("a", joined, None), ("c", joined, joined)]
+
+    async def memberships(_db: Any, workspace: str, peer: str) -> Any:
+        assert (workspace, peer) == ("w", "alice")
+        return windows
+
+    monkeypatch.setattr(search_module, "perspective_windows", memberships)
+    db = _Pages(pages=[[5]], kept={5})
+    page_params: list[list[Any]] = []
+    read = db.execute
+
+    async def execute(stmt: Any) -> Any:
+        sql, params = _compile(stmt)
+        if models.MESSAGE_TEXT_MATCHES in sql:
+            page_params.append(list(params.values()))
+        return await read(stmt)
+
+    db.execute = execute
+
+    found = await _bound(
+        lambda: matching_messages(
+            db,  # pyright: ignore[reportArgumentType]
+            _search_stmt({"session_id": {"in": ["a", "b"]}}),
+            "w",
+            "x",
+            use_fts=True,
+            limit=10,
+            perspective="alice",
+        )
+    )
+
+    assert [m.id for m in found] == [5]
+    # Sessions are the filter's that the peer was in; the windows are all of its.
+    assert page_params == [
+        [
+            "tenant-a",
+            "w",
+            "x",
+            "%x%",
+            True,
+            ["a"],
+            ["a", "c"],
+            [joined, joined],
+            [None, joined],
+            100,
+        ]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_matching_messages_reads_nothing_for_a_perspective_with_no_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.utils import search as search_module
+
+    monkeypatch.setattr(settings, "MULTI_TENANT", True)
+
+    async def memberships(_db: Any, _workspace: str, _peer: str) -> Any:
+        return []
+
+    monkeypatch.setattr(search_module, "perspective_windows", memberships)
+    db = _Pages(pages=[[5]], kept={5})
+
+    found = await _bound(
+        lambda: matching_messages(
+            db,  # pyright: ignore[reportArgumentType]
+            _search_stmt({}),
+            "w",
+            "x",
+            use_fts=True,
+            limit=10,
+            perspective="alice",
+        )
+    )
+
+    assert found == [] and db.page_reads == 0
