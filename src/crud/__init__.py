@@ -73,7 +73,15 @@ from .peer import (
     reject_scope_peers,
     update_peer,
 )
-from .peer_card import get_peer_card, get_peer_card_for_update, set_peer_card
+from .peer_card import (
+    PeerCardGuard,
+    PeerCardResetError,
+    get_peer_card,
+    get_peer_card_for_update,
+    get_peer_card_guard,
+    get_peer_card_state,
+    set_peer_card,
+)
 from .representation import (
     get_working_representation,
 )
@@ -208,6 +216,10 @@ __all__ = [
     # Peer Card
     "get_peer_card",
     "get_peer_card_for_update",
+    "get_peer_card_guard",
+    "get_peer_card_state",
+    "PeerCardGuard",
+    "PeerCardResetError",
     "set_peer_card",
     # Representation
     "get_working_representation",

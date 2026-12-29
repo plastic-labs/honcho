@@ -1,8 +1,18 @@
+from typing import Any
+
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models
-from src.crud.peer_card import construct_peer_card_label, get_peer_card, set_peer_card
+from src.crud.peer_card import (
+    PeerCardResetError,
+    PeerCardState,
+    construct_peer_card_label,
+    get_peer_card,
+    get_peer_card_guard,
+    get_peer_card_state,
+    set_peer_card,
+)
 from src.exceptions import ResourceNotFoundException
 
 
@@ -468,3 +478,113 @@ def test_construct_peer_card_label_edge_cases():
         construct_peer_card_label(observer="a", observed=long_name)
         == f"{long_name}_peer_card"
     )
+
+
+async def _write(
+    db: AsyncSession,
+    workspace: models.Workspace,
+    peer: models.Peer,
+    card: list[str],
+    **kwargs: Any,
+) -> PeerCardState:
+    write = await set_peer_card(
+        db, workspace.name, card, observer=peer.name, observed=peer.name, **kwargs
+    )
+    await db.commit()
+    await write.post_commit()
+    return await get_peer_card_state(
+        db, workspace.name, observer=peer.name, observed=peer.name
+    )
+
+
+async def test_only_new_entries_of_an_api_card_are_the_users(
+    db_session: AsyncSession, sample_data: tuple[models.Workspace, models.Peer]
+):
+    """Reading a card, dropping a line and sending it back doesn't claim the rest."""
+    workspace, peer = sample_data
+    state = await _write(
+        db_session, workspace, peer, ["IDENTITY: Name: Ann", "ATTRIBUTE: Role: Chef"]
+    )
+    assert state.user_entries == []
+
+    state = await _write(
+        db_session,
+        workspace,
+        peer,
+        ["identity:  name: Ann", "INSTRUCTION: Be brief"],
+        user_written=True,
+    )
+    assert state.user_entries == ["INSTRUCTION: Be brief"]
+
+    # Sent again unchanged, the user's entry stays the user's.
+    state = await _write(
+        db_session, workspace, peer, state.card or [], user_written=True
+    )
+    assert state.user_entries == ["INSTRUCTION: Be brief"]
+
+
+async def test_an_entry_a_dream_drops_is_no_longer_the_users(
+    db_session: AsyncSession, sample_data: tuple[models.Workspace, models.Peer]
+):
+    workspace, peer = sample_data
+    await _write(
+        db_session, workspace, peer, ["IDENTITY: Name: Ann"], user_written=True
+    )
+    state = await _write(db_session, workspace, peer, ["ATTRIBUTE: Role: Chef"])
+    assert state.user_entries == []
+
+
+async def test_a_card_set_through_the_api_refuses_running_dreams(
+    db_session: AsyncSession, sample_data: tuple[models.Workspace, models.Peer]
+):
+    workspace, peer = sample_data
+    guard = await get_peer_card_guard(
+        db_session, workspace.name, observer=peer.name, observed=peer.name
+    )
+    # A dream's own write doesn't reset the card: its next one goes through.
+    for card in (["IDENTITY: Name: Ann"], ["IDENTITY: Name: Anne"]):
+        await _write(db_session, workspace, peer, card, guard=guard)
+
+    await _write(db_session, workspace, peer, ["IDENTITY: Name: Bo"], user_written=True)
+    with pytest.raises(PeerCardResetError):
+        await _write(db_session, workspace, peer, ["IDENTITY: Name: Ann"], guard=guard)
+    await db_session.rollback()
+    await db_session.refresh(workspace)
+    await db_session.refresh(peer)
+
+    later = await get_peer_card_guard(
+        db_session, workspace.name, observer=peer.name, observed=peer.name
+    )
+    state = await _write(
+        db_session, workspace, peer, ["IDENTITY: Name: Bo B"], guard=later
+    )
+    assert state.card == ["IDENTITY: Name: Bo B"]
+
+
+async def test_card_states_are_kept_per_observed_peer(
+    db_session: AsyncSession, sample_data: tuple[models.Workspace, models.Peer]
+):
+    workspace, peer = sample_data
+    await _write(
+        db_session, workspace, peer, ["IDENTITY: Name: Ann"], user_written=True
+    )
+    write = await set_peer_card(
+        db_session,
+        workspace.name,
+        ["IDENTITY: Name: Bo"],
+        observer=peer.name,
+        observed="bo",
+        user_written=True,
+    )
+    await db_session.commit()
+    await write.post_commit()
+
+    own = await get_peer_card_state(
+        db_session, workspace.name, observer=peer.name, observed=peer.name
+    )
+    about_bo = await get_peer_card_state(
+        db_session, workspace.name, observer=peer.name, observed="bo"
+    )
+    assert own.user_entries == ["IDENTITY: Name: Ann"]
+    assert about_bo.user_entries == ["IDENTITY: Name: Bo"]
+    assert own.epoch != about_bo.epoch

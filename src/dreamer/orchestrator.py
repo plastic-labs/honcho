@@ -213,6 +213,10 @@ async def run_dream(
         else:
             session = None
 
+        # Before anything the dream reads, so a deletion from here on refuses its card.
+        peer_card_guard = await crud.get_peer_card_guard(
+            db, workspace_name, observer=observer, observed=observed
+        )
         workspace = await crud.get_workspace(db, workspace_name=workspace_name)
         configuration = get_configuration(None, session, workspace)
         resolved_session_id = session.id if session else None
@@ -350,6 +354,7 @@ async def run_dream(
                 queue_item_id=queue_item_id,
                 state=state,
                 history=history,
+                peer_card_guard=peer_card_guard,
                 message_session_allowlist=message_sessions,
             )
             logger.info(
@@ -383,6 +388,7 @@ async def run_dream(
                 queue_item_id=queue_item_id,
                 state=state,
                 history=history,
+                peer_card_guard=peer_card_guard,
                 message_session_allowlist=message_sessions,
             )
             logger.info(
@@ -527,6 +533,10 @@ async def run_card_refresh_dream(
         else:
             session = None
 
+        # Before anything the dream reads, so a deletion from here on refuses its card.
+        peer_card_guard = await crud.get_peer_card_guard(
+            db, workspace_name, observer=observer, observed=observed
+        )
         workspace = await crud.get_workspace(db, workspace_name=workspace_name)
         configuration = get_configuration(None, session, workspace)
         resolved_session_id = session.id if session else None
@@ -574,6 +584,7 @@ async def run_card_refresh_dream(
                 session_id=resolved_session_id,
                 queue_item_id=queue_item_id,
                 history=history,
+                peer_card_guard=peer_card_guard,
             )
             logger.info(
                 f"[{run_id}] Card refresh completed: {specialist_result.content[:200]}..."

@@ -21,6 +21,7 @@ from src.utils.agent_tools import (
     ToolContext,
     _handle_create_observations_deductive,  # pyright: ignore[reportPrivateUsage]
     _handle_delete_observations,  # pyright: ignore[reportPrivateUsage]
+    _handle_edit_peer_card,  # pyright: ignore[reportPrivateUsage]
     _handle_update_peer_card,  # pyright: ignore[reportPrivateUsage]
 )
 
@@ -107,6 +108,57 @@ async def test_dream_tool_writes_record_to_the_run(
     assert detail.peer_card is not None
     assert detail.peer_card.after == ["IDENTITY: Name: Ann"]
     assert (detail.created_count, detail.removed_count) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    ("handler", "tool_input"),
+    [
+        (_handle_update_peer_card, {"content": ["IDENTITY: Name: Ann"]}),
+        (
+            _handle_edit_peer_card,
+            {"add": ["ATTRIBUTE: Role: Chef"], "remove": ["IDENTITY: Name: Bo"]},
+        ),
+    ],
+)
+async def test_a_dream_cannot_write_a_card_reset_after_it_started(
+    db_session: AsyncSession,
+    sample_data: tuple[models.Workspace, models.Peer],
+    handler: Any,
+    tool_input: dict[str, Any],
+):
+    workspace, peer = sample_data
+    name = peer.name
+    guard = await crud.get_peer_card_guard(
+        db_session, workspace.name, observer=name, observed=name
+    )
+    await crud.set_peer_card(
+        db_session,
+        workspace.name,
+        ["IDENTITY: Name: Bo"],
+        user_written=True,
+        observer=name,
+        observed=name,
+    )
+    await db_session.commit()
+    ctx = ToolContext(
+        workspace_name=workspace.name,
+        session_name=None,
+        current_messages=None,
+        include_observation_ids=True,
+        db_lock=asyncio.Lock(),
+        peer_card_guard=guard,
+        observer=name,
+        observed=name,
+    )
+
+    answer = await handler(ctx, tool_input)
+
+    assert isinstance(answer, str)
+    assert answer.startswith("Not applied: the peer card was reset")
+    state = await crud.get_peer_card_state(
+        db_session, workspace.name, observer=name, observed=name
+    )
+    assert state.card == ["IDENTITY: Name: Bo"]
 
 
 async def test_specialist_hands_its_name_and_the_run_to_the_executor():
