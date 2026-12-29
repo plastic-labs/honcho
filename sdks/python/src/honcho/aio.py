@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload
 from pydantic import BaseModel, ConfigDict, Field, validate_call
 
 from .api_types import (
+    DeletionPreview,
     ConclusionResponse,
     DreamRunDetailResponse,
     DreamRunResponse,
@@ -83,6 +84,7 @@ from .conclusions import (
     _reject_reserved_filter_keys,
     _require_view,
 )
+from .deletion import preview_deletion_async
 from .http import routes
 from .http.exceptions import NotFoundError
 from .ingest import derive_body, estimate_query, ingest_batches, offset_results
@@ -661,8 +663,24 @@ class HonchoAio(AsyncMetadataConfigMixin):
 
         return AsyncPage(data, WorkspaceResponse, transform, fetch_next, fetch_cursor)
 
-    async def delete_workspace(self, workspace_id: str) -> None:
-        """Delete a workspace asynchronously."""
+    @overload
+    async def delete_workspace(
+        self, workspace_id: str, *, dry_run: Literal[False] = False
+    ) -> None: ...
+
+    @overload
+    async def delete_workspace(
+        self, workspace_id: str, *, dry_run: Literal[True]
+    ) -> DeletionPreview: ...
+
+    async def delete_workspace(
+        self, workspace_id: str, *, dry_run: bool = False
+    ) -> DeletionPreview | None:
+        """Delete a workspace asynchronously. See `Honcho.delete_workspace()`."""
+        if dry_run:
+            return await preview_deletion_async(
+                self._honcho._async_http_client, routes.workspace(workspace_id)
+            )
         await self._honcho._async_http_client.delete(routes.workspace(workspace_id))
 
     @validate_call(config=ConfigDict(arbitrary_types_allowed=True))
@@ -2145,8 +2163,19 @@ class SessionAio(AsyncMetadataConfigMixin):
 
         return AsyncPage(data, MessageResponse, transform, fetch_next, fetch_cursor)
 
-    async def delete(self) -> None:
-        """Delete this session asynchronously."""
+    @overload
+    async def delete(self, *, dry_run: Literal[False] = False) -> None: ...
+
+    @overload
+    async def delete(self, *, dry_run: Literal[True]) -> DeletionPreview: ...
+
+    async def delete(self, *, dry_run: bool = False) -> DeletionPreview | None:
+        """Delete this session asynchronously. See `Session.delete()`."""
+        if dry_run:
+            return await preview_deletion_async(
+                self._session._honcho._async_http_client,
+                routes.session(self._session.workspace_id, self._session.id),
+            )
         await self._session._honcho._ensure_workspace_async()
         await self._session._honcho._async_http_client.delete(
             routes.session(self._session.workspace_id, self._session.id)
@@ -2821,8 +2850,25 @@ class ConclusionsViewAio:
             reverse=reverse,
         )
 
-    async def delete(self, conclusion_id: str) -> None:
-        """Delete a conclusion by ID asynchronously."""
+    @overload
+    async def delete(
+        self, conclusion_id: str, *, dry_run: Literal[False] = False
+    ) -> None: ...
+
+    @overload
+    async def delete(
+        self, conclusion_id: str, *, dry_run: Literal[True]
+    ) -> DeletionPreview: ...
+
+    async def delete(
+        self, conclusion_id: str, *, dry_run: bool = False
+    ) -> DeletionPreview | None:
+        """Delete a conclusion asynchronously. See `ConclusionsView.delete()`."""
+        if dry_run:
+            return await preview_deletion_async(
+                self._view._honcho._async_http_client,
+                routes.conclusion(self._view.workspace_id, conclusion_id),
+            )
         await self._view._honcho._ensure_workspace_async()
         await self._view._honcho._async_http_client.delete(
             routes.conclusion(self._view.workspace_id, conclusion_id)

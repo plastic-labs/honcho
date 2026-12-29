@@ -7,11 +7,16 @@ import shlex
 from typing import Any
 
 import typer
-from honcho import HonchoError, Session
+from honcho import DeletionPerformedError, HonchoError, Session
 
 from honcho_cli._help import HonchoTyperGroup
 from honcho_cli.commands.ingest import set_session_modeled
-from honcho_cli.commands.workspace import _config_to_dict, _handle_error, _raw_list
+from honcho_cli.commands.workspace import (
+    _config_to_dict,
+    _exit_deleted,
+    _handle_error,
+    _raw_list,
+)
 from honcho_cli.common import (
     add_common_options,
     get_client,
@@ -570,6 +575,9 @@ def delete(
         None, help="Session ID (uses default if omitted)"
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Show what would be deleted without deleting"
+    ),
     workspace: str | None = typer.Option(
         None, "--workspace", "-w", help="Override workspace ID"
     ),
@@ -578,7 +586,11 @@ def delete(
     ),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
-    """Delete a session and all its data. Destructive — requires --yes or interactive confirm."""
+    """Delete a session and all its data. Use --dry-run first to see what will be deleted.
+
+    That includes the conclusions drawn from it, and those derived from them.
+    Destructive — requires --yes or interactive confirm.
+    """
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, session=session)
     sid = _get_session_id(session_id)
@@ -589,6 +601,17 @@ def delete(
         sess, _ = existing_session(client, sid)
     except Exception as e:
         _handle_error(e, "session", sid)
+
+    if dry_run:
+        try:
+            print_result(
+                sess.delete(dry_run=True).model_dump(mode="json", exclude_none=True)
+            )
+        except DeletionPerformedError as performed:
+            _exit_deleted("Session", sid, performed, {"session": sid})
+        except Exception as e:
+            _handle_error(e, "session", sid)
+        return
 
     if not yes:
         # Show a short preview so the user knows what's about to disappear.
@@ -606,6 +629,14 @@ def delete(
                     f"  peers:    {', '.join(peer_ids) if peer_ids else '(none)'}\n"
                     f"  messages: {msg_page.total}"
                 )
+                conclusions = sess.delete(dry_run=True).would_delete.conclusions
+                typer.echo(
+                    f"  conclusions: {conclusions.total}"
+                    f" ({conclusions.derived} derived, stored outside the session)"
+                )
+            except DeletionPerformedError as performed:
+                # The preview deleted it: there is nothing left to confirm.
+                _exit_deleted("Session", sid, performed, {"session": sid})
             except HonchoError as preview_err:
                 status(f"preview unavailable: {preview_err}")
         typer.confirm(

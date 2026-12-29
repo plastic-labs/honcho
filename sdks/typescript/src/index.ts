@@ -57,6 +57,8 @@ export type {
   ConclusionQueryParams,
   ConclusionResponse,
   CursorPageResponse,
+  DeletionPreview,
+  DeletionPreviewResponse,
   DreamConclusionRef,
   DreamCreatedConclusion,
   DreamPeerCardChange,

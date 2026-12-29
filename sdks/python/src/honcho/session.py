@@ -8,11 +8,12 @@ import logging
 import time
 from collections.abc import Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, overload
 
 from pydantic import ConfigDict, Field, PrivateAttr, validate_call
 
 from .api_types import (
+    DeletionPreview,
     MessageCreateParams,
     MessageResponse,
     PeerResponse,
@@ -24,6 +25,7 @@ from .api_types import (
     WriteReceipt,
 )
 from .base import PeerBase, ScopeBase, SessionBase
+from .deletion import preview_deletion
 from .http import routes
 from .message import Message
 from .mixins import MetadataConfigMixin
@@ -539,19 +541,33 @@ class Session(SessionBase, MetadataConfigMixin):
 
         return SyncPage(data, MessageResponse, transform, fetch_next, fetch_cursor)
 
-    def delete(self) -> None:
+    @overload
+    def delete(self, *, dry_run: Literal[False] = False) -> None: ...
+
+    @overload
+    def delete(self, *, dry_run: Literal[True]) -> DeletionPreview: ...
+
+    def delete(self, *, dry_run: bool = False) -> DeletionPreview | None:
         """
         Delete this session and all associated data.
 
         Makes an API call to permanently delete this session and all related data including:
         - Messages
         - Message embeddings
-        - Conclusions
+        - Conclusions, including those derived from this session's
         - Session-Peer associations
         - Background processing queue items
 
         This action cannot be undone.
+
+        Args:
+            dry_run: Delete nothing, and return what the delete would remove.
+                Raises if the server is too old to preview deletes.
         """
+        if dry_run:
+            return preview_deletion(
+                self._honcho._http, routes.session(self.workspace_id, self.id)
+            )
         self._honcho._ensure_workspace()
         self._honcho._http.delete(routes.session(self.workspace_id, self.id))
 

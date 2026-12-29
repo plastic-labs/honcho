@@ -188,6 +188,30 @@ class TestInit:
 # 2. Destructive-confirm guards
 
 
+def _openapi(*parameters: str) -> httpx.Response:
+    delete = {"parameters": [{"name": name} for name in parameters]}
+    return httpx.Response(
+        200, json={"paths": {"/v3/workspaces/{workspace_id}": {"delete": delete}}}
+    )
+
+
+def _preview(kind: str, target: str, *, derived: int = 0) -> dict[str, Any]:
+    return {
+        "dry_run": True,
+        "target": {"type": kind, "id": target},
+        "would_delete": {
+            "sessions": 1,
+            "messages": 2,
+            "conclusions": {
+                "total": 3 + derived,
+                "direct": 3,
+                "derived": derived,
+                "by_level": {"explicit": 3 + derived},
+            },
+        },
+    }
+
+
 class WorkspaceServer:
     """A Honcho API in memory, as an httpx transport, for `workspace delete`.
 
@@ -204,8 +228,13 @@ class WorkspaceServer:
         exists: bool = True,
         sessions: tuple[str, ...] = (),
         scoped_key: bool = False,
+        dry_run: bool = True,
+        honors_dry_run: bool = True,
     ) -> None:
         self.workspace_id = workspace_id
+        self.dry_run = dry_run  # False: a server older than the parameter
+        # False: lists the parameter but deletes anyway
+        self.honors_dry_run = honors_dry_run
         self.exists = exists
         self.sessions = list(sessions)
         self.scoped_key = scoped_key  # the key cannot list workspaces
@@ -272,9 +301,18 @@ class WorkspaceServer:
                     "created_at": "2026-01-01T00:00:00Z",
                 },
             )
+        if path == "/openapi.json":
+            return _openapi(*(["dry_run"] if self.dry_run else []))
         if request.method == "DELETE" and path.startswith(ws_path):
             if not self.exists:
                 return httpx.Response(404, json={"detail": "Workspace not found"})
+            if self.dry_run and self.honors_dry_run and "dry_run" in request.url.params:
+                self.requests.pop()
+                preview = _preview("workspace", self.workspace_id)
+                if self.sessions:
+                    conflict = {"detail": "active session(s) remain"}
+                    return httpx.Response(409, json={**conflict, "preview": preview})
+                return httpx.Response(200, json=preview)
             return httpx.Response(202, json={"message": "accepted"})
         return httpx.Response(
             500, json={"detail": f"unexpected {request.method} {path}"}
@@ -352,6 +390,42 @@ class TestDestructiveConfirm:
         assert "could not confirm" in json.loads(result.output)["note"]
         assert not server.created_workspace
 
+    def test_workspace_dry_run_has_the_servers_counts(self, cfg):
+        server = WorkspaceServer("ws")
+        plan = json.loads(self._delete(server, "--dry-run").output)
+        assert plan["would_delete"]["messages"] == 2
+        assert "blocked" not in plan
+        assert not any(r.startswith("DELETE") for r in server.requests)
+
+    def test_workspace_dry_run_says_active_sessions_block_it(self, cfg):
+        server = WorkspaceServer("ws", sessions=("s1",))
+        plan = json.loads(self._delete(server, "--dry-run").output)
+        assert "--cascade" in plan["blocked"]
+        assert plan["would_delete"]["conclusions"]["total"] == 3
+        assert plan["session_ids"] == ["s1"]
+
+        cascading = json.loads(self._delete(server, "--dry-run", "--cascade").output)
+        assert "blocked" not in cascading
+        assert cascading["would_delete"] == plan["would_delete"]
+
+    def test_workspace_dry_run_never_deletes_on_an_older_server(self, cfg):
+        server = WorkspaceServer("ws", sessions=("s1",), dry_run=False)
+        result = self._delete(server, "--dry-run")
+        assert result.exit_code == 0, result.output
+        plan = json.loads(result.output)
+        assert plan["session_ids"] == ["s1"]
+        assert "would_delete" not in plan
+        assert "counts_unavailable" in plan
+        assert not any(r.startswith("DELETE") for r in server.requests)
+
+    def test_workspace_dry_run_that_deleted_exits_non_zero(self, cfg):
+        """A server that ignores `dry_run` must not look like a harmless preview."""
+        server = WorkspaceServer("ws", honors_dry_run=False)
+        result = self._delete(server, "--dry-run")
+        assert result.exit_code == 1, result.output
+        assert "DELETED_WITHOUT_CONFIRMATION" in result.output
+        assert "counts_unavailable" not in result.output
+
     def test_session_delete_aborts_on_no(self, cfg, runner):
         cfg.write_text(
             json.dumps({"apiKey": "k", "environmentUrl": "http://localhost:8000"})
@@ -386,7 +460,13 @@ class ResourceServer:
         sessions: dict[str, dict[str, Any]] | None = None,
         peers: dict[str, dict[str, Any]] | None = None,
         scoped_key: bool = False,
+        dry_run: bool = True,
+        honors_dry_run: bool = True,
     ) -> None:
+        self.dry_run = dry_run  # False: a server older than the parameter
+        # False: lists the parameter but deletes anyway, like a hosted gateway
+        # that is not yet refusing a dry run it cannot honor
+        self.honors_dry_run = honors_dry_run
         self.sessions = dict(sessions or {})  # id -> metadata
         self.peers = dict(peers or {})
         self.scoped_key = scoped_key  # the key cannot list sessions or peers
@@ -463,6 +543,25 @@ class ResourceServer:
             return httpx.Response(
                 200, json=self._peer(pid, self.peers.setdefault(pid, {}))
             )
+        if path.startswith(f"{base}/sessions/") and path.endswith(
+            ("/peers", "/messages/list")
+        ):  # the prompt's session summary
+            return httpx.Response(200, json=self._page([]))
+        if path == "/openapi.json":
+            return _openapi(*(["dry_run"] if self.dry_run else []))
+        if (
+            request.method == "DELETE"
+            and self.dry_run
+            and self.honors_dry_run
+            and "dry_run" in request.url.params
+        ):
+            self.requests.pop()
+            kind, target = path.removeprefix(f"{base}/").split("/")
+            return httpx.Response(
+                200, json=_preview(kind.removesuffix("s"), target, derived=4)
+            )
+        if request.method == "DELETE" and path.startswith(f"{base}/conclusions/"):
+            return httpx.Response(204)
         if request.method == "DELETE" and path.startswith(f"{base}/sessions/"):
             sid = path.rsplit("/", 1)[1]
             if self.sessions.pop(sid, None) is None:
@@ -495,6 +594,10 @@ class TestReadsDoNotCreate:
                 "honcho_cli.commands.session.get_client", return_value=(client, config)
             ),
             patch("honcho_cli.commands.peer.get_client", return_value=(client, config)),
+            patch(
+                "honcho_cli.commands.conclusion.get_client",
+                return_value=(client, config),
+            ),
         ):
             return CliRunner().invoke(app, list(args), input=input)
 
@@ -567,6 +670,65 @@ class TestReadsDoNotCreate:
         peer, checked = existing_peer(server.client(), "scope.team")
         assert (peer.id, checked) == ("scope.team", False)
         assert server.requests == []
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            ("session", "delete", "s1"),
+            ("conclusion", "delete", "c1", "--observer", "alice"),
+        ],
+    )
+    def test_delete_dry_run_only_counts(self, cfg, command):
+        server = ResourceServer(sessions={"s1": {}}, peers={"alice": {}})
+        result = self._run(server, *command, "--dry-run")
+        assert result.exit_code == 0, result.output
+        counts = json.loads(result.output)["would_delete"]["conclusions"]
+        assert (counts["total"], counts["derived"]) == (7, 4)
+        assert not any(r.startswith("DELETE") for r in server.requests)
+        assert server.created == []
+
+        older = ResourceServer(sessions={"s1": {}}, peers={"alice": {}}, dry_run=False)
+        result = self._run(older, *command, "--dry-run")
+        assert result.exit_code == 1
+        assert not any(r.startswith("DELETE") for r in older.requests)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            ("session", "delete", "s1"),
+            ("conclusion", "delete", "c1", "--observer", "alice"),
+        ],
+    )
+    def test_prompt_preview_that_deleted_stops_before_the_confirm(self, cfg, command):
+        """A server that ignores `dry_run` has deleted by the time of the prompt."""
+        server = ResourceServer(
+            sessions={"s1": {}}, peers={"alice": {}}, honors_dry_run=False
+        )
+        with (
+            patch("honcho_cli.commands.session.use_json", return_value=False),
+            patch("honcho_cli.commands.conclusion.use_json", return_value=False),
+        ):  # the prompt's preview only shows on a terminal
+            result = self._run(server, *command, input="y\n")
+        assert result.exit_code == 1
+        assert "DELETED_WITHOUT_CONFIRMATION" in result.output
+        assert "Delete " not in result.output  # no confirm prompt was shown
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            ("session", "delete", "s1", "--dry-run"),
+            ("conclusion", "delete", "c1", "--observer", "alice", "--dry-run"),
+        ],
+    )
+    def test_dry_run_that_deleted_exits_non_zero(self, cfg, command):
+        """A server that ignores `dry_run` must not look like a harmless preview."""
+        server = ResourceServer(
+            sessions={"s1": {}}, peers={"alice": {}}, honors_dry_run=False
+        )
+        result = self._run(server, *command)
+        assert result.exit_code == 1, result.output
+        assert "DELETED_WITHOUT_CONFIRMATION" in result.output
+        assert "UNKNOWN_ERROR" not in result.output
 
     def test_session_delete_existing_deletes(self, cfg):
         server = ResourceServer(sessions={"s1": {}})
