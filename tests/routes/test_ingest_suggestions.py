@@ -395,7 +395,6 @@ async def test_a_refresh_writes_nothing_to_a_workspace_deleted_meanwhile(
         select(models.Workspace.id).where(models.Workspace.name == workspace)
     )
     inputs = await load_inputs(db_session, workspace)
-    assert inputs is not None
     found = suggest(inputs.accounts, inputs.posts)
     assert found
 
@@ -2153,26 +2152,6 @@ async def test_the_rules_run_off_the_event_loop(client: TestClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_workspace_past_the_record_bound_keeps_its_suggestions(
-    client: TestClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from src.crud import ingest_suggestions
-    from src.crud.ingest_suggestions import load_inputs
-
-    workspace = _workspace(client)
-    _import(client, workspace)
-    await _refresh(client, workspace)
-    before = _suggestions(client, workspace, status="all")
-    assert before
-
-    # Past the bound nothing is read, so nothing is withdrawn or remade.
-    monkeypatch.setattr(ingest_suggestions, "MAX_POSTS", 3)
-    assert await load_inputs(db_session, workspace) is None
-    await _refresh(client, workspace)
-    assert _suggestions(client, workspace, status="all") == before
-
-
-@pytest.mark.asyncio
 async def test_a_refresh_reads_the_newest_text_up_to_its_budget(
     client: TestClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2182,15 +2161,15 @@ async def test_a_refresh_reads_the_newest_text_up_to_its_budget(
     workspace = _workspace(client)
     _import(client, workspace)
     everything = await load_inputs(db_session, workspace)
-    assert everything is not None and len(everything.posts) == 4
+    assert len(everything.posts) == 4
     assert [p.at for p in everything.posts] == sorted(p.at for p in everything.posts)
     claim = next(p for p in everything.posts if "alexdev" in p.text)
 
     # Past the text budget a record keeps its author, time and links, not its text.
     monkeypatch.setattr(ingest_suggestions, "MAX_POST_TEXT_CHARS", len(claim.text) - 1)
     short = await load_inputs(db_session, workspace)
-    assert short is not None and len(short.posts) == 4
+    assert len(short.posts) == 4
     assert all(p.text == "" for p in short.posts)
     monkeypatch.setattr(ingest_suggestions, "MAX_POST_TEXT_CHARS", len(claim.text))
     kept = await load_inputs(db_session, workspace)
-    assert kept is not None and any(p.text == claim.text for p in kept.posts)
+    assert any(p.text == claim.text for p in kept.posts)

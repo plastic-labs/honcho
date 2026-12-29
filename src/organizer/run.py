@@ -43,7 +43,6 @@ from src.crud.ingest_hold import (
 from src.crud.ingest_refresh import set_hold_due
 from src.crud.ingest_status import session_summaries, sessions_query
 from src.crud.ingest_suggestions import (
-    MAX_POSTS,
     accept_suggestion,
     already_linked,
     applied_pairs,
@@ -401,14 +400,6 @@ async def refresh_suggestions(workspace_name: str) -> None:
             return
         workspace_id, configuration, derived_at = workspace.tuple()
         inputs = await load_inputs(db, workspace_name)
-        if inputs is None:
-            # What it suggested before stays as it was.
-            logger.warning(
-                "Not organizing %s: more than %d imported records",
-                workspace_name,
-                MAX_POSTS,
-            )
-            return
         retained = await open_high_pairs(db, workspace_name)
         # Taken back only in the dry run; after it they wait for steering.
         applied = await applied_pairs(db, workspace_name) if derived_at is None else {}
