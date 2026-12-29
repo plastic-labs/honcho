@@ -1,0 +1,390 @@
+"""What a delete request removes: the conclusions it reaches, and the counts behind `dry_run`.
+
+The preview and the delete must choose the same rows. A change to what
+`delete_session`, `delete_document_by_id` or `delete_workspace` removes belongs
+here too; tests/crud/test_deletion_plan.py compares the two.
+
+Only deletes a user asks for follow derivations. The dreamer's own
+(`delete_documents`) must not: it often replaces a conclusion whose derivations
+still hold.
+"""
+
+import time
+from collections.abc import AsyncGenerator, Iterable
+from contextlib import asynccontextmanager
+from typing import Any
+
+from psycopg.errors import QueryCanceled
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    SQLColumnExpression,
+    and_,
+    any_,
+    case,
+    cast,
+    func,
+    literal_column,
+    or_,
+    select,
+    text,
+    union,
+    update,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TEXT
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src import models, schemas
+from src.crud.dream_history import has_conclusion_history
+from src.exceptions import DeletionPreviewTimeoutError, ResourceNotFoundException
+from src.utils.types import DocumentLevel
+
+# Under the 60 s the SDKs wait, so a caller gets the 503 and not a timeout of its own.
+_PREVIEW_BUDGET_MS = 30_000
+_DEADLINE = "deletion_preview_deadline"
+
+
+@asynccontextmanager
+async def _bounded(db: AsyncSession) -> AsyncGenerator[None]:
+    """Give a whole preview one time budget, so a huge target can't run on unattended.
+
+    `_bound_statement` caps each statement at the time left. That uses
+    `SET LOCAL`, which needs a transaction: `db` must not be a read-only session.
+    A lower server `statement_timeout` is kept.
+    """
+    server_ms = await db.scalar(
+        text("SELECT setting::bigint FROM pg_settings WHERE name = 'statement_timeout'")
+    )
+    budget_ms = min(_PREVIEW_BUDGET_MS, server_ms or _PREVIEW_BUDGET_MS)
+    db.info[_DEADLINE] = time.monotonic() + budget_ms / 1000
+    try:
+        yield
+    except DBAPIError as e:
+        if isinstance(e.orig, QueryCanceled):
+            raise DeletionPreviewTimeoutError() from e
+        raise
+    finally:
+        db.info.pop(_DEADLINE, None)
+
+
+async def _bound_statement(db: AsyncSession) -> None:
+    """Cap the next statement at a preview's remaining time. A no-op in a delete."""
+    deadline = db.info.get(_DEADLINE)
+    if deadline is None:
+        return
+    remaining_ms = int((deadline - time.monotonic()) * 1000)
+    if remaining_ms <= 0:
+        raise DeletionPreviewTimeoutError()
+    await db.execute(
+        select(func.set_config("statement_timeout", f"{remaining_ms}ms", True))
+    )
+
+
+async def _count(db: AsyncSession, model: Any, *conditions: ColumnElement[bool]) -> int:
+    await _bound_statement(db)
+    # select_from names the model, so the tenant predicate hook applies.
+    return int(
+        await db.scalar(select(func.count()).select_from(model).where(*conditions)) or 0
+    )
+
+
+async def _count_conclusions(
+    db: AsyncSession, direct: ColumnElement[bool], closure: Iterable[str] | None = None
+) -> schemas.DeletionPreviewConclusions:
+    """Count the live conclusions matching `direct`, plus the rest of `closure`."""
+    document = models.Document
+    is_direct = func.coalesce(direct, False)
+    stmt = select(document.level, is_direct, func.count()).where(
+        document.tenant_id == models.scoped_tenant_id(),
+        document.deleted_at.is_(None),
+    )
+    if closure is None:
+        stmt = stmt.where(direct)
+    else:
+        stmt = stmt.where(document.id == _array(closure))
+    await _bound_statement(db)
+    rows = (await db.execute(stmt.group_by(document.level, is_direct))).tuples().all()
+
+    by_level: dict[DocumentLevel, int] = {}
+    for level, _, count in rows:
+        by_level[level] = by_level.get(level, 0) + count
+    direct_count = sum(count for _, is_direct_row, count in rows if is_direct_row)
+    total = sum(by_level.values())
+    return schemas.DeletionPreviewConclusions(
+        total=total,
+        direct=direct_count,
+        derived=total - direct_count,
+        by_level=by_level,
+    )
+
+
+def _array(ids: Iterable[str]) -> ColumnElement[Any]:
+    # One array parameter: an IN list would hit Postgres's parameter limit.
+    return any_(cast(list(ids), ARRAY(TEXT)))
+
+
+def _elements(*links: SQLColumnExpression[Any]) -> ColumnElement[str]:
+    """The ids in the first of these JSONB values that is an array."""
+    return func.jsonb_array_elements_text(
+        case(
+            *((func.jsonb_typeof(link) == "array", link) for link in links),
+            else_=cast(literal_column("'[]'"), JSONB),
+        )
+    )
+
+
+def _derived_from(workspace_name: str, source_ids: Iterable[str]) -> Select[tuple[str]]:
+    """The conclusions one step from these: those that name one as a source.
+
+    Three places record a link:
+
+    - `document_sources`.
+    - The documents' JSONB columns, for links not yet moved out of them. The filter
+      is the predicate of the partial index ix_documents_legacy_sources_tenant,
+      written as literals so the planner can match it.
+    - Representation History, for conclusions dreams created. It outlives the first
+      two: once a dream removes a conclusion, the reconciler soon deletes its row and
+      links, but what was derived from it stands.
+    """
+    sources = _array(source_ids)
+    link = models.DocumentSource
+    document = models.Document
+    metadata = document.internal_metadata
+    pending = (
+        select(
+            document.id.label("derived_id"),
+            _elements(
+                document.legacy_source_ids,
+                metadata["source_ids"],
+                metadata["premise_ids"],
+            ).label("source_id"),
+        )
+        .where(
+            document.tenant_id == models.scoped_tenant_id(),
+            document.workspace_name == workspace_name,
+            or_(
+                document.legacy_source_ids.is_not(None),
+                metadata.op("?|")(literal_column("ARRAY['source_ids', 'premise_ids']")),
+            ),
+        )
+        .subquery("pending")
+    )
+    created = models.DreamRunChange
+    history = (
+        select(
+            created.conclusion_id.label("derived_id"),
+            _elements(created.source_ids).label("source_id"),
+        )
+        .where(
+            created.tenant_id == models.scoped_tenant_id(),
+            created.workspace_name == workspace_name,
+            created.kind == "created",
+        )
+        .subquery("history")
+    )
+    found = union(
+        select(link.derived_id.label("id")).where(
+            link.tenant_id == models.scoped_tenant_id(),
+            link.workspace_name == workspace_name,
+            link.source_id == sources,
+        ),
+        select(pending.c.derived_id).where(pending.c.source_id == sources),
+        select(history.c.derived_id).where(history.c.source_id == sources),
+    ).subquery("found")
+    return select(found.c.id)
+
+
+async def _closure(
+    db: AsyncSession, workspace_name: str, seeds: Iterable[str]
+) -> set[str]:
+    """The seed conclusions and everything derived from them, through any recorded link.
+
+    A conclusion is in as soon as one of its sources is, whatever its others are:
+    text that states a deleted fact must not outlive it. Conclusions already
+    deleted are followed too, since what was derived from them still stands.
+    """
+    closure = set(seeds)
+    # One query per step, not a recursive CTE: Postgres won't use the source_id
+    # index inside one, and reads every link in the workspace at each step.
+    step = closure
+    while step:
+        await _bound_statement(db)
+        step = set(await db.scalars(_derived_from(workspace_name, step))) - closure
+        closure |= step
+    return closure
+
+
+async def conclusion_closure_ids(
+    db: AsyncSession, workspace_name: str, conclusion_id: str
+) -> list[str]:
+    """A conclusion's id and those of every conclusion derived from it."""
+    return list(await _closure(db, workspace_name, [conclusion_id]))
+
+
+async def lock_conclusion_closure(
+    db: AsyncSession, workspace_name: str, conclusion_id: str
+) -> list[str]:
+    """A conclusion's closure, with its live rows locked in id order.
+
+    The closure is read before it is locked, so a conclusion committed in between
+    that names a locked one as a source is missed. The closure is read again after
+    each lock and the new ids locked, until a read finds nothing new. One committed
+    after the final read is still missed: that takes a creation that refuses a
+    deleted source.
+    """
+    document = models.Document
+    ids = await _closure(db, workspace_name, [conclusion_id])
+    while True:
+        await db.execute(
+            select(document.id)
+            .where(
+                document.tenant_id == models.scoped_tenant_id(),
+                document.workspace_name == workspace_name,
+                document.id == _array(sorted(ids)),
+                document.deleted_at.is_(None),
+            )
+            .order_by(document.id)
+            .with_for_update(key_share=True)
+        )
+        wider = await _closure(db, workspace_name, ids)
+        if wider == ids:
+            return sorted(ids)
+        ids = wider
+
+
+async def require_deletable_conclusion(
+    db: AsyncSession, workspace_name: str, conclusion_id: str
+) -> None:
+    """Refuse a conclusion a delete has nothing to do with.
+
+    One already deleted is accepted until the reconciler sweeps its row. Deleting a
+    list would otherwise fail on each conclusion an earlier delete in it took.
+
+    Raises:
+        ResourceNotFoundException: If the workspace has neither a row, live or
+            deleted, nor a history copy with this ID
+    """
+    row = await db.scalar(
+        select(models.Document.id).where(
+            models.Document.tenant_id == models.scoped_tenant_id(),
+            models.Document.workspace_name == workspace_name,
+            models.Document.id == conclusion_id,
+        )
+    )
+    if row is None and not await has_conclusion_history(
+        db, workspace_name, conclusion_id
+    ):
+        raise ResourceNotFoundException(
+            f"Document {conclusion_id} not found or does not belong to workspace {workspace_name}"
+        )
+
+
+async def soft_delete_conclusions(
+    db: AsyncSession, workspace_name: str, conclusion_ids: list[str]
+) -> list[tuple[str, str, str]]:
+    """Soft-delete the live conclusions among these ids. The caller commits.
+
+    The reconciler then removes their vectors and rows. Rows are locked in id
+    order first, as every multi-row writer of documents must.
+
+    Returns:
+        The (id, observer, observed) of each conclusion deleted.
+    """
+    document = models.Document
+    tenant_match = document.tenant_id == models.scoped_tenant_id()
+    locked_in_order = (
+        select(document.id)
+        .where(
+            tenant_match,
+            document.workspace_name == workspace_name,
+            document.id == _array(conclusion_ids),
+            document.deleted_at.is_(None),
+        )
+        .order_by(document.id)
+        .with_for_update(key_share=True)
+    )
+    result = await db.execute(
+        update(document)
+        .where(tenant_match, document.id.in_(locked_in_order))
+        .values(deleted_at=func.now())
+        .returning(document.id, document.observer, document.observed)
+        .execution_options(synchronize_session=False)
+    )
+    return [(row.id, row.observer, row.observed) for row in result]
+
+
+async def preview_session_deletion(
+    db: AsyncSession, workspace_name: str, session_name: str
+) -> schemas.DeletionPreview:
+    """Count what deleting a session would remove. Writes nothing."""
+    async with _bounded(db):
+        messages = await _count(
+            db,
+            models.Message,
+            models.Message.workspace_name == workspace_name,
+            models.Message.session_name == session_name,
+        )
+        conclusions = await _count_conclusions(
+            db,
+            and_(
+                models.Document.workspace_name == workspace_name,
+                models.Document.session_name == session_name,
+            ),
+        )
+    return schemas.DeletionPreview(
+        target=schemas.DeletionTarget(type="session", id=session_name),
+        would_delete=schemas.DeletionPreviewCounts(
+            sessions=1, messages=messages, conclusions=conclusions
+        ),
+    )
+
+
+async def preview_conclusion_deletion(
+    db: AsyncSession, workspace_name: str, conclusion_id: str
+) -> schemas.DeletionPreview:
+    """Count what deleting a conclusion would remove. Writes nothing.
+
+    Raises:
+        ResourceNotFoundException: If the delete would
+    """
+    async with _bounded(db):
+        await _bound_statement(db)
+        await require_deletable_conclusion(db, workspace_name, conclusion_id)
+        conclusions = await _count_conclusions(
+            db,
+            and_(
+                models.Document.workspace_name == workspace_name,
+                models.Document.id == conclusion_id,
+            ),
+            await conclusion_closure_ids(db, workspace_name, conclusion_id),
+        )
+    return schemas.DeletionPreview(
+        target=schemas.DeletionTarget(type="conclusion", id=conclusion_id),
+        would_delete=schemas.DeletionPreviewCounts(conclusions=conclusions),
+    )
+
+
+async def preview_workspace_deletion(
+    db: AsyncSession, workspace_name: str
+) -> schemas.DeletionPreview:
+    """Count what deleting a workspace would remove. Writes nothing."""
+    async with _bounded(db):
+        counts = schemas.DeletionPreviewCounts(
+            peers=await _count(
+                db, models.Peer, models.Peer.workspace_name == workspace_name
+            ),
+            sessions=await _count(
+                db, models.Session, models.Session.workspace_name == workspace_name
+            ),
+            messages=await _count(
+                db, models.Message, models.Message.workspace_name == workspace_name
+            ),
+            conclusions=await _count_conclusions(
+                db, models.Document.workspace_name == workspace_name
+            ),
+        )
+    return schemas.DeletionPreview(
+        target=schemas.DeletionTarget(type="workspace", id=workspace_name),
+        would_delete=counts,
+    )

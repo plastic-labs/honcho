@@ -23,6 +23,47 @@ To remove a peer from one conversation without deleting anything, use
 [remove peers from session](/v3/api-reference/endpoint/sessions/remove-peers-from-session)
 instead.
 
+## Previewing a delete
+
+Add `dry_run=true` to a session, workspace or conclusion delete to see what it
+would remove. Nothing is deleted, and the response is `200` with counts:
+
+```bash
+curl -X DELETE "$HONCHO_URL/v3/workspaces/my-app/sessions/session-1?dry_run=true" \
+  -H "Authorization: Bearer $HONCHO_API_KEY"
+```
+
+```json
+{
+  "dry_run": true,
+  "target": {"type": "session", "id": "session-1"},
+  "would_delete": {
+    "sessions": 1,
+    "messages": 200,
+    "conclusions": {
+      "total": 1633,
+      "direct": 1633,
+      "derived": 0,
+      "by_level": {"explicit": 1633}
+    }
+  }
+}
+```
+
+<Warning>
+Self-hosting? Servers up to and including 3.10.0 don't know `dry_run`: they
+ignore it and **perform the delete**. Check your server's version before relying
+on it.
+</Warning>
+
+A dry run fails wherever the delete would: `404` if the target doesn't exist, and
+`409` for a workspace with active sessions, with the counts under `preview` in the
+response. The counts are a snapshot, so messages and conclusions written before
+the real delete runs can change them.
+
+Unknown query parameters are ignored, so a misspelled `dry_run` **performs the
+delete**.
+
 ## Deleting a session
 
 ```bash
@@ -51,6 +92,35 @@ session.delete()
 await session.delete();
 ```
 </CodeGroup>
+
+## Deleting a conclusion
+
+Deleting a conclusion also deletes every conclusion derived from it, however many
+steps away. A derived conclusion goes even if its other sources remain, because
+its text may still state the fact you deleted.
+
+When you delete several conclusions in a row, one of them may already be gone with
+an earlier one. Deleting it again succeeds and changes nothing. Once Honcho has
+cleaned up the deleted conclusion, usually minutes later, it returns `404` instead.
+
+What stays:
+
+- **The conclusions it was derived from.** Deleting goes from source to derived,
+  never back.
+- **Copies held for another observer or scope.** Each keeps its own conclusions,
+  so delete each copy.
+- **Conclusions a dream is still writing.** One that read this conclusion before the
+  delete can save what it derived just afterwards.
+- **Conclusions whose link to it is gone.** Honcho sometimes replaces a conclusion
+  with a better one and removes the original, along with its links. The links of
+  what a dream removed are kept in
+  Representation History, but not those of what was replaced as a duplicate
+  while messages were processed, or removed with history turned off. What was
+  derived through one of those stays: list and delete it directly.
+- **Peer cards, session summaries and the messages themselves.** A conclusion
+  delete doesn't change them, and later updates can carry a deleted fact forward.
+  Set the peer card yourself to correct it, and delete the session to remove its
+  messages and summaries.
 
 ## Deleting a workspace
 
@@ -110,16 +180,31 @@ To remove those, list and delete them directly:
 
 <CodeGroup>
 ```python Python
+from honcho import NotFoundError
+
 for conclusion in alice.conclusions.list():
-    alice.conclusions.delete(conclusion.id)
+    try:
+        alice.conclusions.delete(conclusion.id)
+    except NotFoundError:
+        pass  # an earlier delete in this loop already took it
 ```
 
 ```typescript TypeScript
+import { NotFoundError } from "@honcho-ai/sdk";
+
 for (const conclusion of await alice.conclusions.list()) {
-  await alice.conclusions.delete(conclusion.id);
+  try {
+    await alice.conclusions.delete(conclusion.id);
+  } catch (error) {
+    if (!(error instanceof NotFoundError)) throw error;
+    // an earlier delete in this loop already took it
+  }
 }
 ```
 </CodeGroup>
+
+Deleting a conclusion also deletes what was derived from it, so a later id in the
+list may already be gone: see [Deleting a conclusion](#deleting-a-conclusion).
 
 Deleting the whole workspace removes conclusions at every level and needs no
 follow-up.

@@ -2267,6 +2267,66 @@ class SessionQueueStatus(BaseModel):
     pending_work_units: int = Field(description="Work units waiting to be processed")
 
 
+class DeletionTarget(BaseModel):
+    """What a delete request names."""
+
+    type: Literal["workspace", "session", "conclusion"]
+    id: str
+
+
+class DeletionPreviewConclusions(BaseModel):
+    """The conclusions a delete would remove.
+
+    For a session or workspace that is every observer's and scope's copy. For a
+    conclusion it is the one named and those derived from it, not other copies.
+    """
+
+    total: int = 0
+    direct: int = Field(
+        default=0,
+        description="The conclusion named, or those stored under the session or workspace named",
+    )
+    derived: int = Field(
+        default=0,
+        description="Other conclusions derived from those or, for a session, citing its messages",
+    )
+    by_level: dict[DocumentLevel, int] = Field(
+        default_factory=dict, description="`total`, by conclusion level"
+    )
+
+
+class DeletionPreviewCounts(BaseModel):
+    """How many of each primitive a delete would remove."""
+
+    peers: int | None = Field(
+        default=None,
+        description="Scopes included. Given for a workspace only: no other delete removes peers",
+    )
+    sessions: int = 0
+    messages: int = 0
+    conclusions: DeletionPreviewConclusions = Field(
+        default_factory=DeletionPreviewConclusions
+    )
+
+
+class DeletionPreview(BaseModel):
+    """The answer to a delete sent with `dry_run=true`. Nothing was deleted.
+
+    A snapshot: what is written before the real delete runs can change the counts.
+    """
+
+    dry_run: Literal[True] = True
+    target: DeletionTarget
+    would_delete: DeletionPreviewCounts
+
+
+class DeletionConflictPreview(BaseModel):
+    """A dry run of a delete that would be refused: why, and what it would remove."""
+
+    detail: str
+    preview: DeletionPreview
+
+
 class ErrorResponse(BaseModel):
     """The body returned for every raised HonchoException.
 

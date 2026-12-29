@@ -5,7 +5,7 @@ import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi_pagination.bases import AbstractParams
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,10 +15,14 @@ from src.config import settings
 from src.crud.ingest_dry_run import end_dry_run
 from src.crud.message import get_peer_session_names
 from src.crud.outline import get_outline_rows
-from src.dependencies import db, read_db, tracked_db
+from src.dependencies import DeletionDryRun, db, read_db, tracked_db
 from src.deriver.enqueue import enqueue_deletion, enqueue_dream
 from src.dialectic.chat import workspace_chat, workspace_chat_stream
-from src.exceptions import AuthenticationException, ValidationException
+from src.exceptions import (
+    AuthenticationException,
+    ConflictException,
+    ValidationException,
+)
 from src.security import JWTParams, require_auth
 from src.telemetry import prometheus_metrics
 from src.utils.evidence import EvidenceAccumulator
@@ -154,10 +158,18 @@ async def update_workspace(
 @router.delete(
     "/{workspace_id}",
     status_code=202,
+    responses={
+        200: {"model": schemas.DeletionPreview, "description": "Dry run"},
+        409: {
+            "model": schemas.ErrorResponse | schemas.DeletionConflictPreview,
+            "description": "Active sessions remain. A dry run's body also carries `preview`",
+        },
+    },
     dependencies=[Depends(require_auth(workspace_name="workspace_id"))],
 )
 async def delete_workspace(
     workspace_id: str = Path(...),
+    dry_run: DeletionDryRun = False,
     db: AsyncSession = db,
 ):
     """
@@ -169,9 +181,28 @@ async def delete_workspace(
     Delete all sessions first, then delete the workspace.
 
     This action cannot be undone.
+
+    With `dry_run=true`, nothing is deleted and the response counts what would be.
+    While active sessions remain that is still a 409, with the counts in `preview`.
     """
     # Verify workspace exists
     await crud.get_workspace(db, workspace_name=workspace_id)
+
+    if dry_run:
+        conflict: ConflictException | None = None
+        try:
+            await crud.check_no_active_sessions(db, workspace_name=workspace_id)
+        except ConflictException as e:
+            conflict = e
+        preview = await crud.preview_workspace_deletion(db, workspace_id)
+        if conflict is not None:
+            body = schemas.DeletionConflictPreview(
+                detail=conflict.detail, preview=preview
+            )
+            return JSONResponse(
+                body.model_dump(mode="json", exclude_none=True), status_code=409
+            )
+        return JSONResponse(preview.model_dump(mode="json", exclude_none=True))
 
     # Check for active sessions before accepting
     await crud.check_no_active_sessions(db, workspace_name=workspace_id)

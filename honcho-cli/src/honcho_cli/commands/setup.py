@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import time
@@ -18,6 +19,7 @@ from honcho import (
     AuthenticationError,
     Honcho,
     NotFoundError,
+    PermissionDeniedError,
 )
 from honcho import (
     ConnectionError as HonchoConnectionError,
@@ -37,6 +39,11 @@ from honcho_cli.config import (
     CLIConfig,
     OAuthTokens,
     identity_headers,
+)
+from honcho_cli.lookup import (
+    existing_peer,
+    existing_workspace,
+    never_create_workspace,
 )
 from honcho_cli.output import print_error, print_result, set_json_mode, use_json
 
@@ -97,6 +104,46 @@ def _test_connection(base_url: str, api_key: str) -> tuple[bool, str]:
         return False, f"API error ({e.status}): {e}"
     except Exception as e:
         return False, str(e)
+
+
+def _key_workspace(api_key: str) -> str | None:
+    """The workspace a Honcho key names in its ``w`` claim.
+
+    Read without verifying the key: the server does that. None for a key that
+    names no workspace, or that isn't a JWT.
+    """
+    try:
+        payload = api_key.split(".")[1]
+        claims = json.loads(
+            base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+        )
+    except (IndexError, ValueError):
+        return None
+    workspace = claims.get("w") if isinstance(claims, dict) else None
+    return workspace if isinstance(workspace, str) else None
+
+
+def _has_sessions(client: Honcho, api_key: str) -> bool:
+    """Whether the workspace is seen to hold a session, so that it must exist.
+
+    For a key that can't list workspaces. False means unknown: the session list
+    of a missing workspace is empty too, and a peer or session key can't read it.
+
+    Raises:
+        AuthenticationError: the server doesn't accept the key at all, or the
+            key is for another workspace.
+    """
+    try:
+        return bool(client.sessions().items)
+    except (AuthenticationError, PermissionDeniedError):
+        if _key_workspace(api_key) not in (None, client.workspace_id):
+            raise
+        # Any valid key but a named-scope one, which doctor never accepted, can
+        # read this listing, whatever its workspace. An auth error here means
+        # the key is bad, not narrow. A server that predates it answers 404.
+        with contextlib.suppress(NotFoundError):
+            client.experimental_features()
+        return False
 
 
 def _experimental_features(base_url: str, api_key: str) -> str:
@@ -470,9 +517,18 @@ def doctor(
                 workspace_id=config.workspace_id,
                 default_headers=identity_headers(),
             )
-            client.get_configuration()
+            # Without creating it.
+            found = existing_workspace(client)
+            never_create_workspace(client)
+            confirmed = found is not None or _has_sessions(client, key)
             ws_ok = True
-            _add("Workspace reachable", True, config.workspace_id)
+            _add(
+                "Workspace reachable",
+                True,
+                config.workspace_id
+                if confirmed
+                else f"{config.workspace_id} (this key can't confirm that it exists)",
+            )
         except Exception as e:
             _add("Workspace reachable", False, f"{config.workspace_id}: {e}")
         if ws_ok and client is not None:
@@ -489,7 +545,7 @@ def doctor(
     if config.peer_id:
         if ws_ok and client is not None:
             try:
-                client.peer(config.peer_id).get_card()
+                existing_peer(client, config.peer_id)[0].get_card()
                 _add("Peer exists", True, config.peer_id)
             except Exception as e:
                 _add("Peer exists", False, f"{config.peer_id}: {e}")

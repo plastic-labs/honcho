@@ -1,11 +1,12 @@
 import logging
 
 from fastapi import APIRouter, Body, Depends, Path, Query
+from fastapi.responses import JSONResponse
 from fastapi_pagination.bases import AbstractParams
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, schemas
-from src.dependencies import db, read_db
+from src.dependencies import DeletionDryRun, db, read_db
 from src.exceptions import ResourceNotFoundException, ValidationException
 from src.security import require_auth
 from src.telemetry.events import EmbeddingCallPurpose
@@ -170,19 +171,29 @@ async def get_conclusion(
     "/{conclusion_id}",
     status_code=204,
     response_model=None,
+    responses={200: {"model": schemas.DeletionPreview, "description": "Dry run"}},
 )
 async def delete_conclusion(
     workspace_id: str = Path(...),
     conclusion_id: str = Path(...),
+    dry_run: DeletionDryRun = False,
     db: AsyncSession = db,
-):
+) -> JSONResponse | None:
     """
-    Delete a single Conclusion by ID.
+    Delete a Conclusion by ID, and every Conclusion derived from it.
 
-    Also deletes any copy Representation History kept of it, so it reads as
-    `unavailable` in every dream that references it. A conclusion a dream has
+    Also deletes any copy Representation History kept of them, so they read as
+    `unavailable` in every dream that references them. A conclusion a dream has
     already removed can be deleted this way too. This action cannot be undone.
+
+    With `dry_run=true`, nothing is deleted and the response counts what would be.
     """
+    if dry_run:
+        preview = await crud.preview_conclusion_deletion(
+            db, workspace_id, conclusion_id
+        )
+        return JSONResponse(preview.model_dump(mode="json", exclude_none=True))
+
     try:
         await crud.delete_document_by_id(
             db,
