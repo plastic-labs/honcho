@@ -6,4 +6,4 @@
 # Alembic head this floor was declared against.
 alembic_revision = "b7e2c4a9d1f3"
 # Oldest released Honcho version whose image can still run against alembic_revision.
-compat_floor = "3.10.0"
+compat_floor = "3.11.0"

@@ -877,6 +877,29 @@ def test_derive_of_one_source_says_the_others_stay_in_theirs(cfg, runner, monkey
     assert "Other sources stay in theirs" in out
 
 
+def test_derive_against_an_older_server_warns_about_the_whole_workspace(
+    cfg, runner, monkeypatch
+):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    # An older server's sources carry no dry_run, so the SDK fills in False.
+    older = IngestEstimateResponse.model_validate(
+        {
+            **ESTIMATE.model_dump(mode="json"),
+            "dry_run": True,
+            "sources": [
+                {k: v for k, v in s.model_dump(mode="json").items() if k != "dry_run"}
+                for s in ESTIMATE.sources
+            ],
+        }
+    )
+
+    out = _derive_output(runner, older, "--source", "github")
+
+    assert "This ends the dry run for the whole workspace" in out
+    assert "Other sources stay in theirs" not in out
+    assert "not imported yet" not in out
+
+
 def test_derive_says_nothing_of_dry_runs_already_ended(cfg, runner, monkeypatch):
     monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
 

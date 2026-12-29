@@ -1030,6 +1030,16 @@ def _dry_run_notice(estimate: IngestEstimateResponse, source: str | None) -> str
     ]
     if not estimate.dry_run:
         return ""
+    if estimate.sources and not any(
+        "dry_run" in s.model_fields_set for s in estimate.sources
+    ):
+        # A server from before the dry run per source: its sources say nothing of
+        # their own, and its derive ends every source's dry run, for good.
+        return (
+            "This ends the dry run for the whole workspace: waiting records can no"
+            + " longer be edited, and followers set to --derive auto start deriving"
+            + " new ones."
+        )
     if ending:
         notice = (
             f"This ends the dry run of {', '.join(ending)}: waiting records can"
