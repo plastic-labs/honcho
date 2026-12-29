@@ -55,9 +55,9 @@ _MIN_CHARS = 15
 # The share of a batch the next one repeats, so a group split by the cut is still seen whole.
 _OVERLAP = 0.2
 # One person's accounts: one or two in each tool a workspace imports. A group
-# larger than this is not one person, and an answer with one, or with more
-# pairs than any workspace's people make, is no answer: it would pair every
-# account it names with every other.
+# larger than this is not one person, and an answer with more pairs than any
+# batch's people make is no answer: either would pair every account it names
+# with every other, so it is dropped, and the rest of the pass is kept.
 MAX_GROUP = 20
 MAX_PAIRS = 10_000
 
@@ -193,10 +193,12 @@ async def propose(
 
     None when a call fails, or its answer was cut off at the output budget or
     filtered (a partial list of groups would read as pairs it no longer
-    makes), or isn't a list of groups, or has a group of more than `MAX_GROUP`
-    accounts or more than `MAX_PAIRS` pairs in one answer: the refresh then
-    keeps the rules' view. `limit` bounds the calls in flight, shared across
-    passes; by default `ORGANIZER_CONCURRENCY` for this pass.
+    makes), or isn't a list of groups: the refresh then keeps the rules' view.
+    A group of more than `MAX_GROUP` accounts is dropped, and so is an answer
+    with more than `MAX_PAIRS` pairs; the rest of the pass is kept, and a batch
+    that lost either judges nothing by leaving a pair out (`batches` leaves it
+    out). `limit` bounds the calls in flight, shared across passes; by default
+    `ORGANIZER_CONCURRENCY` for this pass.
     """
     # Building the roster reads every account's records: in a thread, off the
     # deriver's event loop.
@@ -208,7 +210,9 @@ async def propose(
         return Proposal({}, 0, ())
     limit = limit or asyncio.Semaphore(settings.ORGANIZER.CONCURRENCY)
 
-    async def one(batch: list[tuple[str, str]]) -> tuple[Groups, dict[int, str], int]:
+    async def one(
+        batch: list[tuple[str, str]],
+    ) -> tuple[list[Group], dict[int, str], int, bool]:
         text, keys = _numbered(batch)
         async with limit:
             response = await honcho_llm_call(
@@ -235,12 +239,21 @@ async def propose(
         content = cast(object, response.content)
         if not isinstance(content, Groups):
             raise RuntimeError("a roster answer wasn't a list of groups")
-        if any(len(set(g.ids)) > MAX_GROUP for g in content.groups):
-            raise RuntimeError(f"a roster group had more than {MAX_GROUP} accounts")
+        kept = [g for g in content.groups if len(set(g.ids)) <= MAX_GROUP]
+        for group in content.groups:
+            if len(set(group.ids)) > MAX_GROUP:
+                logger.warning(
+                    "Identity roster for %s grouped %d accounts as one person, more"
+                    + " than %d; dropping that group",
+                    workspace_name,
+                    len(set(group.ids)),
+                    MAX_GROUP,
+                )
         return (
-            content,
+            kept,
             keys,
             response.input_tokens + response.output_tokens,
+            len(kept) == len(content.groups),
         )
 
     try:
@@ -256,11 +269,12 @@ async def propose(
         )
         return None
     pairs: dict[tuple[str, str], str] = {}
-    for groups, keys, _ in answers:
+    judged: list[frozenset[str]] = []
+    for (groups, keys, _, whole), batch in zip(answers, parts, strict=True):
         # The bound is on one answer: a large workspace splits into many
         # batches, each an honest answer, and their pairs add up.
         answer: dict[tuple[str, str], str] = {}
-        for group in groups.groups:
+        for group in groups:
             members = sorted({keys[i] for i in group.ids if i in keys})
             reason = " ".join(group.reason.split())
             for pair in combinations(members, 2):
@@ -268,18 +282,20 @@ async def propose(
         if len(answer) > MAX_PAIRS:
             logger.warning(
                 "Identity roster for %s grouped %d pairs in one answer, more"
-                + " than %d; keeping the rules' view",
+                + " than %d; dropping that answer",
                 workspace_name,
                 len(answer),
                 MAX_PAIRS,
             )
-            return None
+            continue
         for pair, reason in answer.items():
             pairs.setdefault(pair, reason)
+        if whole:
+            judged.append(frozenset(key for key, _ in batch))
     return Proposal(
         pairs,
-        sum(tokens for _, _, tokens in answers),
-        tuple(frozenset(key for key, _ in batch) for batch in parts),
+        sum(tokens for _, _, tokens, _ in answers),
+        tuple(judged),
     )
 
 

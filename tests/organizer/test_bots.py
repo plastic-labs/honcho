@@ -297,3 +297,33 @@ def test_an_opening_inside_a_token_the_cut_splits_is_no_evidence_of_a_template()
     posts = _posts("1", [f"{path} {p}" for p in prose])
     found = _run([account], posts)
     assert "templated" not in found.get("1", ("", []))[1]
+
+
+LONG_TAILS = [
+    " ".join(f"{word}{n}" for n in range(220))
+    for word in ("alpha", "bravo", "carol", "delta", "eagle", "fable")
+]
+
+
+def test_a_closed_span_in_a_long_line_leaves_its_opening_known() -> None:
+    account = _account("1", "Tracker")
+    # The span closes well before the cut, so the line opens the way it would
+    # read whole; only the tail past the cut differs between messages.
+    opening = (
+        "Ran `src/a.py --fix` on the staging cluster for the nightly check,"
+        + " results follow: "
+    )
+    posts = _posts("1", [opening + tail for tail in LONG_TAILS])
+    assert all(len(p.text) > 1_000 for p in posts)
+    assert _run([account], posts) == {"1": ("low", ["templated"])}
+
+
+def test_a_star_pair_that_opens_no_span_leaves_a_long_lines_opening_known() -> None:
+    account = _account("1", "Tracker")
+    # One `**` that closes nothing, as in `**kwargs`: no span, so no cut splits one.
+    opening = (
+        "Called handler(**kwargs) for every queued job in the nightly batch,"
+        + " results follow: "
+    )
+    posts = _posts("1", [opening + tail for tail in LONG_TAILS])
+    assert _run([account], posts) == {"1": ("low", ["templated"])}

@@ -806,6 +806,45 @@ async def test_a_failed_model_call_releases_no_one(
 
 
 @pytest.mark.asyncio
+async def test_an_oversized_roster_group_doesnt_keep_anyone_held(
+    client: TestClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.config import settings
+    from src.llm.types import HonchoLLMCallResponse
+    from src.organizer import roster
+    from src.organizer.roster import Group, Groups
+
+    monkeypatch.setattr(settings.ORGANIZER, "MODEL_ENABLED", True)
+    workspace = _derived_workspace(client, hold_minutes=0)
+    [held] = _send(client, workspace, _record(2, SAM, "First post."))
+    # The model answers every refresh with one group too large to be a person.
+    oversized = HonchoLLMCallResponse(
+        content=Groups(
+            groups=[Group(ids=list(range(1, roster.MAX_GROUP + 2)), reason="everyone")]
+        ),
+        input_tokens=100,
+        output_tokens=10,
+        finish_reasons=["stop"],
+    )
+
+    with (
+        patch("src.organizer.run.model_reachable", return_value=True),
+        patch(
+            "src.organizer.roster.honcho_llm_call",
+            AsyncMock(return_value=oversized),
+        ),
+    ):
+        await refresh_suggestions(workspace)
+
+    # The group is dropped, the pass still ran, and Sam, whom nothing names, is
+    # released once the window has passed.
+    assert (await _record_row(db_session, held["record_id"])).derivation in (
+        "pending",
+        "queued",
+    )
+
+
+@pytest.mark.asyncio
 async def test_an_uncertain_match_stays_held(
     client: TestClient, db_session: AsyncSession
 ) -> None:

@@ -322,40 +322,66 @@ async def test_the_prompt_says_names_and_messages_are_data() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_group_too_large_to_be_one_person_is_a_failed_pass() -> None:
+async def test_a_group_too_large_to_be_one_person_is_dropped_and_the_rest_kept() -> (
+    None
+):
     from src.organizer import roster as roster_module
 
     accounts = [
         Account(f"d:{n}", "discord", "g1", names=(f"Person {n}",), peer=f"d:{n}")
-        for n in range(roster_module.MAX_GROUP + 1)
+        for n in range(roster_module.MAX_GROUP + 3)
     ]
-    ids = list(range(1, roster_module.MAX_GROUP + 2))
-    call = AsyncMock(return_value=_groups(ids))
+    lines = [key for key, _ in roster(accounts, [])]
+    big = list(range(1, roster_module.MAX_GROUP + 2))
+    honest = [roster_module.MAX_GROUP + 2, roster_module.MAX_GROUP + 3]
+    call = AsyncMock(return_value=_groups(big, honest))
     with patch("src.organizer.roster.honcho_llm_call", call):
         found = await propose("ws", accounts, [], settings.ORGANIZER.MODEL_CONFIG)
-    assert found is None
+
+    # The pass still ran: the honest group stands, the oversized one is gone.
+    assert found is not None
+    pair = tuple(sorted(lines[i - 1] for i in honest))
+    assert set(found.pairs) == {pair}
+    # A batch whose answer lost a group judged nothing by leaving a pair out.
+    assert not found.read_together((lines[0], lines[1]))
 
     # A group of exactly the limit is read.
-    call = AsyncMock(return_value=_groups(ids[:-1]))
+    call = AsyncMock(return_value=_groups(big[:-1]))
     with patch("src.organizer.roster.honcho_llm_call", call):
         found = await propose("ws", accounts, [], settings.ORGANIZER.MODEL_CONFIG)
     assert found is not None
     n = roster_module.MAX_GROUP
     assert len(found.pairs) == n * (n - 1) // 2
+    assert found.read_together((lines[0], lines[1]))
 
 
 @pytest.mark.asyncio
-async def test_a_pass_proposing_too_many_pairs_is_a_failed_pass(
+async def test_an_answer_proposing_too_many_pairs_is_dropped_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from src.organizer import roster as roster_module
 
     monkeypatch.setattr(roster_module, "MAX_PAIRS", 2)
-    accounts = [ALEX, ALEX_GH, ROBIN, RQ]
-    call = AsyncMock(return_value=_groups([1, 2, 3]))
+    monkeypatch.setattr(settings.ORGANIZER, "ROSTER_MAX_TOKENS", 1_000)
+    accounts = [
+        Account(f"d:{n}", "discord", "g1", names=(f"Person Number {n} " * 3,))
+        for n in range(240)
+    ]
+    answers = iter([_groups([1, 2, 3])])
+
+    def answer(**_: Any) -> Any:
+        # The first batch's answer pairs too many; every other batch is honest.
+        return next(answers, _groups([1, 2]))
+
+    call = AsyncMock(side_effect=answer)
     with patch("src.organizer.roster.honcho_llm_call", call):
         found = await propose("ws", accounts, [], settings.ORGANIZER.MODEL_CONFIG)
-    assert found is None
+
+    assert call.await_count > 2
+    assert found is not None
+    # Every other batch's pair is kept; the dropped answer's batch judged nothing.
+    assert len(found.pairs) == call.await_count - 1
+    assert len(found.batches) == call.await_count - 1
 
 
 @pytest.mark.asyncio
