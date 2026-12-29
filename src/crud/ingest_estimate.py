@@ -30,6 +30,7 @@ from sqlalchemy import (
     Select,
     any_,
     case,
+    column,
     false,
     func,
     literal,
@@ -37,6 +38,7 @@ from sqlalchemy import (
     select,
     true,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models
@@ -344,3 +346,40 @@ async def pace(
             )
         paced[SourceKey(src, instance)] = entries
     return paced
+
+
+async def organizer_linked(
+    db: AsyncSession, workspace_name: str
+) -> dict[SourceKey, int]:
+    """Each source instance's accounts in links the organizer applied on its own.
+
+    The accounts of the workspace's `applied` same-peer suggestions, by the
+    source instance each was imported from: links no person has accepted,
+    undone or dismissed since. A derive's prompt names them, so the dry-run
+    review looks at them before deriving makes them hard to take back.
+    """
+    suggestion = models.IngestSuggestion
+    account = func.jsonb_array_elements(suggestion.accounts).table_valued(
+        column("value", JSONB)
+    )
+    source = account.c.value["source"].astext
+    instance = account.c.value["source_instance"].astext
+    rows = await db.execute(
+        select(
+            source, instance, func.count(account.c.value["subject"].astext.distinct())
+        )
+        .select_from(suggestion)
+        .join(account, true())
+        .where(
+            suggestion.tenant_id == models.scoped_tenant_id(),
+            suggestion.workspace_name == workspace_name,
+            suggestion.kind == "same_peer",
+            suggestion.status == "applied",
+        )
+        .group_by(source, instance)
+    )
+    return {
+        SourceKey(source=s, source_instance=i): n
+        for s, i, n in rows.tuples()
+        if s is not None and i is not None
+    }

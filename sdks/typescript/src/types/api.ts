@@ -1304,6 +1304,7 @@ export interface IngestEstimateResponse {
     source_instance: string
     first_import: IngestEstimateTotalsResponse
     dry_run?: boolean
+    organizer_linked?: number
     pace: {
       days: number
       window_end: string | null
@@ -1354,6 +1355,11 @@ export interface IngestEstimateSource {
   pace: IngestEstimatePace[]
   /** This source instance is still in its dry run: a derive of it ends it. */
   dryRun: boolean
+  /**
+   * Its accounts in links the organizer applied on its own (suggestions with
+   * status `applied`), to check before deriving.
+   */
+  organizerLinked: number
 }
 
 /**

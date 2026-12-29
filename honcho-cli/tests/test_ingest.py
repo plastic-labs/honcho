@@ -863,6 +863,36 @@ def test_derive_names_the_dry_runs_it_ends(cfg, runner, monkeypatch):
     assert "whole workspace" not in out
 
 
+def test_derive_says_how_many_accounts_the_organizer_linked(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    estimate = _estimate_with_dry_runs(discord=True)
+    estimate = estimate.model_copy(
+        update={
+            "sources": [
+                s.model_copy(
+                    update={"organizer_linked": 2 if s.source == "discord" else 0}
+                )
+                for s in estimate.sources
+            ]
+        }
+    )
+
+    out = _derive_output(runner, estimate)
+
+    assert "The organizer linked 2 accounts of discord/g1 on its own" in out
+    assert "--status applied" in out
+
+
+def test_derive_says_nothing_of_links_when_the_organizer_made_none(
+    cfg, runner, monkeypatch
+):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+
+    out = _derive_output(runner, _estimate_with_dry_runs(discord=True))
+
+    assert "The organizer linked" not in out
+
+
 def test_derive_of_every_source_warns_about_sources_it_doesnt_list(
     cfg, runner, monkeypatch
 ):

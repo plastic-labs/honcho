@@ -226,3 +226,50 @@ def test_derive_without_a_body_is_unchanged(client: TestClient) -> None:
 
     assert response.status_code == 200, response.text
     assert response.json() == {"pending": 3, "remaining": 0}
+
+
+@pytest.mark.asyncio
+async def test_estimate_counts_the_accounts_the_organizer_linked(
+    client: TestClient,
+) -> None:
+    from src.organizer.run import refresh_suggestions
+
+    workspace = _workspace(client)
+    records = [
+        {
+            **_record("discord", "guild1"),
+            "author": {"id": "u1", "name": "Dana", "email": "dana@team.example"},
+        },
+        {
+            **_record("github", "org1"),
+            "author": {"id": "g1", "name": "Dana Lee", "email": "dana@team.example"},
+        },
+        _record("github", "org1"),
+    ]
+    response = client.post(
+        f"/v3/workspaces/{workspace}/ingest",
+        json={"derive": "later", "records": records},
+    )
+    assert response.status_code == 200, response.text
+
+    await refresh_suggestions(workspace)
+
+    linked = {
+        s["source"]: s["organizer_linked"]
+        for s in _estimate(client, workspace)["sources"]
+    }
+    assert linked == {"discord": 1, "github": 1}
+    # One the person accepted is theirs, not the organizer's.
+    [applied] = client.get(
+        f"/v3/workspaces/{workspace}/ingest/suggestions",
+        params={"status": "applied"},
+    ).json()["items"]
+    accepted = client.post(
+        f"/v3/workspaces/{workspace}/ingest/suggestions/{applied['id']}/accept"
+    )
+    assert accepted.status_code == 200, accepted.text
+    linked = {
+        s["source"]: s["organizer_linked"]
+        for s in _estimate(client, workspace)["sources"]
+    }
+    assert linked == {"discord": 0, "github": 0}

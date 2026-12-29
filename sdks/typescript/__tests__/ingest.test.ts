@@ -448,6 +448,8 @@ describe('ingest estimate', () => {
     )
     expect(estimate.asOf).toBeInstanceOf(Date)
     expect(estimate.dryRun).toBe(true)
+    // Nothing linked by the organizer yet.
+    expect(source.organizerLinked).toBe(0)
   })
 
   test('ingestDerive passes filters', async () => {

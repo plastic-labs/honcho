@@ -10424,6 +10424,12 @@
             "title": "Dry Run",
             "description": "This source instance is still in its dry run: a derive of it ends it",
             "default": false
+          },
+          "organizer_linked": {
+            "type": "integer",
+            "title": "Organizer Linked",
+            "description": "Its accounts in links the organizer applied on its own (suggestions with status `applied`), to check before deriving",
+            "default": 0
           }
         },
         "type": "object",

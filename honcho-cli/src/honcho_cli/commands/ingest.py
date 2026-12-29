@@ -1048,15 +1048,33 @@ def _dry_run_notice(estimate: IngestEstimateResponse, source: str | None) -> str
         # Every source's dry run ends, ones the estimate doesn't list included:
         # a followed source with nothing waiting, or one not imported yet.
         named = f": {', '.join(ending)}, and" if ending else ","
-        return (
+        notice = (
             f"This ends the dry run of every source{named} any not listed here"
             + f" (nothing waiting, or not imported yet): {effect}"
         )
-    if ending:
-        notice = f"This ends the dry run of {', '.join(ending)}: {effect}"
+    elif ending:
+        notice = (
+            f"This ends the dry run of {', '.join(ending)}: {effect}"
+            + " Other sources stay in theirs."
+        )
     else:
-        notice = "This ends the dry run of sources not imported yet."
-    return notice + " Other sources stay in theirs."
+        notice = (
+            "This ends the dry run of sources not imported yet. Other sources stay"
+            + " in theirs."
+        )
+    linked = [
+        f"{s.organizer_linked:,} {'account' if s.organizer_linked == 1 else 'accounts'}"
+        + f" of {s.source}/{s.source_instance}"
+        for s in estimate.sources
+        if s.dry_run and s.organizer_linked and (source is None or s.source == source)
+    ]
+    if linked:
+        notice += (
+            f" The organizer linked {', '.join(linked)} on its own, and once"
+            + " derived a link can't be taken back: check them first with"
+            + " `honcho ingest suggestions --no-refresh --status applied`."
+        )
+    return notice
 
 
 def _print_estimate(estimate: IngestEstimateResponse) -> None:

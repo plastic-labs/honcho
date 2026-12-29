@@ -1506,6 +1506,11 @@ class IngestEstimateSource(BaseModel):
         description="This source instance is still in its dry run: a derive of it"
         + " ends it",
     )
+    organizer_linked: int = Field(
+        default=0,
+        description="Its accounts in links the organizer applied on its own"
+        + " (suggestions with status `applied`), to check before deriving",
+    )
 
 
 class IngestEstimateTotalPace(BaseModel):
