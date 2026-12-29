@@ -13,10 +13,12 @@ writes the suggestions in one short transaction (`crud.ingest_suggestions`).
 Last, during the dry run, it takes back each link it applied whose two
 accounts now talk to each other (`drop_contradicted`), then applies every open
 `high` `same_peer` suggestion, each in a transaction of its own, unless the
-workspace sets `organizer.apply` to false (`apply_confident`); after the dry
-run, only the ones linking people held for review into someone. Then, after the
-dry run, it releases each held person no suggestion names once its hold window
-has passed, and records when the next window ends (`settle_held`). A workspace
+workspace sets `organizer.apply` to false (`apply_confident`). It applies only
+links whose people's every source is still in its dry run: after a source's dry
+run, every link into its accounts is a person's to make. Then, after the dry
+run, it releases each held person no suggestion names once its hold window has
+passed, and records when the next window ends (`settle_held`); one a
+suggestion names waits for a person. A workspace
 that is gone or isn't an auto workspace has nothing to organize. Experimental.
 """
 
@@ -33,6 +35,7 @@ from sqlalchemy.exc import DBAPIError
 from src import models
 from src.cache.client import safe_cache_delete
 from src.config import ConfiguredModelSettings, resolve_model_config, settings
+from src.crud.ingest_dry_run import read_dry_run
 from src.crud.ingest_hold import (
     HoldOutcome,
     after_release,
@@ -112,9 +115,9 @@ async def apply_confident(workspace_name: str) -> int:
 
     Strongest first, each in a transaction of its own, so one the link refuses
     (or that an earlier one made moot) stays open for a person and the rest
-    still apply. After the dry run `accept_suggestion` lets the organizer link
-    only people held for review into someone, which releases their records;
-    it refuses the rest.
+    still apply. `accept_suggestion` refuses the organizer every link whose
+    people's sources aren't all still in their dry run, so those stay open for
+    a person.
     """
     table = models.IngestSuggestion
     async with tracked_db("organize_apply_read", read_only=True) as db:
@@ -399,6 +402,9 @@ async def refresh_suggestions(workspace_name: str) -> None:
             logger.info("Not organizing %s: no such auto workspace", workspace_name)
             return
         workspace_id, configuration, derived_at = workspace.tuple()
+        # Accounts are held only after a source's dry run.
+        dry_run = await read_dry_run(db, workspace_name)
+        holds_possible = dry_run is not None and not dry_run.untouched
         inputs = await load_inputs(db, workspace_name)
         retained = await open_high_pairs(db, workspace_name)
         # Taken back only in the dry run; after it they wait for steering.
@@ -430,7 +436,11 @@ async def refresh_suggestions(workspace_name: str) -> None:
         )
 
     clock = time.monotonic()
-    comparison = compare(inputs.accounts, inputs.posts, dismissed)
+    # The rules are plain Python over every account and record: they run in a
+    # thread, so a large workspace never stalls the deriver's event loop.
+    comparison = await asyncio.to_thread(
+        compare, inputs.accounts, inputs.posts, dismissed
+    )
     enabled = organizer_model_enabled(configuration)
     ran = await model_judgments(workspace_name, enabled, inputs.accounts, inputs.posts)
     judgments = ran.judgments if ran is not None else {}
@@ -458,17 +468,24 @@ async def refresh_suggestions(workspace_name: str) -> None:
         retained = [pair for pair in retained if not unlinkable.intersection(pair)]
     # Checked with the `high` suggestions still open from earlier refreshes:
     # accepting them all must not join two people either.
-    found, demoted = suggest_from(comparison, retained, judgments)
+    found, demoted = await asyncio.to_thread(
+        suggest_from, comparison, retained, judgments
+    )
     withdrawn = sorted(stale)
 
-    found_bots = bots.find_bots(inputs.accounts, inputs.posts, bot_samples, excluded)
+    found_bots = await asyncio.to_thread(
+        bots.find_bots, inputs.accounts, inputs.posts, bot_samples, excluded
+    )
     bot_authors = (
         {a.key for a in inputs.accounts if a.bot}
         | accepted
         | {f.subject for f in found_bots if f.confidence == "high"}
     ) - not_bots
-    noisy = bots.noisy_sessions(
-        {s.session_id: s.modeled for s in sessions}, inputs.posts, bot_authors
+    noisy = await asyncio.to_thread(
+        bots.noisy_sessions,
+        {s.session_id: s.modeled for s in sessions},
+        inputs.posts,
+        bot_authors,
     )
     session_snapshots = {
         s.session_id: {
@@ -515,7 +532,7 @@ async def refresh_suggestions(workspace_name: str) -> None:
         await apply_confident(workspace_name) if organizer_applies(configuration) else 0
     )
     released_new = 0
-    if derived_at is not None:
+    if holds_possible:
         released_new = await settle_held(
             workspace_name,
             configuration,

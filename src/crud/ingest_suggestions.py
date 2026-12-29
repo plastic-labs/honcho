@@ -136,6 +136,14 @@ def _record_rows(workspace_name: str) -> Select[Any]:
 
 
 _HELD = models.IngestRecord.held_message
+# How much record text one refresh reads, newest first, so a workspace's size
+# bounds the memory its text takes. Every record is read, so the rules see all
+# of who talks to whom (a missing reply is what keeps two people's accounts
+# apart); once the newer records' text has used the budget, the database sends
+# a record without its text, which is evidence the rules don't have for a link,
+# never against one.
+MAX_POST_TEXT_CHARS = 50_000_000
+
 _RECORD_AT = func.coalesce(
     models.Message.created_at,
     _HELD["created_at"].astext.cast(DateTime(timezone=True)),
@@ -345,16 +353,24 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
         (_RECORD_CONTENT.op("~*")(pattern), _RECORD_CONTENT),
         else_="",
     )
+    # Newest first: a record's text is sent while the text of it and every newer
+    # record fits the budget, so the rest never leaves the database.
+    newest_first = (_RECORD_AT.desc(), record.id.desc())
+    text_so_far = func.sum(func.char_length(text)).over(
+        order_by=newest_first, rows=(None, 0)
+    )
     post_rows = await db.execute(
-        _record_rows(workspace_name).add_columns(
+        _record_rows(workspace_name)
+        .add_columns(
             record.author_binding_id,
             message.peer_name,
             _RECORD_AT,
             _RECORD_URL,
             record.participant_binding_ids,
-            text,
+            case((text_so_far <= MAX_POST_TEXT_CHARS, text), else_=""),
             record.session_name,
         )
+        .order_by(*newest_first)
     )
     posts = [
         Post(
@@ -373,6 +389,8 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
             post_rows.tuples()
         )
     ]
+    # Oldest first, as they were written.
+    posts.reverse()
     return Inputs(accounts=accounts, posts=posts, snapshots=snapshots)
 
 
@@ -1358,12 +1376,13 @@ async def accept_suggestion(
     as link does.
 
     A person's accept marks it `accepted`, which also confirms one the
-    organizer applied. The organizer (`actor="organizer"`) acts only on an
-    open, `high`, `same_peer` suggestion, and marks it `applied`: during the
-    dry run, or after it when everyone it would merge away is held for review
-    (the held records are released onto the kept person, and what that wrote
-    is appended to `released`). Anything else is refused, and the suggestion
-    is left as it was.
+    organizer applied. A person linking someone held for review into someone
+    releases the held records onto the kept person, and what that wrote is
+    appended to `released`. The organizer (`actor="organizer"`) acts only on an
+    open, `high`, `same_peer` suggestion whose people's every source is still in
+    its dry run (`in_dry_run`), and marks it `applied`. Anything else is
+    refused, and the suggestion is left as it was: after the dry run, every
+    link is a person's.
 
     Raises:
         ResourceNotFoundException: no such suggestion, or its account or session
@@ -1387,8 +1406,8 @@ async def accept_suggestion(
         )
     refused = ConflictException(
         "The organizer applies only open, high, same_peer suggestions, during"
-        + " the dry run or for people held for review; "
-        + f"{suggestion_id} is left for a person"
+        + f" the dry run of every source involved; {suggestion_id} is left for a"
+        + " person"
     )
     if actor == "organizer" and (
         row.status != "open" or row.kind != "same_peer" or row.confidence != "high"
@@ -1411,10 +1430,8 @@ async def accept_suggestion(
             )
         facts = await _peer_facts(db, workspace_name, peers.values())
         order = _kept_order(row, peers, facts)
-        if (
-            actor == "organizer"
-            and not await in_dry_run(db, workspace_name)
-            and not (len(order) > 1 and set(order[1:]) <= facts.held)
+        if actor == "organizer" and not await in_dry_run(
+            db, workspace_name, peers=order
         ):
             raise refused
         if len(order) > 1:
@@ -1591,10 +1608,15 @@ async def _take_back(
             + (" undone" if reason is None else " dropped")
             + f"; {suggestion_id} is a {row.status} {row.kind} suggestion"
         )
-    if not await in_dry_run(db, workspace_name):
+    if not await in_dry_run(
+        db,
+        workspace_name,
+        peers=[kept] if kept is not None else [],
+        binding_ids=[m["subject"] for m in moved],
+    ):
         raise ConflictException(
-            "The workspace's dry run has ended: a link can't be undone once memory"
-            + " may have been built from it."
+            "The dry run of a source of this link has ended: a link can't be"
+            + " undone once memory may have been built from it."
         )
     if kept is None or not moved:
         # No logged decision moved an account (a link made before decisions were

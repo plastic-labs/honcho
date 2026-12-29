@@ -575,6 +575,7 @@ async def delete_workspace(
             models.IngestSuggestion,
             models.IngestDecision,
             models.IngestSyncState,
+            models.IngestDerivedSource,
         ):
             await db.execute(
                 delete(ingest_model).where(

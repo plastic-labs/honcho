@@ -1041,6 +1041,20 @@ class IngestSyncState(IngestSyncSource):
     """Changes on every save: pass it back to save only if nothing else has."""
 
 
+class IngestSourceDryRun(BaseModel):
+    """Whether one source instance is still in its dry run.
+
+    Experimental: ingest may change or stop working without notice.
+    """
+
+    source: str
+    source_instance: str
+    dry_run: bool
+    """Still on: its waiting records can be edited and deleted, and
+    ``derive="auto"`` keeps them for review. A derive of this source, or of the
+    whole workspace, ends it."""
+
+
 class IngestStatusResponse(BaseModel):
     """What the workspace's imports produced, for review before deriving."""
 
@@ -1066,6 +1080,9 @@ class IngestStatusResponse(BaseModel):
     """Open suggestions about the imports."""
     sources: list[IngestSyncSource] = Field(default_factory=list)
     """The sources connectors follow, with each one's last sync."""
+    dry_runs: list[IngestSourceDryRun] = Field(default_factory=list)
+    """Every source instance with records or a connector following it, and
+    whether its dry run is still on."""
 
 
 class IngestAccount(BaseModel):
@@ -1332,6 +1349,11 @@ class IngestEstimateSource(BaseModel):
     first_import: IngestEstimateTotals
     """Deferred records that will be derived."""
     pace: list[IngestEstimatePace]
+    dry_run: bool = False
+    """This source instance is still in its dry run: a derive of it ends it."""
+    organizer_linked: int = 0
+    """Its accounts in links the organizer applied on its own (suggestions with
+    status ``applied``), to check before deriving."""
 
 
 class IngestEstimateTotalPace(BaseModel):
@@ -1357,7 +1379,8 @@ class IngestEstimateResponse(BaseModel):
     as_of: datetime.datetime
     """When the estimate was read: pass it to ``ingest_derive(created_before=...)``."""
     dry_run: bool
-    """The workspace's dry run is still on. Any derive ends it for every source."""
+    """The derive this estimate is for would end a dry run still on: with
+    ``source``, of one of its instances; without, of any source."""
 
 
 # ==============================================================================

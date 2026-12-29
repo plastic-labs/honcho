@@ -156,8 +156,8 @@ def _chunks(items: Iterable[T], size: int) -> Iterator[list[T]]:
 
 _DERIVE_HELP = (
     "later (default): store without deriving until `honcho ingest derive`;"
-    + " now: derive as records arrive, which ends the dry run; auto: later during"
-    + " the dry run, now after it"
+    + " now: derive as records arrive, which ends their source's dry run; auto:"
+    + " later during the source's dry run, now after it"
 )
 _BOTS_HELP = (
     "Bot records to import. interacted (default): only those a person replied to"
@@ -534,8 +534,8 @@ def import_from(
     later, and holding back bot records no person interacted with, judged one
     container at a time. With `--follow`, a source that can follows its source
     live: it catches up from the position it saved, then sends new records,
-    edits and deletes as they happen, deriving `auto` (later during the dry run,
-    as they arrive after it), until stopped. `--derive`, `--bots`, `--follow`,
+    edits and deletes as they happen, deriving `auto` (later during the
+    source's dry run, as they arrive after it), until stopped. `--derive`, `--bots`, `--follow`,
     `--bot-window`, `-w` and `--json` are this command's own; everything else
     goes to the source.
     """
@@ -854,6 +854,18 @@ def _print_status(
             _print_held(held_peers)
     if r.discarded:
         stdout_console.print(f"{_n_records(r.discarded)} discarded")
+    if st.dry_runs:
+        on = [f"{d.source}/{d.source_instance}" for d in st.dry_runs if d.dry_run]
+        ended = [
+            f"{d.source}/{d.source_instance}" for d in st.dry_runs if not d.dry_run
+        ]
+        stdout_console.print(
+            "Dry run: "
+            + " · ".join(
+                ([f"on for {', '.join(on)}"] if on else [])
+                + ([f"ended for {', '.join(ended)}"] if ended else [])
+            )
+        )
     if st.sessions_being_deleted:
         stdout_console.print(
             f"{st.sessions_being_deleted:,} sessions still being deleted by a reset"
@@ -1009,11 +1021,60 @@ def ingest_status(
 STALL_SECONDS = 90
 
 
-DRY_RUN_WARNING = (
-    "This ends the dry run for the whole workspace. Followers set to --derive"
-    + " auto will start deriving new records from every source, and waiting"
-    + " records can no longer be edited."
-)
+def _dry_run_notice(estimate: IngestEstimateResponse, source: str | None) -> str:
+    """What the derive ends: the dry runs still on that it takes, by name."""
+    ending = [
+        f"{s.source}/{s.source_instance}"
+        for s in estimate.sources
+        if s.dry_run and (source is None or s.source == source)
+    ]
+    if not estimate.dry_run:
+        return ""
+    if estimate.sources and not any(
+        "dry_run" in s.model_fields_set for s in estimate.sources
+    ):
+        # A server from before the dry run per source: its sources say nothing of
+        # their own, and its derive ends every source's dry run, for good.
+        return (
+            "This ends the dry run for the whole workspace: waiting records can no"
+            + " longer be edited, and followers set to --derive auto start deriving"
+            + " new ones."
+        )
+    effect = (
+        "waiting records can no longer be edited, and followers set to --derive"
+        + " auto start deriving new ones."
+    )
+    if source is None:
+        # Every source's dry run ends, ones the estimate doesn't list included:
+        # a followed source with nothing waiting, or one not imported yet.
+        named = f": {', '.join(ending)}, and" if ending else ","
+        notice = (
+            f"This ends the dry run of every source{named} any not listed here"
+            + f" (nothing waiting, or not imported yet): {effect}"
+        )
+    elif ending:
+        notice = (
+            f"This ends the dry run of {', '.join(ending)}: {effect}"
+            + " Other sources stay in theirs."
+        )
+    else:
+        notice = (
+            "This ends the dry run of sources not imported yet. Other sources stay"
+            + " in theirs."
+        )
+    linked = [
+        f"{s.organizer_linked:,} {'account' if s.organizer_linked == 1 else 'accounts'}"
+        + f" of {s.source}/{s.source_instance}"
+        for s in estimate.sources
+        if s.dry_run and s.organizer_linked and (source is None or s.source == source)
+    ]
+    if linked:
+        notice += (
+            f" The organizer linked {', '.join(linked)} on its own, and once"
+            + " derived a link can't be taken back: check them first with"
+            + " `honcho ingest suggestions --no-refresh --status applied`."
+        )
+    return notice
 
 
 def _print_estimate(estimate: IngestEstimateResponse) -> None:
@@ -1124,8 +1185,9 @@ def derive_records(
     Shows the estimate and asks before releasing anything; `--yes` skips the
     question, and is needed without a terminal. Releases only what the estimate
     counted: records arriving while you read it wait for the next derive. Any
-    derive ends the workspace's dry run, for every source. Exclusions made before
-    this apply; changes made after it only affect records released later.
+    derive ends the dry run of what it takes: with `--source`, that source's
+    instances; without, every source's. Exclusions made before this apply;
+    changes made after it only affect records released later.
     """
     handle_cmd_flags(json_output=json_output, workspace=workspace)
     if source_instance is not None and source is None:
@@ -1158,7 +1220,7 @@ def derive_records(
             first = estimate.total.first_import
             # Nothing will be modeled, but unmodeled records may still wait. With
             # --source, the estimate is the whole scope: the status count covers
-            # every source, and a derive would end the dry run for all of them.
+            # every source, and a derive without one ends every source's dry run.
             nothing = first.records == 0 and (
                 source is not None or client.ingest_status().records.deferred == 0
             )
@@ -1179,8 +1241,8 @@ def derive_records(
     if not yes:
         if estimate is not None:
             _print_estimate(estimate)
-            if estimate.dry_run:
-                stdout_console.print(DRY_RUN_WARNING)
+            if notice := _dry_run_notice(estimate, source):
+                stdout_console.print(notice)
             total = estimate.total.first_import
             question = f"Derive {total.records:,} records ({total.tokens:,} tokens)?"
         else:

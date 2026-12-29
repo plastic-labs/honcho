@@ -38,6 +38,7 @@ from src.crud.ingest import (
     IngestRaced,
     after_commit,
     batch_fingerprint,
+    batch_sources,
     count_deferred,
     in_dry_run_now,
     ingest_batch,
@@ -46,7 +47,8 @@ from src.crud.ingest import (
 )
 from src.crud.ingest_decisions import decisions_query, record_account
 from src.crud.ingest_decisions import to_schema as decision_schema
-from src.crud.ingest_estimate import first_import, pace
+from src.crud.ingest_dry_run import SourceKey, read_dry_run, workspace_sources
+from src.crud.ingest_estimate import first_import, organizer_linked, pace
 from src.crud.ingest_hold import (
     HoldOutcome,
     after_release,
@@ -122,7 +124,10 @@ def _sqlstate(error: DBAPIError) -> str | None:
 
 
 async def _remember_unwritten_batch(
-    db: AsyncSession, workspace_name: str, batch: schemas.IngestBatch
+    db: AsyncSession,
+    workspace_name: str,
+    batch: schemas.IngestBatch,
+    sources: frozenset[SourceKey],
 ) -> None:
     """Note a failed derive-now batch that began in the dry run.
 
@@ -135,7 +140,7 @@ async def _remember_unwritten_batch(
     try:
         async with tracked_db("ingest_unwritten_batch") as note_db:
             await remember_unwritten_initial_batch(
-                note_db, workspace_name, batch_fingerprint(batch)
+                note_db, workspace_name, batch_fingerprint(batch), sources
             )
     except Exception:
         logger.exception(
@@ -262,9 +267,9 @@ async def ingest(
     Experimental: ingest may change or stop working without notice.
     """
     require_auto_workspaces_enabled()
-    # Read once, so a retry after the first attempt ended the dry run still
-    # treats this batch's accounts as the initial import.
-    began_in_dry_run = await in_dry_run_now(db, workspace_id)
+    # Read once, so a retry after the first attempt ended its sources' dry runs
+    # still treats this batch's accounts as their initial import.
+    began_in_dry_run = await in_dry_run_now(db, workspace_id, batch_sources(batch))
     try:
         outcome = await _with_retries(
             db,
@@ -275,7 +280,7 @@ async def ingest(
         )
     except Exception:
         if began_in_dry_run and batch.derive == "now":
-            await _remember_unwritten_batch(db, workspace_id, batch)
+            await _remember_unwritten_batch(db, workspace_id, batch, began_in_dry_run)
         raise
 
     await after_commit(workspace_id, outcome)
@@ -330,8 +335,9 @@ async def derive(
     Each call releases up to 1,000 deferred records, a session at a time, and
     queues their derivation. Call again until `remaining` is 0. The body, when
     given, narrows what is released and counted: one source's sessions, whole,
-    and records stored before a time. Any derive ends the workspace's dry run,
-    for every source. Configuration and observers are resolved when a record is
+    and records stored before a time. A derive with `source` ends the dry run of
+    that source's instances (that one with `source_instance`); one without ends
+    every source's. Configuration and observers are resolved when a record is
     queued, not when it was ingested. Only workspace and admin keys may call it.
 
     Experimental: ingest may change or stop working without notice.
@@ -421,6 +427,22 @@ async def estimate(
     paced = await pace(
         db, workspace, days=windows, source=source, source_instance=source_instance
     )
+    dry_run = await read_dry_run(db, workspace_id)
+    if dry_run is None:
+        raise ResourceNotFoundException(f"Workspace {workspace_id} not found")
+    # Whether the derive this estimate is for would end a dry run: of the
+    # source's instances with `source`, else of every source, unseen ones too.
+    ends_a_dry_run = (
+        any(
+            dry_run.on(*key)
+            for key in await workspace_sources(
+                db, workspace_id, source, source_instance
+            )
+        )
+        if source is not None
+        else dry_run.auto and dry_run.derived_at is None
+    )
+    linked = await organizer_linked(db, workspace_id)
     sources: list[schemas.IngestEstimateSource] = []
     for key in sorted({*first, *paced}, key=lambda k: (k.source, k.source_instance)):
         totals = first.get(key)
@@ -445,6 +467,8 @@ async def estimate(
                     )
                     for d in windows
                 ],
+                dry_run=dry_run.on(key.source, key.source_instance),
+                organizer_linked=linked.get(key, 0),
             )
         )
     return schemas.IngestEstimate(
@@ -463,7 +487,7 @@ async def estimate(
             ],
         ),
         as_of=as_of,
-        dry_run=workspace.ingest_derived_at is None,
+        dry_run=ends_a_dry_run,
     )
 
 
@@ -583,10 +607,11 @@ async def link(
     """Link imported peers into one.
 
     Every account of the other peers maps to the first from now on, so every
-    later import puts their records on one person. During the dry run, the
-    records already stored move too: the kept peer becomes their author and
-    takes the merged peers' places in sessions (`moved_records`,
-    `sessions`). Once the dry run has ended nothing already imported moves:
+    later import puts their records on one person. While every source of
+    their accounts is in its dry run, the records already stored move too: the
+    kept peer becomes their author and takes the merged peers' places in
+    sessions (`moved_records`, `sessions`). Once the dry run of any of those
+    sources has ended nothing already imported moves:
     the peers being merged must have no imported messages, so reset the
     import (`POST /ingest/reset`), link, then import again. Either way,
     nothing may have been derived about them. Logged in

@@ -1873,6 +1873,8 @@ export class Honcho {
         source: s.source,
         sourceInstance: s.source_instance,
         firstImport: s.first_import,
+        dryRun: s.dry_run ?? false,
+        organizerLinked: s.organizer_linked ?? 0,
         pace: s.pace.map((p) => ({
           days: p.days,
           windowEnd: p.window_end === null ? null : new Date(p.window_end),
@@ -1933,6 +1935,11 @@ export class Honcho {
         refreshing: s.suggestions?.refreshing ?? false,
       },
       sources: (s.sources ?? []).map(ingestSyncSourceFromApi),
+      dryRuns: (s.dry_runs ?? []).map((d) => ({
+        source: d.source,
+        sourceInstance: d.source_instance,
+        dryRun: d.dry_run,
+      })),
     }
   }
 

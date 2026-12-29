@@ -788,9 +788,9 @@ class IngestRecordCreate(BaseModel):
 class IngestRecordDelete(BaseModel):
     """A record the source deleted.
 
-    During the workspace's dry run its message is removed and a tombstone kept,
+    During its source's dry run its message is removed and a tombstone kept,
     so the record never comes back; a delete for a record not seen yet leaves a
-    tombstone too. After the dry run it's refused. A delete is final: a later
+    tombstone too. After that dry run it's refused. A delete is final: a later
     version of the record is refused.
     """
 
@@ -836,10 +836,11 @@ class IngestBatch(BaseModel):
 
     derive: Literal["now", "later", "auto"] = Field(
         default="now",
-        description="`now` queues derivation, which ends the workspace's dry run."
-        + " `later` stores the records without queuing derivation; POST"
-        + " /ingest/derive queues them. `auto` is `later` during the dry run and"
-        + " `now` after it, for a connector following a source live",
+        description="`now` queues derivation, which ends the dry run of the"
+        + " records' sources. `later` stores the records without queuing"
+        + " derivation; POST /ingest/derive queues them. `auto` is `later` while"
+        + " any of the records' sources is in its dry run and `now` after, for a"
+        + " connector following a source live",
     )
     records: list[IngestRecordItem] = Field(..., min_length=1, max_length=100)
 
@@ -967,6 +968,19 @@ class IngestSyncSource(BaseModel):
     )
 
 
+class IngestSourceDryRun(BaseModel):
+    """Whether one source instance is still in its dry run."""
+
+    source: str
+    source_instance: str
+    dry_run: bool = Field(
+        ...,
+        description="Still on: its waiting records can be edited and deleted, and"
+        + ' `derive: "auto"` keeps them for review. A derive of this source, or'
+        + " of the whole workspace, ends it",
+    )
+
+
 class IngestStatus(BaseModel):
     """What the workspace's imports produced, for review before deriving."""
 
@@ -1008,6 +1022,11 @@ class IngestStatus(BaseModel):
     sources: list[IngestSyncSource] = Field(
         default_factory=list,
         description="The sources connectors follow, with each one's last sync",
+    )
+    dry_runs: list[IngestSourceDryRun] = Field(
+        default_factory=list,
+        description="Every source instance with records or a connector following"
+        + " it, and whether its dry run is still on",
     )
 
 
@@ -1116,8 +1135,8 @@ class IngestLinkResult(BaseModel):
     moved_records: int = Field(
         default=0,
         description="Stored records that now have the kept peer as author:"
-        + " during the dry run, a link moves the merged peers' records instead"
-        + " of waiting for the next import",
+        + " while every source of their accounts is in its dry run, a link moves"
+        + " the merged peers' records instead of waiting for the next import",
     )
     sessions: list[str] = Field(
         default_factory=list,
@@ -1151,8 +1170,8 @@ class IngestUnlinkResult(BaseModel):
     moved_records: int = Field(
         default=0,
         description="Stored records that went back to the account's peer:"
-        + " during the dry run, an unlink moves them instead of waiting for the"
-        + " next import",
+        + " while every source of the peer's accounts is in its dry run, an unlink"
+        + " moves them instead of waiting for the next import",
     )
     sessions: list[str] = Field(
         default_factory=list,
@@ -1482,6 +1501,16 @@ class IngestEstimateSource(BaseModel):
         ..., description="Deferred records that will be derived"
     )
     pace: list[IngestEstimatePace]
+    dry_run: bool = Field(
+        default=False,
+        description="This source instance is still in its dry run: a derive of it"
+        + " ends it",
+    )
+    organizer_linked: int = Field(
+        default=0,
+        description="Its accounts in links the organizer applied on its own"
+        + " (suggestions with status `applied`), to check before deriving",
+    )
 
 
 class IngestEstimateTotalPace(BaseModel):
@@ -1511,8 +1540,9 @@ class IngestEstimate(BaseModel):
     )
     dry_run: bool = Field(
         ...,
-        description="The workspace's dry run is still on. Any derive ends it for"
-        + " every source",
+        description="The derive this estimate is for would end a dry run still on:"
+        + " with `source`, of one of its instances; without, of any source,"
+        + " including ones not imported yet",
     )
 
 

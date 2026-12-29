@@ -411,6 +411,7 @@ def test_an_empty_auto_workspace_has_an_empty_status(client: TestClient) -> None
             "refreshing": False,
         },
         "sources": [],
+        "dry_runs": [],
     }
     assert _peers(client, workspace)["items"] == []
 

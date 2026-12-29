@@ -348,10 +348,10 @@ class Workspace(Base, TenantPartitioned):
     auto_enabled_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    # When an auto workspace started deriving, which ends its dry run: edits and
-    # deletes of imported records are refused after it, and `derive: "auto"`
-    # queues. Set once, under the exclusive ingest fence, and never cleared: a
-    # reset doesn't undo memory already built.
+    # When an auto workspace started deriving all at once, which ends the dry
+    # run of every source (`crud.ingest_dry_run`); a derive of one source ends
+    # only that source's (`IngestDerivedSource`). Set once, under the exclusive
+    # ingest fence, and never cleared: a reset doesn't undo memory already built.
     ingest_derived_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -661,31 +661,42 @@ class Message(Base, TenantPartitioned):
         return f"Message(tenant_id={self.tenant_id}, id={self.id}, session_name={self.session_name}, peer_name={self.peer_name}, content={self.content})"
 
 
-MESSAGE_TEXT_MATCHES = "message_text_matches_page"
+MESSAGE_TEXT_MATCHES = "message_text_search_page"
 MESSAGE_TEXT_MATCHES_ARGS = (
-    "(text, text, text, text, boolean, double precision,"
-    + " timestamp with time zone, bigint, integer)"
+    "(text, text, text, text, boolean, text[], text[],"
+    + " timestamp with time zone, timestamp with time zone,"
+    + " text[], timestamp with time zone[], timestamp with time zone[],"
+    + " double precision, timestamp with time zone, bigint, integer)"
 )
 
 
 def message_text_matches_ddl(schema: str) -> tuple[str, ...]:
-    """Creates a paginated ILIKE equivalent function `message_text_matches`
-    using the SECURITY DEFINER feature.
+    """Creates ``message_text_search_page``, one ordered page of the live messages
+    of a workspace whose content matches a search query, as SECURITY DEFINER.
 
-    The row-level security we use for multi-tenant features defers using ILIKE/@@
-    with index until after the security checks because it might expose secrets
-    in its error messages (unless defined in a LEAKPROOF postgres function). But
-    that makes it much slower.
+    Row-level security keeps ILIKE and @@ from being evaluated ahead of the
+    policy, because they are not LEAKPROOF and their errors could reveal another
+    tenant's content. So under RLS they cannot be index conditions, and a text
+    search scans the workspace. This function runs as its owner, which bypasses
+    RLS, checks the tenant itself, and can use the content indexes.
 
-    `message_text_matches` is a specific function that runs as an escalated
-    user to bypass the RLS checks to use ILIKE specifically in certain cases.
-    If we don't use this, postgres will convert ILIKE into simpler row scan
-    instead of pre-filtering with an index.
+    Besides the query it takes the conditions a search's filters impose on
+    session, author and creation time, and the membership windows of a peer
+    whose perspective the search takes: a message is kept only if it was written
+    in one of those sessions while the peer was a member (``p_window_sessions``,
+    ``p_window_from`` and ``p_window_to``, one entry per membership, ``to`` NULL
+    for one still open). NULL imposes nothing. Postgres plans them together with
+    the text match and can start from whichever index is most selective. The
+    caller still applies its full filter to the rows returned.
     """
     name = f'"{schema}".{MESSAGE_TEXT_MATCHES}'
     create = f"""
 CREATE OR REPLACE FUNCTION {name}(
     p_tenant text, p_workspace text, p_query text, p_pattern text, p_use_fts boolean,
+    p_sessions text[], p_peers text[],
+    p_created_from timestamp with time zone, p_created_to timestamp with time zone,
+    p_window_sessions text[], p_window_from timestamp with time zone[],
+    p_window_to timestamp with time zone[],
     p_after_rank double precision, p_after_created_at timestamp with time zone,
     p_after_id bigint,
     p_limit integer
@@ -696,6 +707,7 @@ AS $$
 DECLARE
     match text := 'm.content ILIKE $2 ESCAPE ' || quote_literal('\\');
     rank_expr text := '0::double precision';
+    scope text := '';
     after text := '';
 BEGIN
     IF p_tenant IS NULL OR p_tenant IS DISTINCT FROM current_setting('app.tenant', true)
@@ -708,16 +720,37 @@ BEGIN
         rank_expr := 'coalesce(ts_rank(to_tsvector(''english'', m.content),'
             || ' plainto_tsquery(''english'', $3)), 0)::double precision';
     END IF;
+    IF p_sessions IS NOT NULL THEN
+        scope := scope || ' AND m.session_name = ANY($8)';
+    END IF;
+    IF p_peers IS NOT NULL THEN
+        scope := scope || ' AND m.peer_name = ANY($9)';
+    END IF;
+    IF p_created_from IS NOT NULL THEN
+        scope := scope || ' AND m.created_at >= $10';
+    END IF;
+    IF p_created_to IS NOT NULL THEN
+        scope := scope || ' AND m.created_at <= $11';
+    END IF;
+    IF p_window_sessions IS NOT NULL THEN
+        scope := scope || ' AND EXISTS (SELECT 1 FROM unnest($12, $13, $14)'
+            || ' AS w(session_name, joined_at, left_at)'
+            || ' WHERE w.session_name = m.session_name'
+            || ' AND m.created_at >= w.joined_at'
+            || ' AND (w.left_at IS NULL OR m.created_at <= w.left_at))';
+    END IF;
     IF p_after_id IS NOT NULL THEN
         after := ' AND (' || rank_expr || ', m.created_at, m.id) < ($4, $5, $6)';
     END IF;
     RETURN QUERY EXECUTE 'SELECT m.id, m.created_at, ' || rank_expr
         || ' FROM "{schema}".messages AS m'
         || ' WHERE m.tenant_id = ' || quote_literal(p_tenant)
-        || ' AND m.workspace_name = $1 AND (' || match || ')' || after
+        || ' AND m.workspace_name = $1 AND m.deleted_at IS NULL'
+        || scope || ' AND (' || match || ')' || after
         || ' ORDER BY 3 DESC, m.created_at DESC, m.id DESC LIMIT $7'
         USING p_workspace, p_pattern, p_query, p_after_rank, p_after_created_at,
-            p_after_id, p_limit;
+            p_after_id, p_limit, p_sessions, p_peers, p_created_from, p_created_to,
+            p_window_sessions, p_window_from, p_window_to;
 END
 $$
 """  # nosec B608
@@ -2019,6 +2052,46 @@ class IngestSuggestion(Base, TenantPartitioned):
         CheckConstraint(
             "status IN ('open', 'applied', 'accepted', 'dismissed')",
             name="status_valid",
+        ),
+        {"postgresql_partition_by": "HASH (tenant_id)"},
+    )
+
+
+@final
+class IngestDerivedSource(Base, TenantPartitioned):
+    """A source instance of an auto workspace whose dry run has ended.
+
+    A source's dry run ends the first time a derive takes its records on their
+    own (`POST /ingest/derive` with `source`, or an ingest batch sent with
+    `derive: "now"`); `workspaces.ingest_derived_at` ends every source's at
+    once. Written under the exclusive ingest fence and never deleted but with
+    its workspace: a reset doesn't undo memory already built.
+    """
+
+    __tablename__: str = "ingest_derived_sources"
+
+    tenant_id: Mapped[str] = mapped_column(
+        TEXT,
+        ForeignKey("tenants.tenant_id"),
+        nullable=False,
+        default=_default_tenant_id,
+    )
+    id: Mapped[str] = mapped_column(TEXT, default=generate_nanoid)
+    workspace_name: Mapped[str] = mapped_column(TEXT, nullable=False)
+    source: Mapped[str] = mapped_column(TEXT, nullable=False)
+    source_instance: Mapped[str] = mapped_column(TEXT, nullable=False)
+    derived_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__: tuple[Any, ...] = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        UniqueConstraint(
+            "tenant_id",
+            "workspace_name",
+            "source",
+            "source_instance",
+            name="uq_ingest_derived_sources_source",
         ),
         {"postgresql_partition_by": "HASH (tenant_id)"},
     )

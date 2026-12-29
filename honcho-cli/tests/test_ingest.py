@@ -27,6 +27,7 @@ from honcho.api_types import (
     IngestRecordResult,
     IngestResponse,
     IngestSession,
+    IngestSourceDryRun,
     IngestStatusResponse,
     IngestSuggestion,
     IngestSuggestionAccepted,
@@ -833,22 +834,121 @@ def test_derive_releases_nothing_on_no(cfg, runner, monkeypatch):
     client.ingest_derive.assert_not_called()
 
 
-def test_derive_warns_that_the_dry_run_ends(cfg, runner, monkeypatch):
+def _estimate_with_dry_runs(**on: bool) -> IngestEstimateResponse:
+    """ESTIMATE, with each source's dry run on or off by source name."""
+    return ESTIMATE.model_copy(
+        update={
+            "sources": [
+                s.model_copy(update={"dry_run": on.get(s.source, False)})
+                for s in ESTIMATE.sources
+            ],
+            "dry_run": any(on.values()),
+        }
+    )
+
+
+def _derive_output(runner, estimate: IngestEstimateResponse, *args: str) -> str:
+    client = _derive_client(ingest_estimate=MagicMock(return_value=estimate))
+    result = _run(runner, ["ingest", "derive", "-w", "ws1", *args], client, input="n\n")
+    return " ".join(result.stdout.split())
+
+
+def test_derive_names_the_dry_runs_it_ends(cfg, runner, monkeypatch):
     monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
-    warning = "This ends the dry run for the whole workspace."
 
-    during = _run(
-        runner, ["ingest", "derive", "-w", "ws1"], _derive_client(), input="n\n"
-    )
-    after_client = _derive_client(
-        ingest_estimate=MagicMock(
-            return_value=ESTIMATE.model_copy(update={"dry_run": False})
-        )
-    )
-    after = _run(runner, ["ingest", "derive", "-w", "ws1"], after_client, input="n\n")
+    out = _derive_output(runner, _estimate_with_dry_runs(discord=True))
 
-    assert warning in " ".join(during.stdout.split())
-    assert warning not in " ".join(after.stdout.split())
+    assert "This ends the dry run of every source: discord/g1" in out
+    assert "github/org1" not in out.split("This ends")[1].split(".")[0]
+    assert "whole workspace" not in out
+
+
+def test_derive_says_how_many_accounts_the_organizer_linked(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    estimate = _estimate_with_dry_runs(discord=True)
+    estimate = estimate.model_copy(
+        update={
+            "sources": [
+                s.model_copy(
+                    update={"organizer_linked": 2 if s.source == "discord" else 0}
+                )
+                for s in estimate.sources
+            ]
+        }
+    )
+
+    out = _derive_output(runner, estimate)
+
+    assert "The organizer linked 2 accounts of discord/g1 on its own" in out
+    assert "--status applied" in out
+
+
+def test_derive_says_nothing_of_links_when_the_organizer_made_none(
+    cfg, runner, monkeypatch
+):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+
+    out = _derive_output(runner, _estimate_with_dry_runs(discord=True))
+
+    assert "The organizer linked" not in out
+
+
+def test_derive_of_every_source_warns_about_sources_it_doesnt_list(
+    cfg, runner, monkeypatch
+):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+
+    # A followed source with nothing waiting isn't in the estimate, but its dry
+    # run ends too.
+    out = _derive_output(runner, _estimate_with_dry_runs(discord=True))
+
+    assert "any not listed here" in out
+    assert "Other sources stay in theirs" not in out
+
+
+def test_derive_of_one_source_says_the_others_stay_in_theirs(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+
+    out = _derive_output(
+        runner,
+        _estimate_with_dry_runs(discord=True, github=True),
+        "--source",
+        "github",
+    )
+
+    assert "This ends the dry run of github/org1" in out
+    assert "Other sources stay in theirs" in out
+
+
+def test_derive_against_an_older_server_warns_about_the_whole_workspace(
+    cfg, runner, monkeypatch
+):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    # An older server's sources carry no dry_run, so the SDK fills in False.
+    older = IngestEstimateResponse.model_validate(
+        {
+            **ESTIMATE.model_dump(mode="json"),
+            "dry_run": True,
+            "sources": [
+                {k: v for k, v in s.model_dump(mode="json").items() if k != "dry_run"}
+                for s in ESTIMATE.sources
+            ],
+        }
+    )
+
+    out = _derive_output(runner, older, "--source", "github")
+
+    assert "This ends the dry run for the whole workspace" in out
+    assert "Other sources stay in theirs" not in out
+    assert "not imported yet" not in out
+
+
+def test_derive_says_nothing_of_dry_runs_already_ended(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+
+    out = _derive_output(runner, _estimate_with_dry_runs())
+
+    assert "dry run" not in out
 
 
 def test_derive_without_a_tty_needs_yes(cfg, runner):
@@ -1028,6 +1128,30 @@ def test_derive_watch_with_nothing_deferred_still_watches(cfg, runner):
     assert json.loads(result.stdout) == {"released": 0, "finished": True}
     client.queue_status.assert_called()
     client.ingest_derive.assert_not_called()
+
+
+def test_status_shows_which_sources_are_in_their_dry_run(cfg, runner, monkeypatch):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+    status = STATUS.model_copy(
+        update={
+            "dry_runs": [
+                IngestSourceDryRun(
+                    source="discord", source_instance="g1", dry_run=True
+                ),
+                IngestSourceDryRun(
+                    source="github", source_instance="org1", dry_run=False
+                ),
+            ]
+        }
+    )
+
+    result = _status(
+        runner, _review_client(ingest_status=MagicMock(return_value=status))
+    )
+
+    assert result.exit_code == 0, result.stderr
+    line = " ".join(result.stdout.split())
+    assert "Dry run: on for discord/g1 · ended for github/org1" in line
 
 
 def test_status_shows_the_first_import_line(cfg, runner, monkeypatch):

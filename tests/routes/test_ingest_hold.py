@@ -65,10 +65,13 @@ def _workspace(client: TestClient, **organizer: Any) -> str:
 
 
 def _derived_workspace(client: TestClient, **organizer: Any) -> str:
-    """An auto workspace past its dry run, with Dana's Discord account known."""
+    """An auto workspace past every source's dry run, with Dana's Discord account known."""
     workspace = _workspace(client, **organizer)
     [dana] = _send(client, workspace, _record(1, DANA, "Morning!"), derive="now")
     assert dana["derivation"] in ("pending", "queued"), dana
+    # The batch ended Discord's dry run; a derive of everything ends the rest.
+    derived = client.post(f"/v3/workspaces/{workspace}/ingest/derive")
+    assert derived.status_code == 200, derived.text
     return workspace
 
 
@@ -553,7 +556,7 @@ async def test_accepting_keeps_the_established_person(
 
 
 @pytest.mark.asyncio
-async def test_the_organizer_may_accept_for_a_held_person_after_the_dry_run(
+async def test_the_organizer_may_not_accept_for_a_held_person_after_the_dry_run(
     client: TestClient, db_session: AsyncSession
 ) -> None:
     workspace = _derived_workspace(client)
@@ -565,14 +568,19 @@ async def test_the_organizer_may_accept_for_a_held_person_after_the_dry_run(
         db_session, workspace, await _binding(db_session, workspace, "g1"), dana
     )
 
-    row, result = await accept_suggestion(
-        db_session, workspace, suggestion, None, actor="organizer"
-    )
-    await db_session.commit()
+    with pytest.raises(ConflictException):
+        await accept_suggestion(
+            db_session, workspace, suggestion, None, actor="organizer"
+        )
+    await db_session.rollback()
 
-    assert row.status == "applied"
-    assert result is not None and result.peer_id == dana.peer_name
-    assert (await _record_row(db_session, held["record_id"])).derivation == "pending"
+    status = await db_session.scalar(
+        select(models.IngestSuggestion.status).where(
+            models.IngestSuggestion.id == suggestion
+        )
+    )
+    assert status == "open"
+    assert (await _record_row(db_session, held["record_id"])).derivation == "held"
 
 
 @pytest.mark.asyncio
@@ -650,25 +658,75 @@ async def test_the_organizer_reads_held_records(client: TestClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_organizer_links_a_held_account_after_the_dry_run(
+async def test_a_held_account_matching_someone_waits_for_a_person(
     client: TestClient, db_session: AsyncSession
 ) -> None:
-    workspace = _derived_workspace(client)
+    workspace = _derived_workspace(client, hold_minutes=0)
     [held] = _send(
         client, workspace, _record(2, DANA_LEE, "PR: fix the parser", "github")
     )
-    dana = (await _binding(db_session, workspace, "u1")).peer_name
 
     await refresh_suggestions(workspace)
 
-    row = await _record_row(db_session, held["record_id"])
-    assert row.derivation in ("pending", "queued")
-    message = await db_session.scalar(
-        select(models.Message).where(models.Message.public_id == row.message_public_id)
+    # After the dry run the organizer links no one: the match is a suggestion,
+    # and the account waits for a person past its window.
+    assert (await _record_row(db_session, held["record_id"])).derivation == "held"
+    [found] = _suggestions(client, workspace, kind="same_peer")
+    assert {a["id"] for a in found["accounts"]} == {"u1", "g1"}
+    assert (found["confidence"], found["status"]) == ("high", "open")
+    assert _suggestions(client, workspace, status="applied") == []
+
+
+IMPOSTOR = {"id": "u9", "name": "Dana", "email": "dana@team.example"}
+RILEY_GH = {"id": "g3", "name": "Riley", "email": "riley@team.example"}
+RILEY_LINEAR = {"id": "l3", "name": "Riley", "email": "riley@team.example"}
+
+
+@pytest.mark.asyncio
+async def test_an_account_new_to_a_source_past_its_dry_run_is_never_linked_by_the_organizer(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client, hold_minutes=0)
+    # Discord's dry run ends with Dana's batch; GitHub's is still on.
+    _send(client, workspace, _record(1, DANA, "Morning!"), derive="now")
+    _send(client, workspace, _record(2, RILEY_GH, "PR: docs", "github"))
+    [impostor] = _send(client, workspace, _record(3, IMPOSTOR, "Hi, it's Dana"))
+
+    await refresh_suggestions(workspace)
+
+    assert (await _record_row(db_session, impostor["record_id"])).derivation == "held"
+    named = [
+        s
+        for s in _suggestions(client, workspace, kind="same_peer", status="all")
+        if "u9" in {a["id"] for a in s["accounts"]}
+    ]
+    assert named and all(s["status"] == "open" for s in named)
+    impostor_binding = await _binding(db_session, workspace, "u9")
+    dana_binding = await _binding(db_session, workspace, "u1")
+    assert impostor_binding.peer_name != dana_binding.peer_name
+
+
+@pytest.mark.asyncio
+async def test_the_organizer_links_accounts_whose_sources_are_all_in_their_dry_run(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    workspace = _workspace(client)
+    # Discord's dry run ends; GitHub's and Linear's are still on.
+    _send(client, workspace, _record(1, DANA, "Morning!"), derive="now")
+    _send(
+        client,
+        workspace,
+        _record(2, RILEY_GH, "PR: docs", "github"),
+        _record(3, RILEY_LINEAR, "Filed the docs issue", "linear"),
     )
-    assert message is not None and message.peer_name == dana
+
+    await refresh_suggestions(workspace)
+
     [applied] = _suggestions(client, workspace, status="applied")
-    assert {a["id"] for a in applied["accounts"]} == {"u1", "g1"}
+    assert {a["id"] for a in applied["accounts"]} == {"g3", "l3"}
+    gh = await _binding(db_session, workspace, "g3")
+    linear = await _binding(db_session, workspace, "l3")
+    assert gh.peer_name == linear.peer_name
 
 
 @pytest.mark.asyncio
@@ -686,6 +744,26 @@ async def test_a_held_account_with_no_match_is_released_after_the_window(
     )
     [released] = [d for d in _decisions(client, workspace) if d["action"] == "released"]
     assert (released["actor"], released["peer_id"]) == ("organizer", held["peer_id"])
+
+
+@pytest.mark.asyncio
+async def test_a_held_account_is_released_when_no_record_text_is_read(
+    client: TestClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.crud import ingest_suggestions
+
+    # However large the workspace, it is organized: a record past the text
+    # budget is still read, without its words, and holds are still settled.
+    monkeypatch.setattr(ingest_suggestions, "MAX_POST_TEXT_CHARS", 0)
+    workspace = _derived_workspace(client, hold_minutes=0)
+    [held] = _send(client, workspace, _record(2, SAM, "First post."))
+
+    await refresh_suggestions(workspace)
+
+    assert (await _record_row(db_session, held["record_id"])).derivation in (
+        "pending",
+        "queued",
+    )
 
 
 async def _hold_due(db: AsyncSession, workspace: str) -> datetime.datetime | None:
@@ -783,6 +861,45 @@ async def test_a_failed_model_call_releases_no_one(
         await refresh_suggestions(workspace)
 
     assert (await _record_row(db_session, held["record_id"])).derivation == "held"
+
+
+@pytest.mark.asyncio
+async def test_an_oversized_roster_group_doesnt_keep_anyone_held(
+    client: TestClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.config import settings
+    from src.llm.types import HonchoLLMCallResponse
+    from src.organizer import roster
+    from src.organizer.roster import Group, Groups
+
+    monkeypatch.setattr(settings.ORGANIZER, "MODEL_ENABLED", True)
+    workspace = _derived_workspace(client, hold_minutes=0)
+    [held] = _send(client, workspace, _record(2, SAM, "First post."))
+    # The model answers every refresh with one group too large to be a person.
+    oversized = HonchoLLMCallResponse(
+        content=Groups(
+            groups=[Group(ids=list(range(1, roster.MAX_GROUP + 2)), reason="everyone")]
+        ),
+        input_tokens=100,
+        output_tokens=10,
+        finish_reasons=["stop"],
+    )
+
+    with (
+        patch("src.organizer.run.model_reachable", return_value=True),
+        patch(
+            "src.organizer.roster.honcho_llm_call",
+            AsyncMock(return_value=oversized),
+        ),
+    ):
+        await refresh_suggestions(workspace)
+
+    # The group is dropped, the pass still ran, and Sam, whom nothing names, is
+    # released once the window has passed.
+    assert (await _record_row(db_session, held["record_id"])).derivation in (
+        "pending",
+        "queued",
+    )
 
 
 @pytest.mark.asyncio
@@ -897,7 +1014,7 @@ async def test_a_retried_first_batch_still_holds_no_one(
     )
 
     retried = await ingest_crud.ingest_batch(
-        db_session, workspace, batch, began_in_dry_run=True
+        db_session, workspace, batch, began_in_dry_run=frozenset({("discord", "acme")})
     )
 
     [result] = retried.results
@@ -1008,13 +1125,13 @@ async def test_a_suggestion_already_linked_keeps_no_one_held(
 
 
 async def _dry_run(db: AsyncSession, workspace: str) -> bool:
+    """Whether Discord, the source these tests send, is still in its dry run."""
+    from src.crud.ingest_dry_run import read_dry_run
+
     db.expire_all()
-    ended = await db.scalar(
-        select(models.Workspace.ingest_derived_at).where(
-            models.Workspace.name == workspace
-        )
-    )
-    return ended is None
+    state = await read_dry_run(db, workspace)
+    assert state is not None
+    return state.on("discord", "acme")
 
 
 @pytest.mark.asyncio
