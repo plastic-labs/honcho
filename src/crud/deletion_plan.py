@@ -222,6 +222,108 @@ async def conclusion_closure_ids(
     return list(await _closure(db, workspace_name, [conclusion_id]))
 
 
+def _stored_under_session(
+    workspace_name: str, session_name: str
+) -> ColumnElement[bool]:
+    return and_(
+        models.Document.tenant_id == models.scoped_tenant_id(),
+        models.Document.workspace_name == workspace_name,
+        models.Document.session_name == session_name,
+    )
+
+
+async def _session_closure(
+    db: AsyncSession, workspace_name: str, session_name: str
+) -> tuple[set[str], set[str]]:
+    """The conclusions stored under a session, and everything its deletion reaches.
+
+    That is those, the conclusions citing its messages, and all derived from either.
+    A conclusion a dream removed still counts as the session's: its row is gone, but
+    Representation History names the session, and what it supported stands.
+    """
+    change = models.DreamRunChange
+    citation = models.ConclusionSourceMessage
+    message = models.Message
+    await _bound_statement(db)
+    stored = set(
+        await db.scalars(
+            select(models.Document.id).where(
+                _stored_under_session(workspace_name, session_name)
+            )
+        )
+    )
+    await _bound_statement(db)
+    citing = set(
+        await db.scalars(
+            select(citation.conclusion_id)
+            .join(
+                message,
+                and_(
+                    message.tenant_id == citation.tenant_id,
+                    message.public_id == citation.message_id,
+                ),
+            )
+            .where(
+                citation.tenant_id == models.scoped_tenant_id(),
+                citation.workspace_name == workspace_name,
+                message.workspace_name == workspace_name,
+                message.session_name == session_name,
+            )
+        )
+    )
+    await _bound_statement(db)
+    removed = {
+        conclusion_id
+        for conclusion_id in await db.scalars(
+            select(change.conclusion_id).where(
+                change.tenant_id == models.scoped_tenant_id(),
+                change.workspace_name == workspace_name,
+                change.session_name == session_name,
+                change.kind == "removed",
+            )
+        )
+        if conclusion_id is not None
+    }
+    return stored, await _closure(db, workspace_name, stored | citing | removed)
+
+
+async def lock_session_closure(
+    db: AsyncSession, workspace_name: str, session_name: str
+) -> list[str]:
+    """Lock every conclusion a session's deletion will write, in id order.
+
+    The deletion writes the derived ones and then the session's own, which are not in
+    one id order. Without this it could deadlock with a conclusion delete, or with the
+    deletion of a session whose conclusions cite this one's messages.
+
+    Reads the closure again after each lock, as `lock_conclusion_closure` does. Call
+    it before deleting the session's messages: their citations go with them.
+
+    Returns:
+        The ids of the conclusions that aren't stored under the session.
+    """
+    document = models.Document
+    stored, closure = await _session_closure(db, workspace_name, session_name)
+    while True:
+        await db.execute(
+            select(document.id)
+            .where(
+                document.tenant_id == models.scoped_tenant_id(),
+                document.workspace_name == workspace_name,
+                or_(
+                    document.session_name == session_name,
+                    document.id == _array(closure),
+                ),
+            )
+            .order_by(document.id)
+            .with_for_update()
+        )
+        stored, wider = await _session_closure(db, workspace_name, session_name)
+        if wider == closure:
+            return list(closure - stored)
+        closure = wider
+
+
 async def lock_conclusion_closure(
     db: AsyncSession, workspace_name: str, conclusion_id: str
 ) -> list[str]:
@@ -325,12 +427,9 @@ async def preview_session_deletion(
             models.Message.workspace_name == workspace_name,
             models.Message.session_name == session_name,
         )
+        _, closure = await _session_closure(db, workspace_name, session_name)
         conclusions = await _count_conclusions(
-            db,
-            and_(
-                models.Document.workspace_name == workspace_name,
-                models.Document.session_name == session_name,
-            ),
+            db, _stored_under_session(workspace_name, session_name), closure
         )
     return schemas.DeletionPreview(
         target=schemas.DeletionTarget(type="session", id=session_name),

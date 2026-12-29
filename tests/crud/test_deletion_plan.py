@@ -9,10 +9,13 @@ import pytest
 from fastapi.testclient import TestClient
 from nanoid import generate as generate_nanoid
 from sqlalchemy import func, select, text
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src import crud, models
+from src.config import settings
 from src.crud import deletion_plan
+from src.db import tenant_context
 from src.exceptions import DeletionPreviewTimeoutError
 
 
@@ -604,6 +607,189 @@ async def test_a_dreams_own_delete_leaves_derivations(memory: Memory) -> None:
     assert set(await memory.live()) == {child}
 
 
+async def test_a_session_takes_what_rests_on_it_elsewhere(
+    client: TestClient, memory: Memory
+) -> None:
+    session, messages = await memory.session(messages=2)
+    other, other_messages = await memory.session(messages=1)
+    stored = await memory.conclusion(session, cites=[messages[0]])
+    kept = await memory.conclusion(other, cites=other_messages)
+    derived = await memory.conclusion(None, level="deductive", sources=[stored, kept])
+    further = await memory.conclusion(None, level="inductive", sources=[derived])
+    # Stored under another session, but drawn from this one's messages.
+    citing = await memory.conclusion(other, cites=[messages[1], other_messages[0]])
+    await memory.conclusion(None, level="deductive", sources=[kept])
+    run = models.DreamRun(
+        id=str(generate_nanoid()),
+        workspace_name=memory.workspace,
+        observer=memory.peer,
+        observed=memory.peer,
+    )
+    memory.db.add(run)
+    await memory.db.flush()
+    memory.db.add_all(
+        models.DreamRunChange(
+            run_id=run.id,
+            workspace_name=memory.workspace,
+            kind="removed",
+            conclusion_id=conclusion,
+            content="a copy",
+            level="deductive",
+        )
+        for conclusion in (derived, kept)
+    )
+    await memory.db.commit()
+
+    preview = await _preview(client, memory, f"/sessions/{session}")
+
+    before = await memory.live()
+    result = await crud.delete_session(memory.db, memory.workspace, session)
+    after = await memory.live()
+    removed = {i: level for i, level in before.items() if i not in after}
+    assert set(removed) == {stored, derived, further, citing}
+    assert preview["conclusions"] == _conclusions(removed, derived=3)
+    assert result.conclusions_deleted == 4
+    copies = await memory.db.scalars(select(models.DreamRunChange.conclusion_id))
+    assert list(copies) == [kept]
+
+
+async def test_a_session_takes_what_rested_on_a_conclusion_a_dream_removed(
+    client: TestClient, memory: Memory
+) -> None:
+    session, _ = await memory.session()
+    stored = await memory.conclusion(session)
+    derived = await memory.conclusion(None, level="deductive", sources=[stored])
+    await memory.dream_removes(stored)
+
+    preview = await _preview(client, memory, f"/sessions/{session}")
+    assert preview["conclusions"] == _conclusions({derived: "deductive"}, derived=1)
+    result = await crud.delete_session(memory.db, memory.workspace, session)
+    assert result.conclusions_deleted == 1
+    assert await memory.live() == {}
+
+
+async def test_a_session_delete_locks_conclusions_in_id_order(
+    memory: Memory, db_engine: AsyncEngine
+) -> None:
+    """Another writer that locks in id order gets past it, not into a deadlock."""
+    session, _ = await memory.session()
+    first = await memory.conclusion(session, conclusion_id="A" * 21)
+    last = await memory.conclusion(
+        None, level="deductive", sources=[first], conclusion_id="z" * 21
+    )
+    lock = text("SELECT id FROM documents WHERE id = :id FOR UPDATE")
+    async with AsyncSession(db_engine) as other:
+        await other.execute(lock, {"id": first})
+        deletion = await _start_blocked(
+            db_engine, crud.delete_session(memory.db, memory.workspace, session)
+        )
+        await other.execute(lock, {"id": last})
+        await other.rollback()
+        result = await deletion
+    assert result.conclusions_deleted == 2
+
+
+async def test_a_session_of_the_same_name_in_another_workspace_is_untouched(
+    client: TestClient, memory: Memory
+) -> None:
+    session, _ = await memory.session(messages=1)
+    await memory.conclusion(session)
+    workspace = models.Workspace(name=str(generate_nanoid()))
+    memory.db.add(workspace)
+    await memory.db.flush()
+    memory.db.add_all(
+        [
+            models.Peer(name=memory.peer, workspace_name=workspace.name),
+            models.Session(name=session, workspace_name=workspace.name),
+        ]
+    )
+    await memory.db.flush()
+    memory.db.add(
+        models.Collection(
+            workspace_name=workspace.name, observer=memory.peer, observed=memory.peer
+        )
+    )
+    await memory.db.commit()
+    other = Memory(memory.db, workspace.name, memory.peer)
+    outside = await other.conclusion(session)
+
+    preview = await _preview(client, memory, f"/sessions/{session}")
+    assert preview["conclusions"]["total"] == 1
+    await crud.delete_session(memory.db, memory.workspace, session)
+    assert set(await other.live()) == {outside}
+
+
+async def test_another_tenants_conclusions_are_not_reached(
+    memory: Memory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same names and even a link naming the other tenant's conclusion."""
+    db = memory.db
+    workspace, session, peer = "shared-name", "shared-session", "alice"
+    ids: dict[str, dict[str, str]] = {}
+    for tenant in ("tenant-a", "tenant-b"):
+        await db.execute(
+            insert(models.Tenant).values(tenant_id=tenant).on_conflict_do_nothing()
+        )
+        db.add(models.Workspace(name=workspace, tenant_id=tenant))
+        await db.flush()
+        db.add_all(
+            [
+                models.Peer(name=peer, workspace_name=workspace, tenant_id=tenant),
+                models.Session(
+                    name=session, workspace_name=workspace, tenant_id=tenant
+                ),
+            ]
+        )
+        await db.flush()
+        db.add(
+            models.Collection(
+                workspace_name=workspace,
+                observer=peer,
+                observed=peer,
+                tenant_id=tenant,
+            )
+        )
+        await db.flush()
+        ids[tenant] = {}
+        for name, stored_in in (("source", session), ("derived", None)):
+            document = models.Document(
+                workspace_name=workspace,
+                observer=peer,
+                observed=peer,
+                content=name,
+                session_name=stored_in,
+                tenant_id=tenant,
+            )
+            db.add(document)
+            await db.flush()
+            ids[tenant][name] = document.id
+    # Both tenants' derived conclusions name tenant-a's source.
+    db.add_all(
+        models.DocumentSource(
+            derived_id=ids[tenant]["derived"],
+            source_id=ids["tenant-a"]["source"],
+            workspace_name=workspace,
+            tenant_id=tenant,
+        )
+        for tenant in ids
+    )
+    await db.commit()
+
+    monkeypatch.setattr(settings, "MULTI_TENANT", True)
+    token = tenant_context.set("tenant-a")
+    try:
+        preview = await crud.preview_session_deletion(db, workspace, session)
+        result = await crud.delete_session(db, workspace, session)
+    finally:
+        tenant_context.reset(token)
+        monkeypatch.setattr(settings, "MULTI_TENANT", False)
+
+    assert preview.would_delete.conclusions.total == 2
+    assert result.conclusions_deleted == 2
+    live = await db.execute(text("SELECT id FROM documents WHERE deleted_at IS NULL"))
+    assert {row.id for row in live} == set(ids["tenant-b"].values())
+
+
 async def test_a_conclusion_derived_during_the_delete_goes_too(
     memory: Memory, db_engine: AsyncEngine
 ) -> None:
@@ -657,3 +843,26 @@ async def test_a_dreams_delete_locks_conclusions_in_id_order(
         )
         await other.rollback()
         assert len(await deletion) == 2
+
+
+async def test_a_conclusion_derived_during_a_session_delete_goes_too(
+    memory: Memory, db_engine: AsyncEngine
+) -> None:
+    session, messages = await memory.session(messages=1)
+    stored = await memory.conclusion(session)
+    kept = await memory.conclusion(None)
+    lock = text("SELECT id FROM documents WHERE id = :id FOR UPDATE")
+    async with (
+        AsyncSession(db_engine) as holder,
+        AsyncSession(db_engine, expire_on_commit=False) as dream,
+    ):
+        await holder.execute(lock, {"id": stored})
+        deletion = await _start_blocked(
+            db_engine, crud.delete_session(memory.db, memory.workspace, session)
+        )
+        writer = Memory(dream, memory.workspace, memory.peer)
+        await writer.conclusion(None, level="deductive", sources=[stored])
+        await writer.conclusion(None, cites=messages)
+        await holder.rollback()
+        assert (await deletion).conclusions_deleted == 3
+    assert set(await memory.live()) == {kept}

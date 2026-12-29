@@ -8,6 +8,7 @@ from .exceptions import (
     BadRequestError,
     ConflictError,
     ConnectionError,
+    DeletionPerformedError,
     HonchoError,
     NotFoundError,
     PermissionDeniedError,
@@ -31,6 +32,7 @@ __all__ = [
     "ServerError",
     "TimeoutError",
     "ConnectionError",
+    "DeletionPerformedError",
     # Clients
     "HonchoHTTPClient",
     "AsyncHonchoHTTPClient",

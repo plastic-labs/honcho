@@ -6,9 +6,10 @@ import json
 from typing import Any
 
 import typer
+from honcho import DeletionPerformedError, HonchoError
 
 from honcho_cli._help import HonchoTyperGroup
-from honcho_cli.commands.workspace import _handle_error
+from honcho_cli.commands.workspace import _exit_deleted, _handle_error
 from honcho_cli.common import (
     add_common_options,
     get_client,
@@ -337,13 +338,16 @@ def delete(
     observer: str | None = typer.Option(None, "--observer", help="Observer peer ID"),
     observed: str | None = typer.Option(None, "--observed", help="Observed peer ID"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Show what would be deleted without deleting"
+    ),
     workspace: str | None = typer.Option(
         None, "--workspace", "-w", help="Override workspace ID"
     ),
     peer: str | None = typer.Option(None, "--peer", "-p", help="Override peer ID"),
     json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
 ) -> None:
-    """Delete a conclusion."""
+    """Delete a conclusion, and every conclusion derived from it."""
 
     handle_cmd_flags(json_output=json_output, workspace=workspace, peer=peer)
     validate_resource_id(conclusion_id, "conclusion")
@@ -363,16 +367,43 @@ def delete(
     except Exception as e:
         _handle_error(e, "peer", observer)
 
+    if dry_run:
+        try:
+            preview = p.conclusions.delete(conclusion_id, dry_run=True)
+            print_result(preview.model_dump(mode="json", exclude_none=True))
+        except DeletionPerformedError as performed:
+            _exit_deleted(
+                "Conclusion", conclusion_id, performed, {"conclusion": conclusion_id}
+            )
+        except Exception as e:
+            _handle_error(e, "conclusion", conclusion_id)
+        return
+
     if not yes:
         # SDK doesn't expose a get-by-id on ConclusionScope, so we can't
         # preview content cheaply — don't paginate the list just to
-        # decorate the prompt. Show identifying fields only.
+        # decorate the prompt. Show identifying fields and the derived count.
         if not use_json():
             typer.echo(
                 f"  id:       {conclusion_id}\n"
                 f"  observer: {observer}\n"
                 f"  observed: {observed or '(self)'}"
             )
+            try:
+                conclusions = p.conclusions.delete(
+                    conclusion_id, dry_run=True
+                ).would_delete.conclusions
+                typer.echo(f"  derived:  {conclusions.derived} (also deleted)")
+            except DeletionPerformedError as performed:
+                # The preview deleted it: there is nothing left to confirm.
+                _exit_deleted(
+                    "Conclusion",
+                    conclusion_id,
+                    performed,
+                    {"conclusion": conclusion_id},
+                )
+            except HonchoError as preview_err:
+                status(f"preview unavailable: {preview_err}")
         typer.confirm(f"Delete conclusion '{conclusion_id}'?", abort=True)
 
     try:

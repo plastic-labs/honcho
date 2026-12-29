@@ -13,7 +13,9 @@ from honcho import (
     AuthenticationError,
     ChatResponse,
     ConflictError,
+    DeletionPerformedError,
     Honcho,
+    HonchoError,
     NotFoundError,
     PermissionDeniedError,
     ServerError,
@@ -244,6 +246,44 @@ def outline(
         print(result.content)
 
 
+def _exit_deleted(
+    kind: str, rid: str, performed: DeletionPerformedError, details: dict[str, Any]
+) -> NoReturn:
+    """Stop with a failure: a dry run that deleted is not a preview."""
+    print_error(
+        "DELETED_WITHOUT_CONFIRMATION",
+        f"{kind} '{rid}' was deleted: {performed}",
+        details,
+    )
+    raise typer.Exit(1) from performed
+
+
+def _deletion_counts(
+    client: Honcho, workspace_id: str, *, cascade: bool
+) -> dict[str, object]:
+    """The server's counts for a workspace dry run, or why there are none."""
+    try:
+        preview = client.delete_workspace(workspace_id, dry_run=True)
+        return {
+            "would_delete": preview.would_delete.model_dump(
+                mode="json", exclude_none=True
+            )
+        }
+    except ConflictError as e:
+        counts: dict[str, object] = {}
+        if not cascade:
+            counts["blocked"] = (
+                "Active sessions remain. Pass --cascade to delete them first."
+            )
+        if isinstance(e.body, dict) and "preview" in e.body:
+            counts["would_delete"] = e.body["preview"]["would_delete"]
+        return counts
+    except DeletionPerformedError:
+        raise
+    except HonchoError as e:
+        return {"counts_unavailable": str(e)}
+
+
 @app.command()
 def delete(
     workspace_id: str = typer.Argument(help="Workspace ID to delete"),
@@ -304,6 +344,12 @@ def delete(
             plan["note"] = (
                 "This API key cannot list workspaces, so the dry run could not "
                 "confirm that the workspace exists. Nothing was created."
+            )
+        try:
+            plan.update(_deletion_counts(ws_client, workspace_id, cascade=cascade))
+        except DeletionPerformedError as performed:
+            _exit_deleted(
+                "Workspace", workspace_id, performed, {"workspace": workspace_id}
             )
         print_result(plan)
         return
