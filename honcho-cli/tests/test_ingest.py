@@ -858,9 +858,22 @@ def test_derive_names_the_dry_runs_it_ends(cfg, runner, monkeypatch):
 
     out = _derive_output(runner, _estimate_with_dry_runs(discord=True))
 
-    assert "This ends the dry run of discord/g1" in out
+    assert "This ends the dry run of every source: discord/g1" in out
     assert "github/org1" not in out.split("This ends")[1].split(".")[0]
     assert "whole workspace" not in out
+
+
+def test_derive_of_every_source_warns_about_sources_it_doesnt_list(
+    cfg, runner, monkeypatch
+):
+    monkeypatch.setattr("honcho_cli.output.is_tty", lambda: True)
+
+    # A followed source with nothing waiting isn't in the estimate, but its dry
+    # run ends too.
+    out = _derive_output(runner, _estimate_with_dry_runs(discord=True))
+
+    assert "any not listed here" in out
+    assert "Other sources stay in theirs" not in out
 
 
 def test_derive_of_one_source_says_the_others_stay_in_theirs(cfg, runner, monkeypatch):

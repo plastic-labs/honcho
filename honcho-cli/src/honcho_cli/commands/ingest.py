@@ -1040,17 +1040,23 @@ def _dry_run_notice(estimate: IngestEstimateResponse, source: str | None) -> str
             + " longer be edited, and followers set to --derive auto start deriving"
             + " new ones."
         )
-    if ending:
-        notice = (
-            f"This ends the dry run of {', '.join(ending)}: waiting records can"
-            + " no longer be edited, and followers set to --derive auto start"
-            + " deriving new ones."
+    effect = (
+        "waiting records can no longer be edited, and followers set to --derive"
+        + " auto start deriving new ones."
+    )
+    if source is None:
+        # Every source's dry run ends, ones the estimate doesn't list included:
+        # a followed source with nothing waiting, or one not imported yet.
+        named = f": {', '.join(ending)}, and" if ending else ","
+        return (
+            f"This ends the dry run of every source{named} any not listed here"
+            + f" (nothing waiting, or not imported yet): {effect}"
         )
+    if ending:
+        notice = f"This ends the dry run of {', '.join(ending)}: {effect}"
     else:
         notice = "This ends the dry run of sources not imported yet."
-    if source is not None:
-        notice += " Other sources stay in theirs."
-    return notice
+    return notice + " Other sources stay in theirs."
 
 
 def _print_estimate(estimate: IngestEstimateResponse) -> None:
