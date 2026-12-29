@@ -139,8 +139,9 @@ _HELD = models.IngestRecord.held_message
 # How much record text one refresh reads, newest first, so a workspace's size
 # bounds the memory its text takes. Every record is read, so the rules see all
 # of who talks to whom (a missing reply is what keeps two people's accounts
-# apart); past the budget a record is read without its text, which is evidence
-# the rules don't have for a link, never against one.
+# apart); once the newer records' text has used the budget, the database sends
+# a record without its text, which is evidence the rules don't have for a link,
+# never against one.
 MAX_POST_TEXT_CHARS = 50_000_000
 
 _RECORD_AT = func.coalesce(
@@ -352,6 +353,12 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
         (_RECORD_CONTENT.op("~*")(pattern), _RECORD_CONTENT),
         else_="",
     )
+    # Newest first: a record's text is sent while the text of it and every newer
+    # record fits the budget, so the rest never leaves the database.
+    newest_first = (_RECORD_AT.desc(), record.id.desc())
+    text_so_far = func.sum(func.char_length(text)).over(
+        order_by=newest_first, rows=(None, 0)
+    )
     post_rows = await db.execute(
         _record_rows(workspace_name)
         .add_columns(
@@ -360,41 +367,28 @@ async def load_inputs(db: AsyncSession, workspace_name: str) -> Inputs:
             _RECORD_AT,
             _RECORD_URL,
             record.participant_binding_ids,
-            text,
+            case((text_so_far <= MAX_POST_TEXT_CHARS, text), else_=""),
             record.session_name,
         )
-        # Newest first, for the text budget.
-        .order_by(_RECORD_AT.desc(), record.id.desc())
+        .order_by(*newest_first)
     )
-    posts: list[Post] = []
-    budget = MAX_POST_TEXT_CHARS
-    for (
-        author,
-        peer_name,
-        at,
-        url,
-        participants,
-        content,
-        session_name,
-    ) in post_rows.tuples():
-        content = content or ""
-        if len(content) > budget:
-            content = ""
-        budget -= len(content)
-        posts.append(
-            Post(
-                author=author or EXPLICIT + peer_name,
-                at=at,
-                text=content,
-                url=url,
-                participants=tuple(
-                    str(p)
-                    for p in (participants if isinstance(participants, list) else [])  # pyright: ignore[reportUnknownVariableType]
-                    if isinstance(p, str)
-                ),
-                session=session_name,
-            )
+    posts = [
+        Post(
+            author=author or EXPLICIT + peer_name,
+            at=at,
+            text=content or "",
+            url=url,
+            participants=tuple(
+                str(p)
+                for p in (participants if isinstance(participants, list) else [])  # pyright: ignore[reportUnknownVariableType]
+                if isinstance(p, str)
+            ),
+            session=session_name,
         )
+        for author, peer_name, at, url, participants, content, session_name in (
+            post_rows.tuples()
+        )
+    ]
     # Oldest first, as they were written.
     posts.reverse()
     return Inputs(accounts=accounts, posts=posts, snapshots=snapshots)
