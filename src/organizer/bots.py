@@ -176,9 +176,11 @@ def _skeleton(line: str) -> str | None:
 
     None when how it opens is unknown. In a line longer than the patterns read,
     the cut can split a token or a bold or code span, which read whole would be
-    one variable: the split token is left out, and the opening is unknown when
-    a span opened before the cut closes after it, or when what is left blanks to
-    less than an opening (a link that long hides the text after it).
+    one variable. The split token is left out. A backtick or `**` the patterns
+    left standing, with another past the cut, may open a span that closes
+    there: only what comes before it is the opening, and is unknown when it is
+    shorter than one. So is what is left when it blanks to less than an opening
+    (a link that long hides the text after it).
     """
     read = line[:_SKELETON_READ]
     cut = len(line) > _SKELETON_READ
@@ -187,12 +189,16 @@ def _skeleton(line: str) -> str | None:
         while end and not read[end - 1].isspace():
             end -= 1
         read = read[:end]
-    if cut and any(
-        read.count(marker) % 2 and line.find(marker, len(read)) != -1
-        for marker in ("`", "**")
-    ):
-        return None
     blanked = _VARIABLE.sub("#", _URL.sub("<url>", read.casefold()))
+    if cut:
+        past = line[len(read) :]
+        opens = [
+            blanked.find(marker)
+            for marker in ("`", "**")
+            if marker in blanked and marker in past
+        ]
+        if opens:
+            blanked = blanked[: min(opens)]
     opening = " ".join(blanked.split())[:_OPENING_CHARS]
     if cut and len(opening) < _OPENING_CHARS:
         return None
