@@ -229,9 +229,12 @@ class WorkspaceServer:
         sessions: tuple[str, ...] = (),
         scoped_key: bool = False,
         dry_run: bool = True,
+        honors_dry_run: bool = True,
     ) -> None:
         self.workspace_id = workspace_id
         self.dry_run = dry_run  # False: a server older than the parameter
+        # False: lists the parameter but deletes anyway
+        self.honors_dry_run = honors_dry_run
         self.exists = exists
         self.sessions = list(sessions)
         self.scoped_key = scoped_key  # the key cannot list workspaces
@@ -303,7 +306,7 @@ class WorkspaceServer:
         if request.method == "DELETE" and path.startswith(ws_path):
             if not self.exists:
                 return httpx.Response(404, json={"detail": "Workspace not found"})
-            if self.dry_run and "dry_run" in request.url.params:
+            if self.dry_run and self.honors_dry_run and "dry_run" in request.url.params:
                 self.requests.pop()
                 preview = _preview("workspace", self.workspace_id)
                 if self.sessions:
@@ -414,6 +417,14 @@ class TestDestructiveConfirm:
         assert "would_delete" not in plan
         assert "counts_unavailable" in plan
         assert not any(r.startswith("DELETE") for r in server.requests)
+
+    def test_workspace_dry_run_that_deleted_exits_non_zero(self, cfg):
+        """A server that ignores `dry_run` must not look like a harmless preview."""
+        server = WorkspaceServer("ws", honors_dry_run=False)
+        result = self._delete(server, "--dry-run")
+        assert result.exit_code == 1, result.output
+        assert "DELETED_WITHOUT_CONFIRMATION" in result.output
+        assert "counts_unavailable" not in result.output
 
     def test_session_delete_aborts_on_no(self, cfg, runner):
         cfg.write_text(
@@ -701,6 +712,23 @@ class TestReadsDoNotCreate:
         assert result.exit_code == 1
         assert "DELETED_WITHOUT_CONFIRMATION" in result.output
         assert "Delete " not in result.output  # no confirm prompt was shown
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            ("session", "delete", "s1", "--dry-run"),
+            ("conclusion", "delete", "c1", "--observer", "alice", "--dry-run"),
+        ],
+    )
+    def test_dry_run_that_deleted_exits_non_zero(self, cfg, command):
+        """A server that ignores `dry_run` must not look like a harmless preview."""
+        server = ResourceServer(
+            sessions={"s1": {}}, peers={"alice": {}}, honors_dry_run=False
+        )
+        result = self._run(server, *command)
+        assert result.exit_code == 1, result.output
+        assert "DELETED_WITHOUT_CONFIRMATION" in result.output
+        assert "UNKNOWN_ERROR" not in result.output
 
     def test_session_delete_existing_deletes(self, cfg):
         server = ResourceServer(sessions={"s1": {}})

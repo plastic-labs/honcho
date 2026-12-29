@@ -9,7 +9,7 @@ import typer
 from honcho import DeletionPerformedError, HonchoError
 
 from honcho_cli._help import HonchoTyperGroup
-from honcho_cli.commands.workspace import _handle_error
+from honcho_cli.commands.workspace import _exit_deleted, _handle_error
 from honcho_cli.common import (
     add_common_options,
     get_client,
@@ -371,6 +371,10 @@ def delete(
         try:
             preview = p.conclusions.delete(conclusion_id, dry_run=True)
             print_result(preview.model_dump(mode="json", exclude_none=True))
+        except DeletionPerformedError as performed:
+            _exit_deleted(
+                "Conclusion", conclusion_id, performed, {"conclusion": conclusion_id}
+            )
         except Exception as e:
             _handle_error(e, "conclusion", conclusion_id)
         return
@@ -392,12 +396,12 @@ def delete(
                 typer.echo(f"  derived:  {conclusions.derived} (also deleted)")
             except DeletionPerformedError as performed:
                 # The preview deleted it: there is nothing left to confirm.
-                print_error(
-                    "DELETED_WITHOUT_CONFIRMATION",
-                    f"Conclusion '{conclusion_id}' was deleted: {performed}",
+                _exit_deleted(
+                    "Conclusion",
+                    conclusion_id,
+                    performed,
                     {"conclusion": conclusion_id},
                 )
-                raise typer.Exit(1) from performed
             except HonchoError as preview_err:
                 status(f"preview unavailable: {preview_err}")
         typer.confirm(f"Delete conclusion '{conclusion_id}'?", abort=True)

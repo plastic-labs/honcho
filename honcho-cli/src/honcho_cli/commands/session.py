@@ -11,7 +11,12 @@ from honcho import DeletionPerformedError, HonchoError, Session
 
 from honcho_cli._help import HonchoTyperGroup
 from honcho_cli.commands.ingest import set_session_modeled
-from honcho_cli.commands.workspace import _config_to_dict, _handle_error, _raw_list
+from honcho_cli.commands.workspace import (
+    _config_to_dict,
+    _exit_deleted,
+    _handle_error,
+    _raw_list,
+)
 from honcho_cli.common import (
     add_common_options,
     get_client,
@@ -602,6 +607,8 @@ def delete(
             print_result(
                 sess.delete(dry_run=True).model_dump(mode="json", exclude_none=True)
             )
+        except DeletionPerformedError as performed:
+            _exit_deleted("Session", sid, performed, {"session": sid})
         except Exception as e:
             _handle_error(e, "session", sid)
         return
@@ -629,12 +636,7 @@ def delete(
                 )
             except DeletionPerformedError as performed:
                 # The preview deleted it: there is nothing left to confirm.
-                print_error(
-                    "DELETED_WITHOUT_CONFIRMATION",
-                    f"Session '{sid}' was deleted: {performed}",
-                    {"session": sid},
-                )
-                raise typer.Exit(1) from performed
+                _exit_deleted("Session", sid, performed, {"session": sid})
             except HonchoError as preview_err:
                 status(f"preview unavailable: {preview_err}")
         typer.confirm(

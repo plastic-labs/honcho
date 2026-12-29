@@ -81,6 +81,11 @@ the real delete runs can change them.
 Unknown query parameters are ignored, so a misspelled `dry_run` **performs the
 delete**.
 
+The MCP server's `delete_session` and `delete_conclusion` tools work in two steps.
+Without `confirm: true` they delete nothing and return the dry-run counts; call
+them again with `confirm: true` to delete. A single call without `confirm` does
+not delete.
+
 ## Deleting a session
 
 ```bash
