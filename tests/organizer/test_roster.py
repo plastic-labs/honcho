@@ -359,6 +359,27 @@ async def test_a_pass_proposing_too_many_pairs_is_a_failed_pass(
 
 
 @pytest.mark.asyncio
+async def test_the_pair_bound_is_per_answer_not_per_workspace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.organizer import roster as roster_module
+
+    monkeypatch.setattr(roster_module, "MAX_PAIRS", 1)
+    monkeypatch.setattr(settings.ORGANIZER, "ROSTER_MAX_TOKENS", 1_000)
+    accounts = [
+        Account(f"d:{n}", "discord", "g1", names=(f"Person Number {n} " * 3,))
+        for n in range(80)
+    ]
+    # Every batch answers with one honest pair; together they pass the bound.
+    call = AsyncMock(return_value=_groups([1, 2]))
+    with patch("src.organizer.roster.honcho_llm_call", call):
+        found = await propose("ws", accounts, [], settings.ORGANIZER.MODEL_CONFIG)
+    assert call.await_count > 1
+    assert found is not None
+    assert len(found.pairs) > roster_module.MAX_PAIRS
+
+
+@pytest.mark.asyncio
 async def test_the_roster_is_built_off_the_event_loop() -> None:
     import asyncio
 

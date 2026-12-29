@@ -194,9 +194,9 @@ async def propose(
     None when a call fails, or its answer was cut off at the output budget or
     filtered (a partial list of groups would read as pairs it no longer
     makes), or isn't a list of groups, or has a group of more than `MAX_GROUP`
-    accounts or more than `MAX_PAIRS` pairs in all: the refresh then keeps the
-    rules' view. `limit` bounds the calls in flight,
-    shared across passes; by default `ORGANIZER_CONCURRENCY` for this pass.
+    accounts or more than `MAX_PAIRS` pairs in one answer: the refresh then
+    keeps the rules' view. `limit` bounds the calls in flight, shared across
+    passes; by default `ORGANIZER_CONCURRENCY` for this pass.
     """
     # Building the roster reads every account's records: in a thread, off the
     # deriver's event loop.
@@ -257,20 +257,25 @@ async def propose(
         return None
     pairs: dict[tuple[str, str], str] = {}
     for groups, keys, _ in answers:
+        # The bound is on one answer: a large workspace splits into many
+        # batches, each an honest answer, and their pairs add up.
+        answer: dict[tuple[str, str], str] = {}
         for group in groups.groups:
             members = sorted({keys[i] for i in group.ids if i in keys})
             reason = " ".join(group.reason.split())
             for pair in combinations(members, 2):
-                pairs.setdefault(pair, reason)
-    if len(pairs) > MAX_PAIRS:
-        logger.warning(
-            "Identity roster for %s grouped %d pairs, more than %d; keeping the"
-            + " rules' view",
-            workspace_name,
-            len(pairs),
-            MAX_PAIRS,
-        )
-        return None
+                answer.setdefault(pair, reason)
+        if len(answer) > MAX_PAIRS:
+            logger.warning(
+                "Identity roster for %s grouped %d pairs in one answer, more"
+                + " than %d; keeping the rules' view",
+                workspace_name,
+                len(answer),
+                MAX_PAIRS,
+            )
+            return None
+        for pair, reason in answer.items():
+            pairs.setdefault(pair, reason)
     return Proposal(
         pairs,
         sum(tokens for _, _, tokens in answers),
