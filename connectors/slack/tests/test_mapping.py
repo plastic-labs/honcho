@@ -543,3 +543,19 @@ def test_a_rich_text_link_is_written_whatever_its_scheme() -> None:
     )
     assert record is not None
     assert record["content"] == "Open (slack://channel?id=C1) and https://example.com/a"
+
+
+def test_a_whole_label_that_starts_the_address_is_kept() -> None:
+    assert _content("<https://github.com/acme|git>") == "git (https://github.com/acme)"
+    assert _content("see <https://docs.example.com/guide|docs>") == (
+        "see docs (https://docs.example.com/guide)"
+    )
+    # The address itself as the label, in any case, adds nothing.
+    assert _content("<https://example.com|Example.com>") == "https://example.com"
+
+
+def test_a_link_of_any_scheme_in_the_text_is_written_out() -> None:
+    assert _content("call <tel:+15551234567|555-123-4567>") == (
+        "call 555-123-4567 (tel:+15551234567)"
+    )
+    assert _content("<slack://channel?id=C1|Open>") == "Open (slack://channel?id=C1)"

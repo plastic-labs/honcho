@@ -109,3 +109,8 @@ deleted thread parent, aren't records.
 Names, in mentions too, are as of the read. A message read again after someone
 it mentions was renamed has different text, so ingest refuses it
 (`content_conflict`) and keeps the stored one.
+
+The same goes for messages imported before links were written as addresses and
+Slack's escapes undone: read again, one with a link or an `&`, `<` or `>` comes
+back as `content_conflict` and keeps its stored form. To store them as they read
+now, delete the imported sessions (`honcho ingest reset`) and import again.

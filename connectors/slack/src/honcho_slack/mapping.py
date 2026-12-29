@@ -2,11 +2,12 @@
 
 Pure functions over the JSON Slack's Web API returns, so they can be tested
 without a workspace. A record keeps what the source sent: the message text, with
-mentions written as the names Slack shows and links as their addresses, its timestamps, the channel it was
-posted in, its author and the people it names, and a link back to it. A text file
-attached to it is a record of its own (`shared_files`). A thread's replies stay in their channel:
-each carries `metadata.reply_to` and `metadata.thread`, the parent's
-`source_id`, so the conversation around a bot can still be told apart.
+mentions written as the names Slack shows and links as their addresses, its
+timestamps, the channel it was posted in, its author and the people it names, and
+a link back to it. A text file attached to it is a record of its own
+(`shared_files`). A thread's replies stay in their channel: each carries
+`metadata.reply_to` and `metadata.thread`, the parent's `source_id`, so the
+conversation around a bot can still be told apart.
 """
 
 import datetime
@@ -364,7 +365,10 @@ def _with_names(
 
 
 # Slack's link markup: `<https://…>`, or `<https://…|label>` with the text shown.
-_LINK = re.compile(r"<((?:https?|ftp|mailto):[^|>\s]+)(?:\|([^>]*))?>", re.IGNORECASE)
+# Slack's link markup: `<scheme:…>`, or `<scheme:…|label>` with the text shown, for
+# any scheme (`https:`, `mailto:`, `tel:`, `slack:`). A mention (`<@U1>`), a
+# channel (`<#C1>`) or `<!here>` starts with no scheme.
+_LINK = re.compile(r"<([a-z][a-z0-9+.-]*:[^|>\s]+)(?:\|([^>]*))?>", re.IGNORECASE)
 # The only characters Slack escapes in a message's text; `&amp;` last, so
 # `&amp;lt;` (an escaped `&lt;`) stays `&lt;`.
 _ESCAPES = (("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"))
@@ -380,13 +384,23 @@ def _link(match: re.Match[str]) -> str:
 
 
 def _link_text(url: str, label: str) -> str:
-    """A link as its address, and its label too when the label says more."""
+    """A link as its address, and its label too when the label says more.
+
+    A label that is the address (with or without its scheme, in any case), or
+    the start of it cut short with "…" as Slack shows a long one, adds nothing.
+    """
     label = label.strip()
     if url.casefold().startswith("mailto:"):
         url = url[len("mailto:") :]
     bare = re.sub(r"^[a-z]+://(www\.)?", "", url, flags=re.IGNORECASE)
-    shown = label.removesuffix("…").removesuffix("...").rstrip("/")
-    if not shown or url.startswith(shown) or bare.startswith(shown):
+    addresses = (url.casefold().rstrip("/"), bare.casefold().rstrip("/"))
+    shown = label.casefold().rstrip("/")
+    cut = shown.removesuffix("…").removesuffix("...")
+    if (
+        not shown
+        or shown in addresses
+        or (cut != shown and any(a.startswith(cut) for a in addresses))
+    ):
         return url
     return f"{label} ({url})"
 
