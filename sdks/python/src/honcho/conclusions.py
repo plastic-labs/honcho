@@ -4,14 +4,20 @@
 from __future__ import annotations
 
 import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, overload
 
 from pydantic import BaseModel
 
-from .api_types import ConclusionLevel, ConclusionResponse, RepresentationResponse
+from .api_types import (
+    ConclusionLevel,
+    ConclusionResponse,
+    DeletionPreview,
+    RepresentationResponse,
+)
 from .base import SessionBase
+from .deletion import preview_deletion
 from .http import NotFoundError, routes
-from .pagination import SyncPage
+from .pagination import SyncPage, cursor_query
 from .utils import resolve_id
 
 if TYPE_CHECKING:
@@ -131,9 +137,18 @@ def _list_conclusions(
             body=body,
             query=_list_query(next_page, size, reverse),
         )
-        return SyncPage(next_data, ConclusionResponse, transform, fetch_next)
+        return SyncPage(
+            next_data, ConclusionResponse, transform, fetch_next, fetch_cursor
+        )
 
-    return SyncPage(data, ConclusionResponse, transform, fetch_next)
+    def fetch_cursor(cursor: str) -> dict[str, Any]:
+        return honcho._http.post(
+            routes.conclusions_list(honcho.workspace_id),
+            body=body,
+            query=cursor_query(_list_query(page, size, reverse), cursor),
+        )
+
+    return SyncPage(data, ConclusionResponse, transform, fetch_next, fetch_cursor)
 
 
 class ConclusionCreateParams(BaseModel):
@@ -160,6 +175,9 @@ class Conclusion:
         source_ids: IDs of the conclusions this one was derived from (premises
             for "deductive", supporting sources for "inductive", conflicting
             conclusions for "contradiction"). None for "explicit" conclusions.
+        source_message_ids: IDs of the messages the deriver cited as evidence
+            for an "explicit" conclusion, in citation order. None for derived
+            levels and for conclusions recorded before citations existed.
         times_derived: Number of times this conclusion has been independently
             derived.
         created_at: Timestamp for when the conclusion was created
@@ -172,6 +190,7 @@ class Conclusion:
     session_id: str | None = None
     level: ConclusionLevel = "explicit"
     source_ids: list[str] | None = None
+    source_message_ids: list[str] | None = None
     times_derived: int = 1
     created_at: datetime.datetime
 
@@ -186,6 +205,7 @@ class Conclusion:
         level: ConclusionLevel = "explicit",
         source_ids: list[str] | None = None,
         times_derived: int = 1,
+        source_message_ids: list[str] | None = None,
     ) -> None:
         self.id = id
         self.content = content
@@ -194,6 +214,7 @@ class Conclusion:
         self.session_id = session_id
         self.level = level
         self.source_ids = source_ids
+        self.source_message_ids = source_message_ids
         self.times_derived = times_derived
         self.created_at = created_at
 
@@ -209,6 +230,7 @@ class Conclusion:
             level=data.level,
             source_ids=data.source_ids,
             times_derived=data.times_derived,
+            source_message_ids=data.source_message_ids,
             created_at=data.created_at,
         )
 
@@ -455,7 +477,7 @@ class ConclusionsView:
 
         Returns:
             The Conclusion object, including its attribution fields
-            (`source_ids`, `times_derived`)
+            (`source_ids`, `source_message_ids`, `times_derived`)
 
         Raises:
             NotFoundError: If no conclusion with the given ID exists in this
@@ -532,13 +554,31 @@ class ConclusionsView:
             reverse=reverse,
         )
 
-    def delete(self, conclusion_id: str) -> None:
+    @overload
+    def delete(
+        self, conclusion_id: str, *, dry_run: Literal[False] = False
+    ) -> None: ...
+
+    @overload
+    def delete(
+        self, conclusion_id: str, *, dry_run: Literal[True]
+    ) -> DeletionPreview: ...
+
+    def delete(
+        self, conclusion_id: str, *, dry_run: bool = False
+    ) -> DeletionPreview | None:
         """
-        Delete a conclusion by ID.
+        Delete a conclusion by ID, and every conclusion derived from it.
 
         Args:
             conclusion_id: The ID of the conclusion to delete
+            dry_run: Delete nothing, and return what the delete would remove.
+                Raises if the server is too old to preview deletes.
         """
+        if dry_run:
+            return preview_deletion(
+                self._honcho._http, routes.conclusion(self.workspace_id, conclusion_id)
+            )
         self._honcho._ensure_workspace()
         self._honcho._http.delete(routes.conclusion(self.workspace_id, conclusion_id))
 

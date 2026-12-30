@@ -50,7 +50,9 @@ def find_credentials() -> str:
     )
 
 
-def get_gmail_service(credentials_file: str | None = None, token_file: str = "token.json"):
+def get_gmail_service(
+    credentials_file: str | None = None, token_file: str = "token.json"
+):
     """Authenticate and return a Gmail API service instance."""
     creds = None
 
@@ -76,7 +78,9 @@ def get_gmail_service(credentials_file: str | None = None, token_file: str = "to
     return build("gmail", "v1", credentials=creds)
 
 
-def list_threads(service, query: str = None, label_ids: list = None, max_results: int = 10) -> list[dict]:
+def list_threads(
+    service, query: str = None, label_ids: list = None, max_results: int = 10
+) -> list[dict]:
     """List Gmail threads with pagination support."""
     all_threads = []
     page_token = None
@@ -112,11 +116,12 @@ def list_threads(service, query: str = None, label_ids: list = None, max_results
 def get_thread(service, thread_id: str) -> dict:
     """Fetch a complete Gmail thread with all messages."""
     try:
-        return service.users().threads().get(
-            userId="me",
-            id=thread_id,
-            format="full"
-        ).execute()
+        return (
+            service.users()
+            .threads()
+            .get(userId="me", id=thread_id, format="full")
+            .execute()
+        )
     except HttpError as e:
         print(f"Error fetching thread {thread_id}: {e}")
         return {}
@@ -202,37 +207,70 @@ def fetch_thread_messages(service, thread_id: str) -> list[dict]:
     messages = []
 
     for msg in data.get("messages", []):
-        headers = {h["name"]: h["value"] for h in msg.get("payload", {}).get("headers", [])}
+        headers = {
+            h["name"]: h["value"] for h in msg.get("payload", {}).get("headers", [])
+        }
         body = strip_quoted_replies(decode_body(msg.get("payload", {})))
         ts = int(msg.get("internalDate", "0")) / 1000
 
-        messages.append({
-            "id": msg["id"],
-            "thread_id": msg["threadId"],
-            "from": headers.get("From", ""),
-            "to": headers.get("To", ""),
-            "cc": headers.get("Cc", ""),
-            "bcc": headers.get("Bcc", ""),
-            "subject": headers.get("Subject", ""),
-            "date": headers.get("Date", ""),
-            "timestamp": datetime.fromtimestamp(ts, tz=timezone.utc),
-            "body": body.strip(),
-            "labels": msg.get("labelIds", []),
-            "snippet": msg.get("snippet", ""),
-        })
+        messages.append(
+            {
+                "id": msg["id"],
+                "thread_id": msg["threadId"],
+                "from": headers.get("From", ""),
+                "to": headers.get("To", ""),
+                "cc": headers.get("Cc", ""),
+                "bcc": headers.get("Bcc", ""),
+                "subject": headers.get("Subject", ""),
+                "date": headers.get("Date", ""),
+                "timestamp": datetime.fromtimestamp(ts, tz=timezone.utc),
+                "body": body.strip(),
+                "labels": msg.get("labelIds", []),
+                "snippet": msg.get("snippet", ""),
+            }
+        )
 
     return messages
 
 
 def main():
     parser = argparse.ArgumentParser(description="Load Gmail messages into Honcho")
-    parser.add_argument("--workspace", "-w", default="gmail", help="Honcho workspace ID (default: gmail)")
-    parser.add_argument("--query", "-q", default=None, help="Gmail search query (e.g. 'from:alice@example.com')")
-    parser.add_argument("--label", "-l", default=None, help="Gmail label to filter by (e.g. INBOX)")
-    parser.add_argument("--max-threads", "-n", type=int, default=10, help="Max threads to fetch (default: 10)")
-    parser.add_argument("--dry-run", action="store_true", help="Print what would be loaded without writing to Honcho")
-    parser.add_argument("--credentials", "-c", default=None, help="Path to OAuth credentials JSON (auto-detects client_secret*.json)")
-    parser.add_argument("--token", "-t", default="token.json", help="Path to store/load access token")
+    parser.add_argument(
+        "--workspace",
+        "-w",
+        default="gmail",
+        help="Honcho workspace ID (default: gmail)",
+    )
+    parser.add_argument(
+        "--query",
+        "-q",
+        default=None,
+        help="Gmail search query (e.g. 'from:alice@example.com')",
+    )
+    parser.add_argument(
+        "--label", "-l", default=None, help="Gmail label to filter by (e.g. INBOX)"
+    )
+    parser.add_argument(
+        "--max-threads",
+        "-n",
+        type=int,
+        default=10,
+        help="Max threads to fetch (default: 10)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print what would be loaded without writing to Honcho",
+    )
+    parser.add_argument(
+        "--credentials",
+        "-c",
+        default=None,
+        help="Path to OAuth credentials JSON (auto-detects client_secret*.json)",
+    )
+    parser.add_argument(
+        "--token", "-t", default="token.json", help="Path to store/load access token"
+    )
     args = parser.parse_args()
 
     # Authenticate
@@ -244,7 +282,9 @@ def main():
 
     # List threads
     print(f"\nFetching up to {args.max_threads} threads from Gmail...")
-    threads = list_threads(service, query=args.query, label_ids=label_ids, max_results=args.max_threads)
+    threads = list_threads(
+        service, query=args.query, label_ids=label_ids, max_results=args.max_threads
+    )
     print(f"  Found {len(threads)} threads")
 
     if not threads:
@@ -269,7 +309,7 @@ def main():
 
     for i, t in enumerate(threads):
         tid = t["id"]
-        print(f"  Fetching thread {i+1}/{len(threads)}: {tid}")
+        print(f"  Fetching thread {i + 1}/{len(threads)}: {tid}")
         msgs = fetch_thread_messages(service, tid)
         all_thread_messages[tid] = msgs
         for m in msgs:
@@ -291,10 +331,14 @@ def main():
         print(f"    {info['peer_id']} ({info['name']} <{email}>)")
 
     if args.dry_run:
-        print("\n[DRY RUN] Would create the above in Honcho. Showing first message per thread:")
+        print(
+            "\n[DRY RUN] Would create the above in Honcho. Showing first message per thread:"
+        )
         for tid, msgs in all_thread_messages.items():
             m = msgs[0]
-            body_preview = m["body"][:120].replace("\n", " ") if m["body"] else m["snippet"][:120]
+            body_preview = (
+                m["body"][:120].replace("\n", " ") if m["body"] else m["snippet"][:120]
+            )
             print(f"  Thread {tid}: {m['subject']}")
             print(f"    {m['from']} @ {m['date']}")
             print(f"    {body_preview}...")
@@ -311,11 +355,14 @@ def main():
     for i, (email, info) in enumerate(seen_peers.items()):
         if i > 0 and i % 4 == 0:
             time.sleep(1)
-        peers[email] = honcho.peer(info["peer_id"], metadata={
-            "email": email,
-            "name": info["name"],
-            "source": "gmail",
-        })
+        peers[email] = honcho.peer(
+            info["peer_id"],
+            metadata={
+                "email": email,
+                "name": info["name"],
+                "source": "gmail",
+            },
+        )
         print(f"  Peer: {info['peer_id']}")
 
     # Create sessions and messages per thread
@@ -334,12 +381,15 @@ def main():
                 thread_peer_emails.add(extract_email(addr))
         thread_peers = [peers[e] for e in thread_peer_emails if e in peers]
 
-        session = honcho.session(session_id, metadata={
-            "gmail_thread_id": tid,
-            "subject": subject,
-            "source": "gmail",
-            "message_count": len(msgs),
-        })
+        session = honcho.session(
+            session_id,
+            metadata={
+                "gmail_thread_id": tid,
+                "subject": subject,
+                "source": "gmail",
+                "message_count": len(msgs),
+            },
+        )
         session.add_peers(thread_peers)
 
         honcho_msgs = []
@@ -351,21 +401,25 @@ def main():
             content = m["body"] if m["body"] else m["snippet"]
             if not content:
                 continue
-            honcho_msgs.append(peer.message(
-                content,
-                metadata={
-                    "gmail_id": m["id"],
-                    "subject": m["subject"],
-                    "from": m["from"],
-                    "to": m["to"],
-                    "labels": m["labels"],
-                },
-                created_at=m["timestamp"],
-            ))
+            honcho_msgs.append(
+                peer.message(
+                    content,
+                    metadata={
+                        "gmail_id": m["id"],
+                        "subject": m["subject"],
+                        "from": m["from"],
+                        "to": m["to"],
+                        "labels": m["labels"],
+                    },
+                    created_at=m["timestamp"],
+                )
+            )
 
         if honcho_msgs:
             session.add_messages(honcho_msgs)
-            print(f"  Session {session_id}: {len(honcho_msgs)} messages — {subject[:60]}")
+            print(
+                f"  Session {session_id}: {len(honcho_msgs)} messages — {subject[:60]}"
+            )
 
     print(f"\nDone! Loaded {total_msgs} messages into workspace '{args.workspace}'.")
 

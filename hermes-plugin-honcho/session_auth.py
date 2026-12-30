@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from agent.redact import redact_sensitive_text as _redact_sensitive_text
 
@@ -17,28 +18,35 @@ class HonchoAuthError(RuntimeError):
     callers can tell a rejected credential from an empty result."""
 
 
-# Matched narrowly: a false positive spends a token rotation, and a lost rotation revokes the grant.
-_AUTH_ERROR_MARKERS = (
-    "invalid or expired access token",
-    "authentication failed",
-    "unauthorized",
+class HonchoCreditsError(HonchoAuthError):
+    """Honcho answered 402: the account is out of credits. A subclass of HonchoAuthError so every caller
+    that refuses to read an auth failure as an empty result treats this one the same way."""
+
+
+# The calls Honcho bills. Only one of these succeeding shows credits are back; peer or session setup can
+# succeed while the account is still out.
+_BILLABLE_OPS = frozenset({"dialectic query", "workspace chat", "message sync"})
+
+_CREDITS_MESSAGE = (
+    "Honcho rejected the request because the account is out of credits (HTTP 402)."
 )
 
-# A 401 in text counts only with HTTP context ("HTTP 401", "status 401"), never as a bare number.
-_HTTP_401_RE = re.compile(r"\b(?:http|status(?:[ _]code)?\s*[:=]?)\s*401\b")
+
+def _is_credits_error(exc: BaseException) -> bool:
+    status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
+    if isinstance(status, int) and status:
+        return status == 402
+    text = str(exc).lower()
+    return "payment required" in text or bool(
+        re.search(r"\b(?:http|status(?:[ _]code)?\s*[:=]?)\s*402\b", text)
+    )
 
 
 def _is_auth_error(exc: BaseException) -> bool:
+    """A 401 the transport reported. Error text alone never counts: the call it would replay can be a
+    write Honcho already accepted (#1293)."""
     status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
-    if status == 401:
-        return True
-    # The transport reported a concrete non-auth status; trust it over text.
-    if isinstance(status, int) and status not in (0, 401):
-        return False
-    text = str(exc).lower()
-    if _HTTP_401_RE.search(text):
-        return True
-    return any(marker in text for marker in _AUTH_ERROR_MARKERS)
+    return status == 401
 
 
 _REAUTH_REQUIRED_MESSAGE = (
@@ -48,8 +56,10 @@ _REAUTH_REQUIRED_MESSAGE = (
 
 
 def _auth_error_message(exc: BaseException) -> str:
-    return (f"Honcho rejected our credentials and a forced token refresh did not recover: {_redact_sensitive_text(str(exc), force=True)}. "
-            "Re-authenticate with 'hermes honcho setup'.")
+    return (
+        f"Honcho rejected our credentials and a forced token refresh did not recover: {_redact_sensitive_text(str(exc), force=True)}. "
+        "Re-authenticate with 'hermes honcho setup'."
+    )
 
 
 class SessionAuthMixin:
@@ -58,15 +68,40 @@ class SessionAuthMixin:
     def _record_auth_failure(self, exc: BaseException) -> None:
         detail = _redact_sensitive_text(str(exc), force=True)
         if self._auth_failure is None:
-            logger.error("Honcho authentication failed and token refresh did not recover; "
-                         "memory sync and recall are paused until the user re-authenticates: %s", detail)
+            logger.error(
+                "Honcho authentication failed and token refresh did not recover; "
+                "memory sync and recall are paused until the user re-authenticates: %s",
+                detail,
+            )
         self._auth_failure = detail
 
     def _clear_auth_failure(self) -> None:
         if self._auth_failure is not None:
-            logger.info("Honcho authentication recovered; memory sync and recall resumed")
+            logger.info(
+                "Honcho authentication recovered; memory sync and recall resumed"
+            )
             self._auth_failure = None
             self._auth_notice_emitted = False
+
+    def _record_credits_failure(self) -> None:
+        if self._credits_failure is None:
+            logger.error(
+                "Honcho account is out of credits; memory sync and recall are paused until credits are added"
+            )
+        self._credits_failure = _CREDITS_MESSAGE
+
+    def _clear_credits_failure(self) -> None:
+        if self._credits_failure is not None:
+            logger.info("Honcho credits restored; memory sync and recall resumed")
+            self._credits_failure = None
+            self._credits_notice_emitted = False
+
+    def pop_credits_notice(self) -> str | None:
+        """Return the pending out-of-credits message once; later calls return None."""
+        if self._credits_failure is None or self._credits_notice_emitted:
+            return None
+        self._credits_notice_emitted = True
+        return self._credits_failure
 
     def pop_auth_notice(self) -> str | None:
         """Return the pending auth-failure message once; later calls return None."""
@@ -81,7 +116,11 @@ class SessionAuthMixin:
         honcho.json; ambient resolution is only the fallback for configless managers (tests)."""
         from .client import HonchoClientConfig, resolve_config_path
 
-        return self._config.bound_config_path() if isinstance(self._config, HonchoClientConfig) else resolve_config_path()
+        return (
+            self._config.bound_config_path()
+            if isinstance(self._config, HonchoClientConfig)
+            else resolve_config_path()
+        )
 
     def _reauth_required(self) -> bool:
         """True when the grant is dead and only a new login can fix it (no network call)."""
@@ -90,7 +129,11 @@ class SessionAuthMixin:
 
             # Fast path: runs before every SDK call, so skip path resolution when nothing is dead.
             host = getattr(self._config, "host", "") or ""
-            return bool(oauth.any_dead_grants() and host and oauth.reauth_required(self._bound_config_path(), host))
+            return bool(
+                oauth.any_dead_grants()
+                and host
+                and oauth.reauth_required(self._bound_config_path(), host)
+            )
         except Exception:
             return False
 
@@ -105,16 +148,16 @@ class SessionAuthMixin:
             host = getattr(self._config, "host", "") or ""
             if not host:
                 return False
-            token = oauth.force_refresh_token(self._bound_config_path(), host, failed_access_token=failed_access_token)
+            token = oauth.force_refresh_token(
+                self._bound_config_path(), host, failed_access_token=failed_access_token
+            )
             if not token:
                 return False
             if not oauth.apply_token_to_client(self.honcho, token):
                 # SDK shape changed: rebuild the client and drop objects holding the old transport.
                 reset_honcho_client()
                 with self._cache_lock:
-                    self._client_generation += 1
-                    self._peers_cache.clear()
-                    self._sessions_cache.clear()
+                    self._drop_sdk_objects_locked()
             return True
         except Exception:
             logger.warning("Honcho post-401 token refresh failed", exc_info=True)
@@ -129,6 +172,9 @@ class SessionAuthMixin:
             self._record_auth_failure(exc)
             raise exc
         # Snapshot the bearer first: after a 401 the client's api_key may already hold a sibling's rotation.
+        # Reading self.honcho also drops peers/sessions cached on a replaced client, so the operation
+        # resolves them on this client and this is the bearer its request carries: a newer one would
+        # match disk and make force_refresh_token spend a rotation instead of adopting the sibling's.
         try:
             failed_token = getattr(getattr(self.honcho, "_http", None), "api_key", None)
         except Exception:
@@ -138,10 +184,16 @@ class SessionAuthMixin:
         except HonchoAuthError:
             raise
         except Exception as e:
+            if _is_credits_error(e):
+                self._record_credits_failure()
+                raise HonchoCreditsError(_CREDITS_MESSAGE) from e
             if not _is_auth_error(e):
                 raise
-            logger.warning("Honcho %s hit an auth error; forcing token refresh and retrying once: %s",
-                           op_name, _redact_sensitive_text(str(e), force=True))
+            logger.warning(
+                "Honcho %s hit an auth error; forcing token refresh and retrying once: %s",
+                op_name,
+                _redact_sensitive_text(str(e), force=True),
+            )
             if not self._force_reauth(failed_access_token=failed_token):
                 self._record_auth_failure(e)
                 raise HonchoAuthError(_auth_error_message(e)) from e
@@ -153,4 +205,6 @@ class SessionAuthMixin:
                 self._record_auth_failure(retry_exc)
                 raise HonchoAuthError(_auth_error_message(retry_exc)) from retry_exc
         self._clear_auth_failure()
+        if op_name in _BILLABLE_OPS:
+            self._clear_credits_failure()
         return result

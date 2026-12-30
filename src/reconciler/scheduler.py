@@ -22,12 +22,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models
 from src.config import settings
-from src.dependencies import tracked_db
+from src.dependencies import service_db
+from src.deriver.ingest_enqueue import has_pending_ingest
+from src.deriver.organize_due import has_due_refresh
 from src.models import QueueItem
 from src.reconciler.backfill import BACKFILLS, Backfill, record_backfill_pending
-from src.reconciler.sync_vectors import (
-    has_pending_work,
-    record_pending_embeddings_backlog,
+from src.reconciler.sync_vectors import has_pending_work
+from src.reconciler.tenant_purge import (
+    TENANT_PURGE_INTERVAL_SECONDS,
+    TENANT_PURGE_WORK_UNIT_KEY,
+    has_pending_purge,
+    record_tenant_purge_pending,
 )
 from src.schemas import ReconcilerType
 
@@ -58,6 +63,12 @@ def backfill_task(backfill: Backfill) -> ReconcilerTask:
 
 # Task intervals
 QUEUE_CLEANUP_INTERVAL_SECONDS = 12 * 3600  # 12 hours
+DREAM_HISTORY_PRUNE_INTERVAL_SECONDS = 12 * 3600  # 12 hours
+# Ingest records left `pending` (a request that died before enqueueing them, or
+# found the session fenced) are picked up this often.
+INGEST_ENQUEUE_INTERVAL_SECONDS = 60
+# Auto workspaces whose suggestions came due for a refresh are queued this often.
+ORGANIZE_ENQUEUE_INTERVAL_SECONDS = 60
 
 # Task registry - add new tasks here
 RECONCILER_TASKS: dict[str, ReconcilerTask] = {
@@ -73,6 +84,33 @@ RECONCILER_TASKS: dict[str, ReconcilerTask] = {
         work_unit_key="reconciler:cleanup_queue",
         interval_seconds=QUEUE_CLEANUP_INTERVAL_SECONDS,
         payload={"reconciler_type": ReconcilerType.CLEANUP_QUEUE.value},
+    ),
+    "enqueue_ingest": ReconcilerTask(
+        name="enqueue_ingest",
+        work_unit_key="reconciler:enqueue_ingest",
+        interval_seconds=INGEST_ENQUEUE_INTERVAL_SECONDS,
+        payload={"reconciler_type": ReconcilerType.ENQUEUE_INGEST.value},
+        has_pending=has_pending_ingest,
+    ),
+    "enqueue_organize": ReconcilerTask(
+        name="enqueue_organize",
+        work_unit_key="reconciler:enqueue_organize",
+        interval_seconds=ORGANIZE_ENQUEUE_INTERVAL_SECONDS,
+        payload={"reconciler_type": ReconcilerType.ENQUEUE_ORGANIZE.value},
+        has_pending=has_due_refresh,
+    ),
+    "prune_dream_history": ReconcilerTask(
+        name="prune_dream_history",
+        work_unit_key="reconciler:prune_dream_history",
+        interval_seconds=DREAM_HISTORY_PRUNE_INTERVAL_SECONDS,
+        payload={"reconciler_type": ReconcilerType.PRUNE_DREAM_HISTORY.value},
+    ),
+    "tenant_purge": ReconcilerTask(
+        name="tenant_purge",
+        work_unit_key=TENANT_PURGE_WORK_UNIT_KEY,
+        interval_seconds=TENANT_PURGE_INTERVAL_SECONDS,
+        payload={"reconciler_type": ReconcilerType.TENANT_PURGE.value},
+        has_pending=has_pending_purge,
     ),
     **{task.name: task for task in map(backfill_task, BACKFILLS.values())},
 }
@@ -173,7 +211,7 @@ class ReconcilerScheduler:
     async def _scheduler_loop(self) -> None:
         """
         Main scheduler loop that enqueues tasks based on their intervals, and
-        refreshes the service-wide pending-embeddings and backfill gauges each pass.
+        refreshes the service-wide backfill gauge each pass.
 
         Each task has its own interval and the loop checks all tasks on each
         iteration, enqueueing any that are due. The loop sleeps until the next
@@ -184,14 +222,8 @@ class ReconcilerScheduler:
             while not self._shutdown_event.is_set():
                 now = datetime.now(UTC)
 
-                # region ai
-                # Refresh on EVERY replica, not just whichever wins the sync_vectors
-                # work unit: the count is DB-global, so a replica that never ran a
-                # cycle would otherwise export a stale (or zero-initialized) value
-                # forever. Full rationale in record_pending_embeddings_backlog.
-                # endregion
-                await record_pending_embeddings_backlog()
                 await record_backfill_pending()
+                await record_tenant_purge_pending()
 
                 # Check each task and enqueue if due
                 for task_name, task in RECONCILER_TASKS.items():
@@ -249,7 +281,7 @@ class ReconcilerScheduler:
         Returns:
             True if a task was enqueued, False if skipped
         """
-        async with tracked_db("reconciler_enqueue") as db:
+        async with service_db("reconciler_enqueue") as db:
             # Check if task is already in progress
             in_progress_check = select(
                 exists(

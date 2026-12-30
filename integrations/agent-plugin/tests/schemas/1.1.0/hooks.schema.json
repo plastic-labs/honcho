@@ -1,0 +1,816 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-plugins.org/schemas/1.1.0/hooks.schema.json",
+  "title": "Agent Plugins Hooks Configuration",
+  "description": "Machine-readable schema for hooks.json in Agent Plugins 1.1.0. The Agent Plugins specification defines additional semantic and operational requirements.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "const": "https://agent-plugins.org/schemas/1.1.0/hooks.schema.json",
+      "description": "Canonical identifier of the hooks configuration schema for the Agent Plugins version targeted by this document."
+    },
+    "hooks": {
+      "type": "object",
+      "properties": {
+        "SessionStart": {
+          "$ref": "#/$defs/handlers"
+        },
+        "UserPromptSubmit": {
+          "$ref": "#/$defs/handlers"
+        },
+        "Stop": {
+          "$ref": "#/$defs/handlers"
+        },
+        "PreToolUse": {
+          "$ref": "#/$defs/handlers"
+        },
+        "PostToolUse": {
+          "$ref": "#/$defs/handlers"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": ["$schema", "hooks"],
+  "additionalProperties": false,
+  "$defs": {
+    "handlers": {
+      "title": "Hook handlers",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/handler"
+      },
+      "minItems": 1
+    },
+    "handler": {
+      "title": "Hook handler",
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Executable token. Resolution rules are defined by the Agent Plugins specification."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "extensions": {
+          "$ref": "#/$defs/extensions"
+        }
+      },
+      "required": ["command"],
+      "additionalProperties": false
+    },
+    "extensions": {
+      "type": "object",
+      "description": "Per-handler extension data keyed by reverse-domain namespace. Agent Plugins assigns no semantics to namespace object contents.",
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "sessionStartInput": {
+      "title": "SessionStart input",
+      "type": "object",
+      "properties": {
+        "hook_event_name": {
+          "const": "SessionStart"
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["hook_event_name", "session_id", "cwd"],
+      "additionalProperties": false
+    },
+    "sessionStartOutput": {
+      "title": "SessionStart output",
+      "type": "object",
+      "properties": {
+        "additional_context": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["additional_context"],
+      "additionalProperties": false
+    },
+    "userPromptSubmitInput": {
+      "title": "UserPromptSubmit input",
+      "type": "object",
+      "properties": {
+        "hook_event_name": {
+          "const": "UserPromptSubmit"
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        },
+        "prompt": {
+          "type": "string"
+        }
+      },
+      "required": ["hook_event_name", "session_id", "cwd", "prompt"],
+      "additionalProperties": false
+    },
+    "userPromptSubmitOutput": {
+      "title": "UserPromptSubmit output",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "additional_context": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": ["additional_context"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "decision": {
+              "const": "deny"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": ["decision", "reason"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "preToolUseInput": {
+      "title": "PreToolUse input",
+      "type": "object",
+      "properties": {
+        "hook_event_name": {
+          "const": "PreToolUse"
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tool_use_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tool_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tool_input": true,
+        "tool_profile": {
+          "$ref": "#/$defs/toolProfile"
+        }
+      },
+      "required": [
+        "hook_event_name",
+        "session_id",
+        "cwd",
+        "tool_use_id",
+        "tool_name",
+        "tool_input"
+      ],
+      "additionalProperties": false
+    },
+    "toolProfile": {
+      "title": "Portable tool profile",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/mcpToolProfile"
+        },
+        {
+          "$ref": "#/$defs/shellToolProfile"
+        },
+        {
+          "$ref": "#/$defs/fileReadToolProfile"
+        },
+        {
+          "$ref": "#/$defs/fileModifyToolProfile"
+        },
+        {
+          "$ref": "#/$defs/webFetchToolProfile"
+        },
+        {
+          "$ref": "#/$defs/webSearchToolProfile"
+        }
+      ]
+    },
+    "mcpToolProfile": {
+      "title": "MCP tool profile",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "mcp"
+        },
+        "input": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "arguments": {
+              "type": "object"
+            }
+          },
+          "required": ["name", "arguments"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["name", "input"],
+      "additionalProperties": false
+    },
+    "shellToolProfile": {
+      "title": "Shell tool profile",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "shell"
+        },
+        "input": {
+          "type": "object",
+          "properties": {
+            "command": {
+              "type": "string"
+            }
+          },
+          "required": ["command"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["name", "input"],
+      "additionalProperties": false
+    },
+    "fileReadToolProfile": {
+      "title": "File read tool profile",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "file.read"
+        },
+        "input": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": ["path"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["name", "input"],
+      "additionalProperties": false
+    },
+    "fileModifyToolProfile": {
+      "title": "File modification tool profile",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "file.modify"
+        },
+        "input": {
+          "type": "object",
+          "properties": {
+            "operations": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/fileEditOperation"
+                  },
+                  {
+                    "$ref": "#/$defs/fileWriteOperation"
+                  },
+                  {
+                    "$ref": "#/$defs/fileDeleteOperation"
+                  },
+                  {
+                    "$ref": "#/$defs/fileMoveOperation"
+                  }
+                ]
+              }
+            }
+          },
+          "required": ["operations"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["name", "input"],
+      "additionalProperties": false
+    },
+    "fileEditOperation": {
+      "title": "File edit operation",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "edit"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["kind", "path"],
+      "additionalProperties": false
+    },
+    "fileWriteOperation": {
+      "title": "File write operation",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "write"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["kind", "path"],
+      "additionalProperties": false
+    },
+    "fileDeleteOperation": {
+      "title": "File delete operation",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "delete"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["kind", "path"],
+      "additionalProperties": false
+    },
+    "fileMoveOperation": {
+      "title": "File move operation",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "move"
+        },
+        "from": {
+          "type": "string",
+          "minLength": 1
+        },
+        "to": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["kind", "from", "to"],
+      "additionalProperties": false
+    },
+    "webFetchToolProfile": {
+      "title": "Web fetch tool profile",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "web.fetch"
+        },
+        "input": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": ["url"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["name", "input"],
+      "additionalProperties": false
+    },
+    "webSearchToolProfile": {
+      "title": "Web search tool profile",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "web.search"
+        },
+        "input": {
+          "type": "object",
+          "properties": {
+            "queries": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": ["queries"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["name", "input"],
+      "additionalProperties": false
+    },
+    "preToolUseOutput": {
+      "title": "PreToolUse output",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "decision": {
+              "const": "allow"
+            }
+          },
+          "required": ["decision"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "decision": {
+              "const": "deny"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": ["decision", "reason"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "postToolUseInput": {
+      "title": "PostToolUse input",
+      "type": "object",
+      "properties": {
+        "hook_event_name": {
+          "const": "PostToolUse"
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tool_use_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tool_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tool_input": true,
+        "tool_result": true,
+        "tool_profile": {
+          "$ref": "#/$defs/toolAfterProfile"
+        }
+      },
+      "required": [
+        "hook_event_name",
+        "session_id",
+        "cwd",
+        "tool_use_id",
+        "tool_name",
+        "tool_input",
+        "tool_result"
+      ],
+      "additionalProperties": false
+    },
+    "toolAfterProfile": {
+      "title": "Portable tool result profile",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/mcpToolAfterProfile"
+        },
+        {
+          "$ref": "#/$defs/shellToolAfterProfile"
+        },
+        {
+          "$ref": "#/$defs/fileReadToolAfterProfile"
+        },
+        {
+          "$ref": "#/$defs/fileModifyToolAfterProfile"
+        },
+        {
+          "$ref": "#/$defs/webFetchToolAfterProfile"
+        },
+        {
+          "$ref": "#/$defs/webSearchToolAfterProfile"
+        }
+      ]
+    },
+    "mcpToolAfterProfile": {
+      "title": "MCP tool result profile",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "mcp"
+        },
+        "input": {
+          "$ref": "#/$defs/mcpToolProfile/properties/input"
+        },
+        "result": {
+          "type": "object",
+          "description": "The MCP CallToolResult object returned to the agent, as defined by the MCP protocol."
+        }
+      },
+      "required": ["name", "input", "result"],
+      "additionalProperties": false
+    },
+    "shellToolAfterProfile": {
+      "title": "Shell tool result profile",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "shell"
+        },
+        "input": {
+          "$ref": "#/$defs/shellToolProfile/properties/input"
+        },
+        "result": {
+          "type": "object",
+          "properties": {
+            "output": {
+              "type": "string"
+            },
+            "exit_code": {
+              "type": "integer"
+            }
+          },
+          "required": ["output", "exit_code"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["name", "input", "result"],
+      "additionalProperties": false
+    },
+    "fileReadToolAfterProfile": {
+      "title": "File read tool result profile",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "file.read"
+        },
+        "input": {
+          "$ref": "#/$defs/fileReadToolProfile/properties/input"
+        },
+        "result": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "content": {
+                  "type": "array",
+                  "items": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/$defs/textContent"
+                      },
+                      {
+                        "$ref": "#/$defs/binaryContent"
+                      }
+                    ]
+                  }
+                }
+              },
+              "required": ["content"],
+              "additionalProperties": false
+            },
+            {
+              "$ref": "#/$defs/toolError"
+            }
+          ]
+        }
+      },
+      "required": ["name", "input", "result"],
+      "additionalProperties": false
+    },
+    "fileModifyToolAfterProfile": {
+      "title": "File modification tool result profile",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "file.modify"
+        },
+        "input": {
+          "$ref": "#/$defs/fileModifyToolProfile/properties/input"
+        },
+        "result": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false
+            },
+            {
+              "$ref": "#/$defs/toolError"
+            }
+          ]
+        }
+      },
+      "required": ["name", "input", "result"],
+      "additionalProperties": false
+    },
+    "webFetchToolAfterProfile": {
+      "title": "Web fetch tool result profile",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "web.fetch"
+        },
+        "input": {
+          "$ref": "#/$defs/webFetchToolProfile/properties/input"
+        },
+        "result": {
+          "type": "object",
+          "properties": {
+            "status_code": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 599
+            },
+            "content": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/textContent"
+              }
+            }
+          },
+          "required": ["status_code", "content"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["name", "input", "result"],
+      "additionalProperties": false
+    },
+    "webSearchToolAfterProfile": {
+      "title": "Web search tool result profile",
+      "type": "object",
+      "properties": {
+        "name": {
+          "const": "web.search"
+        },
+        "input": {
+          "$ref": "#/$defs/webSearchToolProfile/properties/input"
+        },
+        "result": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "url": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "snippet": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["url", "title"],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": ["items"],
+              "additionalProperties": false
+            },
+            {
+              "$ref": "#/$defs/toolError"
+            }
+          ]
+        }
+      },
+      "required": ["name", "input", "result"],
+      "additionalProperties": false
+    },
+    "textContent": {
+      "title": "Text content block",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "text"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": ["type", "text"],
+      "additionalProperties": false
+    },
+    "binaryContent": {
+      "title": "Binary content block",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "binary"
+        },
+        "media_type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "data": {
+          "type": "string",
+          "contentEncoding": "base64"
+        }
+      },
+      "required": ["type", "media_type", "data"],
+      "additionalProperties": false
+    },
+    "toolError": {
+      "title": "Portable tool error",
+      "type": "object",
+      "properties": {
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": ["error"],
+      "additionalProperties": false
+    },
+    "postToolUseOutput": {
+      "title": "PostToolUse output",
+      "type": "object",
+      "properties": {
+        "additional_context": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["additional_context"],
+      "additionalProperties": false
+    },
+    "stopInput": {
+      "title": "Stop input",
+      "type": "object",
+      "properties": {
+        "hook_event_name": {
+          "const": "Stop"
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        },
+        "continuation_active": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "hook_event_name",
+        "session_id",
+        "cwd",
+        "continuation_active"
+      ],
+      "additionalProperties": false
+    },
+    "stopOutput": {
+      "title": "Stop output",
+      "type": "object",
+      "properties": {
+        "decision": {
+          "const": "continue"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["decision", "reason"],
+      "additionalProperties": false
+    }
+  }
+}

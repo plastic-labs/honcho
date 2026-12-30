@@ -1,0 +1,21 @@
+{
+  "name": "agent-plugin-honcho",
+  "private": true,
+  "description": "Honcho as an Agent Plugins 1.1 package. The hooks build into dist/hook.mjs and the setup helper into skills/honcho-setup/scripts/honcho.mjs; both are committed, so run `bun run build` after editing src/.",
+  "type": "module",
+  "scripts": {
+    "build": "bun build src/hook.ts --target=node --format=esm --outfile dist/hook.mjs && bun build src/cli.ts --target=node --format=esm --outfile skills/honcho-setup/scripts/honcho.mjs",
+    "check": "tsc --noEmit",
+    "test": "bun run build && bun test"
+  },
+  "dependencies": {
+    "@honcho-ai/harness-plugin-core": "^0.2.0",
+    "@honcho-ai/sdk": "^2.11.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.0",
+    "@types/node": "^24.0.1",
+    "ajv": "^8.17.1",
+    "typescript": "^5.6.0"
+  }
+}

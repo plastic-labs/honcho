@@ -1,7 +1,4 @@
-"""Checks run with the target interpreter, using only installed dependencies.
-
-Keep this file compatible with Python 3.8 (the SDK's declared minimum).
-"""
+"""Checks run with the target interpreter, using only installed dependencies."""
 
 from __future__ import annotations
 

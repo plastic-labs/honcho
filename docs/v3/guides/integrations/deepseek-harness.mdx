@@ -57,6 +57,7 @@ In the `dsh` web client, `/honcho` output renders in the collapsed command panel
 
 - **Memory at session start** — your profile, a summary of this project's session so far, and the conclusions relevant to what you just asked, shaped to a character budget in a single API call
 - **Automatic capture** — user and assistant turns stream to Honcho in the background, debounced, and flushed at turn boundaries, before compaction, and on shutdown
+- **Subagent sessions** — a subagent's session is saved as its own Honcho session, with `subagent: true` and `parent_session_id` in every message's metadata. The parent agent's instructions are saved under your peer and also have `handoff: true`, so you can tell them from what you typed. Subagents get no memory injected
 - **Secret redaction** — messages are scrubbed before they leave your machine
 - **Agent tools** — first-class search, reasoning, and conclusion-writing inside `dsh`
 - **Shared configuration** — the same `~/.honcho/config.json` every other Honcho integration reads

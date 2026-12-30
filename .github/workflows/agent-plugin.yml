@@ -1,0 +1,57 @@
+name: Agent plugin
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'integrations/agent-plugin/**'
+      - '.github/workflows/agent-plugin.yml'
+      - '.github/plugin/marketplace.json'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'integrations/agent-plugin/**'
+      - '.github/workflows/agent-plugin.yml'
+      - '.github/plugin/marketplace.json'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/agent-plugin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # Pinned so the rebuilt bundles can be compared byte for byte below.
+      - name: Install bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      # hooks.json runs the bundle with node, so the tests do too, on the
+      # oldest version the skills promise.
+      - name: Install node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 18
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run check
+
+      # The tests drive the built bundles, so build them from src first: the
+      # tests then cover the source, not whatever is committed.
+      - name: Build and test
+        run: bun run test
+
+      # Clients run the committed bundles, so they must match src.
+      - name: Committed bundles are up to date
+        run: git diff --exit-code -- dist skills/honcho-setup/scripts

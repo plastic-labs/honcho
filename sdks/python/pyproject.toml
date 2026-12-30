@@ -1,28 +1,28 @@
 [project]
 name = "honcho-ai"
-version = "2.5.1"
+version = "2.12.0"
 description = "Official DX Optimized Python SDK for Honcho"
 dynamic = ["readme"]
-# Python 3.8's last supported setuptools predates SPDX string metadata.
-license = {text = "Apache-2.0"}
+license = "Apache-2.0"
 authors = [
-{ name = "Plastic Labs", email = "hello@plasticlabs.ai" },
+{ name = "Plastic Labs", email = "support@honcho.dev" },
 ]
 dependencies = [
     "httpx>=0.28.0, <1",
-    "pydantic>=2.8.0, <3",
-    "typing-extensions>=4.12.0",
-    "eval-type-backport>=0.2.0; python_version < \"3.10\"",
+    "pydantic>=2.0.0, <3",
+    "typing-extensions>=4.12.0; python_version < \"3.12\"",
+    # First bundle without emSign ECC Root CA - G3 (eMudhra intermediate key compromise)
+    "certifi>=2026.10.19",
 ]
-requires-python = ">= 3.8"
+requires-python = ">= 3.11"
 classifiers = [
   "Typing :: Typed",
   "Intended Audience :: Developers",
-  "Programming Language :: Python :: 3.8",
-  "Programming Language :: Python :: 3.9",
-  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Operating System :: OS Independent",
   "Operating System :: POSIX",
   "Operating System :: MacOS",

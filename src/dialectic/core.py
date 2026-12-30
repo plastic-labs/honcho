@@ -5,13 +5,14 @@ This agent uses tools to gather context from the memory system
 and synthesize responses to queries about a peer.
 """
 
+import datetime
 import logging
 import time
 from collections.abc import AsyncIterator, Callable
 from typing import Any, cast
 
 from nanoid import generate as generate_nanoid
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from src import crud, models
 from src.config import (
@@ -22,14 +23,17 @@ from src.config import (
 )
 from src.dependencies import tracked_db
 from src.dialectic import prompts
+from src.dreamer.working_memory import load_map_entries
 from src.embedding_client import embedding_client
+from src.exceptions import StructuredResponseError
 from src.llm import (
     HonchoLLMCallResponse,
     StreamingResponseWithMetadata,
     honcho_llm_call,
 )
 from src.llm.runtime import CapturedAgentSpan, start_captured_span
-from src.llm.types import LLMTelemetryContext
+from src.llm.structured_output import StructuredOutputError
+from src.llm.types import BudgetLine, LLMTelemetryContext
 from src.schemas import ResolvedDialecticConfiguration
 from src.telemetry import prometheus_metrics
 from src.telemetry.events import DialecticCompletedEvent, EmbeddingCallPurpose, emit
@@ -47,16 +51,43 @@ from src.utils.agent_tools import (
 )
 from src.utils.evidence import EvidenceAccumulator
 from src.utils.formatting import format_new_turn_with_timestamp
+from src.utils.memory_brief import load_memory_counts, memory_layout_section
 from src.utils.tokens import estimate_tokens
 from src.utils.types import embedding_call_purpose
 
 logger = logging.getLogger(__name__)
 
 
+# Below this many tool iterations a budget line is noise.
+MIN_ITERATIONS_FOR_BUDGET_LINE = 3
+
+
+def dialectic_budget_line(used: int, limit: int) -> str | None:
+    """Budget line for the dialectic: how many calls are used, and when to answer."""
+    if used >= limit:
+        # The loop is about to make its no-tools final call, which says so.
+        return None
+    line = f"Tool calls used: {used} of {limit}."
+    if limit - used == 1:
+        line += " On the next call, answer from what you have."
+    return line
+
+
 def _get_dialectic_level_model_config(
     reasoning_level: ReasoningLevel,
 ) -> ConfiguredModelSettings:
     return settings.DIALECTIC.LEVELS[reasoning_level].MODEL_CONFIG
+
+
+def _utc_now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.UTC)
+
+
+def _utc_date(moment: datetime.datetime) -> datetime.date:
+    """The UTC date of a moment; a moment without a timezone is already UTC."""
+    if moment.tzinfo is None:
+        return moment.date()
+    return moment.astimezone(datetime.UTC).date()
 
 
 class DialecticAgent:
@@ -82,6 +113,7 @@ class DialecticAgent:
         session_allowlist: list[str] | None = None,
         evidence: EvidenceAccumulator | None = None,
         instructions: ResolvedDialecticConfiguration | None = None,
+        as_of: datetime.datetime | None = None,
     ):
         """
         Initialize the dialectic agent.
@@ -104,6 +136,8 @@ class DialecticAgent:
                 Passing None collects nothing.
             instructions: Resolved dialectic configuration carrying the custom
                 instructions and where they were resolved from
+            as_of: The time the question is asked from; its UTC date is the
+                "today" the query carries. None means the current time.
         """
         self.workspace_name: str = workspace_name
         self.session_name: str | None = session_name
@@ -115,6 +149,7 @@ class DialecticAgent:
         self.observed_peer_card: list[str] | None = observed_peer_card
         self.metric_key: str | None = metric_key
         self.reasoning_level: ReasoningLevel = reasoning_level
+        self.as_of: datetime.datetime | None = as_of
         self.instructions: ResolvedDialecticConfiguration = (
             instructions or ResolvedDialecticConfiguration()
         )
@@ -141,6 +176,15 @@ class DialecticAgent:
         self._prefetched_conclusion_count: int = 0
         self.evidence: EvidenceAccumulator | None = evidence
         self._run_id: str = generate_nanoid()  # Always generate for event correlation
+        if self._layout_enabled():
+            self.messages[0]["content"] += "\n\n" + memory_layout_section(
+                available_tools=(
+                    name
+                    for tool in self._select_tools()
+                    if isinstance((name := tool.get("name")), str)
+                ),
+                cite_ids=False,
+            )
 
     def _select_tools(self) -> list[dict[str, Any]]:
         """Pick the toolset for this query.
@@ -178,6 +222,50 @@ class DialecticAgent:
         """Tools that satisfy a forced tool_choice; None means any tool does."""
         return None
 
+    def _layout_enabled(self) -> bool:
+        """Whether the memory-layout section goes in the system prompt.
+
+        Pair-scoped only: the workspace agent replaces the system prompt.
+        """
+        return True
+
+    def _pair_brief_enabled(self) -> bool:
+        """Whether counts and the dreamer's map notes go in the first message.
+
+        Both are drawn from every session of the pair, so a session allowlist
+        rules them out: they would reach past the allowed sessions.
+        """
+        return self.session_allowlist is None
+
+    async def _pair_brief(self) -> str | None:
+        """Counts and the dreamer's map notes for the first message, if allowed."""
+        if not self._pair_brief_enabled():
+            return None
+        parts: list[str] = []
+        try:
+            parts.append(
+                await load_memory_counts(
+                    self.workspace_name, observer=self.observer, observed=self.observed
+                )
+            )
+            entries = await load_map_entries(
+                self.workspace_name, observer=self.observer, observed=self.observed
+            )
+            if entries:
+                parts.append(
+                    "## HOW THIS MEMORY IS ORGANIZED (dreamer's notes)\n"
+                    + "\n".join(f"- {entry.text}" for entry in entries)
+                )
+        except Exception:
+            logger.warning("Failed to load the memory brief", exc_info=True)
+        return "\n\n".join(parts) or None
+
+    def _budget_line(self, level_settings: DialecticLevelSettings) -> BudgetLine | None:
+        """Budget line for this query, or None when the level is too small."""
+        if self._max_tool_iterations(level_settings) < MIN_ITERATIONS_FOR_BUDGET_LINE:
+            return None
+        return dialectic_budget_line
+
     def _max_tool_iterations(self, level_settings: DialecticLevelSettings) -> int:
         """Tool rounds this query gets; defaults to the reasoning level's limit."""
         return level_settings.MAX_TOOL_ITERATIONS
@@ -192,16 +280,11 @@ class DialecticAgent:
         if max_tokens == 0 or not self.session_name:
             return
 
-        # Fetch recent messages up to the token limit
-        stmt = await crud.get_messages(
-            workspace_name=self.workspace_name,
-            session_name=self.session_name,
-            token_limit=max_tokens,
-            reverse=False,  # chronological order
-        )
         async with tracked_db("dialectic.session_history", read_only=True) as db:
-            result = await db.execute(stmt)
-            messages = result.scalars().all()
+            # Recent messages up to the token limit, in chronological order
+            messages = await crud.get_messages_id_range(
+                db, self.workspace_name, self.session_name, token_limit=max_tokens
+            )
 
             if not messages:
                 return
@@ -259,7 +342,11 @@ class DialecticAgent:
                 parent_category="dialectic",
                 session_id=self.session_id,
             ):
-                query_embedding = await embedding_client.embed(query)
+                # A long query (e.g. one quoting recent turns) can exceed the
+                # embedding cap; embed its leading part rather than skip prefetch.
+                query_embedding = await embedding_client.embed(
+                    embedding_client.truncate_to_token_limit(query)
+                )
 
             # Prefetched conclusions never pass through the tool executor, so
             # they are recorded here or not at all -- and on a query that
@@ -386,9 +473,14 @@ class DialecticAgent:
 
         prefetched_observations = await self._prefetch_relevant_observations(query)
 
+        # Today's date, so "this week" or "the most recent" count back from the
+        # time the question is asked: the caller's as_of, else now. It goes with
+        # the query, not in the system prompt, which is the cached prefix.
+        today = _utc_date(self.as_of or _utc_now())
+        asked = f"Query: {query}\nToday's date: {today:%Y-%m-%d} (UTC)"
         if prefetched_observations:
             user_content = (
-                f"Query: {query}\n\n"
+                f"{asked}\n\n"
                 f"## {self._prefetch_heading()}\n"
                 f"{self._prefetch_intro()}\n\n"
                 f"{prefetched_observations}"
@@ -397,7 +489,11 @@ class DialecticAgent:
                 task_name, "prefetched_observations", prefetched_observations, "blob"
             )
         else:
-            user_content = f"Query: {query}"
+            user_content = asked
+
+        brief = await self._pair_brief()
+        if brief:
+            user_content = f"{user_content}\n\n{brief}"
 
         self.messages.append({"role": "user", "content": user_content})
 
@@ -469,6 +565,9 @@ class DialecticAgent:
         thinking_content: str | None,
         iterations: int,
         hit_input_token_cap: bool = False,
+        hit_iteration_limit: bool = False,
+        iteration_limit: int | None = None,
+        budget_line_enabled: bool = False,
     ) -> None:
         """
         Log metrics common to both streaming and non-streaming responses.
@@ -485,6 +584,10 @@ class DialecticAgent:
             tool_calls_count: Number of tool calls made
             thinking_content: Thinking trace content (if any)
             iterations: Number of iterations in the tool execution loop
+            hit_input_token_cap: Whether an iteration's input exceeded the cap
+            hit_iteration_limit: Whether the tool loop ran out of iterations
+            iteration_limit: Tool-iteration limit this query was given
+            budget_line_enabled: Whether the model was shown its remaining budget
         """
         accumulate_metric(task_name, "tool_calls", tool_calls_count, "count")
 
@@ -538,6 +641,9 @@ class DialecticAgent:
                 cache_read_tokens=cache_read_input_tokens or 0,
                 cache_creation_tokens=cache_creation_input_tokens or 0,
                 hit_input_token_cap=hit_input_token_cap,
+                hit_iteration_limit=hit_iteration_limit,
+                iteration_limit=iteration_limit,
+                budget_line_enabled=budget_line_enabled,
                 custom_instructions_tokens=estimate_tokens(
                     self.instructions.custom_instructions
                 ),
@@ -597,6 +703,7 @@ class DialecticAgent:
                     force_tools_until=self._force_tools_until(),
                     tool_executor=tool_executor,
                     max_tool_iterations=self._max_tool_iterations(level_settings),
+                    budget_line=self._budget_line(level_settings),
                     messages=self.messages,
                     max_input_tokens=settings.DIALECTIC.MAX_INPUT_TOKENS,
                     trace_name="dialectic_chat",
@@ -605,9 +712,13 @@ class DialecticAgent:
                     run=run,
                 ),
             )
-        except BaseException:
+        except BaseException as exc:
             if run is not None:
                 run.end(is_error=True)
+            if response_model is not None and isinstance(
+                exc, ValidationError | StructuredOutputError
+            ):
+                raise StructuredResponseError() from exc
             raise
 
         # With response_model, the backend parses content into a model
@@ -615,6 +726,14 @@ class DialecticAgent:
         content = response.content
         if isinstance(content, BaseModel):
             content = content.model_dump_json(by_alias=True)
+        elif response_model is not None:
+            # A backend that degrades instead of raising (json_object mode's
+            # empty answer or a refusal) hands back a plain string. The tool
+            # loop already retries those; this backstops any path that skips
+            # its check.
+            if run is not None:
+                run.end(is_error=True)
+            raise StructuredResponseError()
         if run is not None:
             run.end(output=content)
 
@@ -634,6 +753,9 @@ class DialecticAgent:
             thinking_content=response.thinking_content,
             iterations=response.iterations,
             hit_input_token_cap=response.hit_input_token_cap,
+            hit_iteration_limit=response.hit_iteration_limit,
+            iteration_limit=self._max_tool_iterations(level_settings),
+            budget_line_enabled=self._budget_line(level_settings) is not None,
         )
 
         return content
@@ -647,7 +769,8 @@ class DialecticAgent:
         The agent will:
         1. Receive the query
         2. Use tools to gather relevant context (non-streaming)
-        3. Stream the synthesized response
+        3. Stream the answer: as one chunk when the agent answers within its
+           tool budget, or as generated by the synthesis call at the limit
 
         Args:
             query: The question to answer about the peer
@@ -656,7 +779,7 @@ class DialecticAgent:
                 (chunks are raw text; no parsing happens on the stream path).
 
         Yields:
-            Chunks of the response text as they are generated
+            Chunks of the response text
         """
         telemetry = self._telemetry_context(track_name="Dialectic Agent Stream")
         tool_executor, task_name, run_id, start_time, run = await self._prepare_query(
@@ -692,6 +815,7 @@ class DialecticAgent:
                     force_tools_until=self._force_tools_until(),
                     tool_executor=tool_executor,
                     max_tool_iterations=self._max_tool_iterations(level_settings),
+                    budget_line=self._budget_line(level_settings),
                     messages=self.messages,
                     max_input_tokens=settings.DIALECTIC.MAX_INPUT_TOKENS,
                     trace_name="dialectic_chat",
@@ -728,4 +852,7 @@ class DialecticAgent:
             thinking_content=response.thinking_content,
             iterations=response.iterations,
             hit_input_token_cap=response.hit_input_token_cap,
+            hit_iteration_limit=response.hit_iteration_limit,
+            iteration_limit=self._max_tool_iterations(level_settings),
+            budget_line_enabled=self._budget_line(level_settings) is not None,
         )

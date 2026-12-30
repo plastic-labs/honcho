@@ -17,6 +17,18 @@ Two invariants this guards:
 from fastapi.routing import APIRoute
 
 from src.main import app
+from src.routers.tenants import require_tenant_api
+
+# The tenants router intentionally does NOT use require_auth: it runs the
+# above-tenant service-secret plane `require_tenant_api` instead (a JWT can't
+# carry a tenant claim before the tenant exists). See src/routers/tenants.py.
+EXPECTED_TENANT_API_ROUTES = {
+    ("POST", "/v3/tenants"),
+    ("GET", "/v3/tenants"),
+    ("GET", "/v3/tenants/{tenant_id}"),
+    ("PATCH", "/v3/tenants/{tenant_id}"),
+    ("DELETE", "/v3/tenants/{tenant_id}"),
+}
 
 # (method, path) pairs intentionally granting member peers read access. Adding a
 # route here is a deliberate security decision: it must be read-only. Never add
@@ -35,6 +47,10 @@ EXPECTED_MEMBER_READ_ROUTES = {
         "/v3/workspaces/{workspace_id}/sessions/{session_id}/peers/{peer_id}/config",
     ),
     ("POST", "/v3/workspaces/{workspace_id}/sessions/{session_id}/search"),
+    (
+        "GET",
+        "/v3/workspaces/{workspace_id}/sessions/{session_id}/receipts/{receipt_id}",
+    ),
 }
 
 # Unambiguously mutating methods. POST is intentionally excluded: this codebase
@@ -45,19 +61,71 @@ EXPECTED_MEMBER_READ_ROUTES = {
 MUTATING_METHODS = {"PUT", "PATCH", "DELETE"}
 
 
+# Named-scope keys support reads and ingestion, but never global data or scope
+# enrollment. Keep this separate from peer-member read authorization.
+EXPECTED_NAMED_SCOPE_ROUTES = {
+    ("POST", "/v3/workspaces/{workspace_id}/sessions"),
+    ("POST", "/v3/workspaces/{workspace_id}/peers/{peer_id}/chat"),
+    ("POST", "/v3/workspaces/{workspace_id}/peers/{peer_id}/representation"),
+    ("GET", "/v3/workspaces/{workspace_id}/sessions/{session_id}/context"),
+    ("GET", "/v3/workspaces/{workspace_id}/sessions/{session_id}/summaries"),
+    ("POST", "/v3/workspaces/{workspace_id}/sessions/{session_id}/search"),
+    ("GET", "/v3/workspaces/{workspace_id}/scopes/{scope_id}"),
+    ("GET", "/v3/workspaces/{workspace_id}/scopes/{scope_id}/status"),
+    ("POST", "/v3/workspaces/{workspace_id}/scopes/{scope_id}/sessions/list"),
+    ("POST", "/v3/workspaces/{workspace_id}/sessions/{session_id}/messages"),
+    ("POST", "/v3/workspaces/{workspace_id}/sessions/{session_id}/messages/"),
+    ("POST", "/v3/workspaces/{workspace_id}/sessions/{session_id}/messages/upload"),
+    ("POST", "/v3/workspaces/{workspace_id}/sessions/{session_id}/messages/list"),
+    (
+        "GET",
+        "/v3/workspaces/{workspace_id}/sessions/{session_id}/messages/{message_id}",
+    ),
+    (
+        "PUT",
+        "/v3/workspaces/{workspace_id}/sessions/{session_id}/messages/{message_id}",
+    ),
+    (
+        "GET",
+        "/v3/workspaces/{workspace_id}/sessions/{session_id}/receipts/{receipt_id}",
+    ),
+}
+
+
+def test_named_scope_routes_require_explicit_opt_in():
+    actual: set[tuple[str, str]] = set()
+    for route in app.routes:
+        if isinstance(route, APIRoute) and any(
+            getattr(call, "honcho_allow_scope", False)
+            for call in _auth_dependency_calls(route)
+        ):
+            actual.update(_method_path_pairs(route))
+    assert actual == EXPECTED_NAMED_SCOPE_ROUTES
+
+
 def _auth_dependency_calls(route: APIRoute):
     """Yield the callables of every honcho auth dependency attached to a route.
 
     `require_auth(...)` closures are tagged with `honcho_allow_member_read`, so a
     dependency is a honcho auth dependency iff its callable has that attribute.
-    Walks the dependant tree to cover both `dependencies=[Depends(...)]` and
-    parameter-level `Depends(...)`.
+    """
+    return (
+        call
+        for call in _all_dependency_calls(route)
+        if hasattr(call, "honcho_allow_member_read")
+    )
+
+
+def _all_dependency_calls(route: APIRoute):
+    """Yield the callable of every dependency attached to a route (auth or not).
+
+    Unlike `_auth_dependency_calls`, this does not filter on the require_auth tag,
+    so it can spot non-require_auth guards such as `require_tenant_api`.
     """
     stack = list(route.dependant.dependencies)
     while stack:
         dep = stack.pop()
-        if hasattr(dep.call, "honcho_allow_member_read"):
-            yield dep.call
+        yield dep.call
         stack.extend(dep.dependencies)
 
 
@@ -106,3 +174,23 @@ def test_every_message_route_requires_auth():
         assert any(_auth_dependency_calls(route)), (
             f"{route.methods} {route.path} has no auth dependency"
         )
+
+
+def test_tenant_api_routes_use_their_own_auth_plane():
+    """The require_tenant_api exemption is bounded and real: exactly the
+    allowlisted routes carry it, and none of them also carry require_auth (the two
+    auth planes must never mix). A tenants route added without require_tenant_api,
+    or require_tenant_api leaking onto another router, fails here."""
+    guarded: set[tuple[str, str]] = set()
+    for route in app.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        if require_tenant_api not in _all_dependency_calls(route):
+            continue
+        guarded.update(_method_path_pairs(route))
+        assert not any(_auth_dependency_calls(route)), (
+            f"{route.methods} {route.path} mixes require_tenant_api with "
+            "require_auth; the tenant registry is a separate auth plane"
+        )
+
+    assert guarded == EXPECTED_TENANT_API_ROUTES

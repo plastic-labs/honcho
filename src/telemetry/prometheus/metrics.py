@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from enum import Enum
-from typing import cast, final
+from typing import cast, final, get_args
 
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
@@ -21,6 +21,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from src.config import REASONING_LEVELS, settings
+from src.telemetry.tenant import TENANTLESS_CATEGORIES, current_tenant_id
 from src.utils.types import walk_subclasses
 
 disable_created_metrics()
@@ -46,9 +47,32 @@ class NamespacedHistogram(Histogram):
         return super().labels(**kwargs)  # type: ignore[return-value]
 
 
+class TenantScopedCounter(NamespacedCounter):
+    """A counter whose value is attributable to one tenant.
+
+    Injects ``tenant_id`` from the ambient tenant beside ``namespace`` (flag-off,
+    ``TENANT_ID``). Empty when neither is set: Prometheus treats
+    an empty label value as absent, so the flag-off series set is exactly the
+    pre-tenancy one, and the startup zero-init (which runs with nothing bound)
+    materializes the same children as before. Per-tenant children appear on first
+    event; the domain is unbounded and deliberately never pre-created.
+    """
+
+    def labels(self, **kwargs: str) -> TenantScopedCounter:
+        kwargs["tenant_id"] = current_tenant_id() or ""
+        # ai: cast rather than `# type: ignore` — NamespacedCounter.labels is annotated with its concrete class, so Self does not propagate
+        return cast(TenantScopedCounter, super().labels(**kwargs))
+
+
 class TokenTypes(Enum):
     INPUT = "input"
     OUTPUT = "output"
+
+
+class PaginationShimOutcomes(Enum):
+    FIRST = "first"
+    HIT = "hit"
+    MISS = "miss"
 
 
 class DeriverTaskTypes(Enum):
@@ -108,10 +132,10 @@ api_request_duration_seconds = NamespacedHistogram(
     buckets=(0.05, 0.1, 0.25, 0.5, 0.75, 1, 2, 5, 10, 20, 30, 60, 120),
 )
 
-messages_created_counter = NamespacedCounter(
+messages_created_counter = TenantScopedCounter(
     "messages_created",
     "Total messages created",
-    ["namespace", "workspace_name"],
+    ["namespace", "tenant_id", "workspace_name"],
 )
 
 embed_now_tasks_shed_counter = NamespacedCounter(
@@ -120,40 +144,110 @@ embed_now_tasks_shed_counter = NamespacedCounter(
     ["namespace"],
 )
 
+ingest_records_counter = NamespacedCounter(
+    "ingest_records",
+    "Records received through the ingest API, by outcome (created, duplicate, rejected) and, for rejected records, reason",
+    ["namespace", "outcome", "reason"],
+)
+
+pagination_offset_shim_counter = NamespacedCounter(
+    "pagination_offset_shim",
+    "Offset-paginated list requests served by the offset shim, by outcome: first (page 1, always a fresh query), hit (sought from a stored position) or miss (no stored position, so an OFFSET query)",
+    ["namespace", "outcome"],
+)
+
 embed_now_tasks_in_flight_gauge = NamespacedGauge(
     "embed_now_tasks_in_flight",
     "Immediate-embed background tasks currently in flight for this process",
     ["namespace"],
 )
 
-dialectic_calls_counter = NamespacedCounter(
+# Sized against GRAPH_MAX_CONCLUSIONS; see docs/v3/contributing/configuration.mdx
+graph_conclusions = NamespacedHistogram(
+    "graph_conclusions",
+    "Conclusions in each graph that GET /graph built",
+    ["namespace"],
+    buckets=(
+        1_000,
+        10_000,
+        50_000,
+        100_000,
+        200_000,
+        300_000,
+        500_000,
+        750_000,
+        1_000_000,
+    ),
+)
+
+graph_stage_seconds = NamespacedHistogram(
+    "graph_stage_seconds",
+    "Seconds each stage of GET /graph took: probe (the size check), wait (for "
+    + "another graph build in this process), db, build and encode",
+    ["namespace", "stage"],
+    buckets=(0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30, 60, 120),
+)
+
+graph_refused_counter = NamespacedCounter(
+    "graph_refused",
+    "GET /graph requests refused because the graph has more than "
+    + "GRAPH_MAX_CONCLUSIONS conclusions",
+    ["namespace"],
+)
+
+graph_busy_counter = NamespacedCounter(
+    "graph_busy",
+    "GET /graph requests answered 429 because GRAPH_MAX_WAITING requests were "
+    + "already waiting for a graph build in this process",
+    ["namespace"],
+)
+
+dialectic_calls_counter = TenantScopedCounter(
     "dialectic_calls",
     "Total dialectic calls",
-    ["namespace", "workspace_name", "reasoning_level"],
+    ["namespace", "tenant_id", "workspace_name", "reasoning_level"],
 )
 
-deriver_queue_items_processed_counter = NamespacedCounter(
+deriver_queue_items_processed_counter = TenantScopedCounter(
     "deriver_queue_items_processed",
     "Total deriver queue items processed",
-    ["namespace", "workspace_name", "task_type"],
+    ["namespace", "tenant_id", "workspace_name", "task_type"],
 )
 
-deriver_tokens_processed_counter = NamespacedCounter(
+deriver_tokens_processed_counter = TenantScopedCounter(
     "deriver_tokens_processed",
     "Total tokens processed by the deriver",
-    ["namespace", "task_type", "token_type", "component"],
+    ["namespace", "tenant_id", "task_type", "token_type", "component"],
 )
 
-dialectic_tokens_processed_counter = NamespacedCounter(
+SUMMARY_REJECTION_DEGENERATE = "degenerate_repetition"
+SUMMARY_REJECTION_CONTENT_FILTERED = "content_filtered"
+
+summary_rejections_counter = NamespacedCounter(
+    "summary_rejections",
+    "Total summaries rejected by validation before persistence",
+    ["namespace", "summary_type", "reason"],
+)
+
+dialectic_tokens_processed_counter = TenantScopedCounter(
     "dialectic_tokens_processed",
     "Total tokens processed by the dialectic",
-    ["namespace", "token_type", "component", "reasoning_level"],
+    ["namespace", "tenant_id", "token_type", "component", "reasoning_level"],
 )
 
-dreamer_tokens_processed_counter = NamespacedCounter(
+dreamer_tokens_processed_counter = TenantScopedCounter(
     "dreamer_tokens_processed",
     "Total tokens processed by the dreamer",
-    ["namespace", "specialist_name", "token_type"],
+    ["namespace", "tenant_id", "specialist_name", "token_type"],
+)
+
+# The organizer decisions a model makes: which accounts are one person.
+ORGANIZER_DECISIONS = ("identity",)
+
+organizer_tokens_processed_counter = TenantScopedCounter(
+    "organizer_tokens_processed",
+    "Total tokens the auto-workspace organizer's models spent, every call counted",
+    ["namespace", "tenant_id", "decision", "token_type"],
 )
 
 # CloudEvents emitter health metrics. Split intentional (sampled out) vs unintentional
@@ -176,6 +270,17 @@ telemetry_events_dropped_counter = NamespacedCounter(
     ["namespace", "reason"],
 )
 
+# region ai
+# Emitted under MULTI_TENANT with no tenant bound, outside the categories that are
+# tenant-less by construction. Non-zero means an emit site runs outside its bind
+# scope. The event still ships, without a tenant attribute.
+# endregion
+telemetry_events_untenanted_counter = NamespacedCounter(
+    "telemetry_events_untenanted",
+    "CloudEvents emitted under MULTI_TENANT without a bound tenant",
+    ["namespace", "type"],
+)
+
 telemetry_buffer_size_gauge = NamespacedGauge(
     "telemetry_buffer_size",
     "Current size of the CloudEvents emitter buffer",
@@ -186,16 +291,24 @@ telemetry_buffer_size_gauge = NamespacedGauge(
 # (sync_state='pending').
 # region ai
 # Distinct from embed_now_tasks_in_flight (in-flight fast-path work in the API
-# process) — this is the durable, DB-wide backlog the reconciler drains. Every
-# deriver replica refreshes it on its own timer from
-# ReconcilerScheduler._scheduler_loop, so replicas disagree by at most one interval.
-# Service-wide, not per-process — hence the help string's "never sum()".
+# process) — this is the durable, DB-wide backlog the reconciler drains. Set only
+# by DeriverMetricsPoller in API processes, each on its own timer; deriver pods
+# export no series. Service-wide, not per-process — hence the help string's
+# "never sum()".
 # endregion
 message_embeddings_pending_gauge = NamespacedGauge(
     "message_embeddings_pending",
     "MessageEmbedding rows awaiting embedding (sync_state='pending'). "
-    + "Service-wide DB count, reported independently by every replica — "
-    + "aggregate with max() or avg(), never sum()",
+    + "Service-wide DB count, reported independently by every API replica — "
+    + "aggregate with max(), never sum()",
+    ["namespace"],
+)
+
+ingest_records_pending_gauge = NamespacedGauge(
+    "ingest_records_pending",
+    "Ingest records committed but not yet turned into queue work. "
+    + "Service-wide DB count, reported independently by every API replica — "
+    + "aggregate with max(), never sum()",
     ["namespace"],
 )
 
@@ -231,6 +344,48 @@ deriver_queue_work_units_eligible_gauge = NamespacedGauge(
     ["namespace"],
 )
 
+deriver_queue_work_units_excluded_gauge = NamespacedGauge(
+    "deriver_queue_work_units_excluded",
+    "Work units a deriver would claim but for their tenant being excluded, so "
+    + "nothing will pick them up. Disjoint from deriver_queue_work_units_eligible. "
+    + "Service-wide DB count, reported independently by every API replica — "
+    + "aggregate with max() or avg(), never sum()",
+    ["namespace"],
+)
+
+deriver_queue_work_units_excluded_by_tenant_gauge = NamespacedGauge(
+    "deriver_queue_work_units_excluded_by_tenant",
+    "Work units no deriver will claim because this tenant's derivation is paused. "
+    + "A series exists only while the tenant is paused and has backlog; it is the "
+    + "per-tenant breakdown of deriver_queue_work_units_excluded. Service-wide DB "
+    + "count, reported independently by every API replica — aggregate with max() "
+    + "or avg(), never sum()",
+    ["namespace", "tenant_id"],
+)
+
+tenant_purge_oldest_pending_age_seconds_gauge = NamespacedGauge(
+    "tenant_purge_oldest_pending_age_seconds",
+    "Seconds since the oldest still-pending tenant deletion was requested "
+    + "(0 when none is pending), refreshed by every deriver's reconciler "
+    + "scheduler. Alert on this before a deletion deadline is missed",
+    ["namespace"],
+)
+
+tenant_purge_failures_counter = NamespacedCounter(
+    "tenant_purge_failures",
+    "Tenant purge attempts that raised, counted once per tenant per reconciler "
+    + "cycle; the next cycle retries the tenant",
+    ["namespace"],
+)
+
+deriver_paused_tenants_gauge = NamespacedGauge(
+    "deriver_paused_tenants",
+    "Tenants whose derivation is paused in the registry, read on the "
+    + "backlog-metrics poll. Every API replica reports the whole set — aggregate "
+    + "with max(), never sum()",
+    ["namespace"],
+)
+
 deriver_queue_work_units_claimed_gauge = NamespacedGauge(
     "deriver_queue_work_units_claimed",
     "Work units held by a claim refreshed inside the stale timeout, so work is "
@@ -252,6 +407,16 @@ deriver_queue_oldest_pending_age_seconds_gauge = NamespacedGauge(
     "Age of the oldest unprocessed queue row, 0 when the queue is empty. "
     + "Service-wide DB value, reported independently by every API replica — "
     + "aggregate with max() or avg(), never sum()",
+    ["namespace"],
+)
+
+deriver_effective_worker_cap_gauge = NamespacedGauge(
+    "deriver_effective_worker_cap",
+    "Per-process worker concurrency after the DB-pool headroom derivation — "
+    + "min(DERIVER_WORKERS, max(1, floor(WORKERS_PER_POOL_CONNECTION * pool "
+    + "capacity))). Genuinely per-replica: sum() across deriver replicas is "
+    + "total fleet worker capacity; min() below DERIVER_WORKERS means some "
+    + "replica's pool, not config, is the binding cap",
     ["namespace"],
 )
 
@@ -358,11 +523,52 @@ class PrometheusMetrics:
         except Exception as e:
             self._handle_metric_error("record_embed_now_task_shed", e)
 
+    def record_ingest_records(self, *, outcome: str, reason: str, count: int) -> None:
+        """Count ingest records by outcome; `reason` is "" unless rejected."""
+        try:
+            ingest_records_counter.labels(outcome=outcome, reason=reason).inc(count)
+        except Exception as e:
+            self._handle_metric_error("record_ingest_records", e)
+
+    def record_pagination_offset_shim(self, outcome: PaginationShimOutcomes) -> None:
+        try:
+            pagination_offset_shim_counter.labels(outcome=outcome.value).inc()
+        except Exception as e:
+            self._handle_metric_error("record_pagination_offset_shim", e)
+
+    def record_graph_built(
+        self, *, conclusions: int, stages: Mapping[str, float]
+    ) -> None:
+        try:
+            graph_conclusions.labels().observe(conclusions)
+            for stage, seconds in stages.items():
+                graph_stage_seconds.labels(stage=stage).observe(seconds)
+        except Exception as e:
+            self._handle_metric_error("record_graph_built", e)
+
+    def record_graph_refused(self) -> None:
+        try:
+            graph_refused_counter.labels().inc()
+        except Exception as e:
+            self._handle_metric_error("record_graph_refused", e)
+
+    def record_graph_busy(self) -> None:
+        try:
+            graph_busy_counter.labels().inc()
+        except Exception as e:
+            self._handle_metric_error("record_graph_busy", e)
+
     def set_embed_now_tasks_in_flight(self, count: int) -> None:
         try:
             embed_now_tasks_in_flight_gauge.labels().set(count)
         except Exception as e:
             self._handle_metric_error("set_embed_now_tasks_in_flight", e)
+
+    def set_deriver_effective_worker_cap(self, count: int) -> None:
+        try:
+            deriver_effective_worker_cap_gauge.labels().set(count)
+        except Exception as e:
+            self._handle_metric_error("set_deriver_effective_worker_cap", e)
 
     def record_dialectic_call(
         self,
@@ -410,6 +616,14 @@ class PrometheusMetrics:
         except Exception as e:
             self._handle_metric_error("record_deriver_tokens", e)
 
+    def record_summary_rejection(self, *, summary_type: str, reason: str) -> None:
+        try:
+            summary_rejections_counter.labels(
+                summary_type=summary_type, reason=reason
+            ).inc()
+        except Exception as e:
+            self._handle_metric_error("record_summary_rejection", e)
+
     def record_dialectic_tokens(
         self,
         *,
@@ -442,6 +656,16 @@ class PrometheusMetrics:
         except Exception as e:
             self._handle_metric_error("record_dreamer_tokens", e)
 
+    def record_organizer_tokens(
+        self, *, count: int, decision: str, token_type: str
+    ) -> None:
+        try:
+            organizer_tokens_processed_counter.labels(
+                decision=decision, token_type=token_type
+            ).inc(count)
+        except Exception as e:
+            self._handle_metric_error("record_organizer_tokens", e)
+
     def record_telemetry_event_emitted(self, *, event_type: str) -> None:
         try:
             telemetry_events_emitted_counter.labels(type=event_type).inc()
@@ -460,6 +684,12 @@ class PrometheusMetrics:
             telemetry_events_dropped_counter.labels(reason=reason).inc()
         except Exception as e:
             self._handle_metric_error("record_telemetry_event_dropped", e)
+
+    def record_telemetry_event_untenanted(self, *, event_type: str) -> None:
+        try:
+            telemetry_events_untenanted_counter.labels(type=event_type).inc()
+        except Exception as e:
+            self._handle_metric_error("record_telemetry_event_untenanted", e)
 
     def _touch(self, counter: NamespacedCounter, **labels: str) -> None:
         """Pre-create a counter child series at 0 without incrementing it."""
@@ -538,8 +768,8 @@ class PrometheusMetrics:
         #    replica count. Scale-preserving aggregations (``max()``, ``avg()``,
         #    quantiles) ARE correct, but only while the witnesses disagree by a bounded
         #    amount — which requires every instance to refresh on its own timer (see
-        #    ``message_embeddings_pending``, refreshed per replica from
-        #    ``ReconcilerScheduler._scheduler_loop``). A bucket-3 metric that cannot
+        #    ``message_embeddings_pending``, refreshed per API replica by
+        #    ``DeriverMetricsPoller``). A bucket-3 metric that cannot
         #    meet that bar does not belong in the app at all — it belongs in an exporter
         #    that yields exactly one series.
         #
@@ -563,6 +793,22 @@ class PrometheusMetrics:
             self._touch(telemetry_events_emitted_counter, type=event_type)
         for event_type in HIGH_VOLUME_EVENT_TYPES:
             self._touch(telemetry_events_sampled_out_counter, type=event_type)
+        # region ai
+        # Untenanted: every type that CAN carry a tenant, and only under MULTI_TENANT,
+        # the one mode that can increment it. Flag-off instances and the tenant-less
+        # categories are excluded on purpose: a permanently-0 series for a counter
+        # that never increments would be the fabrication the docstring above rules out.
+        # endregion
+        if settings.MULTI_TENANT:
+            from src.telemetry.events.base import BaseEvent
+
+            for event_cls in walk_subclasses(BaseEvent):
+                event_type_value = getattr(event_cls, "_event_type", None)
+                if event_type_value is None:
+                    continue
+                if event_cls.category() in TENANTLESS_CATEGORIES:
+                    continue
+                self._touch(telemetry_events_untenanted_counter, type=event_type_value)
         self.set_telemetry_buffer_size(size=0)
 
         if instance_type == "api":
@@ -577,14 +823,30 @@ class PrometheusMetrics:
                     )
             # ai: embed_now fast path runs as an API-process background task
             self._touch(embed_now_tasks_shed_counter)
+            self._touch(graph_refused_counter)
+            self._touch(graph_busy_counter)
+            # The ingest route runs in the API process: every outcome, and every
+            # rejection reason for the rejected outcome.
+            from src.schemas.api import IngestRejectionReason
+
+            self._touch(ingest_records_counter, outcome="created", reason="")
+            self._touch(ingest_records_counter, outcome="duplicate", reason="")
+            for reason in get_args(IngestRejectionReason):
+                self._touch(ingest_records_counter, outcome="rejected", reason=reason)
             self.set_embed_now_tasks_in_flight(0)
+            # ai: only processes that can take the shim path emit it (see src/utils/pagination.py)
+            if settings.CACHE.ENABLED and settings.CACHE.PAGINATION_OFFSET_SHIM:
+                for outcome in PaginationShimOutcomes:
+                    self._touch(pagination_offset_shim_counter, outcome=outcome.value)
 
             self.set_deriver_metrics()
             self.set_deriver_outstanding_work(seconds=0)
             self.set_dreams_due(count=0)
+            # ai: flag-off this process never emits it, so no series is fabricated
+            if settings.MULTI_TENANT:
+                self.set_paused_tenants(count=0)
 
             if settings.DERIVER.SCHEDULER == "api":
-                self.set_message_embeddings_pending(count=0)
                 self._initialize_backfill_pending()
 
         elif instance_type == "deriver":
@@ -612,8 +874,25 @@ class PrometheusMetrics:
                         specialist_name=specialist.name,
                         token_type=token_type.value,
                     )
-            # ai: init at 0 so the gauge is visible before its first per-replica refresh
-            self.set_message_embeddings_pending(count=0)
+            # organizer tokens: decision x token_type (the organize task runs here).
+            for decision in ORGANIZER_DECISIONS:
+                for token_type in TokenTypes:
+                    self._touch(
+                        organizer_tokens_processed_counter,
+                        decision=decision,
+                        token_type=token_type.value,
+                    )
+            # summary rejections: summary_type x reason.
+            for summary_type in ("short", "long"):
+                for reason in (
+                    SUMMARY_REJECTION_DEGENERATE,
+                    SUMMARY_REJECTION_CONTENT_FILTERED,
+                ):
+                    self._touch(
+                        summary_rejections_counter,
+                        summary_type=summary_type,
+                        reason=reason,
+                    )
             if settings.DERIVER.SCHEDULER == "deriver":
                 self._initialize_backfill_pending()
 
@@ -630,12 +909,6 @@ class PrometheusMetrics:
         except Exception as e:
             self._handle_metric_error("set_telemetry_buffer_size", e)
 
-    def set_message_embeddings_pending(self, *, count: int) -> None:
-        try:
-            message_embeddings_pending_gauge.labels().set(count)
-        except Exception as e:
-            self._handle_metric_error("set_message_embeddings_pending", e)
-
     def set_backfill_pending(self, *, task: str, count: int) -> None:
         try:
             backfill_pending_gauge.labels(task=task).set(count)
@@ -646,14 +919,28 @@ class PrometheusMetrics:
         self,
         *,
         eligible_work_units: int = 0,
+        excluded_work_units: int = 0,
+        excluded_work_units_by_tenant: Mapping[str, int] | None = None,
         claimed_work_units: int = 0,
         pending_items: int = 0,
         oldest_pending_age_seconds: float = 0.0,
         embeddings_pending: int = 0,
         embeddings_pending_due: int = 0,
+        ingest_pending: int = 0,
     ) -> None:
         try:
             deriver_queue_work_units_eligible_gauge.labels().set(eligible_work_units)
+            deriver_queue_work_units_excluded_gauge.labels().set(excluded_work_units)
+            # region ai
+            # Rebuilt from scratch each pass: a tenant that resumed (or drained)
+            # must lose its series, or the dashboard shows a pause that ended.
+            # Gauge.clear() drops every child, so the set is exactly this pass's.
+            # endregion
+            deriver_queue_work_units_excluded_by_tenant_gauge.clear()
+            for tenant_id, count in (excluded_work_units_by_tenant or {}).items():
+                deriver_queue_work_units_excluded_by_tenant_gauge.labels(
+                    tenant_id=tenant_id
+                ).set(count)
             deriver_queue_work_units_claimed_gauge.labels().set(claimed_work_units)
             deriver_queue_items_pending_gauge.labels().set(pending_items)
             deriver_queue_oldest_pending_age_seconds_gauge.labels().set(
@@ -661,8 +948,27 @@ class PrometheusMetrics:
             )
             message_embeddings_pending_gauge.labels().set(embeddings_pending)
             message_embeddings_pending_due_gauge.labels().set(embeddings_pending_due)
+            ingest_records_pending_gauge.labels().set(ingest_pending)
         except Exception as e:
             self._handle_metric_error("set_deriver_metrics", e)
+
+    def set_tenant_purge_oldest_pending_age(self, *, seconds: float) -> None:
+        try:
+            tenant_purge_oldest_pending_age_seconds_gauge.labels().set(seconds)
+        except Exception as e:
+            self._handle_metric_error("set_tenant_purge_oldest_pending_age", e)
+
+    def record_tenant_purge_failure(self) -> None:
+        try:
+            tenant_purge_failures_counter.labels().inc()
+        except Exception as e:
+            self._handle_metric_error("record_tenant_purge_failure", e)
+
+    def set_paused_tenants(self, *, count: int) -> None:
+        try:
+            deriver_paused_tenants_gauge.labels().set(count)
+        except Exception as e:
+            self._handle_metric_error("set_paused_tenants", e)
 
     def set_deriver_outstanding_work(self, *, seconds: float) -> None:
         try:

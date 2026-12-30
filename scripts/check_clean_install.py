@@ -18,6 +18,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 PACKAGES = {"sdk": "sdks/python", "cli": "honcho-cli"}
+# The other local package each install needs. Between releases the CLI may use SDK
+# code that isn't on PyPI yet, so it's installed against this checkout's SDK.
+COMPANIONS = {"cli": "sdk", "sdk-cli": "cli"}
 
 
 def run(args: list[str], *, cwd: Path, env: dict[str, str]) -> None:
@@ -117,14 +120,14 @@ def main() -> None:
         shutil.copy2(REPO / "scripts" / "smoke_installed_package.py", smoke)
         package = "sdk" if args.package == "sdk-cli" else args.package
         metadata, archives = build(package, root, env)
-        cli_metadata: dict[str, str] | None = None
-        cli_archives: list[Path] = []
-        if args.package == "sdk-cli":
+        companion_metadata: dict[str, str] | None = None
+        companion_archives: list[Path] = []
+        if companion := COMPANIONS.get(args.package):
             shutil.rmtree(root / "sources")
-            cli_metadata, cli_archives = build("cli", root, env)
+            companion_metadata, companion_archives = build(companion, root, env)
         if args.artifacts:
             args.artifacts.mkdir(parents=True, exist_ok=True)
-            for archive in archives + cli_archives:
+            for archive in archives + companion_archives:
                 shutil.copy2(archive, args.artifacts / archive.name)
         # A source tree must not be available even accidentally at smoke time.
         shutil.rmtree(root / "sources")
@@ -139,16 +142,18 @@ def main() -> None:
             python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
             requirement = str(archive)
             constraints: list[str] = []
-            if cli_metadata is not None:
+            if args.package == "sdk-cli":
                 requirement += "[cli]"
-                cli_archive = next(
-                    a for a in cli_archives if a.suffix == archive.suffix
+            if companion_metadata is not None:
+                companion_archive = next(
+                    a for a in companion_archives if a.suffix == archive.suffix
                 )
-                constraint = root / "cli-constraint.txt"
-                # A constraint selects our CLI artifact only if the SDK extra
-                # actually depends on it; it must not install a missing extra.
+                constraint = root / "companion-constraint.txt"
+                # A constraint selects our artifact only if the package actually
+                # depends on it; it must not install a missing dependency.
                 constraint.write_text(
-                    f"honcho-cli @ {cli_archive.as_uri()}\n", encoding="utf-8"
+                    f"{companion_metadata['name']} @ {companion_archive.as_uri()}\n",
+                    encoding="utf-8",
                 )
                 constraints = ["--constraint", str(constraint)]
             run(
@@ -170,47 +175,14 @@ def main() -> None:
                 cwd=working,
                 env=env,
             )
-            if cli_metadata is not None:
-                run(
-                    [str(python), "-I", str(smoke), "cli", cli_metadata["version"]],
-                    cwd=working,
-                    env=env,
-                )
-            if args.package == "cli":
-                # Install test tools only after proving the base wheel works.
-                tests = root / f"tests-{kind}"
-                shutil.copytree(
-                    REPO / "honcho-cli" / "tests",
-                    tests,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-                )
-                config = root / "pytest.ini"
-                config.write_text("[pytest]\n", encoding="utf-8")
-                run(
-                    [
-                        "uv",
-                        "pip",
-                        "install",
-                        "--python",
-                        str(python),
-                        "pytest",
-                        "pytest-mock",
-                    ],
-                    cwd=working,
-                    env=env,
-                )
+            if args.package == "sdk-cli" and companion_metadata is not None:
                 run(
                     [
                         str(python),
                         "-I",
-                        "-m",
-                        "pytest",
-                        "-c",
-                        str(config),
-                        "--confcutdir",
-                        str(tests),
-                        str(tests),
-                        "-q",
+                        str(smoke),
+                        "cli",
+                        companion_metadata["version"],
                     ],
                     cwd=working,
                     env=env,

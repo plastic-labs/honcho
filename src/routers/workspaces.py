@@ -1,25 +1,43 @@
 """FastAPI routes for workspace resources and workspace-scoped operations."""
 
+import asyncio
 import logging
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Response
-from fastapi.responses import StreamingResponse
-from fastapi_pagination import Page
-from fastapi_pagination.ext.sqlalchemy import apaginate
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi_pagination.bases import AbstractParams
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models, schemas
 from src.config import settings
+from src.crud.ingest_dry_run import end_dry_run
 from src.crud.message import get_peer_session_names
-from src.dependencies import db, read_db, tracked_db
+from src.crud.outline import get_outline_rows
+from src.dependencies import DeletionDryRun, db, read_db, tracked_db
 from src.deriver.enqueue import enqueue_deletion, enqueue_dream
 from src.dialectic.chat import workspace_chat, workspace_chat_stream
-from src.exceptions import AuthenticationException, ValidationException
+from src.exceptions import (
+    AuthenticationException,
+    ConflictException,
+    ValidationException,
+)
 from src.security import JWTParams, require_auth
 from src.telemetry import prometheus_metrics
 from src.utils.evidence import EvidenceAccumulator
 from src.utils.filter import MAX_SESSION_ALLOWLIST_ENTRIES
+from src.utils.outline import (
+    OutlineRows,
+    build_default_outline,
+    build_full_outline,
+)
+from src.utils.pagination import (
+    CursorPage,
+    Page,
+    paginate_offset_or_cursor,
+    pagination_params,
+)
 from src.utils.schema_conversion import json_response_schema_to_pydantic
 from src.utils.scopes import validate_scope_read_option
 from src.utils.search import search
@@ -33,7 +51,22 @@ router = APIRouter(
 )
 
 
-@router.post("", response_model=schemas.Workspace)
+@router.post(
+    "",
+    response_model=schemas.Workspace,
+    responses={
+        409: {
+            "model": schemas.ErrorResponse,
+            "description": "`auto: true` was sent for an existing workspace that"
+            + " isn't an auto workspace",
+        },
+        405: {
+            "model": schemas.ErrorResponse,
+            "description": "`auto: true` was sent and auto workspaces are off on"
+            + " this server",
+        },
+    },
+)
 async def get_or_create_workspace(
     response: Response,
     workspace: schemas.WorkspaceCreate = Body(
@@ -47,6 +80,10 @@ async def get_or_create_workspace(
 
     If workspace_id is provided as a query parameter, it uses that (must match JWT workspace_id).
     Otherwise, it uses the workspace_id from the JWT.
+
+    `auto: true` creates an auto workspace, which the ingest API writes to. Only
+    a new workspace can be made auto, and only on a server that turns auto
+    workspaces on (`EXPERIMENTAL_AUTO_WORKSPACES_ENABLED`).
     """
     # If workspace_id provided in query, check if it matches jwt or user is admin
     if workspace.name:
@@ -69,7 +106,7 @@ async def get_or_create_workspace(
 
 @router.post(
     "/list",
-    response_model=Page[schemas.Workspace],
+    response_model=Page[schemas.Workspace] | CursorPage[schemas.Workspace],
     dependencies=[Depends(require_auth(admin=True))],
 )
 async def get_all_workspaces(
@@ -77,6 +114,7 @@ async def get_all_workspaces(
         None, description="Filtering and pagination options for the workspaces list"
     ),
     reverse: bool = Query(False, description="Whether to reverse the order of results"),
+    params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
 ):
     """Get all Workspaces, paginated with optional filters."""
@@ -86,9 +124,10 @@ async def get_all_workspaces(
         if filter_param == {}:
             filter_param = None
 
-    return await apaginate(
+    return await paginate_offset_or_cursor(
         db,
         await crud.get_all_workspaces(filters=filter_param, reverse=reverse),
+        params,
     )
 
 
@@ -104,7 +143,11 @@ async def update_workspace(
     ),
     db: AsyncSession = db,
 ):
-    """Update Workspace metadata and/or configuration."""
+    """Replace supplied Workspace metadata and/or configuration.
+
+    An empty configuration object clears explicit settings. Omitted or null fields
+    remain unchanged.
+    """
     # ResourceNotFoundException will be caught by global handler if workspace not found
     honcho_workspace = await crud.update_workspace(
         db, workspace_name=workspace_id, workspace=workspace
@@ -115,10 +158,18 @@ async def update_workspace(
 @router.delete(
     "/{workspace_id}",
     status_code=202,
+    responses={
+        200: {"model": schemas.DeletionPreview, "description": "Dry run"},
+        409: {
+            "model": schemas.ErrorResponse | schemas.DeletionConflictPreview,
+            "description": "Active sessions remain. A dry run's body also carries `preview`",
+        },
+    },
     dependencies=[Depends(require_auth(workspace_name="workspace_id"))],
 )
 async def delete_workspace(
     workspace_id: str = Path(...),
+    dry_run: DeletionDryRun = False,
     db: AsyncSession = db,
 ):
     """
@@ -130,9 +181,28 @@ async def delete_workspace(
     Delete all sessions first, then delete the workspace.
 
     This action cannot be undone.
+
+    With `dry_run=true`, nothing is deleted and the response counts what would be.
+    While active sessions remain that is still a 409, with the counts in `preview`.
     """
     # Verify workspace exists
     await crud.get_workspace(db, workspace_name=workspace_id)
+
+    if dry_run:
+        conflict: ConflictException | None = None
+        try:
+            await crud.check_no_active_sessions(db, workspace_name=workspace_id)
+        except ConflictException as e:
+            conflict = e
+        preview = await crud.preview_workspace_deletion(db, workspace_id)
+        if conflict is not None:
+            body = schemas.DeletionConflictPreview(
+                detail=conflict.detail, preview=preview
+            )
+            return JSONResponse(
+                body.model_dump(mode="json", exclude_none=True), status_code=409
+            )
+        return JSONResponse(preview.model_dump(mode="json", exclude_none=True))
 
     # Check for active sessions before accepting
     await crud.check_no_active_sessions(db, workspace_name=workspace_id)
@@ -225,6 +295,45 @@ async def get_queue_status(
         raise HTTPException(status_code=400, detail=str(e)) from e
 
 
+def _outline_json(workspace_id: str, rows: OutlineRows, now: datetime, full: bool):
+    build = build_full_outline if full else build_default_outline
+    return build(workspace_id, rows, now).model_dump_json()
+
+
+@router.get(
+    "/{workspace_id}/outline",
+    response_model=schemas.WorkspaceOutline,
+    dependencies=[Depends(require_auth(workspace_name="workspace_id"))],
+)
+async def get_workspace_outline(
+    workspace_id: str = Path(...),
+    full: bool = Query(
+        False,
+        description="Return every peer, scope and session, with every participant and"
+        + " exact times, instead of the most recent ones that fit in a prompt. A"
+        + " workspace with more than 100,000 of them in total is refused with a 422.",
+    ),
+):
+    """
+    Get an outline of a workspace: a short text map of who and what is in it.
+
+    `content` is ready to put in an agent's prompt. It lists the most recently active
+    peers, scopes and sessions in about 500 tokens, and counts the rest. The same rows
+    are returned as data. An outline holds IDs, counts and times, never message
+    content, and is made without an LLM call.
+
+    It names everyone in the workspace, so it needs a workspace or admin key, and an
+    agent that talks to your end users shouldn't be given it.
+    """
+    now = datetime.now(UTC)
+    async with tracked_db("workspace_outline", read_only=True) as db:
+        rows = await get_outline_rows(db, workspace_id, now=now, full=full)
+    # A full outline can be several megabytes, so it is built off the event loop and
+    # sent as it is, without FastAPI validating and encoding it again.
+    body = await asyncio.to_thread(_outline_json, workspace_id, rows, now, full)
+    return Response(body, media_type="application/json")
+
+
 @router.post(
     "/{workspace_id}/schedule_dream",
     status_code=204,
@@ -261,6 +370,22 @@ async def schedule_dream(
     # transaction as the queue insert. Nothing expensive happens before it here, so
     # no early duplicate is needed.
 
+    # A dream scheduled by hand ends an auto workspace's dry run before it's
+    # queued. The scope check runs first here, so a refused dream doesn't end
+    # it; enqueue_dream checks again with the insert (a peer flagged as a scope
+    # in between has ended the dry run for nothing, which is harmless).
+    async with tracked_db("dream_dry_run") as dry_run_db:
+        await crud.reject_scope_observed(
+            dry_run_db,
+            workspace_id,
+            [observed],
+            action=(
+                "No representation is formed of a scope, so a scope cannot be the"
+                " observed peer of a dream."
+            ),
+        )
+        seen_workspace_id = await end_dry_run(dry_run_db, workspace_id)
+
     await enqueue_dream(
         workspace_id,
         observer=observer,
@@ -275,6 +400,7 @@ async def schedule_dream(
         # analytics joins on `trigger_reason`.
         trigger_reason="manual",
         delay_reason="immediate",
+        expected_workspace_id=seen_workspace_id,
     )
 
     logger.info(
@@ -358,6 +484,7 @@ async def chat(
                     response_model=response_model,
                     session_allowlist=session_allowlist,
                     evidence=evidence,
+                    as_of=options.as_of,
                 ),
                 evidence,
             ),
@@ -372,6 +499,7 @@ async def chat(
         response_model=response_model,
         session_allowlist=session_allowlist,
         evidence=evidence,
+        as_of=options.as_of,
     )
     return schemas.DialecticResponse(
         content=response if response else None,

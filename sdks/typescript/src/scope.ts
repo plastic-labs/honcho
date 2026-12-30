@@ -3,6 +3,7 @@ import type { HonchoHTTPClient } from './http/client'
 import { Page } from './pagination'
 import { Session } from './session'
 import type {
+  CursorPageResponse,
   PageResponse,
   ScopeStatusResponse,
   SessionResponse,
@@ -72,6 +73,7 @@ export class Scope {
   private _http: HonchoHTTPClient
   private _metadata?: Record<string, unknown>
   private _createdAt?: string
+  private _sessionCount?: number
   private _ensureWorkspace: () => Promise<void>
 
   /**
@@ -90,6 +92,15 @@ export class Scope {
   }
 
   /**
+   * How many sessions were in this scope when it was listed. Only set on
+   * scopes returned by `honcho.scopes({ includeSessionCount: true })`, and not
+   * refreshed afterwards; undefined otherwise.
+   */
+  get sessionCount(): number | undefined {
+    return this._sessionCount
+  }
+
+  /**
    * Initialize a new Scope. **Do not call this directly, use the client.scope() method instead.**
    *
    * @param id - Unprefixed scope name, unique within the workspace
@@ -98,6 +109,7 @@ export class Scope {
    * @param metadata - Optional metadata to initialize the cached value
    * @param ensureWorkspace - Callback that guarantees the workspace exists
    * @param createdAt - Creation timestamp, if already fetched
+   * @param sessionCount - Member session count, if listed with counts
    */
   constructor(
     id: string,
@@ -105,7 +117,8 @@ export class Scope {
     http: HonchoHTTPClient,
     metadata?: Record<string, unknown>,
     ensureWorkspace: () => Promise<void> = async () => undefined,
-    createdAt?: string
+    createdAt?: string,
+    sessionCount?: number
   ) {
     this.id = id
     this.workspaceId = workspaceId
@@ -113,6 +126,7 @@ export class Scope {
     this._metadata = metadata
     this._ensureWorkspace = ensureWorkspace
     this._createdAt = createdAt
+    this._sessionCount = sessionCount
   }
 
   // ===========================================================================
@@ -130,6 +144,13 @@ export class Scope {
     })
   }
 
+  private async _removeSessions(sessionIds: string[]): Promise<void> {
+    await this._ensureWorkspace()
+    await this._http.post(`${this._basePath}/sessions/remove`, {
+      body: { session_ids: sessionIds },
+    })
+  }
+
   private async _removeSession(sessionId: string): Promise<void> {
     await this._ensureWorkspace()
     await this._http.delete(`${this._basePath}/sessions/${sessionId}`)
@@ -138,6 +159,7 @@ export class Scope {
   private async _listSessions(params?: {
     page?: number
     size?: number
+    cursor?: string
     reverse?: boolean
   }): Promise<PageResponse<SessionResponse>> {
     await this._ensureWorkspace()
@@ -147,6 +169,7 @@ export class Scope {
         query: {
           page: params?.page,
           size: params?.size,
+          cursor: params?.cursor,
           reverse: params?.reverse ? 'true' : undefined,
         },
       }
@@ -180,6 +203,22 @@ export class Scope {
   async addSessions(sessions: (string | Session)[]): Promise<void> {
     const sessionIds = ScopeSessionsSchema.parse(sessions.map(resolveId))
     await this._addSessions(sessionIds)
+  }
+
+  /**
+   * Remove sessions from this scope in one request.
+   *
+   * Every named session must exist; if any doesn't, the server rejects the
+   * whole batch and nothing is removed. Sessions that aren't members are
+   * ignored. Each removed session is reconciled out asynchronously, as with
+   * {@link Scope.removeSession}; poll {@link Scope.status} to watch that settle.
+   *
+   * @param sessions - Sessions to remove, as ID strings or Session objects. At
+   *                   most 100 per call, matching the server's limit.
+   */
+  async removeSessions(sessions: (string | Session)[]): Promise<void> {
+    const sessionIds = ScopeSessionsSchema.parse(sessions.map(resolveId))
+    await this._removeSessions(sessionIds)
   }
 
   /**
@@ -228,6 +267,13 @@ export class Scope {
       return this._listSessions({ page, size, reverse })
     }
 
+    const fetchByCursor = async (
+      cursor: string,
+      size: number
+    ): Promise<CursorPageResponse<SessionResponse>> => {
+      return this._listSessions({ cursor, size, reverse })
+    }
+
     return new Page(
       sessionsPage,
       (session) =>
@@ -239,9 +285,11 @@ export class Scope {
           sessionConfigFromApi(session.configuration) ?? undefined,
           () => this._ensureWorkspace(),
           session.created_at,
-          session.is_active
+          session.is_active,
+          session.uid
         ),
-      fetchNextPage
+      fetchNextPage,
+      fetchByCursor
     )
   }
 

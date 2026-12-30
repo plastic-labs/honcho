@@ -19,8 +19,12 @@ class ReconcilerType(str, Enum):
 
     SYNC_VECTORS = "sync_vectors"
     CLEANUP_QUEUE = "cleanup_queue"
+    PRUNE_DREAM_HISTORY = "prune_dream_history"
     BACKFILL_DOCUMENT_SOURCES = "backfill_document_sources"
     BACKFILL = "backfill"
+    ENQUEUE_INGEST = "enqueue_ingest"
+    ENQUEUE_ORGANIZE = "enqueue_organize"
+    TENANT_PURGE = "tenant_purge"
 
 
 # ---------------------------------------------------------------------------
@@ -83,6 +87,10 @@ class DocumentCreate(DocumentBase):
         default=None,
         description="Document IDs of source/premise documents -- for deductive and inductive documents",
     )
+    source_message_ids: list[str] | None = Field(
+        default=None,
+        description="Public IDs of the messages cited as evidence -- for explicit documents",
+    )
 
 
 class ObservationInput(BaseModel):
@@ -128,6 +136,7 @@ class SessionCounts(BaseModel):
     """Counts for a specific session in queue processing."""
 
     completed: int
+    failed: int
     in_progress: int
     pending: int
 
@@ -137,6 +146,7 @@ class QueueCounts(BaseModel):
 
     total: int
     completed: int
+    failed: int
     in_progress: int
     pending: int
     sessions: dict[str, SessionCounts]
@@ -146,11 +156,24 @@ class DeriverMetrics(BaseModel):
     """Database-wide view of the deriver's outstanding work."""
 
     eligible_work_units: int = 0
+    # Work units the claim is skipping because their tenant is excluded. They
+    # are NOT in eligible_work_units: nothing will pick them up.
+    excluded_work_units: int = 0
+    # The same units broken down by tenant — the number worth watching while a
+    # tenant is paused. Sums to excluded_work_units.
+    excluded_work_units_by_tenant: dict[str, int] = Field(default_factory=dict)
+    # Tenants with derivation paused in the registry. Always 0 flag-off.
+    paused_tenants: int = 0
     claimed_work_units: int = 0
     pending_items: int = 0
     oldest_pending_age_seconds: float = 0.0
     embeddings_pending: int = 0
     embeddings_pending_due: int = 0
+    # Ingest records committed but not yet turned into queue work, and those the
+    # reconciler's sweep should wake a deriver for (old enough to be the sweep's,
+    # recent enough that a session failing forever can't keep derivers awake).
+    ingest_pending: int = 0
+    ingest_pending_due: int = 0
 
 
 class QueueStatusRow(BaseModel):

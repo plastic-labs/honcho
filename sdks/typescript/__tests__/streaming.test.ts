@@ -13,10 +13,10 @@
  * - Full response can be collected
  */
 
-import { describe, test, expect, beforeAll, afterAll } from 'bun:test'
-import { Honcho } from '../src'
-import { createTestClient, requireServer } from './setup'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import type { Honcho } from '../src'
 import { collectStream } from './helpers'
+import { createTestClient, requireServer } from './setup'
 
 describe('Streaming', () => {
   let client: Honcho
@@ -253,7 +253,9 @@ describe('Streaming', () => {
       expect(Symbol.asyncIterator in streamResponse).toBe(true)
 
       // chat() returns string | null
-      expect(nonStreamResponse === null || typeof nonStreamResponse === 'string').toBe(true)
+      expect(
+        nonStreamResponse === null || typeof nonStreamResponse === 'string'
+      ).toBe(true)
     })
   })
 })

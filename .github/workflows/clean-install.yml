@@ -31,9 +31,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {package: sdk, python: '3.8', os: ubuntu-latest}
-          - {package: sdk, python: '3.9', os: ubuntu-latest}
-          - {package: sdk, python: '3.10', os: ubuntu-latest}
           - {package: sdk, python: '3.11', os: ubuntu-latest}
           - {package: sdk, python: '3.12', os: ubuntu-latest}
           - {package: sdk, python: '3.13', os: ubuntu-latest}

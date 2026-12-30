@@ -1,25 +1,21 @@
 name: Unified Tests (Fly Runner)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'src/**'
-      - 'tests/**'
-  # Manual trigger for PRs: add the `run-unified-tests` label to run the suite
-  # against the PR's merge commit. The label is purged as soon as the run
+  # Manual trigger only: add the `run-unified-tests` label to a PR to run the
+  # suite against the PR's merge commit. The label is purged as soon as the run
   # starts so it can be re-added to trigger another run.
   pull_request:
     types: [labeled]
 
-# Cap spend: at most one active run per PR (per ref for push). Re-triggering
-# a PR run cancels the in-flight one instead of stacking Fly machines; pushes
-# to main queue instead of cancelling so main CI results aren't lost. The
-# cleanup-machine job runs `if: always()`, which still executes on cancelled
-# runs, so a cancelled run's Fly machine and runner are still torn down.
+# Cap spend: at most one active run per PR. Re-triggering a PR run cancels the
+# in-flight one instead of stacking Fly machines. The group includes the label
+# name, so adding an unrelated label (whose run skips every job) does not
+# cancel a run in progress. The cleanup-machine job runs `if: always()`, which
+# still executes on cancelled runs, so a cancelled run's Fly machine and runner
+# are still torn down.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -41,15 +37,16 @@ jobs:
   start-runner:
     name: Start Fly Runner
     needs: gate
-    # always() lets this run on push events, where the gate's jobs are skipped.
-    # Label adds other than run-unified-tests trigger the workflow but skip
-    # every job here; the run-unified-tests label additionally requires the
-    # gate's CODEOWNERS check to have passed.
+    # always() so only the gate's `authorized` output decides, not its
+    # conclusion: its best-effort label removal can fail without blocking the
+    # tests (see manual-trigger-gate.yml). Label adds other than
+    # run-unified-tests trigger the workflow but skip every job here; the
+    # run-unified-tests label additionally requires the gate's CODEOWNERS
+    # check to have passed.
     if: >-
       always() &&
-      (github.event_name == 'push' ||
-       (github.event.label.name == 'run-unified-tests' &&
-        needs.gate.outputs.authorized == 'true'))
+      github.event.label.name == 'run-unified-tests' &&
+      needs.gate.outputs.authorized == 'true'
     uses: ./.github/workflows/start-fly-runner.yml
     secrets: inherit
 
@@ -57,10 +54,7 @@ jobs:
     name: Run Unified Tests
     runs-on: ${{ fromJSON(format('[{0}]', needs.start-runner.outputs.runner-labels)) }}
     needs: start-runner
-    # !cancelled() so this doesn't inherit gate's skip on push events.
-    if: >-
-      !cancelled() &&
-      needs.start-runner.outputs.runner-ready == 'true'
+    if: needs.start-runner.outputs.runner-ready == 'true'
     timeout-minutes: 90
     environment: unified-tests
     permissions:

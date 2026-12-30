@@ -7,6 +7,8 @@ and a one-shot ``HONCHO_BASE_URL=...`` hint instead.
 
 from __future__ import annotations
 
+from typing import Any
+
 import typer
 from rich.console import Console
 
@@ -61,7 +63,7 @@ _MISSING_LLM_KEY = (
 )
 
 
-def _die(code: str, message: str, details: dict | None = None) -> None:
+def _die(code: str, message: str, details: dict[str, Any] | None = None) -> None:
     print_error(code, message, details)
     raise typer.Exit(1)
 
@@ -87,7 +89,7 @@ def _validate_setup(setup: str | None) -> str | None:
 
 def _payload(
     profile: LocalProfile, status: str, services: dict[str, str] | None = None
-) -> dict:
+) -> dict[str, Any]:
     return {
         "profile": profile.name,
         "status": status,
@@ -98,7 +100,7 @@ def _payload(
     }
 
 
-def _print_stack(payload: dict) -> None:
+def _print_stack(payload: dict[str, Any]) -> None:
     if use_json():
         print_json(payload)
         return
@@ -238,7 +240,9 @@ def start(
         render_stack(profile, extra=extra, drop=drop)
         ok(f"Profile '{profile.name}'")
 
-        step("Starting containers" if not already_running else "Recreating api + deriver")
+        step(
+            "Starting containers" if not already_running else "Recreating api + deriver"
+        )
         compose_up(
             profile,
             recreate=("api", "deriver") if already_running else (),
@@ -373,7 +377,7 @@ def status(
             raise typer.Exit(1)
         return
 
-    rows: list[dict] = []
+    rows: list[dict[str, Any]] = []
     try:
         for name in names:
             profile = load_profile(name)

@@ -9,11 +9,13 @@
  * - PUT /v3/workspaces/:workspaceId (update workspace)
  * - DELETE /v3/workspaces/:workspaceId (delete workspace)
  * - POST /v3/workspaces/:workspaceId/search (search messages)
+ * - GET /v3/workspaces/:workspaceId/outline (workspace outline)
  * - GET /v3/workspaces/:workspaceId/queue/status (queue status)
  */
 
-import { describe, test, expect, beforeAll, afterAll } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { Honcho } from '../src'
+import { testMetadata } from './helpers'
 import {
   createTestClient,
   generateId,
@@ -21,7 +23,6 @@ import {
   requireServer,
   TEST_CONFIG,
 } from './setup'
-import { testMetadata } from './helpers'
 
 describe('Honcho Client', () => {
   let client: Honcho
@@ -79,6 +80,23 @@ describe('Honcho Client', () => {
       expect(fetched).toEqual(config)
     })
 
+    test('setConfiguration replaces and clears persisted configuration', async () => {
+      for (const replacement of [{ summary: { enabled: false } }, {}]) {
+        const initial = {
+          reasoning: { enabled: false },
+          summary: { enabled: true },
+        }
+        await client.setConfiguration(initial)
+        expect(await client.getConfiguration()).toEqual(initial)
+
+        await client.setConfiguration(replacement)
+        expect(client.configuration).toEqual(replacement)
+        expect(await client.getConfiguration()).toEqual(replacement)
+        await client.refresh()
+        expect(client.configuration).toEqual(replacement)
+      }
+    })
+
     test('cached metadata is updated after setMetadata', async () => {
       const metadata = testMetadata({ cached: true })
       await client.setMetadata(metadata)
@@ -106,7 +124,9 @@ describe('Honcho Client', () => {
       // After refresh, cache is populated
       await freshClient.refresh()
       expect(freshClient.metadata).toEqual({ a: 1 })
-      expect(freshClient.configuration).toMatchObject({ reasoning: { enabled: true } })
+      expect(freshClient.configuration).toMatchObject({
+        reasoning: { enabled: true },
+      })
     })
   })
 
@@ -284,7 +304,9 @@ describe('Honcho Client', () => {
     })
 
     test('search with filters scopes results', async () => {
-      const session = await client.session('search-filtered-session', { metadata: {} })
+      const session = await client.session('search-filtered-session', {
+        metadata: {},
+      })
       const peer = await client.peer('search-filtered-peer')
 
       await session.addPeers([peer.id])
@@ -310,6 +332,75 @@ describe('Honcho Client', () => {
   })
 
   // ===========================================================================
+  // Experimental Features
+  // ===========================================================================
+
+  describe('GET /experimental', () => {
+    test('experimentalFeatures lists each feature and whether it is on', async () => {
+      const features = await client.experimentalFeatures()
+
+      // The test server turns auto workspaces on (scripts/run_ts_sdk_tests.py).
+      expect(features.map((f) => [f.name, f.enabled])).toEqual([
+        ['auto_workspaces', true],
+      ])
+      expect(typeof features[0].description).toBe('string')
+    })
+  })
+
+  // ===========================================================================
+  // Workspace Outline
+  // ===========================================================================
+
+  describe('GET /workspaces/:id/outline', () => {
+    test('outline returns text and the same rows as data', async () => {
+      const { client: honcho, cleanup } = await createTestClient('outline')
+      const session = await honcho.session('launch')
+      const names = ['ana', 'ben', 'cleo', 'dev']
+      const peers = await Promise.all(names.map((name) => honcho.peer(name)))
+      await session.addPeers(peers)
+      await session.addMessages([
+        peers[0].message('hello', { createdAt: '2026-01-02T03:04:05Z' }),
+        peers[1].message('hi', { createdAt: '2026-01-02T03:05:00Z' }),
+      ])
+      const scope = await honcho.scope('team')
+      await scope.addSessions(['launch'])
+
+      const outline = await honcho.outline()
+      expect(outline.totals).toEqual({ peers: 4, sessions: 1, scopes: 1 })
+      expect(outline.peers[0]).toEqual({
+        id: 'ben',
+        sessionCount: 1,
+        lastMessageAt: new Date('2026-01-02T03:05:00Z'),
+      })
+      // has sent nothing
+      expect(outline.peers[3]).toEqual({ id: 'dev', sessionCount: 1 })
+      expect(outline.scopes).toEqual([
+        {
+          id: 'team',
+          sessionCount: 1,
+          lastMessageAt: new Date('2026-01-02T03:05:00Z'),
+        },
+      ])
+      expect(outline.sessions[0].peerIds).toHaveLength(3)
+      expect(outline.sessions[0]).toMatchObject({
+        id: 'launch',
+        peerCount: 4,
+        messageCount: 2,
+        lastMessageAt: new Date('2026-01-02T03:05:00Z'),
+      })
+      expect(outline.content).toContain('Peers (recent)\n- ben | 1 session | ')
+      expect(outline.content).toContain(', +1 | 2 msgs | ')
+
+      const full = await honcho.outline({ full: true })
+      expect(full.sessions[0].peerIds.toSorted()).toEqual(names)
+      expect(full.content).toContain(
+        'Peers\n- ben | 1 session | last active 2026-01-02 03:05:00 UTC'
+      )
+      await cleanup()
+    })
+  })
+
+  // ===========================================================================
   // Queue Status
   // ===========================================================================
 
@@ -319,6 +410,7 @@ describe('Honcho Client', () => {
 
       expect(typeof status.totalWorkUnits).toBe('number')
       expect(typeof status.completedWorkUnits).toBe('number')
+      expect(typeof status.failedWorkUnits).toBe('number')
       expect(typeof status.inProgressWorkUnits).toBe('number')
       expect(typeof status.pendingWorkUnits).toBe('number')
     })

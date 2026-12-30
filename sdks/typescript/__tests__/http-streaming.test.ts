@@ -9,12 +9,12 @@
  * These tests use mocked ReadableStreams to verify behavior without a server.
  */
 
-import { describe, test, expect } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import {
-  parseSSE,
-  DialecticStreamResponse,
   createDialecticStream,
   type DialecticStreamChunk,
+  DialecticStreamResponse,
+  parseSSE,
 } from '../src/http/streaming'
 
 // =============================================================================
@@ -558,6 +558,8 @@ describe('Streaming edge cases', () => {
 
     // Test final response (from cache)
     const final = await stream.getFinalResponse()
-    expect(final).toBe('Based on the conversation, the user enjoys programming.')
+    expect(final).toBe(
+      'Based on the conversation, the user enjoys programming.'
+    )
   })
 })
