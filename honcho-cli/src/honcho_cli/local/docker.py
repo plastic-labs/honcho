@@ -178,6 +178,8 @@ def compose_up(
     profile: LocalProfile,
     *,
     recreate: tuple[str, ...] = (),
+    services: tuple[str, ...] = (),
+    wait: bool = False,
 ) -> None:
     """``docker compose up -d``. Compose output goes to stderr.
 
@@ -187,6 +189,9 @@ def compose_up(
     args = ["up", "-d"]
     if recreate:
         args.extend(["--force-recreate", *recreate])
+    if wait:
+        args.extend(["--wait", "--wait-timeout", "90"])
+    args.extend(services)
     _run_compose(profile, args)
 
 
