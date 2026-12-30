@@ -53,6 +53,8 @@ export interface Env {
   HONCHO_TIMEOUT_MS?: string
   ALERT_WEBHOOK_URL?: string
   SENTRY_DSN?: string
+  /** Domain-verification token from the OpenAI plugin dashboard. */
+  OPENAI_APPS_CHALLENGE?: string
 }
 
 export interface EnvConfig {

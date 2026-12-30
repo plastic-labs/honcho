@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "honcho": {
+      "type": "streamable-http",
+      "url": "https://mcp.honcho.dev",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "authorizationUrl": "https://app.honcho.dev/authorize",
+            "tokenUrl": "https://api.honcho.dev/oauth/token",
+            "registrationUrl": "https://api.honcho.dev/oauth/register",
+            "client": { "mode": "dcr" },
+            "baseScopes": ["read", "write"]
+          }
+        }
+      }
+    }
+  }
+}
