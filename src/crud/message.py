@@ -24,6 +24,8 @@ from src.utils.filter import apply_filter
 from src.utils.path_params import schema_from_path
 from src.utils.scopes import is_scope_peer_name
 from src.utils.search import (
+    VECTOR_CANDIDATE_BATCH,
+    VECTOR_PREFILTER_MAX,
     bound_search_statement,
     matching_messages,
     message_text_condition,
@@ -916,9 +918,11 @@ async def _search_messages_external(
 ) -> list[str]:
     """Message IDs from the external vector store, nearest first.
 
-    The store filters by session; the dates, which its vectors don't carry, are
-    applied in Postgres, and the query widens until ``limit`` messages fall
-    inside them (see ``vector_message_ids_until_filled``).
+    The store filters by session; its vectors carry no time. A date window
+    holding at most ``VECTOR_PREFILTER_MAX`` messages is named to the store by
+    ID, so it ranks only those; a bigger one is applied in Postgres while the
+    query widens until ``limit`` messages fall inside it (see
+    ``vector_message_ids_until_filled``).
     """
     if limit <= 0:
         return []
@@ -937,6 +941,40 @@ async def _search_messages_external(
     elif allowed_session_names is not None:
         vector_filters["session_name"] = {"in": allowed_session_names}
 
+    budget = search_budget()
+    # The window lookup binds every session name, one parameter each, so a scope
+    # too long for one statement skips it and widens instead.
+    scope_fits = allowed_session_names is None or (
+        len(allowed_session_names) <= VECTOR_CANDIDATE_BATCH
+    )
+    if (after_date is not None or before_date is not None) and (
+        session_name or scope_fits
+    ):
+        window = (
+            select(models.Message.public_id)
+            .where(models.Message.workspace_name == workspace_name)
+            .where(live_message_row())
+        )
+        if session_name:
+            window = window.where(models.Message.session_name == session_name)
+        elif allowed_session_names is not None:
+            window = window.where(
+                models.Message.session_name.in_(allowed_session_names)
+            )
+        if after_date:
+            window = window.where(models.Message.created_at >= after_date)
+        if before_date:
+            window = window.where(models.Message.created_at <= before_date)
+        async with search_db("message.search_external_window", budget=budget) as db:
+            await bound_search_statement(db)
+            named = list(
+                (await db.scalars(window.limit(VECTOR_PREFILTER_MAX + 1))).all()
+            )
+        if not named:
+            return []
+        if len(named) <= VECTOR_PREFILTER_MAX:
+            vector_filters["message_id"] = {"in": named}
+
     async def query(top_k: int) -> list[VectorQueryResult]:
         return await external_vector_store.query(
             namespace,
@@ -949,7 +987,8 @@ async def _search_messages_external(
     async def keep(message_ids: list[str]) -> list[str]:
         if after_date is None and before_date is None:
             return message_ids
-        async with tracked_db("message.search_external_window", read_only=True) as db:
+        async with search_db("message.search_external_window", budget=budget) as db:
+            await bound_search_statement(db)
             messages = await _fetch_messages_by_ids(
                 db,
                 workspace_name,
@@ -961,7 +1000,7 @@ async def _search_messages_external(
 
     # Several vectors (chunks) can belong to one message, hence 3x.
     return await vector_message_ids_until_filled(
-        query, keep, want=limit, top_k=limit * 3, budget=search_budget()
+        query, keep, want=limit, top_k=limit * 3, budget=budget
     )
 
 
