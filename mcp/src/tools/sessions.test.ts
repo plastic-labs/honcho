@@ -147,8 +147,8 @@ test('get_receipt rejects ids that are not ids', async () => {
   expect(requests).toHaveLength(0)
 })
 
-test('add_messages_to_session returns the write and its receipt field', async () => {
-  const result = await client.callTool({
+const addTwoMessages = () =>
+  client.callTool({
     name: 'add_messages_to_session',
     arguments: {
       session_id: 's1',
@@ -159,15 +159,22 @@ test('add_messages_to_session returns the write and its receipt field', async ()
     },
   })
 
-  const body = payload(result)
+test('add_messages_to_session returns the receipt id of the write', async () => {
+  const body = payload(await addTwoMessages())
+
   expect(body.result).toBe('Messages added to session successfully')
-  // The SDK copies receipt_id onto its messages from the release that adds
-  // Message.receiptId; earlier SDKs report null.
-  expect('receipt_id' in body).toBe(true)
-  if (body.receipt_id !== null) {
-    expect(body.receipt_id).toBe('r1')
-    expect(body.next).toContain('get_receipt')
-  }
+  expect(body.receipt_id).toBe('r1')
+  expect(body.next).toContain('get_receipt')
+})
+
+test('add_messages_to_session returns a null receipt id from a server without receipts', async () => {
+  messageReceiptId = undefined
+
+  const body = payload(await addTwoMessages())
+
+  expect(body.result).toBe('Messages added to session successfully')
+  expect(body.receipt_id).toBeNull()
+  expect('next' in body).toBe(false)
 })
 
 test('writeReceiptId reads the receipt id of a write', () => {

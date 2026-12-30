@@ -84,7 +84,10 @@ def search_budget() -> SearchBudget:
 
 @asynccontextmanager
 async def search_db(
-    operation_name: str, *, budget: SearchBudget | None = None
+    operation_name: str,
+    *,
+    budget: SearchBudget | None = None,
+    budget_ms: int | None = None,
 ) -> AsyncGenerator[AsyncSession]:
     """A session for one message search, bounded by ``DB.SEARCH_STATEMENT_TIMEOUT_MS``.
 
@@ -94,6 +97,11 @@ async def search_db(
     lower than the setting is kept. A search that opens several blocks passes
     each the same ``budget`` (from ``search_budget``), so the time counts from the
     search's start and a lower server timeout from its first block.
+
+    Args:
+        operation_name: Name of the operation, for the session's tracking
+        budget: The budget of a search that opens several blocks
+        budget_ms: A budget to use instead of the setting; 0 disables it
 
     Raises:
         SearchTimeoutError: The search ran out of time.
@@ -112,7 +120,8 @@ async def search_db(
     # runaway running with nothing waiting for it.
     # endregion
     async with tracked_db(operation_name) as db:
-        budget_ms = settings.DB.SEARCH_STATEMENT_TIMEOUT_MS
+        if budget_ms is None:
+            budget_ms = settings.DB.SEARCH_STATEMENT_TIMEOUT_MS
         try:
             if budget_ms:
                 if budget is not None and budget.server_checked:

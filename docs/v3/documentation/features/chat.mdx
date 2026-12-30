@@ -215,8 +215,8 @@ Evidence is collated from what the agent read rather than reported by the model,
 ## Workspace Chat
 
 `honcho.chat()` asks a question of the whole workspace. There is no observer
-peer and no `target`: the agent orients itself with workspace stats and the
-most active peers, works out which peers are relevant to the question, and then
+peer and no `target`: the agent orients itself with the most recently active
+peers, works out which peers are relevant to the question, and then
 reads their memory pair by pair.
 
 ### When to Use It
@@ -373,7 +373,7 @@ const result = raw ? JSON.parse(raw) : null;
 
 When you call `honcho.chat(query)`:
 
-1. Honcho prefetches an orientation overview: workspace stats, the most active peers, and their peer cards. This is a routing aid, not the corpus.
+1. Honcho prefetches an orientation overview: the most recently active peers and their peer cards or, when the query is limited to a set of sessions, the most recently active peers and sessions. This is a routing aid, not the corpus.
 2. The agent is required to make at least one tool call before answering, so the overview alone is never mistaken for the whole workspace.
 3. Message search runs workspace-wide and reveals which peers discussed a topic. Conclusion search stays pair-scoped: the agent names an `observer` and `observed` per call, and results come back attributed as `[observer->observed]`.
 4. The agent synthesizes a grounded answer, citing which peers the evidence came from.

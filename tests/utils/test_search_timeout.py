@@ -55,6 +55,19 @@ async def test_search_db_without_a_timeout_leaves_the_default(
 
 
 @pytest.mark.asyncio
+async def test_budget_ms_replaces_the_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with tracked_db("test.before") as db:
+        default = await _statement_timeout(db)
+    monkeypatch.setattr(settings.DB, "SEARCH_STATEMENT_TIMEOUT_MS", 60_000)
+    async with search_db("test.search", budget_ms=1234) as db:
+        assert 0 < _ms(await _statement_timeout(db)) <= 1234
+    async with search_db("test.search", budget_ms=0) as db:
+        assert await _statement_timeout(db) == default
+
+
+@pytest.mark.asyncio
 async def test_a_search_over_the_timeout_raises_search_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
