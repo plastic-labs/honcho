@@ -1881,6 +1881,13 @@ async def _handle_edit_peer_card(
             observed=ctx.observed,
             for_update=True,
         )
+        # Before any feedback on the edit: against a card reset since the run started,
+        # that feedback would send the run back to retry from its stale prompt.
+        if (
+            ctx.peer_card_guard is not None
+            and ctx.peer_card_guard.epoch != stored.epoch
+        ):
+            return _PEER_CARD_RESET
         current = stored.card or []
         current_keys = {peer_card_entry_key(line) for line in current}
         unmatched = [

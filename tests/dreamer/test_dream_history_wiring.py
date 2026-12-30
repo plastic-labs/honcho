@@ -119,6 +119,11 @@ async def test_dream_tool_writes_record_to_the_run(
             _handle_edit_peer_card,
             {"add": ["ATTRIBUTE: Role: Chef"], "remove": ["IDENTITY: Name: Bo"]},
         ),
+        # A removal the reset card lacks must read as a reset, not as a typo to retry.
+        (
+            _handle_edit_peer_card,
+            {"add": ["ATTRIBUTE: Role: Chef"], "remove": ["IDENTITY: Name: Ann"]},
+        ),
     ],
 )
 async def test_a_dream_cannot_write_a_card_reset_after_it_started(
