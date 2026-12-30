@@ -24,6 +24,7 @@ from src.utils.filter import apply_filter
 from src.utils.path_params import schema_from_path
 from src.utils.scopes import is_scope_peer_name
 from src.utils.search import (
+    VECTOR_CANDIDATE_BATCH,
     VECTOR_PREFILTER_MAX,
     bound_search_statement,
     matching_messages,
@@ -941,7 +942,14 @@ async def _search_messages_external(
         vector_filters["session_name"] = {"in": allowed_session_names}
 
     budget = search_budget()
-    if after_date is not None or before_date is not None:
+    # The window lookup binds every session name, one parameter each, so a scope
+    # too long for one statement skips it and widens instead.
+    scope_fits = allowed_session_names is None or (
+        len(allowed_session_names) <= VECTOR_CANDIDATE_BATCH
+    )
+    if (after_date is not None or before_date is not None) and (
+        session_name or scope_fits
+    ):
         window = (
             select(models.Message.public_id)
             .where(models.Message.workspace_name == workspace_name)

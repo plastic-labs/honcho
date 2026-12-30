@@ -291,3 +291,40 @@ async def test_a_metadata_filter_widens_rather_than_scanning_for_ids(
     store_filters = _store_filters(mock_vector_store)
     assert store_filters
     assert all("message_id" not in (f or {}) for f in store_filters)
+
+
+@pytest.mark.usefixtures("external_vectors")
+async def test_a_session_scope_too_long_to_bind_widens_instead(
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    mock_openai_embeddings: dict[str, Any],  # pyright: ignore[reportUnusedParameter]
+    mock_vector_store: Any,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from src.crud.message import search_messages_temporal
+
+    monkeypatch.setattr("src.crud.message.VECTOR_CANDIDATE_BATCH", 1)
+    workspace, peer = sample_data
+    now = datetime.now(UTC)
+    session, recent_ids = await _session_with_messages(
+        db_session, workspace, peer, old=30, recent=2, recent_at=now
+    )
+    _rank_last(mock_vector_store, recent_ids)
+    mock_vector_store.query.reset_mock()
+
+    snippets = await search_messages_temporal(
+        workspace_name=workspace.name,
+        session_name=None,
+        query=QUERY,
+        session_allowlist=[session.name, "other-one"],
+        after_date=now - timedelta(hours=1),
+        limit=2,
+        context_window=0,
+    )
+
+    assert sorted(m.public_id for matched, _ in snippets for m in matched) == sorted(
+        recent_ids
+    )
+    store_filters = _store_filters(mock_vector_store)
+    assert len(store_filters) > 1
+    assert all("message_id" not in (f or {}) for f in store_filters)
