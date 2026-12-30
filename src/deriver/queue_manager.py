@@ -668,8 +668,15 @@ class QueueManager:
     # Queue Worker Logic #
     ######################
 
-    async def _requeue_card_rebuild(self, work_unit: ParsedWorkUnit) -> None:
-        """Queue the rebuild a card still needs after a `card_refresh` was processed."""
+    async def _requeue_card_rebuild(
+        self, work_unit: ParsedWorkUnit, *, due: bool = False
+    ) -> None:
+        """Queue the rebuild a card still needs after a `card_refresh` was processed.
+
+        After a failed run the rebuild waits, so the attempts cover an outage. The wait
+        is a background task, not the worker: it frees its slot at once, so other work
+        runs meanwhile. A shutdown cuts the wait short and queues the rebuild then.
+        """
         if (
             work_unit.workspace_name is None
             or work_unit.observer is None
@@ -683,13 +690,15 @@ class QueueManager:
                     work_unit.workspace_name,
                     observer=work_unit.observer,
                     observed=work_unit.observed,
+                    due=due,
                 )
                 await db.commit()
-            # A run after a failed one waits, so the attempts cover an outage. The
-            # worker keeps the unit meanwhile; the queued run is its next item.
             if delay:
-                with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(self.shutdown_event.wait(), timeout=delay)
+                self.add_task(
+                    asyncio.create_task(
+                        self._requeue_card_rebuild_later(work_unit, delay)
+                    )
+                )
         except Exception:  # noqa: BLE001
             # The item is processed. The card stays cleared, and the next deletion
             # for it queues the rebuild again.
@@ -699,6 +708,13 @@ class QueueManager:
                 work_unit.observer,
                 work_unit.observed,
             )
+
+    async def _requeue_card_rebuild_later(
+        self, work_unit: ParsedWorkUnit, delay: float
+    ) -> None:
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self.shutdown_event.wait(), timeout=delay)
+        await self._requeue_card_rebuild(work_unit, due=True)
 
     async def _handle_processing_error(
         self,

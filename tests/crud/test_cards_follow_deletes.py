@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -22,6 +23,7 @@ from src.crud.peer_card import (
     PeerCardState,
     clear_peer_cards,
     construct_peer_card_label,
+    count_cards_to_clear,
 )
 from src.db import tenant_context
 from src.deriver.enqueue import enqueue_dream, insert_card_rebuilds
@@ -165,7 +167,7 @@ class Model:
         self.answers: list[str] = []
         self.meanwhile: Callable[[], Awaitable[None]] | None = None
         self.always: Callable[..., Awaitable[Any]] | None = None
-        # What the worker would wait before each run that followed another.
+        # What the worker is told to wait before each rebuild it queues.
         self.delays: list[float | None] = []
 
     @classmethod
@@ -199,11 +201,19 @@ class Model:
                 )
             item.processed = True
             await cards.db.commit()
-            self.delays.append(
-                await crud.requeue_card_rebuild(
-                    cards.db, cards.workspace, observer=cards.peer, observed=cards.peer
-                )
+            ask = partial(
+                crud.requeue_card_rebuild,
+                cards.db,
+                cards.workspace,
+                observer=cards.peer,
+                observed=cards.peer,
             )
+            delay = await ask()
+            self.delays.append(delay)
+            if delay:
+                # Nothing is queued until the wait is over.
+                assert await cards.queued() is None
+                await ask(due=True)
             await cards.db.commit()
             taken += 1
         return taken
@@ -314,7 +324,7 @@ async def test_a_card_nothing_recorded_stays_where_dreams_are_off(
     await cards.write([NAME])
 
     assert (
-        await crud.count_cards_to_clear(
+        await count_cards_to_clear(
             cards.db, cards.workspace, [(cards.peer, cards.peer)]
         )
         == 0
@@ -335,7 +345,7 @@ async def test_a_recorded_card_is_cleared_but_not_rebuilt_where_dreams_are_off(
     await cards.write([NAME, BRIEF, ROLE])
 
     assert (
-        await crud.count_cards_to_clear(
+        await count_cards_to_clear(
             cards.db, cards.workspace, [(cards.peer, cards.peer)]
         )
         == 1

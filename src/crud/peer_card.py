@@ -557,7 +557,12 @@ async def start_card_rebuild(
 
 
 async def requeue_card_rebuild(
-    db: AsyncSession, workspace_name: str, *, observer: str, observed: str
+    db: AsyncSession,
+    workspace_name: str,
+    *,
+    observer: str,
+    observed: str,
+    due: bool = False,
 ) -> float | None:
     """Queue the rebuild a card still needs once a `card_refresh` has ended.
 
@@ -567,9 +572,11 @@ async def requeue_card_rebuild(
     saw the item unprocessed: that deletion locks the card's row before it reads the
     queue. The caller commits.
 
-    Returns how many seconds the worker should wait before taking the queued run, or
-    None if no rebuild is needed. A run that follows a deletion starts at once; one
-    that follows a failed run waits, per `REBUILD_RETRY_DELAYS`.
+    Returns None if no rebuild is needed, 0.0 if it queued one, or the seconds to wait
+    before the caller asks again with `due=True`, which queues it. A run that follows a
+    deletion starts at once; one that follows a failed run waits, per
+    `REBUILD_RETRY_DELAYS`. The wait is the caller's and holds no worker slot: nothing
+    is queued until the caller asks again.
     """
     from src.deriver.enqueue import insert_card_rebuilds
 
@@ -584,11 +591,11 @@ async def requeue_card_rebuild(
         and stored.rebuild_attempts < MAX_REBUILD_ATTEMPTS
         and _rebuilds_cards(await _configuration(db, workspace_name))
     ):
-        await insert_card_rebuilds(db, workspace_name, [(observer, observed)])
         failed = stored.rebuild_attempts
-        if failed == 0:
-            return 0.0
-        return REBUILD_RETRY_DELAYS[min(failed, len(REBUILD_RETRY_DELAYS)) - 1]
+        if failed and not due:
+            return REBUILD_RETRY_DELAYS[min(failed, len(REBUILD_RETRY_DELAYS)) - 1]
+        await insert_card_rebuilds(db, workspace_name, [(observer, observed)])
+        return 0.0
     return None
 
 
