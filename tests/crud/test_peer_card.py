@@ -1,7 +1,8 @@
+import asyncio
 from typing import Any
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from src import models
 from src.crud.peer_card import (
@@ -559,6 +560,35 @@ async def test_a_card_set_through_the_api_refuses_running_dreams(
         db_session, workspace, peer, ["IDENTITY: Name: Bo B"], guard=later
     )
     assert state.card == ["IDENTITY: Name: Bo B"]
+
+
+async def test_a_dream_waits_for_a_card_being_set_then_is_refused(
+    db_engine: AsyncEngine, sample_data: tuple[models.Workspace, models.Peer]
+):
+    """The epoch check reads under the row lock, so an API write can't slip past it."""
+    workspace, peer = sample_data[0].name, sample_data[1].name
+    pair: dict[str, Any] = {"observer": peer, "observed": peer}
+    factory = async_sessionmaker(bind=db_engine, expire_on_commit=False)
+    async with factory() as api, factory() as dream:
+        guard = await get_peer_card_guard(dream, workspace, **pair)
+        await dream.commit()
+        await set_peer_card(
+            api, workspace, ["IDENTITY: Name: Bo"], user_written=True, **pair
+        )
+        dream_write = asyncio.create_task(
+            set_peer_card(
+                dream, workspace, ["IDENTITY: Name: Ann"], guard=guard, **pair
+            )
+        )
+        done, _ = await asyncio.wait({dream_write}, timeout=0.3)
+        assert not done
+
+        await api.commit()
+        with pytest.raises(PeerCardResetError):
+            await asyncio.wait_for(dream_write, timeout=10)
+        await dream.rollback()
+        state = await get_peer_card_state(dream, workspace, **pair)
+    assert state.card == ["IDENTITY: Name: Bo"]
 
 
 async def test_card_states_are_kept_per_observed_peer(

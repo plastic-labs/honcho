@@ -167,6 +167,56 @@ async def test_a_dream_cannot_write_a_card_reset_after_it_started(
     assert state.card == ["IDENTITY: Name: Bo"]
 
 
+@pytest.mark.parametrize("dream_type", ["omni", "card_refresh"])
+async def test_a_running_dream_cannot_overwrite_a_card_set_through_the_api(
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+    dream_type: str,
+):
+    """The guard reaches the real tools of every specialist, from the orchestrator."""
+    monkeypatch.setattr(settings.DREAM.SURPRISAL, "ENABLED", False)
+    workspace_name, name = sample_data[0].name, sample_data[1].name
+    answers: list[str] = []
+
+    async def model(**kwargs: Any) -> HonchoLLMCallResponse[str]:
+        if not answers:
+            await crud.set_peer_card(
+                db_session,
+                workspace_name,
+                ["IDENTITY: Name: Bo"],
+                user_written=True,
+                observer=name,
+                observed=name,
+            )
+            await db_session.commit()
+        answers.append(
+            await kwargs["tool_executor"](
+                "update_peer_card", {"content": ["IDENTITY: Name: Ann"]}
+            )
+        )
+        return HonchoLLMCallResponse(
+            content="DONE", input_tokens=1, output_tokens=1, finish_reasons=["stop"]
+        )
+
+    run = (
+        orchestrator.run_dream
+        if dream_type == "omni"
+        else orchestrator.run_card_refresh_dream
+    )
+    with patch("src.dreamer.specialists.honcho_llm_call", new=model):
+        await run(workspace_name, name, name, dream_type=dream_type)
+
+    # An omni dream runs two specialists, and both started from the old card.
+    assert len(answers) == (2 if dream_type == "omni" else 1)
+    for answer in answers:
+        assert answer.startswith("Not applied: the peer card was reset")
+    state = await crud.get_peer_card_state(
+        db_session, workspace_name, observer=name, observed=name
+    )
+    assert state.card == ["IDENTITY: Name: Bo"]
+
+
 async def test_specialist_hands_its_name_and_the_run_to_the_executor():
     llm_call = AsyncMock(
         return_value=HonchoLLMCallResponse(
