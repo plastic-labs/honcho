@@ -394,7 +394,8 @@ def delete(
                 typer.echo(f"  derived:  {counts.conclusions.derived} (also deleted)")
                 if counts.peer_cards:
                     typer.echo(
-                        f"  peer cards: {counts.peer_cards} (cleared and rebuilt)"
+                        f"  cards:    {counts.peer_cards}"
+                        " (peer cards cleared of what dreams wrote, then rebuilt)"
                     )
             except DeletionPerformedError as performed:
                 # The preview deleted it: there is nothing left to confirm.

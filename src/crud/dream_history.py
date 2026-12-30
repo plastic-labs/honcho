@@ -500,21 +500,33 @@ async def erase_conclusion_history(
     For a user-requested deletion: afterwards the conclusions read as
     `unavailable` everywhere history references them. The cards recorded for the
     (observer, observed) `card_pairs` go too, in the same pass, so the runs of both
-    are locked in one id order. Returns the rows deleted.
+    are locked in one id order; the caller has cleared those with `clear_peer_cards`.
+    Returns the rows deleted.
     """
     tenant_id = models.scoped_tenant_id()
     erased = _copies_of(conclusion_ids)
-    if pairs := sorted(card_pairs):
-        card_runs = select(models.DreamRun.id).where(
-            models.DreamRun.tenant_id == tenant_id,
-            models.DreamRun.workspace_name == workspace_name,
-            tuple_(models.DreamRun.observer, models.DreamRun.observed).in_(pairs),
+    if pairs := set(card_pairs):
+        rows = await db.execute(
+            select(
+                models.DreamRun.id, models.DreamRun.observer, models.DreamRun.observed
+            ).where(
+                models.DreamRun.tenant_id == tenant_id,
+                models.DreamRun.workspace_name == workspace_name,
+                models.DreamRun.observer
+                == any_(sql_cast([observer for observer, _ in pairs], ARRAY(TEXT))),
+                models.DreamRun.observed
+                == any_(sql_cast([observed for _, observed in pairs], ARRAY(TEXT))),
+            )
         )
+        card_runs = [row.id for row in rows if (row.observer, row.observed) in pairs]
+        # The ids, not a subquery: under an OR, Postgres can't use the run_id index
+        # for a subquery and reads the whole table. No card is recorded in between:
+        # that takes the peer rows the caller holds.
         erased = or_(
             erased,
             and_(
                 models.DreamRunChange.kind == "peer_card",
-                models.DreamRunChange.run_id.in_(card_runs),
+                models.DreamRunChange.run_id == any_(sql_cast(card_runs, ARRAY(TEXT))),
             ),
         )
     copies = (

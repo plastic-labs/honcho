@@ -978,7 +978,7 @@ async def delete_session(
 
     return SessionDeletionResult(
         messages_deleted=messages_deleted,
-        conclusions_deleted=conclusions_deleted + len(derived_deleted),
+        conclusions_deleted=conclusions_deleted + derived_deleted,
     )
 
 

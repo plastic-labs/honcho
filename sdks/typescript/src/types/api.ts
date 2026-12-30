@@ -578,7 +578,8 @@ export interface DeletionPreview {
       byLevel: Record<string, number>
     }
     /**
-     * Peer cards that would be cleared of what dreams wrote and rebuilt from what remains.
+     * Peer cards that would be cleared, except for the entries set through the
+     * API, and rebuilt from what remains.
      * Not given for a workspace: its cards go with its peers.
      */
     peerCards?: number

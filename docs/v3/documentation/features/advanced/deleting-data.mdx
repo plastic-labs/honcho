@@ -223,26 +223,34 @@ cleared and rebuilt.
 A [peer card](/v3/documentation/features/advanced/peer-card) doesn't record which
 conclusion each entry came from, so Honcho can't remove only the entries that rest on a
 deleted one. When a session or conclusion delete removes a conclusion one peer held
-about another, that card is:
+about another, or about itself, that card is:
 
 1. **Cleared** in the same transaction, except for the entries you set through the API.
    The cards and notes earlier dreams recorded for it go too.
 2. **Rebuilt** in the background by a [dream](/v3/documentation/features/advanced/dreaming)
    that reads only what remains. Until it finishes, usually within minutes, the card
    holds just your own entries. Several deletes in a row share a rebuild where they can.
+   If no conclusion remains, the card keeps only your entries. A rebuild that fails is
+   tried up to three times; after that, the card fills again as later dreams run.
 
 A dream that was already running can't write the old entries back.
 
 - Entries set through the API are recorded as yours from the release after 3.10.0 on.
-  **Entries you set before that can't be told from a dream's, and are cleared too.** Set
-  the card again after upgrading to keep them.
+  **Entries you set before that can't be told from a dream's, and are cleared too.** To
+  keep them, set an empty card after upgrading, then set the card again. Entries you
+  send again while they are still on the card are not recorded as yours.
 - Where [`peer_card.create`](/v3/documentation/features/advanced/peer-card#configuration)
   is `false`, you manage the cards yourself, and a delete leaves them alone.
 - Where dreams are turned off, cards are cleared but not rebuilt.
-- A card that would lose no entry is not counted in the preview, and not rebuilt.
+- Only the workspace's and the server's settings count for both, not a session's own.
+- A card that would lose no entry is not counted in the preview.
 - **A delete that removes no conclusion changes no card.** A dream can take an entry
   straight from a session's messages or summary; if that session has no conclusions,
   set the card yourself to correct it.
+- **A dream already running can still save a new conclusion that restates deleted text**,
+  and the rebuild may then use it. Delete that conclusion too if one appears.
+- With caching on, a card read just as the delete commits can occasionally be served
+  until the cache expires, 5 minutes by default.
 
 ## Permissions
 

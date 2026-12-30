@@ -8,22 +8,27 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi.testclient import TestClient
 from nanoid import generate as generate_nanoid
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src import crud, models
 from src.config import settings
+from src.crud.ingest_fence import take_workspace_fence
 from src.crud.peer_card import (
     CARD_CLEARED_BY_DELETION,
+    PeerCardGuard,
     PeerCardState,
     clear_peer_cards,
     construct_peer_card_label,
 )
 from src.db import tenant_context
+from src.deriver.enqueue import enqueue_dream, insert_card_rebuilds
 from src.dreamer.orchestrator import process_dream
 from src.dreamer.working_memory import NOTES_KEY
 from src.llm import HonchoLLMCallResponse
+from src.schemas import DreamType
+from src.utils.agent_tools import create_tool_executor
 from src.utils.queue_payload import DreamPayload
 
 NAME = "IDENTITY: Name: Ann"
@@ -158,9 +163,19 @@ class Model:
         self.prompts: list[str] = []
         self.answers: list[str] = []
         self.meanwhile: Callable[[], Awaitable[None]] | None = None
+        self.always: Callable[..., Awaitable[Any]] | None = None
+
+    @classmethod
+    def failing(cls, call: Callable[..., Awaitable[Any]]) -> "Model":
+        """A model that never answers."""
+        model = cls([])
+        model.always = call
+        return model
 
     async def __call__(self, **kwargs: Any) -> HonchoLLMCallResponse[str]:
         self.prompts.append(kwargs["messages"][1]["content"])
+        if self.always is not None:
+            await self.always()
         if self.meanwhile is not None:
             meanwhile, self.meanwhile = self.meanwhile, None
             await meanwhile()
@@ -433,18 +448,168 @@ async def test_a_delete_during_a_rebuild_is_rebuilt_after_it(cards: Cards) -> No
     assert (await cards.state()).card == [ROLE]
 
 
-async def test_a_rebuild_that_fails_is_not_queued_again(cards: Cards) -> None:
+async def test_a_rebuild_that_fails_is_tried_three_times(cards: Cards) -> None:
     target = await cards.conclusion()
     await cards.conclusion()
     await cards.write([NAME])
     await cards.delete(target)
 
-    model = Model([NAME])
-    model.meanwhile = AsyncMock(side_effect=RuntimeError("model down"))
-    assert await model.rebuild(cards) == 1
+    down = AsyncMock(side_effect=RuntimeError("model down"))
+    assert await Model.failing(down).rebuild(cards) == 3
 
     state = await cards.state()
     assert (state.card, state.rebuild_pending) == ([], True)
+    # The next delete starts the count again.
+    await cards.delete(await cards.conclusion())
+    await Model([ROLE]).rebuild(cards)
+    assert (await cards.state()).card == [ROLE]
+
+
+async def test_a_rebuild_that_fails_once_still_happens(cards: Cards) -> None:
+    target = await cards.conclusion()
+    await cards.conclusion()
+    await cards.write([NAME])
+    await cards.delete(target)
+
+    model = Model([ROLE])
+    model.meanwhile = AsyncMock(side_effect=RuntimeError("model down"))
+    assert await model.rebuild(cards) == 2
+
+    state = await cards.state()
+    assert (state.card, state.rebuild_pending) == ([ROLE], False)
+
+
+async def _dream_write(cards: Cards, guard: PeerCardGuard) -> str:
+    """A running dream adds an entry to the card. Returns what the tool answers."""
+    execute = await create_tool_executor(
+        workspace_name=cards.workspace,
+        observer=cards.peer,
+        observed=cards.peer,
+        peer_card_guard=guard,
+    )
+    return await execute("edit_peer_card", {"add": [ROLE]})
+
+
+@pytest.mark.parametrize("card", [[], [BRIEF]], ids=["empty", "all the user's"])
+async def test_a_write_refused_by_a_delete_that_cleared_nothing_is_rebuilt(
+    cards: Cards, card: list[str]
+) -> None:
+    target = await cards.conclusion()
+    await cards.conclusion()
+    await cards.write(card, user_written=True)
+    guard = await crud.get_peer_card_guard(
+        cards.db, cards.workspace, observer=cards.peer, observed=cards.peer
+    )
+    await cards.delete(target)
+    assert await cards.rebuilds() == []
+
+    for _ in range(2):  # The model tries again; one rebuild is enough.
+        assert (await _dream_write(cards, guard)).startswith("Not applied")
+    assert len(await cards.rebuilds()) == 1
+
+    await Model([ROLE]).rebuild(cards)
+    assert (await cards.state()).card == [*card, ROLE]
+
+
+async def test_a_write_refused_by_a_card_the_user_set_is_not_rebuilt(
+    cards: Cards,
+) -> None:
+    guard = await crud.get_peer_card_guard(
+        cards.db, cards.workspace, observer=cards.peer, observed=cards.peer
+    )
+    await cards.write([BRIEF], user_written=True)
+
+    assert (await _dream_write(cards, guard)).startswith("Not applied")
+
+    assert await cards.rebuilds() == []
+    assert (await cards.state()).card == [BRIEF]
+
+
+async def test_a_refresh_asked_for_while_a_rebuild_waits_still_runs(
+    cards: Cards,
+) -> None:
+    target = await cards.conclusion()
+    await cards.conclusion()
+    await cards.write([NAME])
+    await cards.delete(target)
+    await enqueue_dream(
+        cards.workspace,
+        observer=cards.peer,
+        observed=cards.peer,
+        dream_type=DreamType.CARD_REFRESH,
+        trigger_reason="manual",
+    )
+    [queued] = await cards.rebuilds()
+    assert queued.trigger_reason == "manual"
+    # Without the refresh, this card would make the rebuild skip itself.
+    await cards.write([BRIEF], user_written=True)
+
+    model = Model([BRIEF, ROLE])
+    await model.rebuild(cards)
+
+    [prompt] = model.prompts
+    assert "Refresh the peer card" in prompt
+    assert (await cards.state()).card == [BRIEF, ROLE]
+
+
+async def test_a_refresh_of_a_cleared_card_rebuilds_it(cards: Cards) -> None:
+    target = await cards.conclusion()
+    await cards.conclusion()
+    await cards.write([NAME])
+    await cards.delete(target)
+    await enqueue_dream(
+        cards.workspace,
+        observer=cards.peer,
+        observed=cards.peer,
+        dream_type=DreamType.CARD_REFRESH,
+        trigger_reason="manual",
+    )
+
+    model = Model([ROLE])
+    assert await model.rebuild(cards) == 1
+
+    [prompt] = model.prompts
+    assert "Rebuild the peer card from scratch" in prompt
+    assert not (await cards.state()).rebuild_pending
+
+
+async def test_more_rebuilds_than_one_insert_can_hold(cards: Cards) -> None:
+    """Postgres takes 65,535 parameters, and each queue row has several."""
+    pairs = [(cards.peer, f"peer-{n}") for n in range(9_000)]
+    await insert_card_rebuilds(cards.db, cards.workspace, pairs)
+    await insert_card_rebuilds(cards.db, cards.workspace, pairs[:10])
+    queued = await cards.db.scalar(
+        select(func.count())
+        .select_from(models.QueueItem)
+        .where(models.QueueItem.workspace_name == cards.workspace)
+    )
+    assert queued == len(pairs)
+
+
+async def test_a_delete_waits_for_a_workspace_deletion_before_locking_rows(
+    cards: Cards, db_engine: AsyncEngine
+) -> None:
+    """Holding a row while it waits on one of the workspace's queue rows deadlocks."""
+    target = await cards.conclusion()
+    await cards.write([NAME])
+    async with AsyncSession(db_engine) as workspace_deletion:
+        await take_workspace_fence(
+            workspace_deletion, cards.workspace, mode="exclusive"
+        )
+        async with AsyncSession(db_engine) as deleting:
+            deletion = asyncio.create_task(
+                crud.delete_document_by_id(deleting, cards.workspace, target)
+            )
+            await asyncio.sleep(0.2)
+            assert not deletion.done()
+            await workspace_deletion.execute(
+                select(models.Document.id)
+                .where(models.Document.id == target)
+                .with_for_update(nowait=True)
+            )
+            await workspace_deletion.rollback()
+            await deletion
+    assert (await cards.state()).card == []
 
 
 async def test_a_rebuild_cut_off_by_a_restart_runs_again(cards: Cards) -> None:

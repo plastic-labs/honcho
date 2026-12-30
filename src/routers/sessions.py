@@ -462,6 +462,9 @@ async def delete_session(
     Delete a Session, its messages, and the conclusions drawn from them, including
     conclusions stored elsewhere that were derived from those.
 
+    Peer cards that may state the deleted conclusions are cleared, except for the
+    entries set through the API, and rebuilt in the background from what remains.
+
     The Session is marked as inactive immediately and returns 202 Accepted. The actual
     deletion of all related data happens asynchronously via the queue with retry support.
 

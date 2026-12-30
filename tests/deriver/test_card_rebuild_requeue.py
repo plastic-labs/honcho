@@ -45,7 +45,7 @@ async def test_the_worker_queues_the_rebuild_a_running_one_kept_out(
             guard = await crud.get_peer_card_guard(
                 db_session, workspace, observer=peer, observed=peer
             )
-            await crud.start_card_rebuild(
+            await crud.finish_card_rebuild(
                 db_session, workspace, guard, observer=peer, observed=peer
             )
             await db_session.commit()

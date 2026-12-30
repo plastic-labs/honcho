@@ -54,6 +54,10 @@ When the threshold conditions are met, a dream is **not** immediately executed. 
 
 Once the idle timeout expires without interruption, the dream task is enqueued for processing.
 
+### After a delete
+
+Deleting a session or conclusion can queue a card-only dream right away, whatever the conditions above, to [rebuild the peer cards it cleared](/v3/documentation/features/advanced/deleting-data#what-a-delete-does-to-peer-cards). Its `trigger_reason` is `deletion`.
+
 ### Manual scheduling
 
 You can also trigger a dream explicitly via the API:

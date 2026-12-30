@@ -81,7 +81,8 @@ class DreamRunEvent(BaseEvent):
     trigger_reason: str | None = Field(
         default=None,
         description=(
-            "What tripped the schedule: 'document_threshold' | 'manual' | 'surprisal'. "
+            "What tripped the schedule: 'document_threshold' | 'manual' | 'surprisal' | "
+            "'deletion' (a peer card rebuild) | 'scope_removal'. "
             "Captured at schedule time and threaded through the queue payload."
         ),
     )

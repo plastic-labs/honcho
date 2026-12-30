@@ -1,13 +1,23 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from itertools import groupby
+from operator import itemgetter
 from typing import Any, cast
 
 from nanoid import generate as generate_nanoid
-from sqlalchemy import SQLColumnExpression, func, literal, select, update
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import (
+    SQLColumnExpression,
+    any_,
+    func,
+    literal,
+    select,
+    update,
+)
+from sqlalchemy import cast as sql_cast
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TEXT
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,6 +33,7 @@ from src.crud.dream_history import (
     erase_peer_card_history,
     record_peer_card,
 )
+from src.crud.ingest_fence import take_workspace_fence
 from src.crud.peer import (
     get_or_create_peers,
     get_peer,
@@ -40,8 +51,15 @@ logger = logging.getLogger(__name__)
 # `_peer_card`: keys that do are read as cards.
 PEER_CARD_STATE_KEY = "peer_card_state"
 
-# `trigger_reason` of the rebuild a deletion queues.
+# `trigger_reason` of the rebuilds `clear_peer_cards` queues. They run only while the
+# card still needs one.
 CARD_CLEARED_BY_DELETION = "deletion"
+CARD_CLEARED_BY_SCOPE_REMOVAL = "scope_removal"
+AUTOMATIC_REBUILD_REASONS = (CARD_CLEARED_BY_DELETION, CARD_CLEARED_BY_SCOPE_REMOVAL)
+
+# Runs a cleared card gets before its rebuild is given up on. A later deletion starts
+# the count again, and an ordinary dream can still fill the card.
+MAX_REBUILD_ATTEMPTS = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,23 +87,35 @@ class PeerCardState:
     epoch: str | None = None
     # Entries on the card that came from the API rather than a dream.
     user_entries: list[str] = field(default_factory=list)
-    # A deletion cleared the card and nothing has rebuilt it since.
+    # `clear_peer_cards` made the last reset, rather than a card set through the API.
+    reset_by_deletion: bool = False
+    # The card lost dream entries, or a dream's write, and nothing has rebuilt it since.
     rebuild_pending: bool = False
-    # The epoch the last rebuild started from. If a deletion has cleared the card since,
-    # that rebuild no longer counts.
-    rebuild_tried: str | None = None
-
-    @property
-    def rebuild_unstarted(self) -> bool:
-        return self.rebuild_pending and self.rebuild_tried != self.epoch
+    # Rebuilds started since the last reset.
+    rebuild_attempts: int = 0
 
     def as_metadata(self) -> dict[str, Any]:
         return {
             "epoch": self.epoch,
             "user_entries": self.user_entries,
+            "reset_by_deletion": self.reset_by_deletion,
             "rebuild_pending": self.rebuild_pending,
-            "rebuild_tried": self.rebuild_tried,
+            "rebuild_attempts": self.rebuild_attempts,
         }
+
+    @classmethod
+    def from_metadata(
+        cls, card: list[str] | None, state: dict[str, Any] | None
+    ) -> PeerCardState:
+        state = state or {}
+        return cls(
+            card=card,
+            epoch=state.get("epoch"),
+            user_entries=state.get("user_entries") or [],
+            reset_by_deletion=bool(state.get("reset_by_deletion")),
+            rebuild_pending=bool(state.get("rebuild_pending")),
+            rebuild_attempts=state.get("rebuild_attempts") or 0,
+        )
 
     def without_dream_entries(self) -> list[str]:
         """What is left of the card once a deletion clears it."""
@@ -131,15 +161,43 @@ async def get_peer_card_state(
     row = (await db.execute(stmt)).one_or_none()
     if row is None:
         return PeerCardState()
-    card, state = cast(tuple[list[str] | None, dict[str, Any] | None], tuple(row))
-    state = state or {}
-    return PeerCardState(
-        card=card,
-        epoch=state.get("epoch"),
-        user_entries=state.get("user_entries") or [],
-        rebuild_pending=bool(state.get("rebuild_pending")),
-        rebuild_tried=state.get("rebuild_tried"),
+    return PeerCardState.from_metadata(row[0], row[1])
+
+
+async def _get_peer_card_states(
+    db: AsyncSession,
+    workspace_name: str,
+    pairs: Iterable[tuple[str, str]],
+    *,
+    for_update: bool = False,
+) -> dict[tuple[str, str], PeerCardState]:
+    """`get_peer_card_state` for many (observer, observed) pairs, in one query.
+
+    `for_update` locks the observers' rows in name order.
+    """
+    pairs = list(pairs)
+    observers = sorted({observer for observer, _ in pairs})
+    stmt = (
+        select(models.Peer.name, models.Peer.internal_metadata)
+        .where(models.Peer.workspace_name == workspace_name)
+        # One array parameter: an IN list would hit Postgres's parameter limit.
+        .where(models.Peer.name == any_(sql_cast(observers, ARRAY(TEXT))))
+        .order_by(models.Peer.name.collate("C"))
     )
+    if for_update:
+        stmt = stmt.with_for_update(key_share=True)
+    metadata: dict[str, dict[str, Any]] = {
+        row.name: row.internal_metadata for row in await db.execute(stmt)
+    }
+    states: dict[tuple[str, str], PeerCardState] = {}
+    for observer, observed in pairs:
+        stored = metadata.get(observer) or {}
+        all_states: dict[str, dict[str, Any]] = stored.get(PEER_CARD_STATE_KEY) or {}
+        states[observer, observed] = PeerCardState.from_metadata(
+            stored.get(construct_peer_card_label(observer=observer, observed=observed)),
+            all_states.get(observed),
+        )
+    return states
 
 
 async def get_peer_card_guard(
@@ -274,13 +332,12 @@ async def set_peer_card(
         # The user's card is the card: a rebuild still queued must not replace it.
         state = PeerCardState(epoch=str(generate_nanoid()), user_entries=user_entries)
 
-    written = await _write_card(
+    written = await _write_cards(
         db,
         workspace_name,
-        observer=observer,
-        observed=observed,
-        card=peer_card,
-        state=state if state != stored else None,
+        observer,
+        cards={observed: peer_card},
+        states={observed: state} if state != stored else {},
     )
     if not written:
         raise exceptions.ResourceNotFoundException(
@@ -299,31 +356,37 @@ async def set_peer_card(
     return PostCommit(on_commit)
 
 
-async def _write_card(
+async def _write_cards(
     db: AsyncSession,
     workspace_name: str,
-    *,
     observer: str,
-    observed: str,
-    card: list[str] | None = None,
-    state: PeerCardState | None = None,
+    *,
+    cards: Mapping[str, list[str]] | None = None,
+    states: Mapping[str, PeerCardState] | None = None,
 ) -> bool:
-    """Merge a card, its state, or both into the observer's row, server-side.
+    """Merge cards and states, keyed by observed peer, into the observer's row.
 
-    None leaves that part as stored. Returns whether the observer exists.
+    Merged server-side, so what isn't named stays. Returns whether the observer exists.
     """
     metadata: SQLColumnExpression[Any] = models.Peer.internal_metadata
-    if card is not None:
-        label = construct_peer_card_label(observer=observer, observed=observed)
-        metadata = metadata.op("||")(literal({label: card}, JSONB))
-    if state is not None:
-        # Merged per observed peer, so the states of the observer's other cards stay.
-        states = func.coalesce(
+    if cards:
+        labelled = {
+            construct_peer_card_label(observer=observer, observed=observed): card
+            for observed, card in cards.items()
+        }
+        metadata = metadata.op("||")(literal(labelled, JSONB))
+    if states:
+        merged = func.coalesce(
             models.Peer.internal_metadata[PEER_CARD_STATE_KEY],
             func.jsonb_build_object(),
-        ).op("||")(literal({observed: state.as_metadata()}, JSONB))
+        ).op("||")(
+            literal(
+                {observed: state.as_metadata() for observed, state in states.items()},
+                JSONB,
+            )
+        )
         metadata = metadata.op("||")(
-            func.jsonb_build_object(PEER_CARD_STATE_KEY, states)
+            func.jsonb_build_object(PEER_CARD_STATE_KEY, merged)
         )
     result = cast(
         CursorResult[Any],
@@ -357,19 +420,21 @@ async def count_cards_to_clear(
     """How many cards `clear_peer_cards` would take entries from."""
     if not (await _configuration(db, workspace_name)).peer_card.create:
         return 0
-    count = 0
-    for observer, observed in pairs:
-        state = await get_peer_card_state(
-            db, workspace_name, observer=observer, observed=observed
-        )
-        count += len(state.without_dream_entries()) < len(state.card or [])
-    return count
+    states = await _get_peer_card_states(db, workspace_name, pairs)
+    return sum(
+        len(state.without_dream_entries()) < len(state.card or [])
+        for state in states.values()
+    )
 
 
 async def clear_peer_cards(
-    db: AsyncSession, workspace_name: str, pairs: Iterable[tuple[str, str]]
+    db: AsyncSession,
+    workspace_name: str,
+    pairs: Iterable[tuple[str, str]],
+    *,
+    trigger_reason: str = CARD_CLEARED_BY_DELETION,
 ) -> PostCommit:
-    """Clear the cards that may state something a deletion removed, and queue rebuilds.
+    """Clear the cards that may state something that was removed, and queue rebuilds.
 
     For the (observer, observed) pairs that lost a conclusion. Entries don't record what
     they rest on, so every entry goes but the user's own. Where card creation is off, the
@@ -378,13 +443,14 @@ async def clear_peer_cards(
     Dream notes go too: they are free text that later dreams read. Running dreams can
     write neither back.
 
-    In the caller's transaction, after it has locked or deleted its conclusions and
-    before it touches dream history. The caller erases the recorded cards with
-    `erase_conclusion_history`, commits, then runs ``post_commit()`` on the result.
+    In the caller's transaction, which has taken the workspace fence, then locked or
+    deleted its conclusions, and has yet to touch dream history. A deletion then erases
+    the recorded cards with `erase_conclusion_history`. The caller commits, then runs
+    ``post_commit()`` on the result.
     """
     # Imported here: both import crud.
     from src.deriver.enqueue import insert_card_rebuilds
-    from src.dreamer.working_memory import EPOCH_KEY, NOTES_KEY
+    from src.dreamer.working_memory import NOTES_KEY, cleared_notes
 
     # The order every writer of several of these rows takes them in.
     ordered = sorted(pairs)
@@ -400,33 +466,37 @@ async def clear_peer_cards(
             observer,
             observed,
             NOTES_KEY,
-            {"entries": [], EPOCH_KEY: str(generate_nanoid())},
+            cleared_notes(),
             commit=False,
         )
+    stored = await _get_peer_card_states(db, workspace_name, ordered, for_update=True)
     rebuilds: list[tuple[str, str]] = []
-    for observer, observed in ordered:
-        stored = await get_peer_card_state(
-            db, workspace_name, observer=observer, observed=observed, for_update=True
+    # One write per observer: each rewrites the row with every card on it.
+    for observer, of_observer in groupby(ordered, key=itemgetter(0)):
+        cards: dict[str, list[str]] = {}
+        states: dict[str, PeerCardState] = {}
+        for pair in of_observer:
+            observed = pair[1]
+            state = stored[pair]
+            if configuration.peer_card.create:
+                left = state.without_dream_entries()
+                if len(left) < len(state.card or []):
+                    cards[observed] = left
+            states[observed] = replace(
+                state,
+                epoch=str(generate_nanoid()),
+                reset_by_deletion=True,
+                # An earlier deletion's rebuild may have read what this one removes.
+                rebuild_pending=observed in cards or state.rebuild_pending,
+                rebuild_attempts=0,
+            )
+            if states[observed].rebuild_pending:
+                rebuilds.append(pair)
+        await _write_cards(db, workspace_name, observer, cards=cards, states=states)
+    if _rebuilds_cards(configuration):
+        await insert_card_rebuilds(
+            db, workspace_name, rebuilds, trigger_reason=trigger_reason
         )
-        left = stored.card or []
-        if configuration.peer_card.create:
-            left = stored.without_dream_entries()
-        cleared = len(left) < len(stored.card or [])
-        # An earlier deletion's rebuild may have read what this one removes.
-        rebuild = cleared or stored.rebuild_pending
-        await _write_card(
-            db,
-            workspace_name,
-            observer=observer,
-            observed=observed,
-            card=left if cleared else None,
-            state=replace(
-                stored, epoch=str(generate_nanoid()), rebuild_pending=rebuild
-            ),
-        )
-        if rebuild and _rebuilds_cards(configuration):
-            rebuilds.append((observer, observed))
-    await insert_card_rebuilds(db, workspace_name, rebuilds)
 
     async def on_commit() -> None:
         for observer in {observer for observer, _ in ordered}:
@@ -445,7 +515,7 @@ async def start_card_rebuild(
     observer: str,
     observed: str,
 ) -> bool:
-    """Note that a rebuild runs from `guard`. Returns whether a cleared card awaits it.
+    """Count a rebuild from `guard`. Returns whether a cleared card awaits it.
 
     Not if the card was reset since `guard`: that rebuild couldn't write it, and
     `requeue_card_rebuild` queues another. The caller commits.
@@ -455,34 +525,61 @@ async def start_card_rebuild(
     )
     if not stored.rebuild_pending or stored.epoch != guard.epoch:
         return False
-    await _write_card(
-        db,
-        workspace_name,
-        observer=observer,
-        observed=observed,
-        state=replace(stored, rebuild_tried=stored.epoch),
-    )
+    started = replace(stored, rebuild_attempts=stored.rebuild_attempts + 1)
+    await _write_cards(db, workspace_name, observer, states={observed: started})
     return True
 
 
 async def requeue_card_rebuild(
     db: AsyncSession, workspace_name: str, *, observer: str, observed: str
 ) -> None:
-    """Queue the rebuild a deletion couldn't, because one was queued or running.
+    """Queue the rebuild a card still needs once a `card_refresh` has ended.
 
-    The queue holds one unprocessed dream per card and type, so this runs after a
-    `card_refresh` is marked processed. It waits for a deletion that saw it unprocessed:
-    that deletion locks the card's row before it reads the queue. A rebuild that started
-    and failed is not queued again. The caller commits.
+    Either that run failed, or a deletion landed while it was queued or running: the
+    queue holds one unprocessed dream per card and type, so the deletion couldn't queue
+    its own. Call it after the item is marked processed. It waits for a deletion that
+    saw the item unprocessed: that deletion locks the card's row before it reads the
+    queue. The caller commits.
     """
     from src.deriver.enqueue import insert_card_rebuilds
 
+    # Before the row lock: workspace deletion deletes queue rows before peers, so an
+    # insert that waits on one of its queue rows must not hold a peer.
+    await take_workspace_fence(db, workspace_name, mode="shared")
     stored = await get_peer_card_state(
         db, workspace_name, observer=observer, observed=observed, for_update=True
     )
-    if stored.rebuild_unstarted and _rebuilds_cards(
-        await _configuration(db, workspace_name)
+    if (
+        stored.rebuild_pending
+        and stored.rebuild_attempts < MAX_REBUILD_ATTEMPTS
+        and _rebuilds_cards(await _configuration(db, workspace_name))
     ):
+        await insert_card_rebuilds(db, workspace_name, [(observer, observed)])
+
+
+async def rebuild_refused_card(
+    db: AsyncSession, workspace_name: str, *, observer: str, observed: str
+) -> None:
+    """Queue a rebuild after a dream's write was refused with `PeerCardResetError`.
+
+    What the dream learned is lost with the write, and a deletion that took nothing off
+    the card queued no rebuild. Not after a card set through the API: that card stands.
+    Call it in a new transaction. The caller commits.
+    """
+    from src.deriver.enqueue import insert_card_rebuilds
+
+    # Before the row lock, as in `requeue_card_rebuild`.
+    await take_workspace_fence(db, workspace_name, mode="shared")
+    stored = await get_peer_card_state(
+        db, workspace_name, observer=observer, observed=observed, for_update=True
+    )
+    if (
+        stored.reset_by_deletion
+        and not stored.rebuild_pending
+        and _rebuilds_cards(await _configuration(db, workspace_name))
+    ):
+        pending = replace(stored, rebuild_pending=True)
+        await _write_cards(db, workspace_name, observer, states={observed: pending})
         await insert_card_rebuilds(db, workspace_name, [(observer, observed)])
 
 
@@ -502,13 +599,8 @@ async def finish_card_rebuild(
         db, workspace_name, observer=observer, observed=observed, for_update=True
     )
     if stored.rebuild_pending and stored.epoch == guard.epoch:
-        await _write_card(
-            db,
-            workspace_name,
-            observer=observer,
-            observed=observed,
-            state=replace(stored, rebuild_pending=False),
-        )
+        finished = replace(stored, rebuild_pending=False)
+        await _write_cards(db, workspace_name, observer, states={observed: finished})
 
 
 def construct_peer_card_label(*, observer: str, observed: str) -> str:

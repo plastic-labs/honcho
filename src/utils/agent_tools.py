@@ -1728,6 +1728,16 @@ _PEER_CARD_RESET = (
 )
 
 
+async def _peer_card_write_refused(ctx: ToolContext, db: AsyncSession) -> str:
+    """Give up a refused card write, and queue a rebuild if a deletion caused it."""
+    await db.rollback()
+    await crud.rebuild_refused_card(
+        db, ctx.workspace_name, observer=ctx.observer, observed=ctx.observed
+    )
+    await db.commit()
+    return _PEER_CARD_RESET
+
+
 async def _handle_update_peer_card(
     ctx: ToolContext, tool_input: dict[str, Any]
 ) -> "str | ToolResult":
@@ -1819,7 +1829,7 @@ async def _handle_update_peer_card(
                 guard=ctx.peer_card_guard,
             )
         except PeerCardResetError:
-            return _PEER_CARD_RESET
+            return await _peer_card_write_refused(ctx, db)
         await db.commit()
         await card_write.post_commit()
     logger.info(
@@ -1975,7 +1985,7 @@ async def _handle_edit_peer_card(
                 guard=ctx.peer_card_guard,
             )
         except PeerCardResetError:
-            return _PEER_CARD_RESET
+            return await _peer_card_write_refused(ctx, db)
         await db.commit()
         await card_write.post_commit()
     logger.info(

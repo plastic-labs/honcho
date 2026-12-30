@@ -33,6 +33,7 @@ from src.crud.dream_history import (
     record_created,
     record_removed,
 )
+from src.crud.ingest_fence import take_workspace_fence
 from src.crud.lifecycle import live_document_row, live_message_row
 from src.crud.peer import (
     exclude_scope_observers,
@@ -1432,17 +1433,20 @@ async def delete_document_by_id(
         ResourceNotFoundException: If the workspace has neither a row, live or
             deleted, nor a history copy with this ID
     """
+    # Before any row lock, as session and workspace deletion take it: the last deletes
+    # queue rows before documents, and `clear_peer_cards` inserts them after.
+    await take_workspace_fence(db, workspace_name, mode="shared")
     await require_deletable_conclusion(db, workspace_name, document_id)
     ids = await lock_conclusion_closure(db, workspace_name, document_id)
     pairs = await conclusion_pairs(db, workspace_name, ids)
     deleted = await soft_delete_conclusions(db, workspace_name, ids)
+    cards = await clear_peer_cards(db, workspace_name, pairs)
 
     # After the documents, the order a dream takes them in when it removes one.
-    cards = await clear_peer_cards(db, workspace_name, pairs)
     await erase_conclusion_history(db, workspace_name, ids, card_pairs=pairs)
     await db.commit()
     await cards.post_commit()
-    return len(deleted)
+    return deleted
 
 
 async def create_observations(

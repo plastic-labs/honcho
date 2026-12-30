@@ -162,7 +162,7 @@ The [dreaming](/v3/documentation/features/advanced/dreaming) process reads the c
 | Maximum facts per card | **40** |
 | Data type | `list[str]` (each fact is a string) |
 
-When dreaming edits a full card, an edit that would go past 40 facts is refused and the dreamer removes entries to make room. A dreamer rewrite of the whole card is truncated to the first 40 entries. Keep facts concise and deduplicated to stay within the limit.
+When dreaming edits a full card, an edit that would go past 40 facts is refused and the dreamer removes entries to make room. A dreamer rewrite of the whole card is truncated to the first 40 entries, though a rebuild after a delete keeps every entry you set, even past 40. Keep facts concise and deduplicated to stay within the limit.
 
 <Warning>
 If you manually set a peer card, it **replaces** the entire card--it does not merge with existing facts. Make sure to include all facts you want to keep when calling `set_card()`.
@@ -170,7 +170,7 @@ If you manually set a peer card, it **replaces** the entire card--it does not me
 
 ## When You Delete Data
 
-Deleting a session or conclusion clears what dreams wrote on the cards that may state it, and a dream rebuilds them from the conclusions that remain. Entries you added through the API stay. See [What a delete does to peer cards](/v3/documentation/features/advanced/deleting-data#what-a-delete-does-to-peer-cards).
+Deleting a session or conclusion clears what dreams wrote on the cards that may state it, and a dream rebuilds them from the conclusions that remain. Entries you set through the API stay. An entry that was already on the card when you sent it is not recorded as yours: to make it yours, set an empty card first, then set it again. See [What a delete does to peer cards](/v3/documentation/features/advanced/deleting-data#what-a-delete-does-to-peer-cards).
 
 ## Configuration
 

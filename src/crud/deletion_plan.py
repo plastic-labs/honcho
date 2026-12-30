@@ -13,6 +13,7 @@ import time
 from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
 from typing import Any
+from typing import cast as typing_cast
 
 from psycopg.errors import QueryCanceled
 from sqlalchemy import (
@@ -32,6 +33,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TEXT
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -411,14 +413,11 @@ async def require_deletable_conclusion(
 
 async def soft_delete_conclusions(
     db: AsyncSession, workspace_name: str, conclusion_ids: list[str]
-) -> list[tuple[str, str, str]]:
+) -> int:
     """Soft-delete the live conclusions among these ids. The caller commits.
 
     The reconciler then removes their vectors and rows. Rows are locked in id
-    order first, as every multi-row writer of documents must.
-
-    Returns:
-        The (id, observer, observed) of each conclusion deleted.
+    order first, as every multi-row writer of documents must. Returns how many.
     """
     document = models.Document
     tenant_match = document.tenant_id == models.scoped_tenant_id()
@@ -437,10 +436,9 @@ async def soft_delete_conclusions(
         update(document)
         .where(tenant_match, document.id.in_(locked_in_order))
         .values(deleted_at=func.now())
-        .returning(document.id, document.observer, document.observed)
         .execution_options(synchronize_session=False)
     )
-    return [(row.id, row.observer, row.observed) for row in result]
+    return typing_cast(CursorResult[Any], result).rowcount
 
 
 async def _count_peer_cards(

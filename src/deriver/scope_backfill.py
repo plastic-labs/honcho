@@ -10,8 +10,8 @@ Two queue task handlers, dispatched from ``consumer.process_item``:
 - ``scope_removal`` — a session was removed from a scope. Soft-delete the
   session's explicit documents from the scope's collections, cascade the
   soft-delete to derived documents whose support left the scope (fail-closed),
-  then enqueue a ``card_refresh`` dream with ``rebuild=True`` plus a manual
-  omni dream per touched collection.
+  clear the scope's peer card of each touched collection and queue its rebuild,
+  then enqueue a manual omni dream per touched collection.
 
 Zero LLM re-derivation: explicit-level documents are session-pure and
 identical across observer collections (the DEV-2000 invariant), so retroactive
@@ -28,7 +28,6 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from nanoid import generate as generate_nanoid
 from sqlalchemy import delete, insert, or_, select, update
 from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.orm import load_only
@@ -37,9 +36,11 @@ from sqlalchemy.sql.functions import func
 from src import crud, models
 from src.config import settings
 from src.crud.document import build_source_message_links
+from src.crud.ingest_fence import take_workspace_fence
+from src.crud.peer_card import CARD_CLEARED_BY_SCOPE_REMOVAL, clear_peer_cards
 from src.crud.scope import ScopeBackfillState
 from src.dependencies import tracked_db
-from src.dreamer.working_memory import EPOCH_KEY, NOTES_KEY
+from src.dreamer.working_memory import NOTES_KEY, cleared_notes
 from src.embedding_client import embedding_client
 from src.schemas import DreamType
 from src.utils.queue_payload import ScopeBackfillPayload, ScopeRemovalPayload
@@ -544,6 +545,9 @@ async def process_scope_removal(
 
     removed_by_observed: dict[str, list[str]] = {}
     async with tracked_db("scope_removal") as db:
+        # Before any row lock: workspace deletion deletes queue rows first, and
+        # `clear_peer_cards` inserts them last.
+        await take_workspace_fence(db, workspace_name, mode="shared")
         # Row-lock the membership for this whole transaction, as the backfill's
         # write phase does, so a re-add can't commit between this check and the
         # writes below. Nothing here commits until the end, so the lock holds.
@@ -625,7 +629,14 @@ async def process_scope_removal(
             workspace_name,
             scope_peer,
             NOTES_KEY,
-            {"entries": [], EPOCH_KEY: str(generate_nanoid())},
+            cleared_notes(),
+        )
+        # The card may state what was removed, and a running dream may still hold it.
+        cards = await clear_peer_cards(
+            db,
+            workspace_name,
+            [(scope_peer, observed) for observed in removed_by_observed],
+            trigger_reason=CARD_CLEARED_BY_SCOPE_REMOVAL,
         )
 
         # The session left the scope, so its backfill status entry is moot;
@@ -639,8 +650,7 @@ async def process_scope_removal(
     # other cached row stale in its notes alone, which is safe: notes are read
     # only from the database (`get_collection_internal_metadata_value`) and
     # written only by server-side merges, never from a cached row.
-    for observed in removed_by_observed:
-        await crud.invalidate_collection_cache(workspace_name, scope_peer, observed)
+    await cards.post_commit()
 
     # Delete the vectors eagerly so recall can't surface removed memory while
     # waiting for the reconciler sweep (which remains the backstop on failure).
@@ -658,20 +668,11 @@ async def process_scope_removal(
                     namespace,
                 )
 
-    # Rebuild what remains: the card must be regenerated from remaining
-    # evidence only (rebuild=True drops the stale card from the prompt), and a
-    # manual omni dream rebuilds the higher-order structure.
+    # `clear_peer_cards` queued the card rebuilds; a manual omni dream rebuilds the
+    # higher-order structure.
     from src.deriver.enqueue import enqueue_dream
 
     for observed in sorted(removed_by_observed):
-        await enqueue_dream(
-            workspace_name,
-            observer=scope_peer,
-            observed=observed,
-            dream_type=DreamType.CARD_REFRESH,
-            rebuild=True,
-            trigger_reason="scope_removal",
-        )
         await enqueue_dream(
             workspace_name,
             observer=scope_peer,

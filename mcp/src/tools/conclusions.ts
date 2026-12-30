@@ -308,6 +308,7 @@ export function register(server: McpServer, ctx: ToolContext) {
       },
       description: [
         'Delete a specific conclusion by ID, and every conclusion derived from it.',
+        'Peer cards that may state them are cleared, except for the entries set by hand, and rebuilt from what remains.',
         'Use query_conclusions or list_conclusions to find the ID first.',
         'Use this to remove incorrect or outdated knowledge.',
         'This cannot be undone. Without confirm: true, nothing is deleted and the result says how much would be.',

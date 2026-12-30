@@ -669,7 +669,7 @@ class QueueManager:
     ######################
 
     async def _requeue_card_rebuild(self, work_unit: ParsedWorkUnit) -> None:
-        """Queue the rebuild for a deletion that landed during a `card_refresh`."""
+        """Queue the rebuild a card still needs after a `card_refresh` was processed."""
         if (
             work_unit.workspace_name is None
             or work_unit.observer is None

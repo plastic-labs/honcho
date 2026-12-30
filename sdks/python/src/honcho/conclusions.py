@@ -570,6 +570,9 @@ class ConclusionsView:
         """
         Delete a conclusion by ID, and every conclusion derived from it.
 
+        Peer cards that may state them are cleared, except for the entries set through
+        the API, and rebuilt in the background from what remains.
+
         Args:
             conclusion_id: The ID of the conclusion to delete
             dry_run: Delete nothing, and return what the delete would remove.

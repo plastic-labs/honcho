@@ -81,10 +81,10 @@ class DreamPayload(BasePayload):
     delay_reason: str | None = None
     documents_since_last_dream_at_schedule: int | None = None
     document_threshold: int | None = None
-    # card_refresh only: when True the existing peer card is NOT injected into
-    # the specialist prompt and the card is rebuilt solely from observations
-    # currently in the collection (used after removals, where the old card may
-    # contain facts whose support was deleted).
+    # card_refresh only: when True the specialist prompt shows only the card
+    # entries the user set, and the rest is rebuilt from observations currently
+    # in the collection (used after removals, where the old card may contain
+    # facts whose support was deleted).
     rebuild: bool = False
 
 

@@ -1,10 +1,11 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from itertools import batched
 from typing import Any, Literal, TypeVar
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import exists, func, insert, select, text
+from sqlalchemy import exists, func, insert, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src import crud, models, schemas
 from src.config import settings
 from src.crud.ingest_dry_run import end_dry_run, still_the_workspace
-from src.crud.peer_card import CARD_CLEARED_BY_DELETION
+from src.crud.peer_card import AUTOMATIC_REBUILD_REASONS, CARD_CLEARED_BY_DELETION
 from src.crud.write_receipt import stage_write_receipt
 from src.dependencies import service_db, tracked_db
 from src.dreamer.dream_scheduler import get_dream_scheduler
@@ -669,41 +670,47 @@ def create_dream_record(
     }
 
 
+# Rows per INSERT, well under Postgres's parameter limit.
+_CARD_REBUILD_BATCH = 1000
+
+
 async def insert_card_rebuilds(
-    db_session: AsyncSession, workspace_name: str, pairs: list[tuple[str, str]]
+    db_session: AsyncSession,
+    workspace_name: str,
+    pairs: list[tuple[str, str]],
+    *,
+    trigger_reason: str = CARD_CLEARED_BY_DELETION,
 ) -> None:
     """Queue a rebuild of each (observer, observed) card, in the caller's transaction.
 
     Skips a card that already has a `card_refresh` queued or running; once that is
     processed, `crud.requeue_card_rebuild` queues the rebuild if it is still needed.
     """
-    if not pairs:
-        return
     records = [
         create_dream_record(
             workspace_name,
             observer=observer,
             observed=observed,
             dream_type=schemas.DreamType.CARD_REFRESH,
-            trigger_reason=CARD_CLEARED_BY_DELETION,
+            trigger_reason=trigger_reason,
             rebuild=True,
         )
         for observer, observed in pairs
     ]
-    await db_session.execute(
-        pg_insert(QueueItem)
-        .values(
-            # The key order `_insert_queue_records` inserts in, for the same reason.
-            sorted(
-                _stamp_tenant_id(records), key=lambda record: record["work_unit_key"]
+    # The key order `_insert_queue_records` inserts in, for the same reason.
+    records = sorted(
+        _stamp_tenant_id(records), key=lambda record: record["work_unit_key"]
+    )
+    for batch in batched(records, _CARD_REBUILD_BATCH, strict=False):
+        await db_session.execute(
+            pg_insert(QueueItem)
+            .values(list(batch))
+            .on_conflict_do_nothing(
+                index_elements=[QueueItem.work_unit_key],
+                # The predicate of `uq_queue_dream_pending_work_unit_key`.
+                index_where=text("task_type = 'dream' AND processed = false"),
             )
         )
-        .on_conflict_do_nothing(
-            index_elements=[QueueItem.work_unit_key],
-            # The predicate of `uq_queue_dream_pending_work_unit_key`.
-            index_where=text("task_type = 'dream' AND processed = false"),
-        )
-    )
 
 
 async def enqueue_dream(
@@ -729,7 +736,9 @@ async def enqueue_dream(
     Deduplication: If a dream with the same work_unit_key is already in-progress
     (has an ActiveQueueSession) or pending in the queue, the enqueue is skipped.
     The work unit key includes the dream type, so e.g. a card_refresh dream
-    never collides with a pending omni dream for the same collection.
+    never collides with a pending omni dream for the same collection. A dream asked
+    for while an automatic card rebuild is pending takes over its queue row: the
+    rebuild alone would be skipped if the card no longer needed it.
 
     Args:
         workspace_name: Name of the workspace
@@ -813,17 +822,31 @@ async def enqueue_dream(
                 )
                 return
 
-            pending_check = select(
-                exists(
-                    select(QueueItem.id).where(
+            pending = (
+                await db_session.execute(
+                    select(QueueItem.id, QueueItem.payload)
+                    .where(
                         QueueItem.work_unit_key == work_unit_key,
                         QueueItem.processed == False,  # noqa: E712
                     )
+                    .limit(1)
                 )
-            )
-            is_pending = await db_session.scalar(pending_check)
+            ).one_or_none()
 
-            if is_pending:
+            if pending is not None:
+                if (
+                    dream_type == schemas.DreamType.CARD_REFRESH
+                    and pending.payload.get("trigger_reason")
+                    in AUTOMATIC_REBUILD_REASONS
+                ):
+                    # `run_card_refresh_dream` still rebuilds a card that needs it.
+                    await db_session.execute(
+                        update(QueueItem)
+                        .where(QueueItem.id == pending.id)
+                        .where(QueueItem.processed == False)  # noqa: E712
+                        .values(payload=dream_record["payload"])
+                    )
+                    await db_session.commit()
                 logger.debug(
                     "Dream already pending in queue: %s/%s/%s (type: %s)",
                     workspace_name,

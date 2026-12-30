@@ -332,8 +332,8 @@ class BaseSpecialist(ABC):
     # specialists that should never touch the card (e.g., induction) override to False.
     can_update_peer_card: bool = True
     # Whether the current peer card is fetched and injected into the user prompt.
-    # Card-refresh runs in rebuild mode set this to False so the card is
-    # reconstructed solely from observations present in the collection.
+    # Card-refresh runs in rebuild mode set this to False: they are shown only the
+    # entries the user set, and reconstruct the rest from observations.
     inject_peer_card: bool = True
     # Subclasses can override to customize the peer card update instruction
     peer_card_update_instruction: str = (
@@ -1218,7 +1218,7 @@ class CardRefreshSpecialist(BaseSpecialist):
     Two modes:
     - refresh (default): the current card is injected into the prompt and the
       specialist folds in new identity markers.
-    - rebuild: the current card is NOT injected; the specialist reconstructs
+    - rebuild: only the entries the user set are injected; the specialist reconstructs
       the card from the evidence it can find now. Used after removals, where
       the old card may contain facts whose support was deleted, and on request.
       It starts from nothing, so it gets a higher iteration ceiling and is told
@@ -1245,7 +1245,7 @@ class CardRefreshSpecialist(BaseSpecialist):
 
     def __init__(self, *, rebuild: bool = False) -> None:
         self.rebuild: bool = rebuild
-        # In rebuild mode the existing card is withheld from the prompt.
+        # In rebuild mode only the entries the user set are shown.
         self.inject_peer_card: bool = not rebuild
 
     def get_tools(self, *, peer_card_enabled: bool = True) -> list[dict[str, Any]]:
@@ -1293,7 +1293,7 @@ class CardRefreshSpecialist(BaseSpecialist):
         if self.rebuild:
             process_section = f"""## REBUILD MODE
 
-The existing peer card is deliberately NOT shown to you: it may contain entries whose supporting evidence has since been removed. Build the card only from evidence you find now. Do not carry over or guess at prior card content — if an identity marker is not supported by current evidence, it does not go on the card.
+Of the existing peer card, only the entries the user set are shown to you, if there are any. They stay on the card whatever you write, and need no evidence. The rest is deliberately withheld: it may contain entries whose supporting evidence has since been removed. Build those only from evidence you find now. Do not carry over or guess at prior card content — if an identity marker is not supported by current evidence, it does not go on the card.
 
 Only a current conclusion counts as support. Session summaries were written from whole conversations and may still describe facts whose conclusions were removed, so use them to find candidates, then confirm each candidate with `get_recent_observations` or `search_memory`. An entry that no current conclusion supports does not go on the card, however clearly a summary states it.
 
@@ -1355,7 +1355,7 @@ These stay on the card whatever you write. Build around them, and don't repeat t
 """
             return f"""{target_observee_context}{user_entries}Rebuild the peer card from scratch.
 
-The previous card is not shown and must not be assumed: reconstruct it from the evidence available now. Follow the REBUILD MODE process — session summaries to find candidates, then recent conclusions and searches to confirm them, keeping only entries a current conclusion supports — and call `update_peer_card` once with the complete list.
+Nothing else that was on the previous card is shown, and it must not be assumed: reconstruct it from the evidence available now. Follow the REBUILD MODE process — session summaries to find candidates, then recent conclusions and searches to confirm them, keeping only entries a current conclusion supports — and call `update_peer_card` once with the complete list.
 
 Go."""
 

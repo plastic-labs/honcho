@@ -685,6 +685,10 @@ async def set_peer_card(
     If no target is specified, sets the observer's own peer card. The cards
     dreams recorded for this pair in Representation History are deleted, so
     text the new card replaces is no longer readable there.
+
+    New entries are recorded as set by you, and stay on the card when deleting a
+    session or conclusion clears it. An entry already on the card stays whoever's it
+    was: to make it yours, set an empty card first, then set it again.
     """
     # If no target specified, set the observer's own card
     observed = target if target is not None else peer_id

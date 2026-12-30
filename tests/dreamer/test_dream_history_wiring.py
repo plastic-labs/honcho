@@ -294,3 +294,22 @@ async def test_run_dream_without_history_passes_none(
         await orchestrator.run_dream(workspace.name, peer.name, peer.name)
 
     assert seen == [None, None]
+
+
+async def test_the_notes_epoch_is_read_before_surprisal_reads_any_text(
+    sample_data: tuple[Workspace, Peer], monkeypatch: pytest.MonkeyPatch
+):
+    """A deletion between the two must refuse the dream's note writes."""
+    monkeypatch.setattr(settings.DREAM.SURPRISAL, "ENABLED", True)
+    workspace, peer = sample_data
+    calls = AsyncMock()
+    calls.sample.return_value = []
+    monkeypatch.setattr(orchestrator, "load_dream_state", calls.load)
+    monkeypatch.setattr(
+        "src.dreamer.surprisal.sample_observations_with_surprisal", calls.sample
+    )
+    failed = AsyncMock(side_effect=RuntimeError("not under test"))
+    with patch("src.dreamer.specialists.BaseSpecialist.run", new=failed):
+        await orchestrator.run_dream(workspace.name, peer.name, peer.name)
+
+    assert [name for name, _, _ in calls.mock_calls] == ["load", "sample"]

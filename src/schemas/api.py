@@ -2433,7 +2433,7 @@ class ScheduleDreamRequest(BaseModel):
         False,
         description=(
             "card_refresh dreams only: rebuild the peer card from the current "
-            "conclusions, without injecting the existing card (use after "
+            "conclusions, keeping only the entries set through the API (use after "
             "removals). Session summaries only point at candidates; an entry "
             "is kept only when a current conclusion supports it."
         ),
@@ -2567,7 +2567,8 @@ class DreamRun(BaseModel):
     )
     trigger_reason: str | None = Field(
         default=None,
-        description="What scheduled the dream, e.g. `document_threshold` or `manual`",
+        description="What scheduled the dream, e.g. `document_threshold`, `manual`, or"
+        + " `deletion` for the rebuild of a peer card a deletion cleared",
     )
     status: Literal["running", "completed", "failed", "interrupted"] = Field(
         description=(
