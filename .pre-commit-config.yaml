@@ -26,13 +26,12 @@ repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.15.12
     hooks:
-      # Linter - only on Python directories
+      # Linter and formatter on every Python file in the repo, so a new
+      # package is covered the day it lands. Packages on older Pythons get
+      # their target from per-file-target-version in pyproject.toml.
       - id: ruff-check
         args: [--fix]
-        files: ^(src/|tests/|scripts/|migrations/|sdks/python/|sandbox/).*\.py$
-      # Formatter - only on Python directories
       - id: ruff-format
-        files: ^(src/|tests/|scripts/|migrations/|sdks/python/|sandbox/).*\.py$
 
   # Security checks - only on main src code (not tests/scripts)
   - repo: https://github.com/PyCQA/bandit
@@ -45,13 +44,15 @@ repos:
   # Local hooks using your uv environment
   - repo: local
     hooks:
-      # TypeScript linting with biome
+      # JS/TS linting and formatting with biome, on every package. The root
+      # biome.json decides what is checked (docs/ and build output are not);
+      # keep the version in step with sdks/typescript's @biomejs/biome.
       - id: biome-check
         name: biome check and format
-        entry: bash -c 'cd sdks/typescript && bun run lint:fix'
+        entry: bunx @biomejs/biome@2.3.8 check --write --no-errors-on-unmatched --files-ignore-unknown=true
         language: system
-        files: ^sdks/typescript/.*\.(js|ts|jsx|tsx|json|jsonc)$
-        pass_filenames: false
+        files: \.(js|mjs|cjs|ts|jsx|tsx)$
+        pass_filenames: true
 
       # Type checking with basedpyright - only on main Python code
       - id: basedpyright
@@ -99,6 +100,15 @@ repos:
         stages: [pre-push]
         pass_filenames: false
 
+      # Ensure every docs changelog entry shows its release date
+      - id: check-changelog-dates
+        name: check docs changelog entries carry their release dates
+        entry: uv run python scripts/check_changelog_dates.py
+        language: system
+        files: ^(docs/changelog/introduction\.mdx|CHANGELOG\.md|sdks/(python|typescript)/CHANGELOG\.md|honcho-cli/CHANGELOG\.md)$
+        stages: [pre-push]
+        pass_filenames: false
+
       # Run Python SDK tests (if they exist)
       - id: pytest-python-sdk
         name: pytest (Python SDK)
@@ -108,7 +118,16 @@ repos:
         stages: [pre-push]
         pass_filenames: false
 
-      # TypeScript build with bun (tests run via pytest)
+      # TypeScript SDK tests against a throwaway API + mock LLM provider
+      - id: typescript-sdk-tests
+        name: TypeScript SDK tests
+        entry: bash -c 'cd sdks/typescript && bun run test'
+        language: system
+        files: ^(sdks/typescript/(src|__tests__)/.*\.ts|scripts/run_ts_sdk_tests\.py|scripts/mock_stack\.py)$
+        stages: [pre-push]
+        pass_filenames: false
+
+      # TypeScript build with bun
       - id: typescript-check
         name: TypeScript build
         entry: bash -c 'if [ -f "sdks/typescript/package.json" ]; then cd sdks/typescript && bun run build; fi'

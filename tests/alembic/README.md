@@ -23,6 +23,7 @@ The key components are the verifier, the test pipeline, the registry, and the re
 
 - Revisions are the migration scripts under `alembic/revisions`.
 - Each revision should provide functions decorated with `register_before_upgrade()` and `register_after_upgrade()`. These are used to validate schemas and data before and after a migration is run
+- A revision's checks live in `tests/alembic/revisions/test_<revision>_<name>.py` and run only once `tests/alembic/revisions/__init__.py` imports that module; `test_revision_checks_registered.py` fails for a module it doesn't.
 
 ### Running the Tests
 

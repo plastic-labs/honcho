@@ -1,0 +1,41 @@
+name: Cursor integration
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'integrations/cursor/**'
+      - '.github/workflows/cursor-integration.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'integrations/cursor/**'
+      - '.github/workflows/cursor-integration.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/cursor
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run check
+
+      # The tests drive the built hook (dist/hook.js), so build it from src
+      # first: the tests then cover the source, not whatever dist is committed.
+      - name: Build and test
+        run: bun run test

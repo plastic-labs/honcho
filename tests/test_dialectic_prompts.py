@@ -17,6 +17,7 @@ from src.utils.agent_tools import (
     WORKSPACE_DIALECTIC_TOOLS,
     WORKSPACE_TOOLS_MINIMAL,
 )
+from src.utils.memory_brief import memory_layout_section
 
 _ALL_TOOL_NAMES = {spec["name"] for spec in TOOLS.values()}
 
@@ -61,6 +62,19 @@ class TestPairAgentPrompt:
         for term in ("honcho", "peer", "session", "message", "conclusion"):
             assert term in prompt
 
+    def test_states_single_turn_contract(self) -> None:
+        """The caller cannot reply, so the prompt must not invite a next turn.
+
+        Without this, answers close with offers ("If you want, I can…") and
+        questions nobody can answer, and the contradiction section asked the
+        model to end with "Which statement is correct?".
+        """
+        prompt = agent_system_prompt("alice", "alice", None, None)
+        assert "no one can reply" in prompt
+        assert "Current user request" in prompt
+        assert "Which statement is correct?" not in prompt
+        assert "Ask the user which statement is correct" not in prompt
+
     def test_does_not_offer_removed_write_tools(self) -> None:
         prompt = agent_system_prompt("alice", "alice", None, None)
         assert "create_observations_deductive" not in prompt
@@ -77,9 +91,10 @@ class TestPairAgentPrompt:
         offered = _loadout_names(DIALECTIC_TOOLS_MINIMAL)
         catalog = _tools_catalog(agent.messages[0]["content"])
         assert _mentioned_tools(catalog) == offered
+        # The memory-layout section follows the base prompt.
         assert agent.messages[0]["content"] == agent_system_prompt(
             "alice", "alice", None, None, available_tools=offered
-        )
+        ) + "\n\n" + memory_layout_section(available_tools=offered, cite_ids=False)
 
 
 class TestWorkspaceAgentPrompt:

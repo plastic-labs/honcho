@@ -1,6 +1,7 @@
 """Tests for agent tools in src/utils/agent_tools.py"""
 
 import asyncio
+import dataclasses
 import inspect
 import json
 import re
@@ -17,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models, schemas
 from src.config import settings
+from src.crud.dream_history import DreamHistoryTarget
 from src.utils.agent_tools import (
     _TOOL_HANDLERS,  # pyright: ignore[reportPrivateUsage]
     _WORKSPACE_TOOL_HANDLERS,  # pyright: ignore[reportPrivateUsage]
@@ -30,15 +32,18 @@ from src.utils.agent_tools import (
     ObservationsCreatedResult,
     ToolContext,
     _bounded_int,  # pyright: ignore[reportPrivateUsage]
+    _format_message_snippets,  # pyright: ignore[reportPrivateUsage]
     _handle_create_observations_deductive,  # pyright: ignore[reportPrivateUsage]
     _handle_create_observations_impl,  # pyright: ignore[reportPrivateUsage]
     _handle_create_observations_inductive,  # pyright: ignore[reportPrivateUsage]
     _handle_delete_observations,  # pyright: ignore[reportPrivateUsage]
+    _handle_edit_peer_card,  # pyright: ignore[reportPrivateUsage]
     _handle_get_messages_by_date_range,  # pyright: ignore[reportPrivateUsage]
     _handle_get_observation_context,  # pyright: ignore[reportPrivateUsage]
     _handle_get_peer_card,  # pyright: ignore[reportPrivateUsage]
     _handle_get_reasoning_chain,  # pyright: ignore[reportPrivateUsage]
     _handle_get_recent_observations,  # pyright: ignore[reportPrivateUsage]
+    _handle_get_source_messages,  # pyright: ignore[reportPrivateUsage]
     _handle_grep_messages,  # pyright: ignore[reportPrivateUsage]
     _handle_search_memory,  # pyright: ignore[reportPrivateUsage]
     _handle_search_messages,  # pyright: ignore[reportPrivateUsage]
@@ -51,6 +56,7 @@ from src.utils.agent_tools import (
     get_observation_context,
 )
 from src.utils.evidence import EvidenceAccumulator
+from src.utils.types import ToolResult
 
 # =============================================================================
 # Fixtures
@@ -631,8 +637,9 @@ class TestCreateObservations:
             observer: str,
             observed: str,
             deduplicate: bool = False,
+            history: DreamHistoryTarget | None = None,
         ) -> crud.CreateDocumentsResult:
-            _ = (workspace_name, observer, observed, deduplicate)
+            _ = (workspace_name, observer, observed, deduplicate, history)
             created_documents.extend(documents)
             return crud.CreateDocumentsResult(created_documents=documents)
 
@@ -694,8 +701,9 @@ class TestCreateObservations:
             observer: str,
             observed: str,
             deduplicate: bool = False,
+            history: DreamHistoryTarget | None = None,
         ) -> crud.CreateDocumentsResult:
-            _ = (workspace_name, observer, observed, deduplicate)
+            _ = (workspace_name, observer, observed, deduplicate, history)
             created_documents.extend(documents)
             return crud.CreateDocumentsResult(created_documents=documents)
 
@@ -755,8 +763,9 @@ class TestCreateObservations:
             observer: str,
             observed: str,
             deduplicate: bool = False,
+            history: DreamHistoryTarget | None = None,
         ) -> crud.CreateDocumentsResult:
-            _ = (workspace_name, observer, observed, deduplicate)
+            _ = (workspace_name, observer, observed, deduplicate, history)
             created_documents.extend(documents)
             return crud.CreateDocumentsResult(created_documents=documents)
 
@@ -813,8 +822,9 @@ class TestCreateObservations:
             observer: str,
             observed: str,
             deduplicate: bool = False,
+            history: DreamHistoryTarget | None = None,
         ) -> crud.CreateDocumentsResult:
-            _ = (workspace_name, observer, observed, deduplicate)
+            _ = (workspace_name, observer, observed, deduplicate, history)
             return crud.CreateDocumentsResult(created_documents=documents)
 
         monkeypatch.setattr(
@@ -908,8 +918,9 @@ class TestCreateObservations:
             observer: str,
             observed: str,
             deduplicate: bool = False,
+            history: DreamHistoryTarget | None = None,
         ) -> crud.CreateDocumentsResult:
-            _ = (workspace_name, observer, observed)
+            _ = (workspace_name, observer, observed, history)
             captured["deduplicate"] = deduplicate
             return crud.CreateDocumentsResult(created_documents=documents)
 
@@ -1330,6 +1341,149 @@ class TestSearchMessages:
 
         assert seen_limits == [1]
 
+    @pytest.mark.parametrize("allowlist", [None, ["chat-a"]])
+    async def test_reads_only_its_session_when_pinned(
+        self,
+        make_tool_context: Callable[..., ToolContext],
+        monkeypatch: pytest.MonkeyPatch,
+        allowlist: list[str] | None,
+    ):
+        """Unpinned, the search is scoped by the message allowlist rather than
+        the session and the observer's memberships."""
+        ctx = dataclasses.replace(
+            make_tool_context(), message_session_allowlist=allowlist
+        )
+        seen: list[tuple[str | None, str | None]] = []
+
+        async def fake_embed(query: str) -> list[float]:
+            _ = query
+            return [0.1, 0.2, 0.3]
+
+        async def fake_search_messages(
+            workspace_name: str,
+            session_name: str | None,
+            query: str,
+            limit: int = 10,
+            *,
+            observer: str | None = None,
+            **_kwargs: Any,
+        ) -> list[Any]:
+            _ = (workspace_name, query, limit)
+            seen.append((session_name, observer))
+            return []
+
+        monkeypatch.setattr("src.utils.agent_tools.embedding_client.embed", fake_embed)
+        monkeypatch.setattr(
+            "src.utils.agent_tools.crud.search_messages", fake_search_messages
+        )
+
+        await _handle_search_messages(ctx, {"query": "anything"})
+
+        pinned = allowlist is None
+        assert seen == [(ctx.session_name, ctx.observer) if pinned else (None, None)]
+
+
+class TestFormatMessageSnippets:
+    """Regression tests for whole-snippet truncation (issue #1244)."""
+
+    @staticmethod
+    def _message(content: str) -> models.Message:
+        return models.Message(
+            public_id=generate_nanoid(),
+            session_name="sess",
+            content=content,
+            token_count=0,
+            seq_in_session=1,
+            created_at=datetime.now(UTC),
+            peer_name="alice",
+            workspace_name="ws",
+        )
+
+    def test_no_truncation_when_under_budget(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Short snippets under the budget return unchanged with the signal False."""
+        monkeypatch.setattr(settings.LLM, "MAX_TOOL_OUTPUT_CHARS", 100_000)
+        snippet = ([self._message("hello world")], [self._message("hello world")])
+        text, was_truncated, original_chars = _format_message_snippets(
+            [snippet], "for query 'x'"
+        )
+        assert was_truncated is False
+        assert original_chars == len(text)
+        assert "hello world" in text
+
+    def test_truncates_at_whole_snippet_boundaries(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Later snippets are dropped whole, and an omission notice is appended."""
+        monkeypatch.setattr(settings.LLM, "MAX_TOOL_OUTPUT_CHARS", 500)
+        snippets = [
+            ([self._message("A" * 120)], [self._message("A" * 120)]),
+            ([self._message("B" * 120)], [self._message("B" * 120)]),
+            ([self._message("C" * 120)], [self._message("C" * 120)]),
+        ]
+        text, was_truncated, original_chars = _format_message_snippets(
+            snippets, "for query 'x'"
+        )
+        assert was_truncated is True
+        assert original_chars > 500
+        # First snippet present, later ones omitted whole (not mid-snippet).
+        assert "Snippet 1" in text
+        assert "Snippet 2" not in text
+        assert "Snippet 3" not in text
+        # Loss is legible to the model.
+        assert "1 of 3 snippets shown" in text
+        assert "2 omitted" in text
+        # Final string stays within the budget (notice included).
+        assert len(text) <= 500
+
+    def test_single_oversized_snippet_falls_back_to_head_truncation(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A single snippet larger than the budget still returns a leading portion."""
+        monkeypatch.setattr(settings.LLM, "MAX_TOOL_OUTPUT_CHARS", 200)
+        snippet = ([self._message("Z" * 500)], [self._message("Z" * 500)])
+        text, was_truncated, original_chars = _format_message_snippets(
+            [snippet], "for query 'x'"
+        )
+        assert was_truncated is True
+        assert original_chars > 200
+        assert len(text) > 0
+        assert "OUTPUT TRUNCATED" in text
+
+    def test_uses_actual_notice_length_not_fixed_reserve(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A snippet whose omission notice fits is kept whole, not head-truncated.
+
+        Regression for the fixed 80-char ``notice_reserve``: when the first
+        snippet plus its ~58-char notice fits the budget but the 80-char
+        reserve does not, the old code fell through to head-truncation and
+        could split the next snippet mid-way.
+        """
+        snippets = [
+            ([self._message("A" * 120)], [self._message("A" * 120)]),
+            ([self._message("B" * 500)], [self._message("B" * 500)]),
+        ]
+        # Measure the single-snippet output (header + snippet 1) at a
+        # huge budget so it is not truncated.
+        monkeypatch.setattr(settings.LLM, "MAX_TOOL_OUTPUT_CHARS", 1_000_000)
+        single, _, _ = _format_message_snippets([snippets[0]], "for query 'x'")
+
+        # Budget = single-snippet length + 70. The real omission notice
+        # (~58 chars) fits; the old fixed 80-char reserve did not.
+        monkeypatch.setattr(settings.LLM, "MAX_TOOL_OUTPUT_CHARS", len(single) + 70)
+        text, was_truncated, original_chars = _format_message_snippets(
+            snippets, "for query 'x'"
+        )
+        assert was_truncated is True
+        assert original_chars > len(single) + 70
+        # Snippet 1 kept whole; snippet 2 dropped whole (not head-truncated in).
+        assert "Snippet 1" in text
+        assert "Snippet 2" not in text
+        assert "1 of 2 snippets shown" in text
+        assert len(text) <= len(single) + 70
+
 
 @pytest.mark.asyncio
 class TestGrepMessages:
@@ -1475,6 +1629,399 @@ class TestGetObservationContext:
         assert "Retrieved" in result or "No messages found" in result
 
 
+async def _conclusion_citing(
+    db_session: AsyncSession,
+    tool_test_data: Any,
+    *messages: models.Message,
+    content: str = "User likes tea",
+    session_name: str | None = None,
+) -> str:
+    """Add an explicit conclusion to the test collection that cites `messages`."""
+    workspace, peer1, peer2, session, _, _ = tool_test_data
+    document = models.Document(
+        workspace_name=workspace.name,
+        observer=peer1.name,
+        observed=peer2.name,
+        content=content,
+        level="explicit",
+        session_name=session_name or session.name,
+        source_message_ids=[m.public_id for m in messages],
+    )
+    db_session.add(document)
+    await db_session.commit()
+    return document.id
+
+
+async def _other_session_message(
+    db_session: AsyncSession, tool_test_data: Any
+) -> models.Message:
+    """A message of the observed peer in a second session."""
+    workspace, _, peer2, _, _, _ = tool_test_data
+    other = models.Session(name=str(generate_nanoid()), workspace_name=workspace.name)
+    db_session.add(other)
+    await db_session.flush()
+    message = models.Message(
+        workspace_name=workspace.name,
+        session_name=other.name,
+        peer_name=peer2.name,
+        content="Said in the other session",
+        seq_in_session=1,
+        token_count=10,
+    )
+    db_session.add(message)
+    await db_session.commit()
+    return message
+
+
+def _unreadable_block(content: str) -> str:
+    """The part of the output that lists what could not be read."""
+    start = content.index("No readable source messages for:")
+    return content[start : content.index("Use search_messages for these.", start)]
+
+
+@pytest.mark.asyncio
+class TestGetSourceMessages:
+    """Tests for _handle_get_source_messages."""
+
+    async def test_it_returns_the_cited_message_with_its_neighbours(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        doc_id = await _conclusion_citing(db_session, tool_test_data, messages[2])
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [doc_id]}
+        )
+
+        assert isinstance(result, ToolResult)
+        content = result.content
+        positions = [content.index(messages[i].content) for i in (1, 2, 3)]
+        assert positions == sorted(positions)
+        assert messages[0].content not in content
+        assert messages[4].content not in content
+        assert f"[id:{doc_id}] User likes tea" in content
+        assert content.startswith("Source messages for 1 of 1 conclusions.")
+        assert result.metadata["conclusions_with_messages"] == 1
+        assert result.metadata["results_count"] == 3
+
+    async def test_conclusions_citing_the_same_message_share_one_group(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        first = await _conclusion_citing(db_session, tool_test_data, messages[2])
+        second = await _conclusion_citing(
+            db_session, tool_test_data, messages[2], content="User drinks it daily"
+        )
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [first, second]}
+        )
+
+        assert isinstance(result, ToolResult)
+        assert result.content.count(messages[2].content) == 1
+        assert result.content.count("--- Messages behind:") == 1
+        assert f"[id:{first}] User likes tea" in result.content
+        assert f"[id:{second}] User drinks it daily" in result.content
+        assert result.metadata["conclusions_with_messages"] == 2
+
+    async def test_ids_with_the_id_prefix_and_repeats_are_accepted(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        doc_id = await _conclusion_citing(db_session, tool_test_data, messages[2])
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [f"id:{doc_id}", doc_id]}
+        )
+
+        assert isinstance(result, ToolResult)
+        assert result.metadata["conclusions_requested"] == 1
+        assert messages[2].content in result.content
+
+    async def test_unknown_ids_are_listed_as_unreadable(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        doc_id = await _conclusion_citing(db_session, tool_test_data, messages[2])
+        unknown = "x" * 21
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [unknown, doc_id]}
+        )
+
+        assert isinstance(result, ToolResult)
+        lines = result.content.splitlines()
+        assert lines[0].startswith("Source messages for 1 of 2 conclusions.")
+        assert lines[1:4] == [
+            "No readable source messages for:",
+            f"id:{unknown} (no conclusion with this id in this collection)",
+            "Use search_messages for these.",
+        ]
+
+    async def test_a_conclusion_with_no_recorded_messages_is_listed_as_unreadable(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        uncited = await _conclusion_citing(db_session, tool_test_data)
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [uncited]}
+        )
+
+        assert isinstance(result, ToolResult)
+        # Its text is shown, so the dream has something to search with.
+        assert result.content == (
+            "No readable source messages for:\n"
+            + f"[id:{uncited}] User likes tea\n"
+            + "Use search_messages for these."
+        )
+        assert result.metadata["results_count"] == 0
+
+    async def test_an_unpinned_dream_does_not_read_a_session_outside_its_allowlist(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        _, _, _, session, messages, _ = tool_test_data
+        allowed = await _conclusion_citing(db_session, tool_test_data, messages[2])
+        other_message = await _other_session_message(db_session, tool_test_data)
+        outside = await _conclusion_citing(
+            db_session,
+            tool_test_data,
+            other_message,
+            session_name=other_message.session_name,
+        )
+        ctx = replace(make_tool_context(), message_session_allowlist=[session.name])
+
+        result = await _handle_get_source_messages(
+            ctx, {"observation_ids": [allowed, outside]}
+        )
+
+        assert isinstance(result, ToolResult)
+        assert messages[2].content in result.content
+        assert other_message.content not in result.content
+        assert f"[id:{outside}] User likes tea" in _unreadable_block(result.content)
+        assert f"id:{allowed}" not in _unreadable_block(result.content)
+
+    async def test_an_unpinned_dream_reads_each_session_it_may_read(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        _, _, _, session, messages, _ = tool_test_data
+        first = await _conclusion_citing(db_session, tool_test_data, messages[2])
+        other_message = await _other_session_message(db_session, tool_test_data)
+        second = await _conclusion_citing(
+            db_session,
+            tool_test_data,
+            other_message,
+            session_name=other_message.session_name,
+        )
+        ctx = replace(
+            make_tool_context(),
+            message_session_allowlist=[session.name, other_message.session_name],
+        )
+
+        result = await _handle_get_source_messages(
+            ctx, {"observation_ids": [first, second]}
+        )
+
+        assert isinstance(result, ToolResult)
+        assert messages[2].content in result.content
+        assert other_message.content in result.content
+        assert result.content.count("--- Messages behind:") == 2
+
+    async def test_a_pinned_dream_reads_only_its_session(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        mine = await _conclusion_citing(db_session, tool_test_data, messages[2])
+        other_message = await _other_session_message(db_session, tool_test_data)
+        outside = await _conclusion_citing(
+            db_session,
+            tool_test_data,
+            other_message,
+            session_name=other_message.session_name,
+        )
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [mine, outside]}
+        )
+
+        assert isinstance(result, ToolResult)
+        assert messages[2].content in result.content
+        assert other_message.content not in result.content
+        assert f"[id:{outside}] User likes tea" in _unreadable_block(result.content)
+
+    async def test_an_empty_message_allowlist_reads_nothing(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        doc_id = await _conclusion_citing(db_session, tool_test_data, messages[2])
+        ctx = replace(make_tool_context(), message_session_allowlist=[])
+
+        result = await _handle_get_source_messages(ctx, {"observation_ids": [doc_id]})
+
+        assert isinstance(result, ToolResult)
+        assert result.content.startswith("No readable source messages for:")
+        assert messages[2].content not in result.content
+
+    @pytest.mark.parametrize("tool_input", [{"observation_ids": []}, {}])
+    async def test_no_ids_is_an_error(
+        self,
+        make_tool_context: Callable[..., ToolContext],
+        tool_input: dict[str, Any],
+    ):
+        result = await _handle_get_source_messages(make_tool_context(), tool_input)
+
+        assert result == "ERROR: observation_ids must name at least one conclusion"
+
+    async def test_long_output_keeps_the_unreadable_list(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        doc_id = await _conclusion_citing(db_session, tool_test_data, messages[2])
+        monkeypatch.setattr(settings.LLM, "MAX_TOOL_OUTPUT_CHARS", 400)
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": ["x" * 21, doc_id]}
+        )
+
+        assert isinstance(result, ToolResult)
+        assert "No readable source messages for:" in result.content
+        assert result.metadata["was_truncated"] is True
+
+    async def test_output_over_the_limit_names_the_conclusions_left_out(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        first = await _conclusion_citing(db_session, tool_test_data, messages[0])
+        second = await _conclusion_citing(
+            db_session, tool_test_data, messages[4], content="User walks to work"
+        )
+        whole = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [first, second]}
+        )
+        assert isinstance(whole, ToolResult)
+        monkeypatch.setattr(
+            settings.LLM, "MAX_TOOL_OUTPUT_CHARS", len(whole.content) - 1
+        )
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [first, second]}
+        )
+
+        assert isinstance(result, ToolResult)
+        # The first group is whole, the second is left out and named.
+        assert messages[0].content in result.content
+        assert messages[4].content not in result.content
+        assert result.content.endswith(
+            f"[Output limit reached. Not shown, ask again for: id:{second}]"
+        )
+        assert len(result.content) <= len(whole.content) - 1
+        assert result.metadata["was_truncated"] is True
+        assert result.metadata["result_chars_before_truncation"] == len(whole.content)
+
+    async def test_a_first_group_over_the_limit_still_names_the_rest(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        first = await _conclusion_citing(db_session, tool_test_data, messages[0])
+        second = await _conclusion_citing(
+            db_session, tool_test_data, messages[4], content="User walks to work"
+        )
+        whole = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [first, second]}
+        )
+        assert isinstance(whole, ToolResult)
+        marker = "--- Messages behind:"
+        second_group = whole.content.index(marker, whole.content.index(marker) + 1)
+        # Room for the header and most of the first group, but not all of it.
+        limit = second_group - 10
+        monkeypatch.setattr(settings.LLM, "MAX_TOOL_OUTPUT_CHARS", limit)
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": [first, second]}
+        )
+
+        assert isinstance(result, ToolResult)
+        assert f"[id:{first}] User likes tea" in result.content
+        assert "[Cut at the output limit]" in result.content
+        assert messages[4].content not in result.content
+        assert result.content.endswith(
+            f"[Output limit reached. Not shown, ask again for: id:{second}]"
+        )
+        assert len(result.content) <= limit
+        assert result.metadata["was_truncated"] is True
+
+    async def test_a_long_list_of_unknown_ids_stays_under_the_limit(
+        self,
+        make_tool_context: Callable[..., ToolContext],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.setattr(settings.LLM, "MAX_TOOL_OUTPUT_CHARS", 300)
+        unknown = [f"{n:021d}" for n in range(40)]
+
+        result = await _handle_get_source_messages(
+            make_tool_context(), {"observation_ids": unknown}
+        )
+
+        assert isinstance(result, ToolResult)
+        assert result.content.startswith("No readable source messages for:")
+        assert "[OUTPUT TRUNCATED" in result.content
+        assert result.metadata["was_truncated"] is True
+
+    async def test_it_records_the_messages_it_returned(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        _, _, _, _, messages, _ = tool_test_data
+        doc_id = await _conclusion_citing(db_session, tool_test_data, messages[2])
+        evidence = EvidenceAccumulator()
+
+        await _handle_get_source_messages(
+            make_tool_context(evidence=evidence), {"observation_ids": [doc_id]}
+        )
+
+        assert messages[2].public_id in evidence.messages
+
+
 @pytest.mark.asyncio
 class TestGetReasoningChain:
     """Tests for _handle_get_reasoning_chain."""
@@ -1566,6 +2113,234 @@ class TestGetReasoningChain:
 # =============================================================================
 # Unit Tests: Peer Card Tools
 # =============================================================================
+
+
+@pytest.mark.asyncio
+class TestEditPeerCard:
+    """Tests for _handle_edit_peer_card."""
+
+    async def _card(
+        self, db_session: AsyncSession, workspace: Any, peer1: Any, peer2: Any
+    ) -> list[str] | None:
+        await db_session.refresh(peer1)
+        return await crud.get_peer_card(
+            db_session,
+            workspace_name=workspace.name,
+            observer=peer1.name,
+            observed=peer2.name,
+        )
+
+    async def test_adds_removes_and_replaces_in_one_call(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        workspace, peer1, peer2, _, _, _ = tool_test_data
+        ctx = make_tool_context()
+        await _handle_update_peer_card(
+            ctx,
+            {
+                "content": [
+                    "IDENTITY: Name: John",
+                    "ATTRIBUTE: Location: NYC",
+                    "ATTRIBUTE: Tool: Vim",
+                ]
+            },
+        )
+
+        result = await _handle_edit_peer_card(
+            ctx,
+            {
+                "add": ["ATTRIBUTE: Tool: Zed", "ATTRIBUTE: Employer: Acme"],
+                # Matched case- and whitespace-insensitively.
+                "remove": ["attribute: tool:   vim"],
+            },
+        )
+
+        assert isinstance(result, ToolResult)
+        assert result.metadata["peer_card_updated"] is True
+        assert "added 2, removed 1" in result.content
+        assert await self._card(db_session, workspace, peer1, peer2) == [
+            "IDENTITY: Name: John",
+            "ATTRIBUTE: Location: NYC",
+            "ATTRIBUTE: Tool: Zed",
+            "ATTRIBUTE: Employer: Acme",
+        ]
+
+    async def test_creates_a_card_when_there_is_none(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        workspace, peer1, peer2, _, _, _ = tool_test_data
+        ctx = make_tool_context()
+        await _handle_edit_peer_card(ctx, {"add": ["IDENTITY: Name: John"]})
+        assert await self._card(db_session, workspace, peer1, peer2) == [
+            "IDENTITY: Name: John"
+        ]
+
+    async def test_full_card_takes_a_swap_but_refuses_growth(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        workspace, peer1, peer2, _, _, _ = tool_test_data
+        ctx = make_tool_context()
+        full = [f"IDENTITY: Aliases: alias-{i}" for i in range(MAX_PEER_CARD_FACTS)]
+        await _handle_update_peer_card(ctx, {"content": full})
+
+        refused = await _handle_edit_peer_card(
+            ctx, {"add": ["ATTRIBUTE: Employer: Acme"]}
+        )
+        assert isinstance(refused, str)
+        assert "Not applied" in refused and "Remove at least 1" in refused
+        assert await self._card(db_session, workspace, peer1, peer2) == full
+
+        swapped = await _handle_edit_peer_card(
+            ctx,
+            {
+                "add": ["ATTRIBUTE: Employer: Acme"],
+                "remove": ["IDENTITY: Aliases: alias-0"],
+            },
+        )
+        assert isinstance(swapped, ToolResult)
+        assert await self._card(db_session, workspace, peer1, peer2) == [
+            *full[1:],
+            "ATTRIBUTE: Employer: Acme",
+        ]
+
+    async def test_card_over_the_limit_can_shrink_but_not_grow(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        workspace, peer1, peer2, _, _, _ = tool_test_data
+        ctx = make_tool_context()
+        # The API sets a card of any length; update_peer_card would truncate.
+        oversized = [
+            f"IDENTITY: Aliases: alias-{i}" for i in range(MAX_PEER_CARD_FACTS + 5)
+        ]
+        card_write = await crud.set_peer_card(
+            db_session,
+            workspace_name=workspace.name,
+            peer_card=oversized,
+            observer=peer1.name,
+            observed=peer2.name,
+        )
+        await db_session.commit()
+        await card_write.post_commit()
+
+        refused = await _handle_edit_peer_card(
+            ctx, {"add": ["ATTRIBUTE: Employer: Acme"]}
+        )
+        assert isinstance(refused, str)
+        assert "Not applied" in refused and "Remove at least 1" in refused
+
+        removed = await _handle_edit_peer_card(
+            ctx, {"remove": ["IDENTITY: Aliases: alias-0"]}
+        )
+        assert isinstance(removed, ToolResult)
+        assert "over the limit of 40: it can shrink but not grow" in removed.content
+        assert await self._card(db_session, workspace, peer1, peer2) == oversized[1:]
+
+    async def test_reports_invalid_additions_and_applies_the_rest(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        workspace, peer1, peer2, _, _, _ = tool_test_data
+        ctx = make_tool_context()
+        await _handle_update_peer_card(ctx, {"content": ["IDENTITY: Name: John"]})
+
+        result = await _handle_edit_peer_card(
+            ctx, {"add": ["ATTRIBUTE: Location: NYC", "TRAIT: Analytical"]}
+        )
+
+        assert isinstance(result, ToolResult)
+        assert "Rejected 1 of 2" in result.content
+        assert await self._card(db_session, workspace, peer1, peer2) == [
+            "IDENTITY: Name: John",
+            "ATTRIBUTE: Location: NYC",
+        ]
+
+    async def test_a_removal_not_on_the_card_refuses_the_whole_edit(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        workspace, peer1, peer2, _, _, _ = tool_test_data
+        ctx = make_tool_context()
+        card = ["IDENTITY: Name: John", "ATTRIBUTE: Works on project Foo"]
+        await _handle_update_peer_card(ctx, {"content": card})
+
+        # A paraphrased removal must not leave the old entry beside the new one.
+        result = await _handle_edit_peer_card(
+            ctx,
+            {
+                "add": ["ATTRIBUTE: Works on project Bar"],
+                "remove": [
+                    "IDENTITY: Name: John",
+                    "ATTRIBUTE: Works on Foo",
+                ],
+            },
+        )
+
+        assert isinstance(result, str)
+        assert "Not applied" in result and "not on the card" in result
+        assert "ATTRIBUTE: Works on Foo" in result
+        assert await self._card(db_session, workspace, peer1, peer2) == card
+
+    async def test_a_rejected_replacement_refuses_the_whole_edit(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        workspace, peer1, peer2, _, _, _ = tool_test_data
+        ctx = make_tool_context()
+        card = ["IDENTITY: Name: John", "ATTRIBUTE: Works on project Foo"]
+        await _handle_update_peer_card(ctx, {"content": card})
+
+        # The replacement fails validation (TRAIT is not an allowed kind), so
+        # the old entry must stay rather than vanish with nothing in its place.
+        result = await _handle_edit_peer_card(
+            ctx,
+            {
+                "add": ["TRAIT: Works on project Bar"],
+                "remove": ["ATTRIBUTE: Works on project Foo"],
+            },
+        )
+
+        assert isinstance(result, str)
+        assert "Not applied" in result
+        assert await self._card(db_session, workspace, peer1, peer2) == card
+
+    async def test_no_op_and_empty_edits_do_not_write(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        workspace, peer1, peer2, _, _, _ = tool_test_data
+        ctx = make_tool_context()
+        await _handle_update_peer_card(ctx, {"content": ["IDENTITY: Name: John"]})
+
+        assert "Nothing to edit" in await _handle_edit_peer_card(ctx, {})
+        assert "No change" in await _handle_edit_peer_card(
+            ctx, {"add": ["IDENTITY: name:  JOHN"]}
+        )
+        assert "leave the card empty" in await _handle_edit_peer_card(
+            ctx, {"remove": ["IDENTITY: Name: John"]}
+        )
+        assert await self._card(db_session, workspace, peer1, peer2) == [
+            "IDENTITY: Name: John"
+        ]
 
 
 @pytest.mark.asyncio
@@ -1793,6 +2568,113 @@ class TestUpdatePeerCard:
         )
         assert peer_card == ["IDENTITY: Name: Dana"]
 
+    async def test_strips_nul_before_validation_and_dedupe(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        """NUL is stripped before validation and dedupe, and never reaches jsonb."""
+        from src.utils.types import ToolResult
+
+        workspace, peer1, peer2, _, _, _ = tool_test_data
+        ctx = make_tool_context()
+
+        result = await _handle_update_peer_card(
+            ctx,
+            {
+                "content": [
+                    "IDENTITY: Name: Al\x00ice",
+                    "IDENTITY: Name: Alice\x00",  # duplicate once stripped
+                    "IDENTITY:\x00 Nick: Ali",  # prefix only valid once stripped
+                    "IDENTITY: \x00",  # empty body once stripped
+                    "ATTRIBUTE: Handle: \\u0000",  # literal text, not a NUL
+                ]
+            },
+        )
+
+        assert isinstance(result, ToolResult)
+        assert "\x00" not in result.content
+        assert result.metadata is not None
+        assert result.metadata["facts_count"] == 3
+        assert result.metadata["rejected_count"] == 1
+
+        await db_session.refresh(peer1)
+        peer_card = await crud.get_peer_card(
+            db_session,
+            workspace_name=workspace.name,
+            observer=peer1.name,
+            observed=peer2.name,
+        )
+        assert peer_card == [
+            "IDENTITY: Name: Alice",
+            "IDENTITY: Nick: Ali",
+            "ATTRIBUTE: Handle: \\u0000",
+        ]
+
+    async def test_nul_only_update_preserves_existing_card(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        """An update that is empty once NUL is stripped keeps the existing card."""
+        workspace, peer1, peer2, _, _, _ = tool_test_data
+        ctx = make_tool_context()
+
+        await _handle_update_peer_card(ctx, {"content": ["IDENTITY: Name: Erin"]})
+
+        result = await _handle_update_peer_card(
+            ctx, {"content": ["\x00", " \x00\x00 ", "IDENTITY: \x00"]}
+        )
+        assert "rejected all 1" in str(result).lower()
+        assert "\x00" not in str(result)
+
+        await db_session.refresh(peer1)
+        peer_card = await crud.get_peer_card(
+            db_session,
+            workspace_name=workspace.name,
+            observer=peer1.name,
+            observed=peer2.name,
+        )
+        assert peer_card == ["IDENTITY: Name: Erin"]
+
+    async def test_length_cap_and_fact_cap_apply_to_stripped_text(
+        self,
+        db_session: AsyncSession,
+        tool_test_data: Any,
+        make_tool_context: Callable[..., ToolContext],
+    ):
+        """NUL padding counts toward neither the per-entry length cap nor the fact cap."""
+        workspace, peer1, peer2, _, _, _ = tool_test_data
+        ctx = make_tool_context()
+
+        prefix = "IDENTITY: "
+        at_cap = prefix + "x" * (MAX_PEER_CARD_ENTRY_LENGTH - len(prefix))
+        over_cap = prefix + "y" * (MAX_PEER_CARD_ENTRY_LENGTH - len(prefix) + 1)
+        # Each alias appears twice, differing only by NUL: 2x the fact cap raw,
+        # exactly the cap once stripped and deduped.
+        aliases = [f"ATTRIBUTE: Alias: a-{i}" for i in range(MAX_PEER_CARD_FACTS - 1)]
+        content = [
+            at_cap + "\x00" * 5,
+            over_cap + "\x00" * 5,
+            *aliases,
+            *(f"{a}\x00" for a in aliases),
+        ]
+
+        await _handle_update_peer_card(ctx, {"content": content})
+
+        await db_session.refresh(peer1)
+        peer_card = await crud.get_peer_card(
+            db_session,
+            workspace_name=workspace.name,
+            observer=peer1.name,
+            observed=peer2.name,
+        )
+        assert peer_card is not None
+        assert peer_card == [at_cap, *aliases]
+        assert len(peer_card) == MAX_PEER_CARD_FACTS
+
 
 class TestPeerCardEntryValidator:
     """Unit tests for the pure structural validator."""
@@ -1865,13 +2747,15 @@ class TestGetPeerCard:
         workspace, peer1, peer2, _, _, _ = tool_test_data
 
         # Create peer card
-        await crud.set_peer_card(
+        write = await crud.set_peer_card(
             db_session,
             workspace_name=workspace.name,
             observer=peer1.name,
             observed=peer2.name,
             peer_card=["Fact 1", "Fact 2"],
         )
+        await db_session.commit()
+        await write.post_commit()
 
         ctx = make_tool_context()
         result = await _handle_get_peer_card(ctx, {})
@@ -2035,6 +2919,21 @@ class TestObservationLockRegistry:
 
         assert lock_a is not lock_b
 
+    async def test_tenants_with_the_same_names_get_different_locks(self):
+        """Two tenants that use the same names do not share a lock."""
+        from src.db import tenant_context
+        from src.utils.agent_tools import get_observation_lock
+
+        locks: list[asyncio.Lock] = []
+        for tenant in ("tenant_a", "tenant_b"):
+            token = tenant_context.set(tenant)
+            try:
+                locks.append(await get_observation_lock("ws", "obs", "peer"))
+            finally:
+                tenant_context.reset(token)
+
+        assert locks[0] is not locks[1]
+
     async def test_lock_evicted_after_all_references_dropped(self):
         """Lock is removed from registry once no strong references remain."""
         import gc
@@ -2046,13 +2945,13 @@ class TestObservationLockRegistry:
 
         key = ("ws_evict", "obs_evict", "peer_evict")
         lock = await get_observation_lock(*key)
-        assert key in _observation_locks
+        assert (*key, None) in _observation_locks
 
         # Drop the only strong reference and force GC
         del lock
         gc.collect()
 
-        assert key not in _observation_locks
+        assert (*key, None) not in _observation_locks
 
     async def test_lock_recreated_after_eviction(self):
         """A new lock is created for a key whose previous lock was evicted."""
@@ -2093,12 +2992,12 @@ class TestObservationLockRegistry:
         # Drop one reference — lock should survive via the other
         del ref_a
         gc.collect()
-        assert key in _observation_locks
+        assert (*key, None) in _observation_locks
 
         # Drop the last reference — now it should be evicted
         del ref_b
         gc.collect()
-        assert key not in _observation_locks
+        assert (*key, None) not in _observation_locks
 
     async def test_concurrent_executors_share_lock_for_mutual_exclusion(self):
         """Two coroutines using the same key are serialized by the shared lock."""
@@ -2590,3 +3489,125 @@ class TestEvidenceCoverage:
             f"{tool_name} returns rows to the model but never records them, so "
             "they will be missing from evidence"
         )
+
+
+@pytest.mark.asyncio
+class TestObservationContextSessionCorrelation:
+    """Neighbours are seq±1 within the target's own session.
+
+    seq_in_session is per-session, so with no session_name (a peer-scoped
+    call) a seq-only correlation pulled other sessions' seq±1 rows too.
+    """
+
+    async def test_no_session_returns_only_target_sessions_neighbours(
+        self, db_session: AsyncSession, tool_test_data: Any
+    ):
+        workspace, _peer1, peer2, session, messages, _ = tool_test_data
+        other = models.Session(
+            name=str(generate_nanoid()), workspace_name=workspace.name
+        )
+        db_session.add(other)
+        await db_session.flush()
+        for i in range(5):
+            db_session.add(
+                models.Message(
+                    workspace_name=workspace.name,
+                    session_name=other.name,
+                    peer_name=peer2.name,
+                    content=f"Other session message {i}",
+                    seq_in_session=i + 1,
+                    token_count=10,
+                )
+            )
+        await db_session.flush()
+
+        target = messages[2]  # seq 3 in `session`
+        result = await get_observation_context(
+            db_session,
+            workspace_name=workspace.name,
+            session_name=None,
+            message_ids=[target.public_id],
+        )
+
+        assert {m.session_name for m in result} == {session.name}
+        assert [m.seq_in_session for m in result] == [2, 3, 4]
+
+    async def test_two_target_sessions_come_back_grouped_by_session(
+        self, db_session: AsyncSession, tool_test_data: Any
+    ):
+        workspace, _peer1, peer2, session, messages, _ = tool_test_data
+        other = models.Session(
+            name=str(generate_nanoid()), workspace_name=workspace.name
+        )
+        db_session.add(other)
+        await db_session.flush()
+        other_messages = [
+            models.Message(
+                workspace_name=workspace.name,
+                session_name=other.name,
+                peer_name=peer2.name,
+                content=f"Other session message {i}",
+                seq_in_session=i + 1,
+                token_count=10,
+            )
+            for i in range(5)
+        ]
+        db_session.add_all(other_messages)
+        await db_session.flush()
+
+        result = await get_observation_context(
+            db_session,
+            workspace_name=workspace.name,
+            session_name=None,
+            message_ids=[messages[2].public_id, other_messages[2].public_id],
+        )
+
+        rows = [(m.session_name, m.seq_in_session) for m in result]
+        assert sorted(rows) == sorted(
+            [(session.name, seq) for seq in (2, 3, 4)]
+            + [(other.name, seq) for seq in (2, 3, 4)]
+        )
+        # Postgres orders session_name by its collation, which need not agree
+        # with Python's; assert the grouping, not the collation.
+        session_runs = [
+            name for i, (name, _) in enumerate(rows) if i == 0 or rows[i - 1][0] != name
+        ]
+        assert session_runs == [
+            session_runs[0],
+            next(n for n in (session.name, other.name) if n != session_runs[0]),
+        ]
+        for name in (session.name, other.name):
+            assert [seq for n, seq in rows if n == name] == [2, 3, 4]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raised", "prefix"),
+    [
+        (RuntimeError, "Tool flaky failed unexpectedly: RuntimeError: "),
+        (ValueError, "Tool flaky failed with invalid input: ValueError: "),
+    ],
+    ids=["unexpected", "invalid-input"],
+)
+async def test_executor_bounds_exception_text_returned_to_model(
+    raised: type[Exception], prefix: str
+):
+    """A driver error can embed its whole statement; the model gets the head only."""
+    head = "(psycopg.OperationalError) number of parameters must be between 0 and 65535"
+    huge = head + "\n[SQL: SELECT " + "%(session_name_1)s, " * 200_000 + "]"
+
+    async def flaky(_ctx: Any, _input: dict[str, Any]) -> str:
+        raise raised(huge)
+
+    executor = await create_tool_executor(
+        workspace_name="w",
+        observer="a",
+        observed="a",
+        handler_resolver=lambda name: flaky if name == "flaky" else None,
+    )
+
+    result = await executor("flaky", {})
+
+    assert result.startswith(prefix + head)
+    assert len(result) < settings.LLM.MAX_TOOL_OUTPUT_CHARS + 200
+    assert result.endswith("chars]")

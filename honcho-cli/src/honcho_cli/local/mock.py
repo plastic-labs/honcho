@@ -7,7 +7,15 @@ from typing import Any
 
 from honcho_cli.local.docker import DockerError
 
-MODEL_SECTIONS = ("LLM", "EMBEDDING", "DERIVER", "DIALECTIC", "SUMMARY", "DREAM")
+MODEL_SECTIONS = (
+    "LLM",
+    "EMBEDDING",
+    "DERIVER",
+    "DIALECTIC",
+    "SUMMARY",
+    "DREAM",
+    "ORGANIZER",
+)
 PRESET_SECTIONS = (*MODEL_SECTIONS, "TELEMETRY", "SENTRY", "VECTOR_STORE")
 FAKE_KEY = "honcho-local-mock"
 
@@ -96,6 +104,7 @@ def environment(env: dict[str, str], base_url: str) -> dict[str, str]:
     for section, field in (
         ("DERIVER", "MODEL_CONFIG"),
         ("SUMMARY", "MODEL_CONFIG"),
+        ("ORGANIZER", "MODEL_CONFIG"),
         ("DREAM", "DEDUCTION_MODEL_CONFIG"),
         ("DREAM", "INDUCTION_MODEL_CONFIG"),
     ):

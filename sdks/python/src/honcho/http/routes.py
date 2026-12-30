@@ -24,12 +24,98 @@ def workspace_search(workspace_id: str) -> str:
     return f"/{API_VERSION}/workspaces/{workspace_id}/search"
 
 
+def workspace_outline(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/outline"
+
+
 def workspace_queue_status(workspace_id: str) -> str:
     return f"/{API_VERSION}/workspaces/{workspace_id}/queue/status"
 
 
+def workspace_ingest(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest"
+
+
+def workspace_ingest_derive(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/derive"
+
+
+def workspace_ingest_link(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/link"
+
+
+def workspace_ingest_unlink(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/unlink"
+
+
+def workspace_ingest_release(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/release"
+
+
+def workspace_ingest_discard(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/discard"
+
+
+def workspace_ingest_reset(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/reset"
+
+
+def workspace_ingest_estimate(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/estimate"
+
+
+def workspace_ingest_status(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/status"
+
+
+def workspace_ingest_peers(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/peers"
+
+
+def workspace_ingest_sessions(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/sessions"
+
+
+def workspace_ingest_sync(
+    workspace_id: str, source: str | None = None, source_instance: str | None = None
+) -> str:
+    base = f"/{API_VERSION}/workspaces/{workspace_id}/ingest/sync"
+    if source is None or source_instance is None:
+        return base
+    return f"{base}/{source}/{source_instance}"
+
+
+def workspace_ingest_suggestions(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/suggestions"
+
+
+def workspace_ingest_suggestions_refresh(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/suggestions/refresh"
+
+
+def workspace_ingest_suggestion(
+    workspace_id: str, suggestion_id: str, action: str
+) -> str:
+    return (
+        f"/{API_VERSION}/workspaces/{workspace_id}/ingest/suggestions/"
+        + f"{suggestion_id}/{action}"
+    )
+
+
+def workspace_ingest_decisions(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/ingest/decisions"
+
+
 def workspace_schedule_dream(workspace_id: str) -> str:
     return f"/{API_VERSION}/workspaces/{workspace_id}/schedule_dream"
+
+
+def dreams_list(workspace_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/dreams/list"
+
+
+def dream(workspace_id: str, run_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/dreams/{run_id}"
 
 
 # Peer routes
@@ -94,6 +180,13 @@ def session_summaries(workspace_id: str, session_id: str) -> str:
     return f"/{API_VERSION}/workspaces/{workspace_id}/sessions/{session_id}/summaries"
 
 
+def session_receipt(workspace_id: str, session_id: str, receipt_id: str) -> str:
+    return (
+        f"/{API_VERSION}/workspaces/{workspace_id}/sessions/{session_id}"
+        f"/receipts/{receipt_id}"
+    )
+
+
 def session_search(workspace_id: str, session_id: str) -> str:
     return f"/{API_VERSION}/workspaces/{workspace_id}/sessions/{session_id}/search"
 
@@ -121,6 +214,10 @@ def scope(workspace_id: str, scope_id: str) -> str:
 
 def scope_sessions(workspace_id: str, scope_id: str) -> str:
     return f"/{API_VERSION}/workspaces/{workspace_id}/scopes/{scope_id}/sessions"
+
+
+def scope_sessions_remove(workspace_id: str, scope_id: str) -> str:
+    return f"/{API_VERSION}/workspaces/{workspace_id}/scopes/{scope_id}/sessions/remove"
 
 
 def scope_sessions_list(workspace_id: str, scope_id: str) -> str:
@@ -169,3 +266,8 @@ def conclusions_query(workspace_id: str) -> str:
 
 def conclusion(workspace_id: str, conclusion_id: str) -> str:
     return f"/{API_VERSION}/workspaces/{workspace_id}/conclusions/{conclusion_id}"
+
+
+# Server routes
+def experimental() -> str:
+    return f"/{API_VERSION}/experimental"

@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from src.schemas import DreamType, ReconcilerType, ResolvedConfiguration
 
@@ -64,7 +64,14 @@ class DreamPayload(BasePayload):
     dream_type: DreamType
     observer: str
     observed: str
+    # The session whose configuration the dream runs under. With
+    # session_scoped, also the only session its message search reads; without,
+    # it reads every session its explicit conclusions came from. Scheduled
+    # dreams take the newest session for configuration only; a dream requested
+    # for a session stays in it. True by default, so a payload queued before
+    # the field existed runs as it was queued.
     session_name: str | None = None
+    session_scoped: bool = True
     # scheduling context captured at schedule time so the
     # eventual DreamRunEvent can attribute the cycle back to *why* it was
     # scheduled (which threshold tripped) and *what* governed when it fired
@@ -101,6 +108,16 @@ class ScopeRemovalPayload(BasePayload):
     session_name: str
 
 
+class OrganizePayload(BasePayload):
+    """Payload for organize tasks: refresh the suggestions about a workspace's imports.
+
+    workspace_name lives in the QueueItem's dedicated column; there is nothing
+    else to say: the organizer reads the workspace as it is when it runs.
+    """
+
+    task_type: Literal["organize"] = "organize"
+
+
 class DeletionPayload(BasePayload):
     """Payload for deletion tasks."""
 
@@ -114,6 +131,15 @@ class ReconcilerPayload(BasePayload):
 
     task_type: Literal["reconciler"] = "reconciler"
     reconciler_type: ReconcilerType
+    backfill_name: str | None = None
+
+    @model_validator(mode="after")
+    def _backfill_name_matches_type(self) -> "ReconcilerPayload":
+        if (self.reconciler_type == ReconcilerType.BACKFILL) != (
+            self.backfill_name is not None
+        ):
+            raise ValueError("backfill_name is required exactly for backfill tasks")
+        return self
 
 
 def create_webhook_payload(
@@ -132,24 +158,34 @@ def create_dream_payload(
     observer: str,
     observed: str,
     session_name: str | None = None,
+    session_scoped: bool = True,
     trigger_reason: str | None = None,
     delay_reason: str | None = None,
     documents_since_last_dream_at_schedule: int | None = None,
     document_threshold: int | None = None,
     rebuild: bool = False,
 ) -> dict[str, Any]:
-    """Create a dream payload."""
-    return DreamPayload(
+    """Create a dream payload.
+
+    `session_scoped` is written only when False. A deriver worker still on a
+    build without the field rejects an unknown key (`extra="forbid"`), so a
+    payload that does not need it leaves it out and runs there too.
+    """
+    payload = DreamPayload(
         dream_type=dream_type,
         observer=observer,
         observed=observed,
         session_name=session_name,
+        session_scoped=session_scoped,
         trigger_reason=trigger_reason,
         delay_reason=delay_reason,
         documents_since_last_dream_at_schedule=documents_since_last_dream_at_schedule,
         document_threshold=document_threshold,
         rebuild=rebuild,
     ).model_dump(mode="json", exclude_none=True)
+    if payload["session_scoped"]:
+        del payload["session_scoped"]
+    return payload
 
 
 def create_scope_task_payload(
@@ -166,6 +202,11 @@ def create_scope_task_payload(
     return ScopeRemovalPayload(
         scope_peer=scope_peer, session_name=session_name
     ).model_dump(mode="json", exclude_none=True)
+
+
+def create_organize_payload() -> dict[str, Any]:
+    """Create an organize payload."""
+    return OrganizePayload().model_dump(mode="json", exclude_none=True)
 
 
 def create_deletion_payload(

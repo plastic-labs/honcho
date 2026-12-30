@@ -94,7 +94,8 @@ def test_no_trace_event_when_payloads_off(
 def test_sessionless_embedding_has_no_session(
     capture_emits: list[object], monkeypatch: pytest.MonkeyPatch
 ):
-    # A deriver/reconciler embedding (no session scope) traces with session None.
+    # An embedding outside a run and a session (the reconciler's, for one)
+    # traces with session None.
     monkeypatch.setattr(settings.TELEMETRY, "TRACE_PAYLOADS_ENABLED", True)
     with embedding_call_purpose(
         "deriver", workspace_name="ws", parent_category="deriver"

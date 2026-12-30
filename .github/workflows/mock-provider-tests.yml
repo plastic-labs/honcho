@@ -1,0 +1,50 @@
+name: Mock Provider Tests
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    paths:
+      - 'packages/mock-provider/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.python-version'
+      - '.github/workflows/mock-provider-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'packages/mock-provider/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.python-version'
+      - '.github/workflows/mock-provider-tests.yml'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/mock-provider
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: "Set up Python"
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+
+      # The root dev dependencies bring pytest and basedpyright.
+      - name: Install
+        run: uv sync --locked --all-packages --extra dev
+
+      - name: Run tests
+        run: uv run --no-sync pytest
+
+      - name: Type check
+        run: uv run --no-sync basedpyright --level error .

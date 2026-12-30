@@ -108,12 +108,28 @@ This helper removes the bot's mention from the message content, leaving just the
 ### Peer ID Generation
 
 ```python
+import hashlib
+import re
+
+# Discord user ID → Honcho peer ID. Persist this in your database.
+peer_ids: dict[str, str] = {}
+
+
 def get_peer_id_from_discord(message):
-    """Get a Honcho peer ID for the message author"""
-    return f"discord_{str(message.author.id)}"
+    """Get a readable, stable Honcho peer ID for the message author"""
+    key = str(message.author.id)
+    if key not in peer_ids:
+        name = re.sub(r"[^a-zA-Z0-9_-]", "-", message.author.name)
+        suffix = hashlib.sha256(key.encode()).hexdigest()[:6]
+        peer_ids[key] = f"{name}-{suffix}"
+    return peer_ids[key]
 ```
 
-This creates a unique peer identifier for each Discord user by prefixing their Discord ID.
+Honcho's reasoning refers to each person by their peer ID, so this builds it from
+their username rather than the numeric Discord ID. The suffix keeps the ID unique,
+and the stored mapping stops a username change from starting a new profile. If
+your bot already saved people under other peer IDs, put those in the mapping: a
+new ID starts a new profile.
 
 ### LLM Integration
 

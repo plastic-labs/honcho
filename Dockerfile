@@ -4,7 +4,7 @@
 # https://testdriven.io/blog/docker-best-practices/
 FROM python:3.13-slim-bookworm AS builder
 
-COPY --from=ghcr.io/astral-sh/uv:0.9.24 /uv /bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.13.5 /uv /bin/uv
 
 WORKDIR /app
 
@@ -25,15 +25,20 @@ COPY packages/mock-provider /app/packages/mock-provider
 # Optionall include lancedb with:
 #   docker build --build-arg INSTALL_LANCEDB=true .
 ARG INSTALL_LANCEDB=false
+ARG INSTALL_SURPRISAL=false
 RUN --mount=type=cache,target=/root/.cache/uv \
-    if [ "$INSTALL_LANCEDB" = "true" ]; then \
-        uv sync --frozen --no-install-project --no-group dev --no-editable --extra lancedb; \
-    elif [ "$INSTALL_LANCEDB" = "false" ]; then \
-        uv sync --frozen --no-install-project --no-group dev --no-editable; \
-    else \
-        echo "INSTALL_LANCEDB must be 'true' or 'false'" >&2; \
-        exit 2; \
-    fi
+    set --; \
+    case "$INSTALL_LANCEDB" in \
+        true) set -- "$@" --extra lancedb ;; \
+        false) ;; \
+        *) echo "INSTALL_LANCEDB must be 'true' or 'false'" >&2; exit 2 ;; \
+    esac; \
+    case "$INSTALL_SURPRISAL" in \
+        true) set -- "$@" --extra surprisal ;; \
+        false) ;; \
+        *) echo "INSTALL_SURPRISAL must be 'true' or 'false'" >&2; exit 2 ;; \
+    esac; \
+    uv sync --frozen --no-install-project --no-group dev --no-editable "$@"
 
 FROM python:3.13-slim-bookworm AS runtime
 

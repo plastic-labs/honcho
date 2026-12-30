@@ -1,10 +1,15 @@
+import asyncio
+import json
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
-from sdks.python.src.honcho.api_types import QueueStatusResponse
+from sdks.python.src.honcho.api_types import ExperimentalFeature, QueueStatusResponse
 from sdks.python.src.honcho.client import Honcho
 from sdks.python.src.honcho.message import Message
 from sdks.python.src.honcho.pagination import AsyncPage, SyncPage
@@ -181,6 +186,29 @@ async def test_workspace_search(client_fixture: tuple[Honcho, str]):
         assert isinstance(search_results, list)
         assert len(search_results) >= 1
         assert search_query in search_results[0].content
+
+
+@pytest.mark.asyncio
+async def test_experimental_features(client_fixture: tuple[Honcho, str]):
+    """The server's experimental features, and whether each is on."""
+    honcho_client, client_type = client_fixture
+
+    if client_type == "async":
+        features = await honcho_client.aio.experimental_features()
+    else:
+        features = honcho_client.experimental_features()
+
+    assert all(isinstance(f, ExperimentalFeature) for f in features)
+    # The suite runs with auto workspaces on (tests/conftest.py).
+    assert {f.name: f.enabled for f in features} == {"auto_workspaces": True}
+
+
+def test_queue_status_validates_its_arguments(client_fixture: tuple[Honcho, str]):
+    """A wrong-typed scope is a validation error before any request."""
+    honcho_client, _ = client_fixture
+
+    with pytest.raises(ValidationError):
+        honcho_client.queue_status(observer=123)  # pyright: ignore[reportArgumentType]
 
 
 @pytest.mark.asyncio
@@ -394,3 +422,49 @@ def test_sdk_sends_default_host_header_unless_overridden():
         http_client=httpx.Client(transport=transport, base_url="http://test"),
     ).get_metadata()
     assert seen[-1]["X-Honcho-Host"] == "claude-code/2.1.3 (darwin)"
+
+
+def test_aio_works_across_event_loops():
+    """One Honcho client kept across asyncio.run() calls -- a module-level client
+    in a Lambda handler or a CLI that runs each command with asyncio.run() --
+    must not reuse a pooled connection opened by an earlier, closed event loop."""
+    requests_seen: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        # HTTP/1.1 keeps the connection open, so the client pools it.
+        protocol_version: str = "HTTP/1.1"
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            requests_seen.append(self.path)
+            body = json.dumps(
+                {
+                    "id": "ws",
+                    "metadata": {},
+                    "configuration": {},
+                    "created_at": "2026-01-01T00:00:00Z",
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        honcho = Honcho(
+            workspace_id="ws", base_url=f"http://127.0.0.1:{server.server_port}"
+        )
+        for _ in range(3):
+            assert asyncio.run(honcho.aio.get_metadata()) == {}
+        assert len(requests_seen) == 3
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()

@@ -41,7 +41,9 @@ def maybe_print_update_nag() -> None:
         latest = httpx.get(_PYPI_URL, timeout=1.0).json()["info"]["version"]
         if not isinstance(latest, str) or not _is_newer(latest, __version__):
             return
-        console.print(f"  {ICON_RUN}  honcho-cli {latest} is available (you have {__version__})")
+        console.print(
+            f"  {ICON_RUN}  honcho-cli {latest} is available (you have {__version__})"
+        )
         console.print("     [dim]uv tool upgrade honcho-cli[/dim]")
     except Exception:
         return

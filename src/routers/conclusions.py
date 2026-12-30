@@ -1,15 +1,21 @@
 import logging
 
 from fastapi import APIRouter, Body, Depends, Path, Query
-from fastapi_pagination import Page
-from fastapi_pagination.ext.sqlalchemy import apaginate
+from fastapi.responses import JSONResponse
+from fastapi_pagination.bases import AbstractParams
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, schemas
-from src.dependencies import db, read_db
+from src.dependencies import DeletionDryRun, db, read_db
 from src.exceptions import ResourceNotFoundException, ValidationException
 from src.security import require_auth
 from src.telemetry.events import EmbeddingCallPurpose
+from src.utils.pagination import (
+    CursorPage,
+    Page,
+    paginate_offset_or_cursor,
+    pagination_params,
+)
 from src.utils.types import embedding_call_purpose
 
 logger = logging.getLogger(__name__)
@@ -55,7 +61,7 @@ async def create_conclusions(
 
 @router.post(
     "/list",
-    response_model=Page[schemas.Conclusion],
+    response_model=Page[schemas.Conclusion] | CursorPage[schemas.Conclusion],
 )
 async def list_conclusions(
     workspace_id: str = Path(...),
@@ -67,10 +73,17 @@ async def list_conclusions(
         False,
         description="Whether to reverse the order of results",
     ),
+    params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
 ):
     """
     List Conclusions using optional filters, ordered by recency unless `reverse` is true. Results are paginated.
+
+    Conclusions whose observer is a scope are left out, as scope peers are
+    from the peer list, including when `filters` names a scope as the observer.
+
+    Pass `cursor` (empty for the first page) to use cursor pagination, which
+    skips the total count and stays fast at any depth.
     """
     filters = None
     if options and hasattr(options, "filters"):
@@ -84,7 +97,7 @@ async def list_conclusions(
         reverse=reverse or False,
     )
 
-    return await apaginate(db, stmt)
+    return await paginate_offset_or_cursor(db, stmt, params)
 
 
 @router.post(
@@ -158,17 +171,29 @@ async def get_conclusion(
     "/{conclusion_id}",
     status_code=204,
     response_model=None,
+    responses={200: {"model": schemas.DeletionPreview, "description": "Dry run"}},
 )
 async def delete_conclusion(
     workspace_id: str = Path(...),
     conclusion_id: str = Path(...),
+    dry_run: DeletionDryRun = False,
     db: AsyncSession = db,
-):
+) -> JSONResponse | None:
     """
-    Delete a single Conclusion by ID.
+    Delete a Conclusion by ID, and every Conclusion derived from it.
 
-    This action cannot be undone.
+    Also deletes any copy Representation History kept of them, so they read as
+    `unavailable` in every dream that references them. A conclusion a dream has
+    already removed can be deleted this way too. This action cannot be undone.
+
+    With `dry_run=true`, nothing is deleted and the response counts what would be.
     """
+    if dry_run:
+        preview = await crud.preview_conclusion_deletion(
+            db, workspace_id, conclusion_id
+        )
+        return JSONResponse(preview.model_dump(mode="json", exclude_none=True))
+
     try:
         await crud.delete_document_by_id(
             db,

@@ -41,7 +41,9 @@ Edit `%APPDATA%\Claude\claude_desktop_config.json`:
         "mcp-remote",
         "https://mcp.honcho.dev",
         "--header",
-        "Authorization:${AUTH_HEADER}"
+        "Authorization:${AUTH_HEADER}",
+        "--header",
+        "X-Honcho-Plugin:claude-desktop"
       ],
       "env": {
         "AUTH_HEADER": "Bearer hch-your-key-here"
@@ -57,13 +59,31 @@ After saving, fully quit and relaunch Claude Desktop. The Honcho tools should ap
 
 For best results, create a project and paste these [instructions](https://raw.githubusercontent.com/plastic-labs/honcho/refs/heads/main/mcp/instructions.md) into the "Project Instructions" field so Claude knows how to use the memory tools.
 
+### ChatGPT Desktop
+
+1. Open ChatGPT Desktop and go to **Settings** (**ChatGPT** menu → **Settings**).
+2. In the sidebar under **Integrations**, click **Plugins**.
+3. Click **Add** (top right) and choose **Add MCP server**.
+4. In **Name**, enter `Honcho`.
+5. Under **Type**, select **Streamable HTTP**.
+6. In **URL**, enter `https://mcp.honcho.dev`.
+7. Under **Headers**, add two headers:
+   - Key: `Authorization`, Value: `Bearer hch-your-key-here`
+   - Key: `X-Honcho-Plugin`, Value: `chatgpt-desktop`
+8. Click **Save**.
+
+<Note>
+Replace `hch-your-key-here` with your real key, but keep the word `Bearer` and the single space after it.
+</Note>
+
 ### Claude Code
 
 ```bash
 claude mcp add honcho \
   --transport http \
   "https://mcp.honcho.dev" \
-  --header "Authorization: Bearer hch-your-key-here"
+  --header "Authorization: Bearer hch-your-key-here" \
+  --header "X-Honcho-Plugin: claude-code"
 ```
 
 Or if you prefer the [Claude Code Honcho plugin](/v3/guides/integrations/claudecode) for a deeper integration with persistent memory, git awareness, and agent skills:
@@ -83,7 +103,9 @@ args = [
   "mcp-remote",
   "https://mcp.honcho.dev",
   "--header",
-  "Authorization:Bearer hch-your-key-here"
+  "Authorization:Bearer hch-your-key-here",
+  "--header",
+  "X-Honcho-Plugin:codex"
 ]
 ```
 
@@ -101,7 +123,8 @@ Cursor supports MCP servers natively via HTTP. Add to your global config at `~/.
     "honcho": {
       "url": "https://mcp.honcho.dev",
       "headers": {
-        "Authorization": "Bearer hch-your-key-here"
+        "Authorization": "Bearer hch-your-key-here",
+        "X-Honcho-Plugin": "cursor"
       }
     }
   }
@@ -120,7 +143,8 @@ Add to `~/.codeium/windsurf/mcp_config.json`:
     "honcho": {
       "serverUrl": "https://mcp.honcho.dev",
       "headers": {
-        "Authorization": "Bearer hch-your-key-here"
+        "Authorization": "Bearer hch-your-key-here",
+        "X-Honcho-Plugin": "windsurf"
       }
     }
   }
@@ -142,7 +166,8 @@ Add to your workspace `.vscode/mcp.json`:
       "type": "http",
       "url": "https://mcp.honcho.dev",
       "headers": {
-        "Authorization": "Bearer hch-your-key-here"
+        "Authorization": "Bearer hch-your-key-here",
+        "X-Honcho-Plugin": "vscode"
       }
     }
   }
@@ -159,7 +184,8 @@ Or add to your User Settings JSON (`Cmd+Shift+P` → "Preferences: Open User Set
         "type": "http",
         "url": "https://mcp.honcho.dev",
         "headers": {
-          "Authorization": "Bearer hch-your-key-here"
+          "Authorization": "Bearer hch-your-key-here",
+          "X-Honcho-Plugin": "vscode"
         }
       }
     }
@@ -186,7 +212,8 @@ Cline supports remote MCP servers natively. Open Cline's MCP settings at:
     "honcho": {
       "url": "https://mcp.honcho.dev",
       "headers": {
-        "Authorization": "Bearer hch-your-key-here"
+        "Authorization": "Bearer hch-your-key-here",
+        "X-Honcho-Plugin": "cline"
       }
     }
   }
@@ -205,7 +232,8 @@ Add to `~/.config/zed/settings.json`:
     "honcho": {
       "url": "https://mcp.honcho.dev",
       "headers": {
-        "Authorization": "Bearer hch-your-key-here"
+        "Authorization": "Bearer hch-your-key-here",
+        "X-Honcho-Plugin": "zed"
       }
     }
   }
@@ -220,7 +248,7 @@ Zed uses `context_servers` instead of `mcpServers`. Native HTTP support requires
 
 [Goose](https://goose-docs.ai/) supports remote MCP servers natively over Streamable HTTP.
 
-The easiest way is to run `goose configure`, choose **Add Extension → Remote Extension (Streamable HTTP)**, and enter the name `honcho`, the URI `https://mcp.honcho.dev`, and the header `Authorization: Bearer hch-your-key-here`.
+The easiest way is to run `goose configure`, choose **Add Extension → Remote Extension (Streamable HTTP)**, and enter the name `honcho`, the URI `https://mcp.honcho.dev`, and the headers `Authorization: Bearer hch-your-key-here` and `X-Honcho-Plugin: goose`.
 
 Or edit your `config.yaml` directly (on Linux, `~/.config/goose/config.yaml`):
 
@@ -234,12 +262,19 @@ extensions:
     uri: https://mcp.honcho.dev
     headers:
       Authorization: "Bearer hch-your-key-here"
+      X-Honcho-Plugin: goose
     timeout: 60
 ```
 
 <Tip>
 To teach Goose the recommended memory flow, save the [instructions](https://raw.githubusercontent.com/plastic-labs/honcho/refs/heads/main/mcp/instructions.md) into a `.goosehints` file in your Goose config directory (or a project root). This is Goose's equivalent of Claude Desktop's "Project Instructions". Not sure of your config path? Run `goose info`.
 </Tip>
+
+### Paperclip
+
+[Paperclip](https://paperclip.ing) has a built-in Honcho connector for `https://mcp.honcho.dev`, so there is no config file to edit. Turn on **Settings → Experimental → Memory connectors**, open **Connectors**, choose **Honcho**, and enter your API key and a workspace ID. Paperclip fills in `workspace_id` on every tool call and adds its own usage instructions to agent prompts.
+
+Memory connectors are experimental and need Paperclip v2026.1012.0 or later. See the [Paperclip guide](/v3/guides/integrations/paperclip) for agent instructions and permissions.
 
 ---
 
@@ -336,11 +371,11 @@ Or with `mcp-remote`:
 }
 ```
 
-Bearer auth is required on every request, including established sessions. Optional `X-Honcho-Workspace-ID` fills `workspace_id` when the tool argument is omitted.
+Bearer auth is required on every request, including established sessions. Optional `X-Honcho-Workspace-ID` fills `workspace_id` when the tool argument is omitted, and optional `X-Honcho-Plugin` names your client (see [Identify your client](#identify-your-client)).
 
 `HOST` defaults to `0.0.0.0` (what Docker needs inside the container). For a laptop run, set `HOST=127.0.0.1`. `PORT` defaults to `3000`. `GET /health` is unauthenticated. MCP is served at `/` and `/mcp`.
 
-Sessions live in process memory — run **one** replica. Idle sessions expire after `MCP_SESSION_IDLE_MS` (default 30 minutes); `MCP_SESSION_MAX` (default 128) caps concurrent sessions.
+Sessions live in process memory — run **one** replica. Idle sessions expire after `MCP_SESSION_IDLE_MS` (default 30 minutes); `MCP_SESSION_MAX` (default 128) caps concurrent sessions, and `MCP_SESSION_MAX_PER_KEY` (default 32) caps them per bearer token. A key at its cap gives up its least recently used idle session for the new one (that client gets 404 and reinitializes), and gets 429 only when every one of its sessions is busy. Before a session takes a slot, the host checks its token with `GET /v3/experimental` and answers 401 if Honcho refuses it. A self-hosted Honcho older than 3.8.0 has no such route, so there the check lets every token through.
 
 ### HTTP in Docker
 
@@ -349,13 +384,14 @@ The HTTP host is what the image runs.
 **Standalone**, next to a Honcho API on the host:
 
 ```bash
-docker build -f mcp/Dockerfile -t honcho-mcp mcp
 docker run --rm -p 127.0.0.1:3000:3000 \
   -e HONCHO_API_URL=http://host.docker.internal:8000 \
-  honcho-mcp
+  ghcr.io/plastic-labs/honcho-mcp:latest
 ```
 
 On Linux, `host.docker.internal` may need `--add-host=host.docker.internal:host-gateway`.
+
+The image is published for releases after v3.10.0, with the same [tags](/v3/contributing/self-hosting#published-images) as the server image. Use the version your server runs. To build it from this repo instead, run `docker build -t honcho-mcp mcp`.
 
 **Compose:** `docker-compose.yml.example` already includes an `mcp` service beside `api` and `deriver` (`HONCHO_API_URL=http://api:8000`, published at `127.0.0.1:3000`). After `docker compose up -d --build`:
 
@@ -374,6 +410,16 @@ See the [local environment guide](/v3/contributing/self-hosting#from-source-dock
 Every workspace-scoped tool takes a `workspace_id` argument. You can also set `X-Honcho-Workspace-ID` on the connection; that value fills `workspace_id` when the argument is omitted.
 
 Use `list_workspaces` to discover IDs (each result includes metadata and `created_at`), or `create_workspace` if none fit, then reuse the same ID for subsequent tool calls.
+
+---
+
+## Identify your client
+
+Set `X-Honcho-Plugin` on the connection to name whatever configured it. The configs above use a short slug for the client; an integration that ships its own config should use `<name>/<version>`, for example `cursor-honcho/0.2.0`.
+
+Without it, Honcho sees your client's `User-Agent`. IDEs send a real one (`Cursor/3.1.0 (darwin arm64)`); a client that goes through `mcp-remote` or another Node bridge only sends the HTTP library's name (`undici`), which is why the bridge configs above set the header.
+
+The header is optional. Connections that send nothing work exactly as before.
 
 ---
 

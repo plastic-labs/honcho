@@ -1,0 +1,42 @@
+# Known failures for `bun conformance/run.ts worker` (src/index.ts). The suite fails a
+# run on any failure not listed here, and on a listed one that starts passing,
+# so remove an entry when the feature lands. Entries name a single check
+# (`scenario:check`), so each scenario's wire-schema check stays enforced.
+# This is http.yml plus the worker's own entries at the end; keep the shared
+# part the same in both.
+server:
+  # This server has no prompts, resources, logging or completions.
+  - completion-complete:completion-complete
+  - logging-set-level:logging-set-level
+  - prompts-list:prompts-list
+  - prompts-get-simple:prompts-get-simple
+  - prompts-get-with-args:prompts-get-with-args
+  - prompts-get-embedded-resource:prompts-get-embedded-resource
+  - prompts-get-with-image:prompts-get-with-image
+  - resources-list:resources-list
+  - resources-read-text:resources-read-text
+  - resources-read-binary:resources-read-binary
+  - resources-templates-read:resources-templates-read
+  - resources-subscribe:resources-subscribe
+  - resources-unsubscribe:resources-unsubscribe
+  # These call fixture tools (test_image_content, test_sampling, ...) that only
+  # the suite's reference server has. Honcho's tools return text and never ask
+  # the client for sampling or elicitation.
+  - tools-call-image:tools-call-image
+  - tools-call-audio:tools-call-audio
+  - tools-call-embedded-resource:tools-call-embedded-resource
+  - tools-call-mixed-content:tools-call-mixed-content
+  - tools-call-with-logging:tools-call-with-logging
+  - tools-call-with-progress:tools-call-with-progress
+  - tools-call-sampling:tools-call-sampling
+  - tools-call-elicitation:tools-call-elicitation
+  - elicitation-sep1034-defaults:elicitation-sep1034-general
+  - elicitation-sep1330-enums:elicitation-sep1330-general
+  # Neither host checks Host/Origin. Both are built for remote clients with a
+  # bearer token rather than for a localhost-only server, which is what this
+  # check is about. The runner's front also rewrites Host on the way through.
+  - dns-rebinding-protection:localhost-host-rebinding-rejected
+  # Worker only: it serves each request statelessly and issues no session ID,
+  # so the multiple-streams scenario has nothing to test and reports only this
+  # warning, which the suite counts as a failure.
+  - server-sse-multiple-streams:server-sse-multiple-streams-session

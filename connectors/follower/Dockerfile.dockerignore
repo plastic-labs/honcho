@@ -1,0 +1,13 @@
+# Only what connectors/follower/Dockerfile copies. (The repository's
+# .dockerignore, for the server image, leaves out the READMEs the packages
+# declare.)
+*
+!pyproject.toml
+!uv.lock
+!sdks/python
+!honcho-cli
+!connectors
+**/tests
+**/__pycache__
+**/.venv
+**/.pytest_cache
