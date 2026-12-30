@@ -240,6 +240,12 @@ VECTOR_CANDIDATE_MIN_REMAINING_SECONDS = 5.0
 # Candidates handed to Postgres at once: each is a bind parameter, and a
 # statement takes at most 65,535.
 VECTOR_CANDIDATE_BATCH = 10_000
+# A time window over at most this many messages names them to the store, which
+# then ranks only those in one query.
+VECTOR_PREFILTER_MAX = 5_000
+# The filters a message vector carries, under the names search takes them by.
+_STORE_FILTER_KEYS = {"session_id": "session_name", "peer_id": "peer_name"}
+_WORKSPACE_FILTER_KEYS = frozenset({"workspace_id", "workspace_name"})
 
 
 def _message_ids_in_order(results: Sequence[VectorQueryResult]) -> list[str]:
@@ -375,11 +381,17 @@ async def _external_semantic_message_ids(
     filters: dict[str, Any] | None,
     peer_perspective_name: str | None,
     budget: SearchBudget | None,
+    matching: Select[tuple[models.Message]] | None = None,
 ) -> list[str]:
     """Up to about ``limit`` message IDs from the external vector store, nearest first.
 
     Every one passes ``filters`` and the peer perspective, so the store's
-    candidates are not cut down afterwards by conditions it never saw.
+    candidates are not cut down afterwards by conditions it never saw. When the
+    only one the store can't apply is a time window (``created_at``), which the
+    messages' time index answers cheaply, and ``matching`` (the messages the
+    filters select) holds at most ``VECTOR_PREFILTER_MAX``, the store is given
+    those messages' IDs and ranks only them. Otherwise (metadata, a peer
+    perspective, a bigger window) the query widens until enough pass.
     """
     if limit <= 0:
         return []
@@ -392,12 +404,38 @@ async def _external_semantic_message_ids(
         "message", workspace_name
     )
 
-    vector_filters: dict[str, Any] = {}
-    if filters:
-        if "session_id" in filters:
-            vector_filters["session_name"] = filters["session_id"]
-        if "peer_id" in filters:
-            vector_filters["peer_name"] = filters["peer_id"]
+    vector_filters: dict[str, Any] = {
+        store_key: filters[key]
+        for key, store_key in _STORE_FILTER_KEYS.items()
+        if filters and key in filters
+    }
+    postgres_only = {
+        key
+        for key in filters or {}
+        if key not in _STORE_FILTER_KEYS and key not in _WORKSPACE_FILTER_KEYS
+    }
+    if (
+        matching is not None
+        and peer_perspective_name is None
+        and postgres_only == {"created_at"}
+    ):
+        async with search_db("search.messages.vector_prefilter", budget=budget) as db:
+            await bound_search_statement(db)
+            named = list(
+                dict.fromkeys(
+                    (
+                        await db.scalars(
+                            matching.with_only_columns(models.Message.public_id).limit(
+                                VECTOR_PREFILTER_MAX + 1
+                            )
+                        )
+                    ).all()
+                )
+            )
+        if not named:
+            return []
+        if len(named) <= VECTOR_PREFILTER_MAX:
+            vector_filters["message_id"] = {"in": named}
 
     async def query(top_k: int) -> list[VectorQueryResult]:
         return await external_vector_store.query(
@@ -1052,6 +1090,7 @@ async def search(
                 filters,
                 peer_perspective_name,
                 budget,
+                matching=stmt,
             )
 
     async def _run_search(active_db: AsyncSession) -> list[models.Message]:

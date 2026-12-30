@@ -1,0 +1,59 @@
+name: npm clean installs
+
+on:
+  pull_request:
+    # No branch filter, so stacked PRs run it too.
+    paths:
+      - 'sdks/typescript/**'
+      - 'harness-plugin-core/**'
+      - 'kilo-honcho/**'
+      - 'mcp/**'
+      - 'scripts/check_clean_npm_install.py'
+      - 'scripts/smoke_installed_npm_package.mjs'
+      - '.github/workflows/clean-install-npm.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'sdks/typescript/**'
+      - 'harness-plugin-core/**'
+      - 'kilo-honcho/**'
+      - 'mcp/**'
+      - 'scripts/check_clean_npm_install.py'
+      - 'scripts/smoke_installed_npm_package.mjs'
+      - '.github/workflows/clean-install-npm.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: ${{ matrix.package }} / Node ${{ matrix.node }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {package: sdk, node: '22', os: ubuntu-latest}
+          - {package: sdk, node: '24', os: ubuntu-latest}
+          - {package: sdk, node: '22', os: windows-latest}
+          - {package: harness-plugin-core, node: '22', os: ubuntu-latest}
+          - {package: kilo-honcho, node: '22', os: ubuntu-latest}
+          - {package: mcp, node: '22', os: ubuntu-latest}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: oven-sh/setup-bun@v2
+      - name: Build and test isolated installations
+        env:
+          INSTALL_PACKAGE: ${{ matrix.package }}
+        shell: bash
+        run: python scripts/check_clean_npm_install.py --package "$INSTALL_PACKAGE"
