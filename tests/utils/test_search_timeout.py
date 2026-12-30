@@ -55,6 +55,19 @@ async def test_search_db_without_a_timeout_leaves_the_default(
 
 
 @pytest.mark.asyncio
+async def test_budget_ms_replaces_the_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with tracked_db("test.before") as db:
+        default = await _statement_timeout(db)
+    monkeypatch.setattr(settings.DB, "SEARCH_STATEMENT_TIMEOUT_MS", 60_000)
+    async with search_db("test.search", budget_ms=1234) as db:
+        assert 0 < _ms(await _statement_timeout(db)) <= 1234
+    async with search_db("test.search", budget_ms=0) as db:
+        assert await _statement_timeout(db) == default
+
+
+@pytest.mark.asyncio
 async def test_a_search_over_the_timeout_raises_search_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -132,3 +145,25 @@ async def test_bound_search_statement_is_a_noop_outside_search_db() -> None:
         default = await _statement_timeout(db)
         await bound_search_statement(db)
         assert await _statement_timeout(db) == default
+
+
+@pytest.mark.asyncio
+async def test_a_lower_server_timeout_covers_every_block_of_one_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings.DB, "SEARCH_STATEMENT_TIMEOUT_MS", 60_000)
+
+    async def server_ms(db: AsyncSession) -> int:
+        _ = db
+        return 300
+
+    monkeypatch.setattr(search_module, "_server_statement_timeout_ms", server_ms)
+    budget = search_module.search_budget()
+    async with search_db("test.first", budget=budget):
+        pass
+    await asyncio.sleep(0.4)
+
+    # The server's 300 ms ran from the search's first block, so a later one has none.
+    with pytest.raises(SearchTimeoutError):
+        async with search_db("test.second", budget=budget):
+            pass

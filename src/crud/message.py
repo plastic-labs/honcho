@@ -27,10 +27,12 @@ from src.utils.search import (
     bound_search_statement,
     matching_messages,
     message_text_condition,
+    search_budget,
     search_db,
+    vector_message_ids_until_filled,
 )
 from src.utils.types import embedding_call_purpose
-from src.vector_store import get_external_vector_store
+from src.vector_store import VectorQueryResult, get_external_vector_store
 
 from .peer import reject_scope_peers
 from .session import get_or_create_session
@@ -912,10 +914,11 @@ async def _search_messages_external(
     after_date: datetime | None = None,
     before_date: datetime | None = None,
 ) -> list[str]:
-    """Query the external vector store and return ordered message IDs.
+    """Message IDs from the external vector store, nearest first.
 
-    Multiple vector records can map to the same message (chunked embeddings),
-    so we oversample from the vector store and deduplicate by message_id.
+    The store filters by session; the dates, which its vectors don't carry, are
+    applied in Postgres, and the query widens until ``limit`` messages fall
+    inside them (see ``vector_message_ids_until_filled``).
     """
     if limit <= 0:
         return []
@@ -934,34 +937,32 @@ async def _search_messages_external(
     elif allowed_session_names is not None:
         vector_filters["session_name"] = {"in": allowed_session_names}
 
-    # Oversample: chunks can map to the same message, and date filters are
-    # applied post-fetch (vector stores don't support temporal filtering),
-    # so fetch extra to compensate for both deduplication and filtering.
-    has_date_filters = after_date is not None or before_date is not None
-    oversample = 6 if has_date_filters else 3
-    vector_results = await external_vector_store.query(
-        namespace,
-        query_embedding,
-        top_k=limit * oversample,
-        filters=vector_filters if vector_filters else None,
-        include_attributes=["message_id"],
+    async def query(top_k: int) -> list[VectorQueryResult]:
+        return await external_vector_store.query(
+            namespace,
+            query_embedding,
+            top_k=top_k,
+            filters=vector_filters if vector_filters else None,
+            include_attributes=["message_id"],
+        )
+
+    async def keep(message_ids: list[str]) -> list[str]:
+        if after_date is None and before_date is None:
+            return message_ids
+        async with tracked_db("message.search_external_window", read_only=True) as db:
+            messages = await _fetch_messages_by_ids(
+                db,
+                workspace_name,
+                message_ids,
+                after_date=after_date,
+                before_date=before_date,
+            )
+            return [message.public_id for message in messages]
+
+    # Several vectors (chunks) can belong to one message, hence 3x.
+    return await vector_message_ids_until_filled(
+        query, keep, want=limit, top_k=limit * 3, budget=search_budget()
     )
-
-    if not vector_results:
-        return []
-
-    # Deduplicate by message_id preserving similarity order
-    seen: dict[str, None] = {}
-    for vr in vector_results:
-        mid = vr.metadata.get("message_id")
-        if mid and mid not in seen:
-            seen[mid] = None
-    message_ids = list(seen.keys())
-
-    if not message_ids:
-        return []
-
-    return message_ids
 
 
 async def _fetch_messages_by_ids(

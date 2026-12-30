@@ -5,9 +5,11 @@ RRF is a method to combine multiple ranked lists by computing the reciprocal
 of each item's rank in each list, then summing these reciprocal ranks.
 """
 
+import asyncio
+import logging
 import re
 import time
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import date, datetime
@@ -51,7 +53,9 @@ from src.telemetry.events import EmbeddingCallPurpose
 from src.utils.filter import apply_filter
 from src.utils.formatting import ILIKE_ESCAPE_CHAR, escape_ilike_pattern
 from src.utils.types import embedding_call_purpose
-from src.vector_store import get_external_vector_store
+from src.vector_store import VectorQueryResult, get_external_vector_store
+
+logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
@@ -59,14 +63,45 @@ T = TypeVar("T")
 _SEARCH_DEADLINE = "search_deadline"
 
 
+@dataclass
+class SearchBudget:
+    """The time one search has, shared by every ``search_db`` block it opens.
+
+    ``deadline`` is a ``time.monotonic()`` value, or None with
+    ``DB.SEARCH_STATEMENT_TIMEOUT_MS`` at 0 (no limit). The first block lowers it
+    to a lower server ``statement_timeout``, counted from that block.
+    """
+
+    deadline: float | None
+    server_checked: bool = False
+
+
+def search_budget() -> SearchBudget:
+    """The budget for a search that starts now."""
+    budget_ms = settings.DB.SEARCH_STATEMENT_TIMEOUT_MS
+    return SearchBudget(time.monotonic() + budget_ms / 1000 if budget_ms else None)
+
+
 @asynccontextmanager
-async def search_db(operation_name: str) -> AsyncGenerator[AsyncSession]:
+async def search_db(
+    operation_name: str,
+    *,
+    budget: SearchBudget | None = None,
+    budget_ms: int | None = None,
+) -> AsyncGenerator[AsyncSession]:
     """A session for one message search, bounded by ``DB.SEARCH_STATEMENT_TIMEOUT_MS``.
 
     The limit is a budget for the whole search, not for each statement: callers
     run ``bound_search_statement`` before each statement, which caps that
     statement at the time the search has left. A server ``statement_timeout``
-    lower than the setting is kept.
+    lower than the setting is kept. A search that opens several blocks passes
+    each the same ``budget`` (from ``search_budget``), so the time counts from the
+    search's start and a lower server timeout from its first block.
+
+    Args:
+        operation_name: Name of the operation, for the session's tracking
+        budget: The budget of a search that opens several blocks
+        budget_ms: A budget to use instead of the setting; 0 disables it
 
     Raises:
         SearchTimeoutError: The search ran out of time.
@@ -85,13 +120,23 @@ async def search_db(operation_name: str) -> AsyncGenerator[AsyncSession]:
     # runaway running with nothing waiting for it.
     # endregion
     async with tracked_db(operation_name) as db:
-        budget_ms = settings.DB.SEARCH_STATEMENT_TIMEOUT_MS
+        if budget_ms is None:
+            budget_ms = settings.DB.SEARCH_STATEMENT_TIMEOUT_MS
         try:
             if budget_ms:
-                server_ms = await _server_statement_timeout_ms(db)
-                if server_ms:
-                    budget_ms = min(budget_ms, server_ms)
-                db.info[_SEARCH_DEADLINE] = time.monotonic() + budget_ms / 1000
+                if budget is not None and budget.server_checked:
+                    deadline = budget.deadline
+                else:
+                    server_ms = await _server_statement_timeout_ms(db)
+                    if server_ms:
+                        budget_ms = min(budget_ms, server_ms)
+                    deadline = time.monotonic() + budget_ms / 1000
+                    if budget is not None:
+                        if budget.deadline is not None:
+                            deadline = min(deadline, budget.deadline)
+                        budget.deadline = deadline
+                        budget.server_checked = True
+                db.info[_SEARCH_DEADLINE] = deadline
                 await bound_search_statement(db)
             yield db
         except DBAPIError as e:
@@ -180,13 +225,162 @@ def reciprocal_rank_fusion(*ranked_lists: list[T], k: int = 60, limit: int) -> l
     return result[:limit]
 
 
-async def query_external_vector_message_ids(
+# A vector query that leaves too few messages after Postgres's filters is asked
+# again for this many times as many vectors, up to this many times.
+VECTOR_CANDIDATE_GROWTH = 4
+VECTOR_CANDIDATE_WIDENINGS = 4
+# No query asks for more vectors than this: a widening is clamped to it, and the
+# search stops once it has asked for this many. A first query already above it
+# is not widened.
+VECTOR_CANDIDATE_MAX_TOP_K = 10_000
+# The search's final fetch keeps this many seconds of its budget: a widened round
+# runs against the deadline minus this, and a widening starts only with at least
+# twice this left.
+VECTOR_CANDIDATE_MIN_REMAINING_SECONDS = 5.0
+# Candidates handed to Postgres at once: each is a bind parameter, and a
+# statement takes at most 65,535.
+VECTOR_CANDIDATE_BATCH = 10_000
+
+
+def _message_ids_in_order(results: Sequence[VectorQueryResult]) -> list[str]:
+    """The message IDs of these vectors, nearest first, each once.
+
+    A long message is stored as several vectors (chunks), all carrying its ID.
+    """
+    seen: dict[str, None] = {}
+    for result in results:
+        message_id = result.metadata.get("message_id")
+        if message_id and message_id not in seen:
+            seen[message_id] = None
+    return list(seen)
+
+
+async def vector_message_ids_until_filled(
+    query: Callable[[int], Awaitable[list[VectorQueryResult]]],
+    keep: Callable[[list[str]], Awaitable[list[str]]],
+    *,
+    want: int,
+    top_k: int,
+    budget: SearchBudget | None = None,
+) -> list[str]:
+    """The nearest message IDs ``keep`` accepts, widening until ``want`` are kept.
+
+    An external vector store applies only the filters its vectors carry (session,
+    author); ``keep`` applies the rest (a time window, metadata, deletions) in
+    Postgres and returns the IDs it accepts, in order. When it leaves fewer than
+    ``want``, ``query`` runs again with ``VECTOR_CANDIDATE_GROWTH`` times the
+    ``top_k``. That stops once ``want`` IDs are kept, the store returns fewer
+    vectors than asked (it has no more), it has widened
+    ``VECTOR_CANDIDATE_WIDENINGS`` times, it has asked for
+    ``VECTOR_CANDIDATE_MAX_TOP_K`` vectors, or ``budget`` has less than twice
+    ``VECTOR_CANDIDATE_MIN_REMAINING_SECONDS`` left. A widened round (query and
+    filtering) is cut off ``VECTOR_CANDIDATE_MIN_REMAINING_SECONDS`` before
+    ``budget``'s deadline, which is lowered to that while it runs and restored
+    after, so the caller's own fetch still has that time. A widened query that
+    fails, such as one above a store's own ``top_k`` limit, that returns fewer
+    vectors than the one before it (an adapter can turn a server error into an
+    empty reply), or that runs out of time, leaves the IDs the query before it
+    kept.
+
+    ``keep`` gets the candidates in batches of at most ``VECTOR_CANDIDATE_BATCH``,
+    in order. At most the first ``top_k`` kept IDs are returned, as many as the
+    first query could have, so the caller can fetch them in one statement.
+
+    ``query`` is the external call: run it with no database session open, and
+    let ``keep`` open its own.
+    """
+    first_top_k = top_k
+    kept: list[str] = []
+    returned = 0
+    # The budget's deadline once the first round has used it; a widened round runs
+    # against this minus the reserve, so the caller's fetch keeps its time.
+    full_deadline: float | None = None
+    try:
+        for widening in range(VECTOR_CANDIDATE_WIDENINGS + 1):
+            try:
+                if widening == 0 or budget is None or full_deadline is None:
+                    results = await query(top_k)
+                else:
+                    budget.deadline = (
+                        full_deadline - VECTOR_CANDIDATE_MIN_REMAINING_SECONDS
+                    )
+                    results = await asyncio.wait_for(
+                        query(top_k),
+                        max(budget.deadline - time.monotonic(), 0),
+                    )
+            except Exception:
+                if widening == 0:
+                    raise
+                logger.warning(
+                    "A widened vector query (top_k=%d) failed; keeping the %d"
+                    + " messages the query before it found",
+                    top_k,
+                    len(kept),
+                    exc_info=True,
+                )
+                return kept[:first_top_k]
+            if len(results) < returned:
+                logger.warning(
+                    "A widened vector query (top_k=%d) returned %d vectors, fewer"
+                    + " than the %d before it; keeping the %d messages that query"
+                    + " found",
+                    top_k,
+                    len(results),
+                    returned,
+                    len(kept),
+                )
+                return kept[:first_top_k]
+            returned = len(results)
+            ids = _message_ids_in_order(results)
+            round_kept: list[str] = []
+            try:
+                for start in range(0, len(ids), VECTOR_CANDIDATE_BATCH):
+                    round_kept += await keep(
+                        ids[start : start + VECTOR_CANDIDATE_BATCH]
+                    )
+            except SearchTimeoutError:
+                if widening == 0:
+                    raise
+                logger.warning(
+                    "Filtering a widened vector query (top_k=%d) ran out of time;"
+                    + " keeping the %d messages the query before it found",
+                    top_k,
+                    len(kept),
+                )
+                return kept[:first_top_k]
+            kept = round_kept
+            if widening == 0 and budget is not None:
+                full_deadline = budget.deadline
+            if len(kept) >= want or len(results) < top_k:
+                return kept[:first_top_k]
+            if top_k >= VECTOR_CANDIDATE_MAX_TOP_K:
+                return kept[:first_top_k]
+            if (
+                full_deadline is not None
+                and full_deadline - time.monotonic()
+                < 2 * VECTOR_CANDIDATE_MIN_REMAINING_SECONDS
+            ):
+                return kept[:first_top_k]
+            top_k = min(top_k * VECTOR_CANDIDATE_GROWTH, VECTOR_CANDIDATE_MAX_TOP_K)
+        return kept[:first_top_k]
+    finally:
+        if budget is not None and full_deadline is not None:
+            budget.deadline = full_deadline
+
+
+async def _external_semantic_message_ids(
     workspace_name: str,
     embedding_query: list[float],
     limit: int,
-    filters: dict[str, Any] | None = None,
+    filters: dict[str, Any] | None,
+    peer_perspective_name: str | None,
+    budget: SearchBudget | None,
 ) -> list[str]:
-    """Query the external vector store and return ordered message IDs."""
+    """Up to about ``limit`` message IDs from the external vector store, nearest first.
+
+    Every one passes ``filters`` and the peer perspective, so the store's
+    candidates are not cut down afterwards by conditions it never saw.
+    """
     if limit <= 0:
         return []
 
@@ -205,26 +399,30 @@ async def query_external_vector_message_ids(
         if "peer_id" in filters:
             vector_filters["peer_name"] = filters["peer_id"]
 
-    # Oversample: multiple chunk-level hits can map to the same message,
-    # so fetch extra to ensure enough unique messages after deduplication.
-    vector_results = await external_vector_store.query(
-        namespace,
-        embedding_query,
-        top_k=limit * 3,
-        filters=vector_filters if vector_filters else None,
-        include_attributes=["message_id"],
+    async def query(top_k: int) -> list[VectorQueryResult]:
+        return await external_vector_store.query(
+            namespace,
+            embedding_query,
+            top_k=top_k,
+            filters=vector_filters if vector_filters else None,
+            include_attributes=["message_id"],
+        )
+
+    async def keep(message_ids: list[str]) -> list[str]:
+        async with search_db("search.messages.vector_candidates", budget=budget) as db:
+            await bound_search_statement(db)
+            messages = await fetch_messages_by_ids(db, message_ids, filters)
+            if peer_perspective_name:
+                await bound_search_statement(db)
+                messages = await _filter_by_peer_perspective(
+                    db, messages, workspace_name, peer_perspective_name
+                )
+            return [message.public_id for message in messages]
+
+    # Several vectors (chunks) can belong to one message, hence 3x.
+    return await vector_message_ids_until_filled(
+        query, keep, want=limit, top_k=limit * 3, budget=budget
     )
-
-    if not vector_results:
-        return []
-
-    seen_message_ids: dict[str, None] = {}
-    for result in vector_results:
-        message_id = result.metadata.get("message_id")
-        if message_id and message_id not in seen_message_ids:
-            seen_message_ids[message_id] = None
-
-    return list(seen_message_ids.keys())
 
 
 async def fetch_messages_by_ids(
@@ -829,6 +1027,7 @@ async def search(
 
     semantic_limit = limit * 4 if peer_perspective_name else limit * 2
     query_embedding: list[float] | None = None
+    budget: SearchBudget | None = None
     semantic_message_ids: list[str] | None = None
 
     if settings.EMBED_MESSAGES and isinstance(workspace_name, str):
@@ -845,11 +1044,14 @@ async def search(
             ) from e
 
         if not _uses_pgvector_message_search():
-            semantic_message_ids = await query_external_vector_message_ids(
-                workspace_name=workspace_name,
-                embedding_query=query_embedding,
-                limit=semantic_limit,
-                filters=filters,
+            budget = search_budget()
+            semantic_message_ids = await _external_semantic_message_ids(
+                workspace_name,
+                query_embedding,
+                semantic_limit,
+                filters,
+                peer_perspective_name,
+                budget,
             )
 
     async def _run_search(active_db: AsyncSession) -> list[models.Message]:
@@ -904,7 +1106,7 @@ async def search(
             return search_results[0][:limit]
         return []
 
-    async with search_db("search.messages") as managed_db:
+    async with search_db("search.messages", budget=budget) as managed_db:
         combined_results = await _run_search(managed_db)
         for message in combined_results:
             managed_db.expunge(message)

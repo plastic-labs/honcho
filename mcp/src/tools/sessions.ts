@@ -39,12 +39,10 @@ const RECEIPT_HINT =
 
 /**
  * The receipt id of one write: every message it created carries the same one.
- * Read structurally so this compiles against SDKs that predate the field,
- * which report null.
+ * Null when the write created no messages or the server predates receipts.
  */
 export function writeReceiptId(messages: Message[]): string | null {
-  const [first] = messages as (Message & { receiptId?: string | null })[]
-  return first?.receiptId ?? null
+  return messages[0]?.receiptId ?? null
 }
 
 export function register(server: McpServer, ctx: ToolContext) {
@@ -392,7 +390,7 @@ export function register(server: McpServer, ctx: ToolContext) {
       description: [
         'Add messages to a session from specific peers.',
         'Use this to record conversation turns. Each message must specify the peer_id of the author.',
-        'Returns receipt_id, the write receipt of the background work this write queued: pass it to get_receipt to check whether that work has been stored. receipt_id is null when the server or the Honcho SDK this server runs predates receipts.',
+        'Returns receipt_id, the write receipt of the background work this write queued: pass it to get_receipt to check whether that work has been stored. receipt_id is null when the server predates receipts.',
       ].join('\n'),
       inputSchema: {
         workspace_id: workspaceIdSchema(ctx),
