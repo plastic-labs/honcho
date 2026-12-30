@@ -51,11 +51,13 @@ logger = logging.getLogger(__name__)
 # `_peer_card`: keys that do are read as cards.
 PEER_CARD_STATE_KEY = "peer_card_state"
 
-# `trigger_reason` of the rebuilds `clear_peer_cards` queues. They run only while the
-# card still needs one.
+# `trigger_reason` of the rebuilds `clear_peer_cards` queues.
 CARD_CLEARED_BY_DELETION = "deletion"
 CARD_CLEARED_BY_SCOPE_REMOVAL = "scope_removal"
-AUTOMATIC_REBUILD_REASONS = (CARD_CLEARED_BY_DELETION, CARD_CLEARED_BY_SCOPE_REMOVAL)
+# Only a deletion's rebuild is skipped once the card no longer needs one. A
+# `scope_removal` row queued before the card state existed has no `rebuild_pending` to
+# find, and it must still run: the removal is the reason the card should change.
+AUTOMATIC_REBUILD_REASONS = (CARD_CLEARED_BY_DELETION,)
 
 # Runs a cleared card gets before its rebuild is given up on. A later deletion starts
 # the count again, and an ordinary dream can still fill the card.
@@ -331,6 +333,13 @@ async def set_peer_card(
     state = replace(stored, user_entries=user_entries)
     if user_written:
         kept = _entries_in(peer_card, stored.card or [])
+        if stored.epoch is None and not _rebuilds_cards(
+            await _configuration(db, workspace_name)
+        ):
+            # Nothing has recorded this card, and nothing rebuilds it, so a line
+            # sent back with a new one can't be told from the user's: a delete
+            # would take it for good. Every line sent counts as the user's.
+            kept = []
         user_entries += [
             line for line in peer_card if line not in kept and line not in user_entries
         ]

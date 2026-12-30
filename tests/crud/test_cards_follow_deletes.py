@@ -356,6 +356,41 @@ async def test_a_recorded_card_is_cleared_but_not_rebuilt_where_dreams_are_off(
     assert await cards.rebuilds() == []
 
 
+async def test_a_card_sent_back_whole_is_the_users_where_dreams_are_off(
+    cards: Cards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings.DREAM, "ENABLED", False)
+    target = await cards.conclusion()
+    await cards.write([NAME, BRIEF])
+    # Read, add a line, write back: nothing recorded the first two as the user's.
+    await cards.write([NAME, BRIEF, ROLE], user_written=True)
+    assert (await cards.state()).user_entries == [NAME, BRIEF, ROLE]
+
+    await cards.delete(target)
+
+    assert (await cards.state()).card == [NAME, BRIEF, ROLE]
+    assert await cards.rebuilds() == []
+
+
+async def test_a_reset_dream_is_told_so_before_any_other_feedback(
+    cards: Cards,
+) -> None:
+    guard = await crud.get_peer_card_guard(
+        cards.db, cards.workspace, observer=cards.peer, observed=cards.peer
+    )
+    await cards.write([BRIEF], user_written=True)
+    execute = await create_tool_executor(
+        workspace_name=cards.workspace,
+        observer=cards.peer,
+        observed=cards.peer,
+        peer_card_guard=guard,
+    )
+
+    answer = await execute("edit_peer_card", {"remove": ["IDENTITY: Nobody"]})
+
+    assert answer.startswith("Not applied: the peer card was reset")
+
+
 async def test_recorded_cards_and_dream_notes_go(cards: Cards) -> None:
     target = await cards.conclusion()
     pair = {"observer": cards.peer, "observed": cards.peer}

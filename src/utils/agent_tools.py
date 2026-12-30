@@ -1912,6 +1912,13 @@ async def _handle_edit_peer_card(
             observed=ctx.observed,
             for_update=True,
         )
+        # Before any feedback on the edit: a dream whose card was reset is told so,
+        # not that its removals missed.
+        if (
+            ctx.peer_card_guard is not None
+            and ctx.peer_card_guard.epoch != stored.epoch
+        ):
+            return await _peer_card_write_refused(ctx, db)
         current = stored.card or []
         current_keys = {peer_card_entry_key(line) for line in current}
         unmatched = [

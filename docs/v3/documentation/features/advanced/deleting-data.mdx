@@ -234,6 +234,10 @@ about another, or about itself, that card is:
    tried up to three times, a minute and then four minutes apart; after that, the card
    fills again as later dreams run.
 
+Each rebuild is one model run for each card it covers, and a card holds none of its
+dream-written entries until it finishes. An app that deletes sessions routinely will see
+both.
+
 A dream that was already running can't write the old entries back.
 
 - Entries set through the API are recorded as yours from the release after 3.10.0 on.
@@ -244,7 +248,8 @@ A dream that was already running can't write the old entries back.
   is `false`, you manage the cards yourself, and a delete leaves them alone.
 - Where dreams are turned off, cards are cleared but not rebuilt. A card that no delete
   or API write has recorded yet is left alone then, since it can't be told from yours
-  and nothing would fill it again.
+  and nothing would fill it again. If you then set that card through the API, every
+  entry you send counts as yours, so a delete keeps it.
 - Only the workspace's and the server's settings count for both, not a session's own.
 - A card that would lose no entry is not counted in the preview.
 - **A delete that removes no conclusion changes no card.** A dream can take an entry
