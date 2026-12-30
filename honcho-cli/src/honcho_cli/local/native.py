@@ -355,7 +355,7 @@ def start(
             ],
             "deriver": [sys.executable, "-m", "src.runtime", "deriver"],
         }
-        state = {
+        state: dict[str, Any] = {
             "instance": instance,
             "socket": f"/tmp/honcho-{os.getuid()}-{instance}.sock",
             "runtime": identity,
