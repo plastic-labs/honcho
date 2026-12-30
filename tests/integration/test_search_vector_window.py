@@ -67,8 +67,23 @@ async def _session_with_messages(
     return session, ids[old:]
 
 
+def _matches(metadata: dict[str, Any], filters: dict[str, Any] | None) -> bool:
+    """Whether a vector's metadata passes a store filter, as a real store applies it."""
+    for key, wanted in (filters or {}).items():
+        value = metadata.get(key)
+        if isinstance(wanted, dict) and "in" in wanted:
+            if value not in wanted["in"]:
+                return False
+        elif value != wanted:
+            return False
+    return True
+
+
 def _rank_last(store: Any, message_ids: list[str]) -> None:
-    """Make the mock store rank these messages' vectors below every other one."""
+    """Make the mock store rank these messages' vectors below every other one.
+
+    It also applies the query's filters, which the conftest mock ignores.
+    """
     query = store.query.side_effect
 
     async def ranked(
@@ -77,10 +92,17 @@ def _rank_last(store: Any, message_ids: list[str]) -> None:
         everything: list[VectorQueryResult] = await query(
             namespace, embedding, **{**kwargs, "top_k": 10**6}
         )
+        everything = [
+            r for r in everything if _matches(r.metadata, kwargs.get("filters"))
+        ]
         everything.sort(key=lambda r: r.metadata.get("message_id") in message_ids)
         return everything[: kwargs.get("top_k", 10)]
 
     store.query.side_effect = ranked
+
+
+def _store_filters(store: Any) -> list[dict[str, Any] | None]:
+    return [call.kwargs.get("filters") for call in store.query.call_args_list]
 
 
 @pytest.fixture
@@ -103,6 +125,7 @@ async def test_a_time_window_fills_the_page_from_older_vector_candidates(
         db_session, workspace, peer, old=30, recent=2, recent_at=now
     )
     _rank_last(mock_vector_store, recent_ids)
+    mock_vector_store.query.reset_mock()
 
     results = await search(
         QUERY,
@@ -115,10 +138,47 @@ async def test_a_time_window_fills_the_page_from_older_vector_candidates(
     )
 
     assert sorted(m.public_id for m in results) == sorted(recent_ids)
+    # The window's messages are named to the store, which ranks only them.
+    [store_filter] = _store_filters(mock_vector_store)
+    assert store_filter is not None
+    assert sorted(store_filter["message_id"]["in"]) == sorted(recent_ids)
 
 
 @pytest.mark.usefixtures("external_vectors")
-async def test_a_window_with_no_messages_stops_when_the_store_runs_out(
+async def test_a_window_too_big_to_name_widens_instead(
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    mock_openai_embeddings: dict[str, Any],  # pyright: ignore[reportUnusedParameter]
+    mock_vector_store: Any,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr("src.utils.search.VECTOR_PREFILTER_MAX", 1)
+    workspace, peer = sample_data
+    now = datetime.now(UTC)
+    session, recent_ids = await _session_with_messages(
+        db_session, workspace, peer, old=30, recent=2, recent_at=now
+    )
+    _rank_last(mock_vector_store, recent_ids)
+    mock_vector_store.query.reset_mock()
+
+    results = await search(
+        QUERY,
+        filters={
+            "workspace_id": workspace.name,
+            "session_id": session.name,
+            "created_at": {"gte": (now - timedelta(hours=1)).isoformat()},
+        },
+        limit=2,
+    )
+
+    assert sorted(m.public_id for m in results) == sorted(recent_ids)
+    store_filters = _store_filters(mock_vector_store)
+    assert len(store_filters) > 1
+    assert all("message_id" not in (f or {}) for f in store_filters)
+
+
+@pytest.mark.usefixtures("external_vectors")
+async def test_a_window_with_no_messages_asks_the_store_nothing(
     db_session: AsyncSession,
     sample_data: tuple[Workspace, Peer],
     mock_openai_embeddings: dict[str, Any],  # pyright: ignore[reportUnusedParameter]
@@ -142,10 +202,7 @@ async def test_a_window_with_no_messages_stops_when_the_store_runs_out(
     )
 
     assert results == []
-    # The store held 30 vectors: it asks for more until a reply comes back short.
-    top_ks = [call.kwargs["top_k"] for call in mock_vector_store.query.call_args_list]
-    assert top_ks[-1] > 30
-    assert all(a < b for a, b in zip(top_ks, top_ks[1:], strict=False))
+    assert mock_vector_store.query.call_count == 0
 
 
 @pytest.mark.usefixtures("external_vectors")
@@ -187,6 +244,7 @@ async def test_temporal_message_search_fills_its_window_from_older_candidates(
         db_session, workspace, peer, old=30, recent=2, recent_at=now
     )
     _rank_last(mock_vector_store, recent_ids)
+    mock_vector_store.query.reset_mock()
 
     snippets = await search_messages_temporal(
         workspace_name=workspace.name,
@@ -200,3 +258,36 @@ async def test_temporal_message_search_fills_its_window_from_older_candidates(
     assert sorted(m.public_id for matched, _ in snippets for m in matched) == sorted(
         recent_ids
     )
+    [store_filter] = _store_filters(mock_vector_store)
+    assert store_filter is not None
+    assert sorted(store_filter["message_id"]["in"]) == sorted(recent_ids)
+
+
+@pytest.mark.usefixtures("external_vectors")
+async def test_a_metadata_filter_widens_rather_than_scanning_for_ids(
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    mock_openai_embeddings: dict[str, Any],  # pyright: ignore[reportUnusedParameter]
+    mock_vector_store: Any,
+):
+    # Metadata has no index, so naming its messages would read the workspace.
+    workspace, peer = sample_data
+    now = datetime.now(UTC)
+    session, _ = await _session_with_messages(
+        db_session, workspace, peer, old=30, recent=2, recent_at=now
+    )
+    mock_vector_store.query.reset_mock()
+
+    await search(
+        QUERY,
+        filters={
+            "workspace_id": workspace.name,
+            "session_id": session.name,
+            "metadata": {"kind": "note"},
+        },
+        limit=2,
+    )
+
+    store_filters = _store_filters(mock_vector_store)
+    assert store_filters
+    assert all("message_id" not in (f or {}) for f in store_filters)
