@@ -1,5 +1,6 @@
 """How `vector_message_ids_until_filled` widens a vector query and when it stops."""
 
+import asyncio
 import time
 
 import pytest
@@ -185,3 +186,46 @@ async def test_a_first_round_that_runs_out_of_time_raises():
 
     with pytest.raises(SearchTimeoutError):
         await vector_message_ids_until_filled(query, keep, want=3, top_k=6)
+
+
+async def test_a_widened_round_leaves_the_final_fetch_its_time():
+    query, asked = _store(1000)
+    budget = SearchBudget(time.monotonic() + 100)
+    full = budget.deadline
+    assert full is not None
+    seen: list[float | None] = []
+
+    async def keep(ids: list[str]) -> list[str]:
+        seen.append(budget.deadline)
+        return [i for i in ids if int(i[1:]) % 10**9 == 0]
+
+    await vector_message_ids_until_filled(query, keep, want=3, top_k=6, budget=budget)
+    assert len(asked) > 1
+    assert seen[0] == full
+    assert seen[1:] == [full - VECTOR_CANDIDATE_MIN_REMAINING_SECONDS] * len(seen[1:])
+    # Restored for the caller's fetch.
+    assert budget.deadline == full
+
+
+async def test_a_widened_query_that_outlasts_its_time_keeps_the_round_before_it():
+    asked: list[int] = []
+
+    async def query(top_k: int) -> list[VectorQueryResult]:
+        asked.append(top_k)
+        if len(asked) > 1:
+            await asyncio.sleep(60)
+        return [
+            VectorQueryResult(id=f"v{i}", score=0.0, metadata={"message_id": f"m{i}"})
+            for i in range(top_k)
+        ]
+
+    # 1s past the point where a widening may start, so the widened query has
+    # one second before its cut-off.
+    full = time.monotonic() + 2 * VECTOR_CANDIDATE_MIN_REMAINING_SECONDS + 1
+    budget = SearchBudget(full)
+    kept = await vector_message_ids_until_filled(
+        query, _keep_every(2), want=100, top_k=6, budget=budget
+    )
+    assert kept == ["m0", "m2", "m4"]
+    assert asked == [6, 24]
+    assert budget.deadline == full

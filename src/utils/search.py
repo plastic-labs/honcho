@@ -5,6 +5,7 @@ RRF is a method to combine multiple ranked lists by computing the reciprocal
 of each item's rank in each list, then summing these reciprocal ranks.
 """
 
+import asyncio
 import logging
 import re
 import time
@@ -223,8 +224,9 @@ VECTOR_CANDIDATE_WIDENINGS = 4
 # search stops once it has asked for this many. A first query already above it
 # is not widened.
 VECTOR_CANDIDATE_MAX_TOP_K = 10_000
-# A widening needs at least this many seconds of the search's budget left, for
-# its own query and filtering and for the search's final fetch.
+# The search's final fetch keeps this many seconds of its budget: a widened round
+# runs against the deadline minus this, and a widening starts only with at least
+# twice this left.
 VECTOR_CANDIDATE_MIN_REMAINING_SECONDS = 5.0
 # Candidates handed to Postgres at once: each is a bind parameter, and a
 # statement takes at most 65,535.
@@ -261,12 +263,15 @@ async def vector_message_ids_until_filled(
     ``top_k``. That stops once ``want`` IDs are kept, the store returns fewer
     vectors than asked (it has no more), it has widened
     ``VECTOR_CANDIDATE_WIDENINGS`` times, it has asked for
-    ``VECTOR_CANDIDATE_MAX_TOP_K`` vectors, or ``budget`` has less than
-    ``VECTOR_CANDIDATE_MIN_REMAINING_SECONDS`` left. A widened query that fails,
-    such as one above a store's own ``top_k`` limit, that returns fewer vectors
-    than the one before it (an adapter can turn a server error into an empty
-    reply), or whose filtering runs out of time, leaves the IDs the query before
-    it kept.
+    ``VECTOR_CANDIDATE_MAX_TOP_K`` vectors, or ``budget`` has less than twice
+    ``VECTOR_CANDIDATE_MIN_REMAINING_SECONDS`` left. A widened round (query and
+    filtering) is cut off ``VECTOR_CANDIDATE_MIN_REMAINING_SECONDS`` before
+    ``budget``'s deadline, which is lowered to that while it runs and restored
+    after, so the caller's own fetch still has that time. A widened query that
+    fails, such as one above a store's own ``top_k`` limit, that returns fewer
+    vectors than the one before it (an adapter can turn a server error into an
+    empty reply), or that runs out of time, leaves the IDs the query before it
+    kept.
 
     ``keep`` gets the candidates in batches of at most ``VECTOR_CANDIDATE_BATCH``,
     in order. At most the first ``top_k`` kept IDs are returned, as many as the
@@ -278,59 +283,80 @@ async def vector_message_ids_until_filled(
     first_top_k = top_k
     kept: list[str] = []
     returned = 0
-    for widening in range(VECTOR_CANDIDATE_WIDENINGS + 1):
-        try:
-            results = await query(top_k)
-        except Exception:
-            if widening == 0:
-                raise
-            logger.warning(
-                "A widened vector query (top_k=%d) failed; keeping the %d messages"
-                + " the query before it found",
-                top_k,
-                len(kept),
-                exc_info=True,
-            )
-            return kept[:first_top_k]
-        if len(results) < returned:
-            logger.warning(
-                "A widened vector query (top_k=%d) returned %d vectors, fewer than"
-                + " the %d before it; keeping the %d messages that query found",
-                top_k,
-                len(results),
-                returned,
-                len(kept),
-            )
-            return kept[:first_top_k]
-        returned = len(results)
-        ids = _message_ids_in_order(results)
-        round_kept: list[str] = []
-        try:
-            for start in range(0, len(ids), VECTOR_CANDIDATE_BATCH):
-                round_kept += await keep(ids[start : start + VECTOR_CANDIDATE_BATCH])
-        except SearchTimeoutError:
-            if widening == 0:
-                raise
-            logger.warning(
-                "Filtering a widened vector query (top_k=%d) ran out of time;"
-                + " keeping the %d messages the query before it found",
-                top_k,
-                len(kept),
-            )
-            return kept[:first_top_k]
-        kept = round_kept
-        if len(kept) >= want or len(results) < top_k:
-            return kept[:first_top_k]
-        if top_k >= VECTOR_CANDIDATE_MAX_TOP_K:
-            return kept[:first_top_k]
-        deadline = budget.deadline if budget is not None else None
-        if (
-            deadline is not None
-            and deadline - time.monotonic() < VECTOR_CANDIDATE_MIN_REMAINING_SECONDS
-        ):
-            return kept[:first_top_k]
-        top_k = min(top_k * VECTOR_CANDIDATE_GROWTH, VECTOR_CANDIDATE_MAX_TOP_K)
-    return kept[:first_top_k]
+    # The budget's deadline once the first round has used it; a widened round runs
+    # against this minus the reserve, so the caller's fetch keeps its time.
+    full_deadline: float | None = None
+    try:
+        for widening in range(VECTOR_CANDIDATE_WIDENINGS + 1):
+            try:
+                if widening == 0 or budget is None or full_deadline is None:
+                    results = await query(top_k)
+                else:
+                    budget.deadline = (
+                        full_deadline - VECTOR_CANDIDATE_MIN_REMAINING_SECONDS
+                    )
+                    results = await asyncio.wait_for(
+                        query(top_k),
+                        max(budget.deadline - time.monotonic(), 0),
+                    )
+            except Exception:
+                if widening == 0:
+                    raise
+                logger.warning(
+                    "A widened vector query (top_k=%d) failed; keeping the %d"
+                    + " messages the query before it found",
+                    top_k,
+                    len(kept),
+                    exc_info=True,
+                )
+                return kept[:first_top_k]
+            if len(results) < returned:
+                logger.warning(
+                    "A widened vector query (top_k=%d) returned %d vectors, fewer"
+                    + " than the %d before it; keeping the %d messages that query"
+                    + " found",
+                    top_k,
+                    len(results),
+                    returned,
+                    len(kept),
+                )
+                return kept[:first_top_k]
+            returned = len(results)
+            ids = _message_ids_in_order(results)
+            round_kept: list[str] = []
+            try:
+                for start in range(0, len(ids), VECTOR_CANDIDATE_BATCH):
+                    round_kept += await keep(
+                        ids[start : start + VECTOR_CANDIDATE_BATCH]
+                    )
+            except SearchTimeoutError:
+                if widening == 0:
+                    raise
+                logger.warning(
+                    "Filtering a widened vector query (top_k=%d) ran out of time;"
+                    + " keeping the %d messages the query before it found",
+                    top_k,
+                    len(kept),
+                )
+                return kept[:first_top_k]
+            kept = round_kept
+            if widening == 0 and budget is not None:
+                full_deadline = budget.deadline
+            if len(kept) >= want or len(results) < top_k:
+                return kept[:first_top_k]
+            if top_k >= VECTOR_CANDIDATE_MAX_TOP_K:
+                return kept[:first_top_k]
+            if (
+                full_deadline is not None
+                and full_deadline - time.monotonic()
+                < 2 * VECTOR_CANDIDATE_MIN_REMAINING_SECONDS
+            ):
+                return kept[:first_top_k]
+            top_k = min(top_k * VECTOR_CANDIDATE_GROWTH, VECTOR_CANDIDATE_MAX_TOP_K)
+        return kept[:first_top_k]
+    finally:
+        if budget is not None and full_deadline is not None:
+            budget.deadline = full_deadline
 
 
 async def _external_semantic_message_ids(
