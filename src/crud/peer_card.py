@@ -63,9 +63,8 @@ AUTOMATIC_REBUILD_REASONS = (CARD_CLEARED_BY_DELETION,)
 # the count again, and an ordinary dream can still fill the card.
 MAX_REBUILD_ATTEMPTS = 3
 
-# Seconds the worker waits before the next run, after the first and the second one
-# failed. Spaced so that the attempts cover a short model outage, not three calls in
-# a row.
+# Seconds the queued rebuild is held back after the first and the second run failed.
+# Spaced so that the attempts cover a short model outage, not three calls in a row.
 REBUILD_RETRY_DELAYS = (60.0, 240.0)
 
 
@@ -100,6 +99,17 @@ class PeerCardState:
     rebuild_pending: bool = False
     # Rebuilds started since the last reset.
     rebuild_attempts: int = 0
+    # A dream has written the card since this state is kept.
+    dream_written: bool = False
+
+    @property
+    def recorded(self) -> bool:
+        """Whether anything was noted about who wrote the card.
+
+        False for a card last written before this state was kept: its entries can't be
+        told from the user's.
+        """
+        return self.dream_written or self.epoch is not None
 
     def as_metadata(self) -> dict[str, Any]:
         return {
@@ -108,6 +118,7 @@ class PeerCardState:
             "reset_by_deletion": self.reset_by_deletion,
             "rebuild_pending": self.rebuild_pending,
             "rebuild_attempts": self.rebuild_attempts,
+            "dream_written": self.dream_written,
         }
 
     @classmethod
@@ -122,6 +133,7 @@ class PeerCardState:
             reset_by_deletion=bool(state.get("reset_by_deletion")),
             rebuild_pending=bool(state.get("rebuild_pending")),
             rebuild_attempts=state.get("rebuild_attempts") or 0,
+            dream_written=bool(state.get("dream_written")),
         )
 
     def without_dream_entries(self) -> list[str]:
@@ -330,10 +342,10 @@ async def set_peer_card(
     # stays whoever's it was: a user who reads the card, removes a line and sends the
     # rest back did not write the rest.
     user_entries = _entries_in(peer_card, stored.user_entries)
-    state = replace(stored, user_entries=user_entries)
+    state = replace(stored, user_entries=user_entries, dream_written=True)
     if user_written:
         kept = _entries_in(peer_card, stored.card or [])
-        if stored.epoch is None and not _rebuilds_cards(
+        if not stored.recorded and not _rebuilds_cards(
             await _configuration(db, workspace_name)
         ):
             # Nothing has recorded this card, and nothing rebuilds it, so a line
@@ -434,12 +446,12 @@ def _leaves_alone(
     """Whether a delete leaves this card as it is.
 
     Where card creation is off, the cards are the user's. Where nothing rebuilds them,
-    a card no deletion or API write has recorded yet can't be told from the user's, and
-    clearing it can't be undone.
+    a card last written before its writers were recorded can't be told from the user's,
+    and clearing it can't be undone.
     """
     if not configuration.peer_card.create:
         return True
-    return not _rebuilds_cards(configuration) and state.epoch is None
+    return not _rebuilds_cards(configuration) and not state.recorded
 
 
 async def count_cards_to_clear(
@@ -468,9 +480,9 @@ async def clear_peer_cards(
 
     For the (observer, observed) pairs that lost a conclusion. Entries don't record what
     they rest on, so every entry goes but the user's own. Where card creation is off, the
-    cards are the user's to manage and stay as they are. So does a card that nothing
-    has recorded, where dreams are off: it can't be told from the user's, and nothing
-    would rebuild it.
+    cards are the user's to manage and stay as they are. So does a card last written
+    before its writers were recorded, where dreams are off: it can't be told from the
+    user's, and nothing would rebuild it.
 
     Dream notes go too: they are free text that later dreams read. Running dreams can
     write neither back.
@@ -566,13 +578,8 @@ async def start_card_rebuild(
 
 
 async def requeue_card_rebuild(
-    db: AsyncSession,
-    workspace_name: str,
-    *,
-    observer: str,
-    observed: str,
-    due: bool = False,
-) -> float | None:
+    db: AsyncSession, workspace_name: str, *, observer: str, observed: str
+) -> float:
     """Queue the rebuild a card still needs once a `card_refresh` has ended.
 
     Either that run failed, or a deletion landed while it was queued or running: the
@@ -581,11 +588,8 @@ async def requeue_card_rebuild(
     saw the item unprocessed: that deletion locks the card's row before it reads the
     queue. The caller commits.
 
-    Returns None if no rebuild is needed, 0.0 if it queued one, or the seconds to wait
-    before the caller asks again with `due=True`, which queues it. A run that follows a
-    deletion starts at once; one that follows a failed run waits, per
-    `REBUILD_RETRY_DELAYS`. The wait is the caller's and holds no worker slot: nothing
-    is queued until the caller asks again.
+    Returns how many seconds the caller, which holds the work unit's claim, should keep
+    the queued run from starting: 0 unless it follows a failed one.
     """
     from src.deriver.enqueue import insert_card_rebuilds
 
@@ -600,12 +604,10 @@ async def requeue_card_rebuild(
         and stored.rebuild_attempts < MAX_REBUILD_ATTEMPTS
         and _rebuilds_cards(await _configuration(db, workspace_name))
     ):
-        failed = stored.rebuild_attempts
-        if failed and not due:
-            return REBUILD_RETRY_DELAYS[min(failed, len(REBUILD_RETRY_DELAYS)) - 1]
         await insert_card_rebuilds(db, workspace_name, [(observer, observed)])
-        return 0.0
-    return None
+        if stored.rebuild_attempts:
+            return REBUILD_RETRY_DELAYS[stored.rebuild_attempts - 1]
+    return 0.0
 
 
 async def rebuild_refused_card(

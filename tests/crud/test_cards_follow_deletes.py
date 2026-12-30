@@ -2,14 +2,13 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from functools import partial
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 from nanoid import generate as generate_nanoid
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -108,6 +107,16 @@ class Cards:
         await self.db.commit()
         await write.post_commit()
 
+    async def write_before_upgrade(self, card: list[str]) -> None:
+        """Leave the card as a release that didn't record its writers left it."""
+        await self.db.execute(
+            update(models.Peer)
+            .where(models.Peer.workspace_name == self.workspace)
+            .where(models.Peer.name == self.peer)
+            .values(internal_metadata={"peer_card": card})
+        )
+        await self.db.commit()
+
     async def state(self, observed: str | None = None) -> PeerCardState:
         self.db.expire_all()
         return await crud.get_peer_card_state(
@@ -167,8 +176,8 @@ class Model:
         self.answers: list[str] = []
         self.meanwhile: Callable[[], Awaitable[None]] | None = None
         self.always: Callable[..., Awaitable[Any]] | None = None
-        # What the worker is told to wait before each rebuild it queues.
-        self.delays: list[float | None] = []
+        # How long the worker is told to hold back what each run left queued.
+        self.delays: list[float] = []
 
     @classmethod
     def failing(cls, call: Callable[..., Awaitable[Any]]) -> "Model":
@@ -201,19 +210,11 @@ class Model:
                 )
             item.processed = True
             await cards.db.commit()
-            ask = partial(
-                crud.requeue_card_rebuild,
-                cards.db,
-                cards.workspace,
-                observer=cards.peer,
-                observed=cards.peer,
+            self.delays.append(
+                await crud.requeue_card_rebuild(
+                    cards.db, cards.workspace, observer=cards.peer, observed=cards.peer
+                )
             )
-            delay = await ask()
-            self.delays.append(delay)
-            if delay:
-                # Nothing is queued until the wait is over.
-                assert await cards.queued() is None
-                await ask(due=True)
             await cards.db.commit()
             taken += 1
         return taken
@@ -316,12 +317,12 @@ async def test_cards_are_left_alone_where_card_creation_is_off(
     assert await cards.rebuilds() == []
 
 
-async def test_a_card_nothing_recorded_stays_where_dreams_are_off(
+async def test_a_card_from_before_the_upgrade_stays_where_dreams_are_off(
     cards: Cards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings.DREAM, "ENABLED", False)
     target = await cards.conclusion()
-    await cards.write([NAME])
+    await cards.write_before_upgrade([NAME])
 
     assert (
         await count_cards_to_clear(
@@ -361,7 +362,7 @@ async def test_a_card_sent_back_whole_is_the_users_where_dreams_are_off(
 ) -> None:
     monkeypatch.setattr(settings.DREAM, "ENABLED", False)
     target = await cards.conclusion()
-    await cards.write([NAME, BRIEF])
+    await cards.write_before_upgrade([NAME, BRIEF])
     # Read, add a line, write back: nothing recorded the first two as the user's.
     await cards.write([NAME, BRIEF, ROLE], user_written=True)
     assert (await cards.state()).user_entries == [NAME, BRIEF, ROLE]
@@ -370,6 +371,49 @@ async def test_a_card_sent_back_whole_is_the_users_where_dreams_are_off(
 
     assert (await cards.state()).card == [NAME, BRIEF, ROLE]
     assert await cards.rebuilds() == []
+
+
+async def test_a_card_a_dream_wrote_is_cleared_where_dreams_are_off_since(
+    cards: Cards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = await cards.conclusion()
+    await cards.write_before_upgrade([NAME])
+    await cards.write([NAME, ROLE])
+    monkeypatch.setattr(settings.DREAM, "ENABLED", False)
+    # Sending the dream's lines back doesn't make them the user's.
+    await cards.write([NAME, ROLE, BRIEF], user_written=True)
+    preview = await crud.preview_conclusion_deletion(cards.db, cards.workspace, target)
+    await cards.db.rollback()
+
+    await cards.delete(target)
+
+    assert preview.would_delete.peer_cards == 1
+    assert (await cards.state()).card == [BRIEF]
+
+
+async def test_a_card_only_dreams_wrote_is_cleared_where_dreams_are_off_since(
+    cards: Cards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = await cards.conclusion()
+    await cards.write([NAME, ROLE])
+    monkeypatch.setattr(settings.DREAM, "ENABLED", False)
+
+    await cards.delete(target)
+
+    assert (await cards.state()).card == []
+    assert await cards.rebuilds() == []
+
+
+async def test_a_card_from_before_the_upgrade_is_cleared_where_dreams_are_on(
+    cards: Cards,
+) -> None:
+    target = await cards.conclusion()
+    await cards.write_before_upgrade([NAME])
+
+    await cards.delete(target)
+
+    assert (await cards.state()).card == []
+    assert len(await cards.rebuilds()) == 1
 
 
 async def test_a_reset_dream_is_told_so_before_any_other_feedback(
@@ -535,7 +579,7 @@ async def test_a_rebuild_that_fails_is_tried_three_times(cards: Cards) -> None:
     model = Model.failing(down)
     assert await model.rebuild(cards) == 3
     # Spaced out, so a short outage doesn't use them all; none after the last.
-    assert model.delays == [*REBUILD_RETRY_DELAYS, None]
+    assert model.delays == [*REBUILD_RETRY_DELAYS, 0.0]
 
     state = await cards.state()
     assert (state.card, state.rebuild_pending) == ([], True)
@@ -558,7 +602,7 @@ async def test_a_run_after_a_delete_does_not_wait(cards: Cards) -> None:
 
     model.meanwhile = delete_second
     assert await model.rebuild(cards) == 2
-    assert model.delays == [0.0, None]
+    assert model.delays == [0.0, 0.0]
 
 
 async def test_a_rebuild_that_fails_once_still_happens(cards: Cards) -> None:
