@@ -317,6 +317,30 @@ async def test_cards_are_left_alone_where_card_creation_is_off(
     assert await cards.rebuilds() == []
 
 
+async def test_a_delete_where_card_creation_is_off_does_not_record_the_card(
+    client: TestClient, cards: Cards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings.DREAM, "ENABLED", False)
+    first = await cards.conclusion()
+    second = await cards.conclusion()
+    await cards.write_before_upgrade([NAME])
+    url = cards.url
+    off = {"configuration": {"peer_card": {"create": False}}}
+    assert client.put(url, json=off).status_code == 200
+
+    await cards.delete(first)
+
+    # The reset is noted, but nothing noted who wrote the card.
+    assert (await cards.state()).recorded is False
+    on = {"configuration": {"peer_card": {"create": True}}}
+    assert client.put(url, json=on).status_code == 200
+    cards.db.expire_all()
+    await cards.delete(second)
+
+    assert (await cards.state()).card == [NAME]
+    assert await cards.rebuilds() == []
+
+
 async def test_a_card_from_before_the_upgrade_stays_where_dreams_are_off(
     cards: Cards, monkeypatch: pytest.MonkeyPatch
 ) -> None:

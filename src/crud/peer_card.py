@@ -101,6 +101,8 @@ class PeerCardState:
     rebuild_attempts: int = 0
     # A dream has written the card since this state is kept.
     dream_written: bool = False
+    # The API has set the card since this state is kept.
+    user_written: bool = False
 
     @property
     def recorded(self) -> bool:
@@ -109,7 +111,7 @@ class PeerCardState:
         False for a card last written before this state was kept: its entries can't be
         told from the user's.
         """
-        return self.dream_written or self.epoch is not None
+        return self.dream_written or self.user_written
 
     def as_metadata(self) -> dict[str, Any]:
         return {
@@ -119,6 +121,7 @@ class PeerCardState:
             "rebuild_pending": self.rebuild_pending,
             "rebuild_attempts": self.rebuild_attempts,
             "dream_written": self.dream_written,
+            "user_written": self.user_written,
         }
 
     @classmethod
@@ -134,6 +137,7 @@ class PeerCardState:
             rebuild_pending=bool(state.get("rebuild_pending")),
             rebuild_attempts=state.get("rebuild_attempts") or 0,
             dream_written=bool(state.get("dream_written")),
+            user_written=bool(state.get("user_written")),
         )
 
     def without_dream_entries(self) -> list[str]:
@@ -356,7 +360,11 @@ async def set_peer_card(
             line for line in peer_card if line not in kept and line not in user_entries
         ]
         # The user's card is the card: a rebuild still queued must not replace it.
-        state = PeerCardState(epoch=str(generate_nanoid()), user_entries=user_entries)
+        state = PeerCardState(
+            epoch=str(generate_nanoid()),
+            user_entries=user_entries,
+            user_written=True,
+        )
 
     written = await _write_cards(
         db,
