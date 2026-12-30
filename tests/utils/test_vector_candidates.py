@@ -4,9 +4,12 @@ import time
 
 import pytest
 
+from src.exceptions import SearchTimeoutError
 from src.utils.search import (
     VECTOR_CANDIDATE_BATCH,
     VECTOR_CANDIDATE_GROWTH,
+    VECTOR_CANDIDATE_MAX_TOP_K,
+    VECTOR_CANDIDATE_MIN_REMAINING_SECONDS,
     VECTOR_CANDIDATE_WIDENINGS,
     SearchBudget,
     vector_message_ids_until_filled,
@@ -109,10 +112,12 @@ async def test_keep_is_handed_candidates_in_batches_in_order():
 
     async def keep(ids: list[str]) -> list[str]:
         batches.append(len(ids))
-        return [i for i in ids if int(i[1:]) % 50_000 == 0]
+        return [i for i in ids if int(i[1:]) % 15_000 == 0]
 
+    # A first query above the cap, so one round hands `keep` several batches.
     kept = await vector_message_ids_until_filled(query, keep, want=3, top_k=40_000)
-    assert kept[:3] == ["m0", "m50000", "m100000"]
+    assert kept == ["m0", "m15000", "m30000"]
+    assert batches == [VECTOR_CANDIDATE_BATCH] * 4
     assert max(batches) <= VECTOR_CANDIDATE_BATCH
 
 
@@ -124,3 +129,59 @@ async def test_returns_at_most_as_many_ids_as_the_first_query_asked_for():
     )
     assert asked == [6, 24]
     assert kept == ["m0", "m2", "m4", "m6", "m8", "m10"]
+
+
+async def test_never_asks_for_more_vectors_than_the_cap():
+    query, asked = _store(10**9)
+    await vector_message_ids_until_filled(query, _keep_every(10**9), want=3, top_k=1200)
+    assert max(asked) == VECTOR_CANDIDATE_MAX_TOP_K
+    assert asked == sorted(set(asked))
+    assert len(asked) <= VECTOR_CANDIDATE_WIDENINGS + 1
+
+
+async def test_a_first_query_above_the_cap_is_not_widened():
+    query, asked = _store(10**9)
+    await vector_message_ids_until_filled(
+        query, _keep_every(10**9), want=3, top_k=VECTOR_CANDIDATE_MAX_TOP_K + 1
+    )
+    assert asked == [VECTOR_CANDIDATE_MAX_TOP_K + 1]
+
+
+async def test_does_not_widen_with_too_little_time_left():
+    query, asked = _store(1000)
+    await vector_message_ids_until_filled(
+        query,
+        _keep_every(10**9),
+        want=3,
+        top_k=6,
+        budget=SearchBudget(
+            time.monotonic() + VECTOR_CANDIDATE_MIN_REMAINING_SECONDS / 2
+        ),
+    )
+    assert asked == [6]
+
+
+async def test_a_widened_round_that_runs_out_of_time_keeps_the_round_before_it():
+    query, asked = _store(1000)
+    calls = 0
+
+    async def keep(ids: list[str]) -> list[str]:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise SearchTimeoutError()
+        return [i for i in ids if int(i[1:]) % 4 == 0]
+
+    kept = await vector_message_ids_until_filled(query, keep, want=10, top_k=6)
+    assert kept == ["m0", "m4"]
+    assert asked == [6, 6 * VECTOR_CANDIDATE_GROWTH]
+
+
+async def test_a_first_round_that_runs_out_of_time_raises():
+    query, _ = _store(1000)
+
+    async def keep(_ids: list[str]) -> list[str]:
+        raise SearchTimeoutError()
+
+    with pytest.raises(SearchTimeoutError):
+        await vector_message_ids_until_filled(query, keep, want=3, top_k=6)
