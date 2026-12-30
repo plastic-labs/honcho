@@ -132,3 +132,25 @@ async def test_bound_search_statement_is_a_noop_outside_search_db() -> None:
         default = await _statement_timeout(db)
         await bound_search_statement(db)
         assert await _statement_timeout(db) == default
+
+
+@pytest.mark.asyncio
+async def test_a_lower_server_timeout_covers_every_block_of_one_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings.DB, "SEARCH_STATEMENT_TIMEOUT_MS", 60_000)
+
+    async def server_ms(db: AsyncSession) -> int:
+        _ = db
+        return 300
+
+    monkeypatch.setattr(search_module, "_server_statement_timeout_ms", server_ms)
+    budget = search_module.search_budget()
+    async with search_db("test.first", budget=budget):
+        pass
+    await asyncio.sleep(0.4)
+
+    # The server's 300 ms ran from the search's first block, so a later one has none.
+    with pytest.raises(SearchTimeoutError):
+        async with search_db("test.second", budget=budget):
+            pass
