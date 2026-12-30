@@ -171,6 +171,7 @@ MAX_OUTPUT_TOKENS = 8192
 MAX_INPUT_TOKENS = 100000
 MAX_QUERY_LENGTH = 10000 # Characters
 SESSION_HISTORY_MAX_TOKENS = 4096
+WORKSPACE_PREFETCH_STATEMENT_TIMEOUT_MS = 3000 # Time budget for the workspace chat overview; 0 disables
 
 # Per-level settings for reasoning levels
 # MAX_OUTPUT_TOKENS is optional per level; if not set, uses global MAX_OUTPUT_TOKENS

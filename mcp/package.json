@@ -20,7 +20,7 @@
     "deploy:staging": "bun run check:deploy && wrangler deploy --env staging"
   },
   "dependencies": {
-    "@honcho-ai/sdk": "^2.9.0",
+    "@honcho-ai/sdk": "^2.12.0",
     "@modelcontextprotocol/sdk": "^1.26.0",
     "@sentry/bun": "^11.1.0",
     "@sentry/cloudflare": "^11.1.0",
