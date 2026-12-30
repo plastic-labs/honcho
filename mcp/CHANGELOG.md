@@ -25,6 +25,10 @@ This package versions independently of the Honcho API, `@honcho-ai/sdk`, and hos
 
 ### Fixed
 
+- `add_messages_to_session` returns the write's `receipt_id`. The server ran
+  `@honcho-ai/sdk` 2.9.0, whose messages carry no receipt id, so the field was
+  always null and `get_receipt` had nothing to read. It now requires 2.12.0.
+  `receipt_id` is still null from a Honcho server older than 3.9.0
 - The HTTP host sends the headers of a session's GET stream as soon as it opens.
   Bun held them back until the first event, so clients that wait for them,
   such as the Antigravity CLI and Go reverse proxies, hung while connecting
