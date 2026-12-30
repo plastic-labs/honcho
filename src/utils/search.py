@@ -60,13 +60,19 @@ _SEARCH_DEADLINE = "search_deadline"
 
 
 @asynccontextmanager
-async def search_db(operation_name: str) -> AsyncGenerator[AsyncSession]:
+async def search_db(
+    operation_name: str, *, budget_ms: int | None = None
+) -> AsyncGenerator[AsyncSession]:
     """A session for one message search, bounded by ``DB.SEARCH_STATEMENT_TIMEOUT_MS``.
 
     The limit is a budget for the whole search, not for each statement: callers
     run ``bound_search_statement`` before each statement, which caps that
     statement at the time the search has left. A server ``statement_timeout``
     lower than the setting is kept.
+
+    Args:
+        operation_name: Name of the operation, for the session's tracking
+        budget_ms: A budget to use instead of the setting; 0 disables it
 
     Raises:
         SearchTimeoutError: The search ran out of time.
@@ -85,7 +91,8 @@ async def search_db(operation_name: str) -> AsyncGenerator[AsyncSession]:
     # runaway running with nothing waiting for it.
     # endregion
     async with tracked_db(operation_name) as db:
-        budget_ms = settings.DB.SEARCH_STATEMENT_TIMEOUT_MS
+        if budget_ms is None:
+            budget_ms = settings.DB.SEARCH_STATEMENT_TIMEOUT_MS
         try:
             if budget_ms:
                 server_ms = await _server_statement_timeout_ms(db)

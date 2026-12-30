@@ -2,9 +2,10 @@
 
 Answers queries across ALL peers in a workspace. Where DialecticAgent is
 bound to a single (observer, observed) pair, this agent routes first —
-workspace stats, active peers, and peer cards are prefetched for
-orientation; message search is workspace-flat and reveals which peers
-discussed a topic — and then recalls through the same pair-scoped
+recently active peers and their peer cards (or, under a session allowlist,
+recently active peers and sessions) are prefetched for orientation;
+message search is workspace-flat and reveals which peers discussed a
+topic — and then recalls through the same pair-scoped
 observation machinery, supplying the pair as tool arguments.
 
 Observation search deliberately stays pair-scoped: it matches both the
@@ -23,11 +24,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from sqlalchemy import func, select, text
-
 from src import crud
 from src.config import DialecticLevelSettings, ReasoningLevel, settings
-from src.dependencies import tracked_db
 from src.dialectic import prompts
 from src.dialectic.core import DialecticAgent
 from src.llm.types import LLMTelemetryContext
@@ -40,6 +38,7 @@ from src.utils.agent_tools import (
     format_workspace_overview,
 )
 from src.utils.evidence import EvidenceAccumulator
+from src.utils.search import bound_search_statement, search_db
 
 logger = logging.getLogger(__name__)
 
@@ -50,11 +49,6 @@ _PREFETCH_ACTIVE_PEERS = 5
 
 # How many of a scope's sessions to list at prefetch, most recently active first.
 _PREFETCH_SCOPE_SESSIONS = 20
-
-
-_SERVER_TIMEOUT_QUERY = text(
-    "SELECT setting FROM pg_settings WHERE name = 'statement_timeout'"
-)
 
 
 class WorkspaceDialecticAgent(DialecticAgent):
@@ -125,28 +119,12 @@ class WorkspaceDialecticAgent(DialecticAgent):
         # _prepare_query does not guard this).
         started = time.perf_counter()
         try:
-            # region ai
-            # A transaction, not the AUTOCOMMIT read engine: SET LOCAL needs one
-            # to attach to (on the read engine it is a silent no-op), and it ends
-            # with the transaction, so it never reaches the next user of the
-            # pooled connection. Same reasoning as search_db in src/utils/search.
-            # The timeout is a backstop, applied to each statement: the overview
-            # is optional, so a slow read drops it instead of holding up the
-            # answer. A stricter server or role statement_timeout is kept.
-            # endregion
-            async with tracked_db("dialectic.workspace_prefetch") as db:
-                timeout_ms = settings.DIALECTIC.WORKSPACE_PREFETCH_STATEMENT_TIMEOUT_MS
-                if timeout_ms:
-                    server_ms = int(await db.scalar(_SERVER_TIMEOUT_QUERY) or 0)
-                    if server_ms:
-                        timeout_ms = min(timeout_ms, server_ms)
-                    await db.execute(
-                        select(
-                            func.set_config(
-                                "statement_timeout", f"{timeout_ms}ms", True
-                            )
-                        )
-                    )
+            # The budget covers all the prefetch's queries together. The overview is
+            # optional, so running out drops it instead of holding up the answer.
+            async with search_db(
+                "dialectic.workspace_prefetch",
+                budget_ms=settings.DIALECTIC.WORKSPACE_PREFETCH_STATEMENT_TIMEOUT_MS,
+            ) as db:
                 if self.session_allowlist is not None:
                     # Reads the tail of each scoped session instead of counting
                     # every scoped message, so the cost tracks the number of
@@ -170,21 +148,31 @@ class WorkspaceDialecticAgent(DialecticAgent):
                         session_count=activity.session_count,
                     )
 
-                peers = await crud.get_active_peers(
+                peers = await crud.get_recent_peers(
                     db, self.workspace_name, limit=_PREFETCH_ACTIVE_PEERS
                 )
                 if not peers:
                     return None
                 cards: dict[str, list[str]] = {}
-                for peer in peers:
-                    card = await crud.get_peer_card(
-                        db,
-                        workspace_name=self.workspace_name,
-                        observer=peer.name,
-                        observed=peer.name,
+                try:
+                    for peer in peers:
+                        await bound_search_statement(db)
+                        card = await crud.get_peer_card(
+                            db,
+                            workspace_name=self.workspace_name,
+                            observer=peer.name,
+                            observed=peer.name,
+                        )
+                        if card:
+                            cards[peer.name] = card
+                except Exception:
+                    # Keep the peers and the cards read so far. Stop at the first
+                    # error, because a timeout aborts the transaction.
+                    logger.warning(
+                        "Failed to prefetch peer cards for workspace=%s",
+                        self.workspace_name,
+                        exc_info=True,
                     )
-                    if card:
-                        cards[peer.name] = card
         except Exception:
             logger.warning(
                 "Failed to prefetch workspace overview for workspace=%s "
@@ -235,7 +223,8 @@ class WorkspaceDialecticAgent(DialecticAgent):
 
         The pair agent prefetches the observations relevant to its query, so it
         can legitimately answer from context alone. This agent's prefetch is an
-        orientation overview — scale, active peers, their cards — not the corpus.
+        orientation overview — recently active peers and their cards, or a
+        scope's recent peers and sessions — not the corpus.
         Left free to skip tools, the model treats that overview as everything it
         has: it answers when the overview happens to carry the fact, and
         otherwise writes out the search it should have run and asks the caller

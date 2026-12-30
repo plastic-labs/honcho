@@ -465,10 +465,25 @@ async def _observer_collections_merge(db: AsyncSession, _source_id: str) -> list
     ]
 
 
+async def _workspace_chat_scoped_overview(
+    db: AsyncSession, _source_id: str
+) -> list[Any]:
+    # The prefetch under a session allowlist.
+    activity = await crud.get_scope_activity(
+        db, "w", ["s"], session_limit=20, peer_limit=5
+    )
+    return [
+        activity.session_count,
+        [s.name for s in activity.sessions],
+        [p.name for p in activity.peers],
+    ]
+
+
 async def _workspace_chat_overview(db: AsyncSession, _source_id: str) -> list[Any]:
-    # The workspace chat prefetch: stats, the most active peers, their cards.
+    # The workspace chat prefetch: the most recently active peers, their cards. With
+    # one peer in the workspace, both queries of get_recent_peers run.
     stats = await crud.get_workspace_stats(db, "w")
-    peers = await crud.get_active_peers(db, "w", limit=5)
+    peers = await crud.get_recent_peers(db, "w", limit=5)
     cards = [
         await crud.get_peer_card(
             db, workspace_name="w", observer=p.name, observed=p.name
@@ -524,6 +539,7 @@ _CASES: dict[str, _Case] = {
     "conclusion graph read": _graph_read,
     "conclusion graph overview": _graph_overview,
     "workspace chat overview": _workspace_chat_overview,
+    "workspace chat scoped overview": _workspace_chat_scoped_overview,
     "workspace outline": _workspace_outline,
 }
 

@@ -43,6 +43,7 @@ from src.exceptions import (
 from src.telemetry.events import WorkspaceCreatedEvent, emit
 from src.utils.filter import apply_filter
 from src.utils.path_params import schema_from_path
+from src.utils.search import bound_search_statement
 from src.utils.types import GetOrCreateResult
 from src.vector_store import get_external_vector_store
 
@@ -964,10 +965,19 @@ class ScopeActivity:
     peers: list[RecentActivity]
 
 
+# How many of the workspace's newest messages get_recent_peers reads first. They
+# nearly always come from enough peers to fill the list.
+RECENT_PEERS_MESSAGES = 5_000
+
+# How many messages get_scope_activity reads from the end of every scoped session to
+# date it. More than one, because callers set message times: a message written last
+# can be an old one.
+SCOPE_ACTIVITY_DATING_MESSAGES = 10
+
 # How many of the most recently active scoped sessions get_scope_activity reads
 # peers from, and how many messages it reads from the end of each.
 SCOPE_ACTIVITY_PEER_SESSIONS = 20
-SCOPE_ACTIVITY_MESSAGES_PER_SESSION = 10
+SCOPE_ACTIVITY_MESSAGES_PER_SESSION = 50
 
 
 def _most_recent(
@@ -983,6 +993,88 @@ def _most_recent(
         ),
     )
     return [RecentActivity(name, last) for name, last in ordered[: max(limit, 0)]]
+
+
+async def get_recent_peers(
+    db: AsyncSession, workspace_name: str, *, limit: int
+) -> list[RecentActivity]:
+    """The most recently active peers of a workspace, for the workspace-chat prefetch.
+
+    Never aggregates over the workspace's messages, so a large workspace doesn't
+    slow it down:
+
+    1. The authors of the newest RECENT_PEERS_MESSAGES messages, read in time order
+       from ix_messages_tenant_workspace_recent.
+    2. Only if those are fewer than ``limit`` peers, the newest message of every
+       peer, one backward probe of ix_messages_peer_lookup each. This cost grows
+       with the number of peers.
+
+    Tombstoned peers and scope peers are excluded. Peers with no messages come last.
+    """
+    from src.crud.peer import scope_peer_clause
+
+    if limit <= 0:
+        return []
+
+    peers = select(models.Peer.name).where(
+        models.Peer.tenant_id == models.scoped_tenant_id(),
+        models.Peer.workspace_name == workspace_name,
+        live_peer_row(),
+        ~scope_peer_clause(),
+    )
+    newest = (
+        select(models.Message.peer_name, models.Message.created_at)
+        .where(
+            models.Message.tenant_id == models.scoped_tenant_id(),
+            models.Message.workspace_name == workspace_name,
+            live_message_row(),
+        )
+        .order_by(models.Message.created_at.desc())
+        .limit(RECENT_PEERS_MESSAGES)
+        .subquery("newest")
+    )
+    # MATERIALIZED for the reason given in get_active_peers: one read of the
+    # messages, not one per peer.
+    authors = (
+        select(newest.c.peer_name, func.max(newest.c.created_at).label("last"))
+        .group_by(newest.c.peer_name)
+        .cte("authors")
+        .prefix_with("MATERIALIZED")
+    )
+    rows = (
+        await db.execute(
+            peers.add_columns(authors.c.last)
+            .join(authors, authors.c.peer_name == models.Peer.name)
+            .order_by(authors.c.last.desc(), models.Peer.name)
+            .limit(limit)
+        )
+    ).all()
+
+    if len(rows) < limit:
+        last = (
+            select(models.Message.created_at)
+            .where(
+                models.Message.tenant_id == models.Peer.tenant_id,
+                models.Message.workspace_name == workspace_name,
+                models.Message.peer_name == models.Peer.name,
+                live_message_row(),
+            )
+            .order_by(models.Message.created_at.desc())
+            .limit(1)
+            .correlate(models.Peer)
+            .scalar_subquery()
+            .label("last")
+        )
+        await bound_search_statement(db)
+        rows = (
+            await db.execute(
+                peers.add_columns(last)
+                .order_by(last.desc().nulls_last(), models.Peer.name)
+                .limit(limit)
+            )
+        ).all()
+
+    return [RecentActivity(name, at) for name, at in rows]
 
 
 async def get_scope_activity(
@@ -1001,19 +1093,23 @@ async def get_scope_activity(
     workspace-chat prefetch slow under a large scope. Instead:
 
     1. One backward probe of uq_messages_tenant_id_ws_session_seq per live
-       session reads its latest message, so the cost grows with the number of
-       sessions.
+       session reads its last SCOPE_ACTIVITY_DATING_MESSAGES messages, so the
+       cost grows with the number of sessions. The newest ``created_at`` among
+       them dates and ranks the session.
     2. Peers come from the last ``messages_per_session`` messages of the
-       ``peer_sessions`` most recently active sessions. A scope's most recent
-       messages are in its most recently active sessions, so this finds the
-       most recently active peers without reading the rest of the scope. It is
-       not exhaustive: a peer active only in older sessions is not listed.
+       ``peer_sessions`` most recently active sessions. This is a sample: a
+       peer active only in older sessions, or behind a longer run of messages
+       from other peers, is not listed.
 
     Peers are found through messages, not session membership, because a
     message author need not be a session member. Tombstoned peers and scope
-    peers are excluded. "Latest" follows ``seq_in_session``, which is write
-    order: ordering by it lets uq_messages_tenant_id_ws_session_seq answer each
-    probe with a backward scan that stops at the limit.
+    peers are excluded.
+
+    "Last" follows ``seq_in_session``, which is write order: ordering by it lets
+    uq_messages_tenant_id_ws_session_seq answer each probe with a backward scan
+    that stops at the limit. Callers set ``created_at``, so the two can differ:
+    a backfill that ends a session with SCOPE_ACTIVITY_DATING_MESSAGES or more
+    old messages still makes the session look old.
     """
     from src.crud.peer import scope_peer_clause
 
@@ -1037,12 +1133,16 @@ async def get_scope_activity(
             .limit(limit)
         )
 
-    latest = (
-        tail(models.Session.name, models.Session.tenant_id, 1)
-        .with_only_columns(models.Message.created_at)
+    session_tail = (
+        tail(
+            models.Session.name,
+            models.Session.tenant_id,
+            SCOPE_ACTIVITY_DATING_MESSAGES,
+        )
         .correlate(models.Session)
-        .scalar_subquery()
+        .subquery("session_tail")
     )
+    latest = select(func.max(session_tail.c.created_at)).scalar_subquery()
     session_rows = (
         await db.execute(
             select(models.Session.name, latest).where(
@@ -1074,6 +1174,7 @@ async def get_scope_activity(
         recent = tail(
             recent_sessions.c.name, recent_sessions.c.tenant_id, messages_per_session
         ).lateral("recent")
+        await bound_search_statement(db)
         peer_rows = (
             await db.execute(
                 select(models.Peer.name, func.max(recent.c.created_at))
