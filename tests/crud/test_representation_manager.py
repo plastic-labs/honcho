@@ -1150,7 +1150,7 @@ class TestVectorQueryTopKFloor:
         mock_get_store.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_query_external_vector_message_ids_skips_store_on_zero_limit(
+    async def test_external_semantic_message_ids_skips_store_on_zero_limit(
         self,
     ):
         from src.utils import search as search_utils
@@ -1161,10 +1161,13 @@ class TestVectorQueryTopKFloor:
         ) as mock_get_store:
             for limit in (0, -1):
                 assert (
-                    await search_utils.query_external_vector_message_ids(
+                    await search_utils._external_semantic_message_ids(  # pyright: ignore[reportPrivateUsage]
                         "workspace",
                         [0.1, 0.2, 0.3],
                         limit,
+                        None,
+                        None,
+                        None,
                     )
                     == []
                 )
