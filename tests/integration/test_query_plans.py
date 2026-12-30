@@ -62,10 +62,15 @@ _SCOPE_DOCUMENTS = 60_000
 _OTHER_DOCUMENTS = 40_000
 _NOISE_DOCUMENTS = 100_000
 _NOISE_OBSERVED = 100
+_NOISE_SOURCES = 2  # source links per noise document
 
 # Tables large enough here that a sequential scan means a statement can't use an
 # index. Small tables (workspaces, sessions) are left to the planner.
 _LARGE_TABLES = frozenset({"documents", "collections", "document_sources"})
+
+# Partial indexes that hold only a backlog that drains to nothing. Reading one
+# whole reads the rows still waiting, not the table.
+_BACKLOG_INDEXES = frozenset({"ix_documents_legacy_sources_tenant"})
 
 # Statements on the large tables. INSERTs have no plan worth checking.
 _LARGE_TABLE_STATEMENT = re.compile(
@@ -149,6 +154,13 @@ def _seed_statements() -> list[str]:
         "INSERT INTO document_sources (workspace_name, derived_id, source_id) "
         + f"SELECT '{w}', {_id("'sdoc-' || g")}, {_id("'sdoc-' || (g + 1)")} "
         + f"FROM generate_series(0, {_SCOPE_DOCUMENTS - 2}, 5) g",
+        # Links between the noise documents, so that the ones a delete looks up are
+        # a small share of the table.
+        "INSERT INTO document_sources (workspace_name, derived_id, source_id) "
+        + f"SELECT '{n}', {_id("'ndoc-' || g")}, "
+        + f"{_id(f"'ndoc-' || ((g + k) % {_NOISE_DOCUMENTS})")} "
+        + f"FROM generate_series(0, {_NOISE_DOCUMENTS - 1}) g, "
+        + f"generate_series(1, {_NOISE_SOURCES}) k",
         "ANALYZE",
     ]
 
@@ -245,7 +257,7 @@ class _Scan:
     index: str | None
     # Reads every row: a sequential scan, or an index scan with no condition on
     # the index but its order (`ORDER BY id` over the primary key) or the tenant,
-    # which is one value for every row here.
+    # which is one value for every row here. Not a scan of a backlog index.
     whole: bool
 
 
@@ -256,6 +268,7 @@ def _scans(plan: dict[str, Any]) -> list[_Scan]:
         node = plan["Node Type"]
         whole = node == "Seq Scan" or (
             node in {"Index Scan", "Index Only Scan"}
+            and plan.get("Index Name") not in _BACKLOG_INDEXES
             and _TENANT_ONLY.fullmatch(plan.get("Index Cond", "")) is not None
         )
         found.append(
@@ -286,7 +299,9 @@ async def _scope_notes_reset(db: AsyncSession) -> Any:
 
 
 async def _session_delete(db: AsyncSession) -> Any:
-    return await crud.delete_session(db, _WORKSPACE, "s007")
+    # A session whose conclusions others were derived from, so the delete finds
+    # and removes those too.
+    return await crud.delete_session(db, _WORKSPACE, "s006")
 
 
 _CASES: dict[str, _Case] = {
@@ -299,7 +314,7 @@ _CASES: dict[str, _Case] = {
     ),
     "session delete": _Case(
         _session_delete,
-        frozenset({"ix_documents_tenant_session"}),
+        frozenset({"ix_documents_tenant_session", "ix_document_sources_source_id"}),
     ),
 }
 
@@ -357,7 +372,7 @@ async def _seed_estimates(engine: AsyncEngine) -> dict[str, float]:
         result = await conn.execute(
             text(
                 "SELECT relname, reltuples FROM pg_class "
-                + "WHERE relname IN ('documents', 'collections')"
+                + "WHERE relname IN ('documents', 'collections', 'document_sources')"
             )
         )
         return {name: float(rows) for name, rows in result.all()}
@@ -378,6 +393,7 @@ async def test_hot_statements_use_their_indexes_at_volume(
     estimates = await _seed_estimates(plans_engine)
     assert estimates["documents"] >= _SCOPE_DOCUMENTS, estimates
     assert estimates["collections"] >= _PEERS * _NOISE_OBSERVED, estimates
+    assert estimates["document_sources"] >= _NOISE_DOCUMENTS, estimates
 
     # The check itself reports a statement that no index serves.
     control = _Case(_unindexed, frozenset({"ix_documents_tenant_session"}))
