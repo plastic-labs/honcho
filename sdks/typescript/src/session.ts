@@ -771,7 +771,9 @@ export class Session {
    * Delete this session.
    *
    * Makes an API call to permanently delete the session, all its messages, and
-   * the conclusions drawn from it. This action cannot be undone.
+   * the conclusions drawn from it. Peer cards that may state what was deleted
+   * are cleared, except for the entries set through the API, and rebuilt in the
+   * background from what remains. This action cannot be undone.
    *
    * @param options.dryRun - Delete nothing, and return what the delete would
    *                         remove. Throws if the server is too old to

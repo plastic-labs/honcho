@@ -76,10 +76,14 @@ from .peer import (
 from .peer_card import (
     PeerCardGuard,
     PeerCardResetError,
+    finish_card_rebuild,
     get_peer_card,
     get_peer_card_guard,
     get_peer_card_state,
+    rebuild_refused_card,
+    requeue_card_rebuild,
     set_peer_card,
+    start_card_rebuild,
 )
 from .representation import (
     get_working_representation,
@@ -221,6 +225,10 @@ __all__ = [
     "update_peer",
     "get_sessions_for_peer",
     # Peer Card
+    "finish_card_rebuild",
+    "rebuild_refused_card",
+    "requeue_card_rebuild",
+    "start_card_rebuild",
     "get_peer_card",
     "get_peer_card_guard",
     "get_peer_card_state",

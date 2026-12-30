@@ -186,6 +186,9 @@ async def delete_conclusion(
     `unavailable` in every dream that references them. A conclusion a dream has
     already removed can be deleted this way too. This action cannot be undone.
 
+    Peer cards that may state the deleted Conclusions are cleared, except for the
+    entries set through the API, and rebuilt in the background from what remains.
+
     With `dry_run=true`, nothing is deleted and the response counts what would be.
     """
     if dry_run:

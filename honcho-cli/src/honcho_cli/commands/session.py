@@ -629,11 +629,17 @@ def delete(
                     f"  peers:    {', '.join(peer_ids) if peer_ids else '(none)'}\n"
                     f"  messages: {msg_page.total}"
                 )
-                conclusions = sess.delete(dry_run=True).would_delete.conclusions
+                counts = sess.delete(dry_run=True).would_delete
+                conclusions = counts.conclusions
                 typer.echo(
                     f"  conclusions: {conclusions.total}"
                     f" ({conclusions.derived} derived, stored outside the session)"
                 )
+                if counts.peer_cards:
+                    typer.echo(
+                        f"  peer cards: {counts.peer_cards}"
+                        " (cleared of what dreams wrote, then rebuilt if dreams are on)"
+                    )
             except DeletionPerformedError as performed:
                 # The preview deleted it: there is nothing left to confirm.
                 _exit_deleted("Session", sid, performed, {"session": sid})

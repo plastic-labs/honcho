@@ -380,12 +380,10 @@ class TestCardRefreshSpecialist:
     ):
         monkeypatch.setattr(settings.METRICS, "ENABLED", False)
 
-        mock_get_peer_card, mock_llm_call = await self._run_specialist(
+        _, mock_llm_call = await self._run_specialist(
             CardRefreshSpecialist(rebuild=True), self.STORED_CARD
         )
 
-        # The stored card is never even fetched, let alone injected.
-        mock_get_peer_card.assert_not_awaited()
         assert mock_llm_call.await_args is not None
         kwargs = mock_llm_call.await_args.kwargs
         for message in kwargs["messages"]:

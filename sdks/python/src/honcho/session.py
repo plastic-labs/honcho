@@ -558,6 +558,9 @@ class Session(SessionBase, MetadataConfigMixin):
         - Session-Peer associations
         - Background processing queue items
 
+        Peer cards that may state what was deleted are cleared, except for the entries
+        set through the API, and rebuilt in the background from what remains.
+
         This action cannot be undone.
 
         Args:

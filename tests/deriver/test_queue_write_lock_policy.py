@@ -175,6 +175,7 @@ async def test_cleanup_skips_a_row_another_transaction_holds(
 #   skip_locked - FOR UPDATE SKIP LOCKED, so it never waits
 EXPECTED_QUEUE_WRITES = {
     "src/crud/deriver.py:delete_queue_items_and_claims": "id_order",
+    "src/deriver/enqueue.py:enqueue_dream": "single_row",
     "src/deriver/queue_manager.py:_set_work_unit_retry_attempts": "single_row",
     "src/deriver/queue_manager.py:_clear_work_unit_retry_attempts": "id_order",
     "src/deriver/queue_manager.py:_mark_invalid_work_unit_as_errored": "id_order",

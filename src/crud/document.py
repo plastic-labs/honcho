@@ -17,10 +17,10 @@ from src import models, schemas
 from src.config import settings
 from src.crud.collection import (
     get_or_create_collection,
-    invalidate_collection_cache,
     record_explicit_documents,
 )
 from src.crud.deletion_plan import (
+    conclusion_pairs,
     lock_conclusion_closure,
     require_deletable_conclusion,
     soft_delete_conclusions,
@@ -33,12 +33,14 @@ from src.crud.dream_history import (
     record_created,
     record_removed,
 )
+from src.crud.ingest_fence import take_workspace_fence
 from src.crud.lifecycle import live_document_row, live_message_row
 from src.crud.peer import (
     exclude_scope_observers,
     get_peer,
     reject_scope_observed,
 )
+from src.crud.peer_card import clear_peer_cards
 from src.crud.session import get_session
 from src.dependencies import tracked_db
 from src.embedding_client import EmbeddingTokenLimitError, embedding_client
@@ -1411,8 +1413,8 @@ async def delete_document_by_id(
     document_id: str,
 ) -> int:
     """
-    Soft-delete a document and every document derived from it, and erase their
-    history copies.
+    Soft-delete a document and every document derived from it, erase their history
+    copies, and clear the peer cards that may state them.
 
     Sets deleted_at timestamp to mark the documents as deleted. The reconciliation
     job handles vector store cleanup and hard deletion from the database. Any
@@ -1431,17 +1433,20 @@ async def delete_document_by_id(
         ResourceNotFoundException: If the workspace has neither a row, live or
             deleted, nor a history copy with this ID
     """
+    # Before any row lock, as session and workspace deletion take it: the last deletes
+    # queue rows before documents, and `clear_peer_cards` inserts them after.
+    await take_workspace_fence(db, workspace_name, mode="shared")
     await require_deletable_conclusion(db, workspace_name, document_id)
     ids = await lock_conclusion_closure(db, workspace_name, document_id)
+    pairs = await conclusion_pairs(db, workspace_name, ids)
     deleted = await soft_delete_conclusions(db, workspace_name, ids)
+    cards = await clear_peer_cards(db, workspace_name, pairs)
 
     # After the documents, the order a dream takes them in when it removes one.
-    await erase_conclusion_history(db, workspace_name, ids)
+    await erase_conclusion_history(db, workspace_name, ids, card_pairs=pairs)
     await db.commit()
-
-    for observer, observed in {(row[1], row[2]) for row in deleted}:
-        await invalidate_collection_cache(workspace_name, observer, observed)
-    return len(deleted)
+    await cards.post_commit()
+    return deleted
 
 
 async def create_observations(

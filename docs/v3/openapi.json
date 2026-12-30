@@ -1365,7 +1365,7 @@
           "peers"
         ],
         "summary": "Set Peer Card",
-        "description": "Set a peer card for a specific peer relationship.\n\nSets the peer card that the observer peer has for the target peer.\nIf no target is specified, sets the observer's own peer card. The cards\ndreams recorded for this pair in Representation History are deleted, so\ntext the new card replaces is no longer readable there.",
+        "description": "Set a peer card for a specific peer relationship.\n\nSets the peer card that the observer peer has for the target peer.\nIf no target is specified, sets the observer's own peer card. The cards\ndreams recorded for this pair in Representation History are deleted, so\ntext the new card replaces is no longer readable there.\n\nNew entries are recorded as set by you, and stay on the card when deleting a\nsession or conclusion clears it. An entry already on the card stays whoever's it\nwas: to make it yours, set an empty card first, then set it again.",
         "operationId": "set_peer_card_v3_workspaces__workspace_id__peers__peer_id__card_put",
         "security": [
           {
@@ -1961,7 +1961,7 @@
           "sessions"
         ],
         "summary": "Delete Session",
-        "description": "Delete a Session, its messages, and the conclusions drawn from them, including\nconclusions stored elsewhere that were derived from those.\n\nThe Session is marked as inactive immediately and returns 202 Accepted. The actual\ndeletion of all related data happens asynchronously via the queue with retry support.\n\nThis action cannot be undone.\n\nWith `dry_run=true`, nothing is deleted and the response counts what would be.",
+        "description": "Delete a Session, its messages, and the conclusions drawn from them, including\nconclusions stored elsewhere that were derived from those.\n\nPeer cards that may state the deleted conclusions are cleared, except for the\nentries set through the API, and rebuilt in the background from what remains.\n\nThe Session is marked as inactive immediately and returns 202 Accepted. The actual\ndeletion of all related data happens asynchronously via the queue with retry support.\n\nThis action cannot be undone.\n\nWith `dry_run=true`, nothing is deleted and the response counts what would be.",
         "operationId": "delete_session_v3_workspaces__workspace_id__sessions__session_id__delete",
         "security": [
           {
@@ -6839,7 +6839,7 @@
           "conclusions"
         ],
         "summary": "Delete Conclusion",
-        "description": "Delete a Conclusion by ID, and every Conclusion derived from it.\n\nAlso deletes any copy Representation History kept of them, so they read as\n`unavailable` in every dream that references them. A conclusion a dream has\nalready removed can be deleted this way too. This action cannot be undone.\n\nWith `dry_run=true`, nothing is deleted and the response counts what would be.",
+        "description": "Delete a Conclusion by ID, and every Conclusion derived from it.\n\nAlso deletes any copy Representation History kept of them, so they read as\n`unavailable` in every dream that references them. A conclusion a dream has\nalready removed can be deleted this way too. This action cannot be undone.\n\nPeer cards that may state the deleted Conclusions are cleared, except for the\nentries set through the API, and rebuilt in the background from what remains.\n\nWith `dry_run=true`, nothing is deleted and the response counts what would be.",
         "operationId": "delete_conclusion_v3_workspaces__workspace_id__conclusions__conclusion_id__delete",
         "security": [
           {
@@ -9174,6 +9174,18 @@
           },
           "conclusions": {
             "$ref": "#/components/schemas/DeletionPreviewConclusions"
+          },
+          "peer_cards": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peer Cards",
+            "description": "Peer cards that would be cleared of what dreams wrote and rebuilt from the conclusions that remain. Not given for a workspace: its cards go with its peers"
           }
         },
         "type": "object",
@@ -9606,7 +9618,7 @@
               }
             ],
             "title": "Trigger Reason",
-            "description": "What scheduled the dream, e.g. `document_threshold` or `manual`"
+            "description": "What scheduled the dream, e.g. `document_threshold`, `manual`, or `deletion` for the rebuild of a peer card a deletion cleared"
           },
           "status": {
             "type": "string",
@@ -9718,7 +9730,7 @@
               }
             ],
             "title": "Trigger Reason",
-            "description": "What scheduled the dream, e.g. `document_threshold` or `manual`"
+            "description": "What scheduled the dream, e.g. `document_threshold`, `manual`, or `deletion` for the rebuild of a peer card a deletion cleared"
           },
           "status": {
             "type": "string",
@@ -13734,7 +13746,7 @@
           "rebuild": {
             "type": "boolean",
             "title": "Rebuild",
-            "description": "card_refresh dreams only: rebuild the peer card from the current conclusions, without injecting the existing card (use after removals). Session summaries only point at candidates; an entry is kept only when a current conclusion supports it.",
+            "description": "card_refresh dreams only: rebuild the peer card from the current conclusions, keeping only the entries set through the API (use after removals). Session summaries only point at candidates; an entry is kept only when a current conclusion supports it.",
             "default": false
           }
         },

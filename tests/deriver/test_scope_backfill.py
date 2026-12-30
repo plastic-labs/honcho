@@ -1481,11 +1481,30 @@ async def test_removal_enqueues_card_refresh_rebuild_and_omni_dream(
         session_name=session.name,
         internal_metadata={COPIED_FROM_KEY: "some-source-doc-id"},
     )
+    observer, observed = scope_peer.name, sender.name
+    await crud.set_peer_card(
+        db_session,
+        workspace_name,
+        ["IDENTITY: Name: Ann"],
+        observer=observer,
+        observed=observed,
+    )
+    await db_session.commit()
+    running_dream = await crud.get_peer_card_guard(
+        db_session, workspace_name, observer=observer, observed=observed
+    )
 
     await process_scope_removal(
         ScopeRemovalPayload(scope_peer=scope_peer.name, session_name=session.name),
         workspace_name,
     )
+
+    # Cleared with the conclusions, and a dream that read the old card can't restore it.
+    state = await crud.get_peer_card_state(
+        db_session, workspace_name, observer=observer, observed=observed
+    )
+    assert (state.card, state.rebuild_pending) == ([], True)
+    assert state.epoch != running_dream.epoch
 
     dreams = await _dream_items(db_session, workspace_name)
     removal_dreams = [
@@ -1601,7 +1620,7 @@ async def test_removal_statements_do_not_grow_with_the_scopes_collections(
     session = await _create_session(db_session, workspace_name)
     other_session = await _create_session(db_session, workspace_name)
     observer, session_name = scope_peer.name, session.name
-    others = [await _create_peer(db_session, workspace_name) for _ in range(20)]
+    others = [await _create_peer(db_session, workspace_name) for _ in range(30)]
     other_names = [p.name for p in others]
     observed_peers = sorted([sender_name, *other_names])
     for observed in observed_peers:
@@ -1676,6 +1695,14 @@ async def test_removal_statements_do_not_grow_with_the_scopes_collections(
             }
         )
     )
+    for observed in touched:
+        await crud.set_peer_card(
+            db_session,
+            workspace_name,
+            ["IDENTITY: Name: Ann"],
+            observer=observer,
+            observed=observed,
+        )
     await db_session.commit()
     warmed = await crud.get_collection(
         db_session, workspace_name, observer=observer, observed=untouched
@@ -1688,7 +1715,9 @@ async def test_removal_statements_do_not_grow_with_the_scopes_collections(
     async def record_invalidation(_ws: str, _observer: str, observed: str) -> None:
         invalidated.append(observed)
 
-    monkeypatch.setattr(crud, "invalidate_collection_cache", record_invalidation)
+    monkeypatch.setattr(
+        "src.crud.peer_card.invalidate_collection_cache", record_invalidation
+    )
     statements: list[str] = []
 
     def count(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
@@ -1725,7 +1754,8 @@ async def test_removal_statements_do_not_grow_with_the_scopes_collections(
         )
         assert notes is not None and notes["entries"] == []
         epochs.add(notes[EPOCH_KEY])
-    assert len(epochs) == 1
+    # One reset for the scope, and another for each card cleared.
+    assert len(epochs) == 1 + len(touched)
 
     assert sorted(invalidated) == touched
     assert (

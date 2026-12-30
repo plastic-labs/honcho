@@ -390,10 +390,13 @@ def delete(
                 f"  observed: {observed or '(self)'}"
             )
             try:
-                conclusions = p.conclusions.delete(
-                    conclusion_id, dry_run=True
-                ).would_delete.conclusions
-                typer.echo(f"  derived:  {conclusions.derived} (also deleted)")
+                counts = p.conclusions.delete(conclusion_id, dry_run=True).would_delete
+                typer.echo(f"  derived:  {counts.conclusions.derived} (also deleted)")
+                if counts.peer_cards:
+                    typer.echo(
+                        f"  cards:    {counts.peer_cards}"
+                        " (peer cards cleared of what dreams wrote, then rebuilt if dreams are on)"
+                    )
             except DeletionPerformedError as performed:
                 # The preview deleted it: there is nothing left to confirm.
                 _exit_deleted(

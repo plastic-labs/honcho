@@ -493,7 +493,9 @@ export class ConclusionsView {
   }
 
   /**
-   * Delete a conclusion by ID, and every conclusion derived from it.
+   * Delete a conclusion by ID, and every conclusion derived from it. Peer cards
+   * that may state them are cleared, except for the entries set through the API,
+   * and rebuilt in the background from what remains.
    *
    * @param options.dryRun - Delete nothing, and return what the delete would
    *                         remove. Throws if the server is too old to

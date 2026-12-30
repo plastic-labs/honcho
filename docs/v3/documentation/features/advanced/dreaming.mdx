@@ -54,6 +54,10 @@ When the threshold conditions are met, a dream is **not** immediately executed. 
 
 Once the idle timeout expires without interruption, the dream task is enqueued for processing.
 
+### After a delete
+
+Deleting a session or conclusion can queue a card-only dream right away, whatever the conditions above, to [rebuild the peer cards it cleared](/v3/documentation/features/advanced/deleting-data#what-a-delete-does-to-peer-cards). Its `trigger_reason` is `deletion`.
+
 ### Manual scheduling
 
 You can also trigger a dream explicitly via the API:
@@ -156,6 +160,7 @@ History follows the same deletion rules as the conclusions it describes:
 
 - Deleting a conclusion through the API also deletes any copy history kept of it: runs that reference it show it as `unavailable`. This works for a conclusion a dream already removed, so its recorded text can be erased too.
 - Deleting a session deletes the recorded text of conclusions that came from that session.
+- Either deletion also deletes the cards dreams recorded for each observer and peer that lost a conclusion.
 - Setting a peer card through the API deletes the cards dreams recorded for that observer and peer, so text the new card replaces is no longer readable in history. The runs still report `peer_card_updated`.
 - Deleting a workspace deletes all of its history.
 

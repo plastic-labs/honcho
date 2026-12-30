@@ -7,6 +7,7 @@ import time
 from asyncio import Task
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import timedelta
 from logging import getLogger
 from typing import Any, NamedTuple, cast
 
@@ -21,7 +22,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func
 
-from src import models
+from src import crud, models
 from src.cache.client import close_cache, init_cache
 from src.config import settings
 from src.crud.deriver import (
@@ -29,6 +30,7 @@ from src.crud.deriver import (
     claim_rows_query,
     not_paused_clause,
     queue_ids_locked_in_order,
+    stale_claim_cutoff,
 )
 from src.crud.deriver import (
     cleanup_stale_work_units as crud_cleanup_stale_work_units,
@@ -40,7 +42,7 @@ from src.crud.write_receipt import (
     receipt_tenant_id,
 )
 from src.db import tenant_context
-from src.dependencies import service_db
+from src.dependencies import service_db, tracked_db
 from src.deriver.consumer import (
     process_item,
     process_representation_batch,
@@ -56,7 +58,7 @@ from src.reconciler import (
     get_reconciler_scheduler,
     set_reconciler_scheduler,
 )
-from src.schemas import ResolvedConfiguration
+from src.schemas import DreamType, ResolvedConfiguration
 from src.telemetry import prometheus_metrics
 from src.telemetry.sentry import initialize_sentry
 from src.utils.queue_payload import RETRY_ATTEMPTS_PAYLOAD_KEY
@@ -668,6 +670,56 @@ class QueueManager:
     # Queue Worker Logic #
     ######################
 
+    async def _requeue_card_rebuild(self, work_unit: ParsedWorkUnit) -> float:
+        """Queue the rebuild a card still needs after a `card_refresh` was processed.
+
+        Returns how many seconds to keep it from starting.
+        """
+        if (
+            work_unit.workspace_name is None
+            or work_unit.observer is None
+            or work_unit.observed is None
+        ):
+            return 0.0
+        try:
+            async with tracked_db("dream.requeue_card_rebuild") as db:
+                delay = await crud.requeue_card_rebuild(
+                    db,
+                    work_unit.workspace_name,
+                    observer=work_unit.observer,
+                    observed=work_unit.observed,
+                )
+                await db.commit()
+            return delay
+        except Exception:  # noqa: BLE001
+            # The item is processed. The card stays cleared, and the next deletion
+            # for it queues the rebuild again.
+            logger.exception(
+                "Failed to requeue card rebuild for %s/%s/%s",
+                work_unit.workspace_name,
+                work_unit.observer,
+                work_unit.observed,
+            )
+            return 0.0
+
+    async def _release_claim_after(
+        self, work_unit_key: str, aqs_id: str, delay: float
+    ) -> None:
+        """Leave this claim to go stale in `delay` seconds, and the unit unclaimed then.
+
+        Nothing waits in this process: stale-claim cleanup, in any deriver, releases
+        the unit. So the wait takes no worker slot and outlives a restart or a crash.
+        The heartbeat must have stopped.
+        """
+        async with service_db("release_work_unit_claim_after") as db:
+            await db.execute(
+                update(models.ActiveQueueSession)
+                .where(models.ActiveQueueSession.work_unit_key == work_unit_key)
+                .where(models.ActiveQueueSession.id == aqs_id)
+                .values(last_updated=stale_claim_cutoff() + timedelta(seconds=delay))
+            )
+            await db.commit()
+
     async def _handle_processing_error(
         self,
         error: Exception,
@@ -903,6 +955,20 @@ class QueueManager:
                                     [queue_item], work_unit_key
                                 )
                                 queue_item_count += 1
+                                if work_unit.dream_type == DreamType.CARD_REFRESH:
+                                    delay = await self._requeue_card_rebuild(work_unit)
+                                    if delay:
+                                        # A beat would renew the claim.
+                                        heartbeat.cancel()
+                                        await asyncio.wait({heartbeat})
+                                        await self._release_claim_after(
+                                            work_unit_key, ownership.aqs_id, delay
+                                        )
+                                        # Not ours for the finally to release.
+                                        self.untrack_worker_work_unit(
+                                            worker_id, work_unit_key
+                                        )
+                                        break
                             except Exception as e:
                                 if await self._handle_processing_error(
                                     e,

@@ -47,10 +47,14 @@ export async function previewDeletion(
       'The server ignored the dry run and performed the delete. It is older than `dry_run`.'
     )
   }
-  const { conclusions, ...counts } = response.would_delete
+  const { conclusions, peer_cards, ...counts } = response.would_delete
   const { by_level, ...totals } = conclusions
   return {
     target: response.target,
-    wouldDelete: { ...counts, conclusions: { ...totals, byLevel: by_level } },
+    wouldDelete: {
+      ...counts,
+      conclusions: { ...totals, byLevel: by_level },
+      ...(peer_cards !== undefined && { peerCards: peer_cards }),
+    },
   }
 }

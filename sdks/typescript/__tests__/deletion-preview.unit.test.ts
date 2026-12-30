@@ -14,6 +14,7 @@ const preview = {
     sessions: 1,
     messages: 2,
     conclusions: { total: 3, direct: 2, derived: 1, by_level: { explicit: 3 } },
+    peer_cards: 2,
   },
 }
 
@@ -60,6 +61,7 @@ describe('dryRun', () => {
           derived: 1,
           byLevel: { explicit: 3 },
         },
+        peerCards: 2,
       },
     })
     expect(calls).toEqual([

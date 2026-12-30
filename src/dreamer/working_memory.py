@@ -17,6 +17,7 @@ from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast, get_args
 
+from nanoid import generate as generate_nanoid
 from pydantic import BaseModel, Field, ValidationError
 
 from src import crud
@@ -28,11 +29,17 @@ from src.utils.types import ToolResult
 logger = logging.getLogger(__name__)
 
 NOTES_KEY = "dream_notes"
-# Set to a fresh value whenever the notes are reset from outside a dream (scope
-# removal). Note writes made during a dream go through only while it still
+# Set to a fresh value whenever the notes are reset from outside a dream (a
+# deletion or a scope removal). Note writes made during a dream go through only while it still
 # matches what the dream started with, so a reset can't be written over by an
 # edit read before it, or by a dream whose prompt still holds the old notes.
 EPOCH_KEY = "epoch"
+
+
+def cleared_notes() -> dict[str, Any]:
+    """What a reset from outside a dream merges into the stored notes."""
+    return {"entries": [], EPOCH_KEY: str(generate_nanoid())}
+
 
 NoteKind = Literal["pending", "open", "covered", "map"]
 NOTE_KINDS: tuple[str, ...] = get_args(NoteKind)

@@ -1433,6 +1433,8 @@ class ToolContext:
     message_session_allowlist: list[str] | None = None
     # Set for a dream: its card writes are refused once the card is reset.
     peer_card_guard: PeerCardGuard | None = None
+    # The dream was shown only the user's entries of the card, so a rewrite keeps them.
+    rebuilding_peer_card: bool = False
 
 
 def _message_session(ctx: ToolContext) -> str | None:
@@ -1726,6 +1728,16 @@ _PEER_CARD_RESET = (
 )
 
 
+async def _peer_card_write_refused(ctx: ToolContext, db: AsyncSession) -> str:
+    """Give up a refused card write, and queue a rebuild if a deletion caused it."""
+    await db.rollback()
+    await crud.rebuild_refused_card(
+        db, ctx.workspace_name, observer=ctx.observer, observed=ctx.observed
+    )
+    await db.commit()
+    return _PEER_CARD_RESET
+
+
 async def _handle_update_peer_card(
     ctx: ToolContext, tool_input: dict[str, Any]
 ) -> "str | ToolResult":
@@ -1787,6 +1799,25 @@ async def _handle_update_peer_card(
         normalized_peer_card = normalized_peer_card[:MAX_PEER_CARD_FACTS]
 
     async with ctx.db_lock, tracked_db("tool.update_peer_card") as db:
+        if ctx.rebuilding_peer_card:
+            stored = await crud.get_peer_card_state(
+                db,
+                ctx.workspace_name,
+                observer=ctx.observer,
+                observed=ctx.observed,
+                for_update=True,
+            )
+            user_entries = stored.without_dream_entries()
+            user_keys = {peer_card_entry_key(line) for line in user_entries}
+            normalized_peer_card = user_entries + [
+                line
+                for line in normalized_peer_card
+                if peer_card_entry_key(line) not in user_keys
+            ]
+            # The user's own entries can be over the limit; a dream's can't.
+            normalized_peer_card = normalized_peer_card[
+                : max(MAX_PEER_CARD_FACTS, len(user_entries))
+            ]
         try:
             card_write = await crud.set_peer_card(
                 db,
@@ -1798,7 +1829,7 @@ async def _handle_update_peer_card(
                 guard=ctx.peer_card_guard,
             )
         except PeerCardResetError:
-            return _PEER_CARD_RESET
+            return await _peer_card_write_refused(ctx, db)
         await db.commit()
         await card_write.post_commit()
     logger.info(
@@ -1887,7 +1918,7 @@ async def _handle_edit_peer_card(
             ctx.peer_card_guard is not None
             and ctx.peer_card_guard.epoch != stored.epoch
         ):
-            return _PEER_CARD_RESET
+            return await _peer_card_write_refused(ctx, db)
         current = stored.card or []
         current_keys = {peer_card_entry_key(line) for line in current}
         unmatched = [
@@ -1961,7 +1992,7 @@ async def _handle_edit_peer_card(
                 guard=ctx.peer_card_guard,
             )
         except PeerCardResetError:
-            return _PEER_CARD_RESET
+            return await _peer_card_write_refused(ctx, db)
         await db.commit()
         await card_write.post_commit()
     logger.info(
@@ -3011,6 +3042,7 @@ async def create_tool_executor(
     history: DreamHistoryTarget | None = None,
     message_session_allowlist: list[str] | None = None,
     peer_card_guard: PeerCardGuard | None = None,
+    rebuilding_peer_card: bool = False,
 ) -> ToolExecutor:
     """
     Create a unified tool executor function for all agent operations.
@@ -3048,6 +3080,8 @@ async def create_tool_executor(
             still stamps the conclusions the agent creates
         peer_card_guard: What the dream saw of the peer card when it started.
             Card writes are refused once it no longer holds
+        rebuilding_peer_card: A rewrite of the card keeps the entries the user set,
+            the only ones the agent was shown
 
     Returns:
         An async callable that executes tools with the captured context
@@ -3073,6 +3107,7 @@ async def create_tool_executor(
         history=history,
         message_session_allowlist=message_session_allowlist,
         peer_card_guard=peer_card_guard,
+        rebuilding_peer_card=rebuilding_peer_card,
     )
 
     async def execute_tool(tool_name: str, tool_input: dict[str, Any]) -> str:

@@ -21,7 +21,7 @@ This package versions independently of the Honcho API, `@honcho-ai/sdk`, and hos
 - `delete_session` and `delete_conclusion` take `confirm`. Without `confirm: true`
   they delete nothing and return how many messages and conclusions would go, or say
   that the server is too old to tell. Their descriptions name the conclusions a
-  delete removes
+  delete removes and the peer cards it clears
 
 ### Fixed
 

@@ -41,8 +41,8 @@ from src.cache.client import (
     safe_cache_set,
 )
 from src.config import settings
-from src.crud.collection import invalidate_collection_cache
 from src.crud.deletion_plan import (
+    conclusion_pairs,
     lock_session_closure,
     soft_delete_conclusions,
 )
@@ -60,6 +60,7 @@ from src.crud.lifecycle import (
     live_session_peer_row,
     live_session_row,
 )
+from src.crud.peer_card import clear_peer_cards
 from src.crud.write_receipt import erase_deleted_session_receipts
 from src.exceptions import (
     AuthenticationException,
@@ -724,6 +725,7 @@ async def delete_session(
     - Documents elsewhere that cite the session's messages or derive from any of
       these (soft-deleted; the reconciler removes them and their vectors)
     - Representation History copies of the removed conclusions
+    - What dreams wrote on the peer cards those conclusions may have fed
     - Messages (batched)
     - Session peer associations
     - The session itself
@@ -877,7 +879,10 @@ async def delete_session(
 
         # Conclusions elsewhere that rest on this session's. Chosen before the
         # deletes below, which cascade away the links they are found by.
-        derived_ids = await lock_session_closure(db, workspace_name, session_name)
+        derived_ids, closure = await lock_session_closure(
+            db, workspace_name, session_name
+        )
+        pairs = await conclusion_pairs(db, workspace_name, closure)
         derived_deleted = await soft_delete_conclusions(db, workspace_name, derived_ids)
 
         # Delete Document entries associated with this session in batches
@@ -910,7 +915,11 @@ async def delete_session(
         # After the messages and before the session row, the order workspace
         # deletion takes them in. The derived conclusions' copies go first: that
         # erase locks dream runs, which come before the changes under them.
-        await erase_conclusion_history(db, workspace_name, derived_ids)
+        # The cards the conclusions may have fed lock peers, which come before both.
+        cards = await clear_peer_cards(db, workspace_name, pairs)
+        await erase_conclusion_history(
+            db, workspace_name, derived_ids, card_pairs=pairs
+        )
         await delete_session_history(db, workspace_name, session_name)
 
         # Finally, delete the session itself
@@ -919,8 +928,7 @@ async def delete_session(
 
         # Invalidate session cache
         await safe_cache_delete(session_cache_key(workspace_name, session_name))
-        for observer, observed in {(row[1], row[2]) for row in derived_deleted}:
-            await invalidate_collection_cache(workspace_name, observer, observed)
+        await cards.post_commit()
 
         logger.debug("Session %s and all associated data deleted", session_name)
     except Exception as e:
@@ -970,7 +978,7 @@ async def delete_session(
 
     return SessionDeletionResult(
         messages_deleted=messages_deleted,
-        conclusions_deleted=conclusions_deleted + len(derived_deleted),
+        conclusions_deleted=conclusions_deleted + derived_deleted,
     )
 
 

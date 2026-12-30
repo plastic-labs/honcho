@@ -21,10 +21,12 @@ from typing import Any
 
 import sentry_sdk
 from nanoid import generate as generate_nanoid
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models
 from src.config import settings
+from src.crud.peer_card import AUTOMATIC_REBUILD_REASONS, PeerCardGuard
 from src.dependencies import tracked_db
 from src.dreamer.dream_scheduler import (
     WORK_LIST_BACKLOG_KEY,
@@ -254,6 +256,22 @@ async def run_dream(
         dream_type=dream_type,
     )
 
+    # Loaded once for both specialists, so deduction's writes don't change the
+    # work list induction is shown and the cursor advances once per dream. Before
+    # surprisal sampling reads any text, so a deletion from here on refuses the notes.
+    state: DreamState | None = None
+    try:
+        state = await load_dream_state(
+            workspace_name,
+            observer=observer,
+            observed=observed,
+            include_work_list=True,
+        )
+    except Exception as e:
+        logger.error(
+            f"[{run_id}] Loading dream working state failed: {e}", exc_info=True
+        )
+
     # Surprisal-based sampling (if enabled)
     # Specialists are self-directed by default - hints are optional suggestions
     exploration_hints: list[str] | None = None
@@ -297,21 +315,6 @@ async def run_dream(
             logger.error(f"[{run_id}] Surprisal sampling failed: {e}", exc_info=True)
             accumulate_metric(task_name, "surprisal_error", str(e), "blob")
             # Specialists will explore freely without hints
-
-    # Loaded once for both specialists, so deduction's writes don't change the
-    # work list induction is shown and the cursor advances once per dream.
-    state: DreamState | None = None
-    try:
-        state = await load_dream_state(
-            workspace_name,
-            observer=observer,
-            observed=observed,
-            include_work_list=True,
-        )
-    except Exception as e:
-        logger.error(
-            f"[{run_id}] Loading dream working state failed: {e}", exc_info=True
-        )
 
     # Specialist phase wrapped in try/finally so DreamRunEvent ALWAYS emits —
     # both for graceful failures (specialist raises Exception) AND unexpected
@@ -482,6 +485,32 @@ async def run_dream(
     )
 
 
+async def _start_card_rebuild(
+    workspace_name: str, guard: PeerCardGuard, *, observer: str, observed: str
+) -> bool:
+    """Start a rebuild. Returns whether a cleared card needs a model run.
+
+    With no conclusion left there is nothing to build from, and the card stays cleared.
+    """
+    pair = {"observer": observer, "observed": observed}
+    async with tracked_db("dream.card_rebuild_start") as db:
+        waiting = await crud.start_card_rebuild(db, workspace_name, guard, **pair)
+        any_left = waiting and await db.scalar(
+            select(models.Document.id)
+            .where(
+                models.Document.workspace_name == workspace_name,
+                models.Document.observer == observer,
+                models.Document.observed == observed,
+                models.Document.deleted_at.is_(None),
+            )
+            .limit(1)
+        )
+        if waiting and not any_left:
+            await crud.finish_card_rebuild(db, workspace_name, guard, **pair)
+        await db.commit()
+        return bool(any_left)
+
+
 async def run_card_refresh_dream(
     workspace_name: str,
     observer: str,
@@ -508,10 +537,11 @@ async def run_card_refresh_dream(
         observer: Observer peer name
         observed: Observed peer name
         session_name: Session identifier if specified
-        rebuild: When True the existing card is NOT injected into the prompt
-            and the specialist rebuilds it from the observations present in the
-            collection (used after removals). It reads session summaries only
-            to find candidates and keeps entries a current observation supports.
+        rebuild: When True only the entries the user set are shown in the prompt,
+            and the specialist rebuilds the rest from the observations present in
+            the collection. It reads session summaries only to find candidates and
+            keeps entries a current observation supports. Always on for a card a
+            deletion cleared, whatever is passed.
     """
     if not settings.DREAM.ENABLED:
         return None
@@ -550,6 +580,16 @@ async def run_card_refresh_dream(
             f"[{run_id}] Peer card creation disabled for {workspace_name}, skipping card refresh"
         )
         return None
+    needed = await _start_card_rebuild(
+        workspace_name, peer_card_guard, observer=observer, observed=observed
+    )
+    # Several deletions can queue rebuilds that one run serves.
+    if trigger_reason in AUTOMATIC_REBUILD_REASONS and not needed:
+        logger.info(
+            f"[{run_id}] No peer card to rebuild for {workspace_name}/{observer}/{observed}"
+        )
+        return None
+    rebuild = rebuild or needed
 
     specialist_success = False
     specialist_result: SpecialistResult | None = None
@@ -593,6 +633,16 @@ async def run_card_refresh_dream(
                 task_name, "card_refresh_result", specialist_result.content, "blob"
             )
             specialist_success = specialist_result.success
+            if rebuild and specialist_success:
+                async with tracked_db("dream.card_rebuilt") as db:
+                    await crud.finish_card_rebuild(
+                        db,
+                        workspace_name,
+                        peer_card_guard,
+                        observer=observer,
+                        observed=observed,
+                    )
+                    await db.commit()
         except Exception as e:
             # Exception (not BaseException) — CancelledError must propagate so
             # the worker can shut down; the finally still emits the run event.
