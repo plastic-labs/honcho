@@ -744,7 +744,6 @@ The target observee has no peer card yet. {self.empty_peer_card_instruction}
             _search_tools = {
                 "search_memory",
                 "search_messages",
-                "search_messages_temporal",
             }
             for tc in response.tool_calls_made:
                 tool_name_any: Any = tc.get("tool_name") or tc.get("name")

@@ -277,6 +277,36 @@ class TestEmitAgentToolCallCompleted:
         # compute that downstream; we just verify both fields land.
         assert ev.result_chars == 3
 
+    @pytest.mark.parametrize(
+        ("metadata", "expected"), [({"tool_mode": "temporal"}, "temporal"), ({}, None)]
+    )
+    def test_tool_mode_round_trips(
+        self, metadata: dict[str, Any], expected: str | None
+    ):
+        """search_messages runs four modes under one tool name; the mode it
+        ran reaches the event, and single-mode tools leave it unset."""
+        emitted: list[BaseEvent] = []
+
+        with patch(
+            "src.telemetry.events.emit",
+            side_effect=lambda event: emitted.append(event),
+        ):
+            _emit_agent_tool_call_completed(
+                ctx=_StubToolContext(),
+                tool_name="search_messages",
+                duration_ms=1.0,
+                result_str="abc",
+                metadata=metadata,
+                is_error=False,
+                iteration=1,
+                tool_call_seq=0,
+                provider_tool_call_id=None,
+            )
+
+        ev = emitted[0]
+        assert isinstance(ev, AgentToolCallCompletedEvent)
+        assert ev.tool_mode == expected
+
 
 def test_volume_class_is_high_volume():
     """event is high-volume — sampled alongside llm.call.completed."""

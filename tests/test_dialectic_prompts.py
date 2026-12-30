@@ -75,6 +75,25 @@ class TestPairAgentPrompt:
         assert "Which statement is correct?" not in prompt
         assert "Ask the user which statement is correct" not in prompt
 
+    def test_states_goals_not_scripted_steps(self) -> None:
+        """The prompt gives goals and reasons, not a fixed procedure.
+
+        Capitalized boosters and mandated written-out reasoning (a numbered
+        workflow, "MANDATORY" checklists, a deduplication table to build before
+        answering) add tool rounds and output without improving answers on
+        current models, and a request to write out reasoning can be declined.
+        """
+        prompt = agent_system_prompt("alice", "alice", None, None)
+        for booster in ("MANDATORY", "CRITICAL", "ALWAYS", "NEVER"):
+            assert booster not in prompt
+        assert "## WORKFLOW" not in prompt
+        assert "reason through the information" not in prompt
+        # The product rules the old procedure carried are still stated.
+        assert "count each distinct item once" in prompt
+        assert "the record is contradictory" in prompt
+        assert "most recent value" in prompt
+        assert "no information about it" in prompt
+
     def test_does_not_offer_removed_write_tools(self) -> None:
         prompt = agent_system_prompt("alice", "alice", None, None)
         assert "create_observations_deductive" not in prompt
