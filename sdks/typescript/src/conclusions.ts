@@ -1,4 +1,5 @@
 import { API_VERSION } from './api-version'
+import { previewDeletion } from './deletion'
 import type { HonchoHTTPClient } from './http/client'
 import { NotFoundError } from './http/errors'
 import { Page } from './pagination'
@@ -6,6 +7,8 @@ import type { Session } from './session'
 import type {
   ConclusionLevel,
   ConclusionResponse,
+  CursorPageResponse,
+  DeletionPreview,
   PageResponse,
   RepresentationOptions,
   RepresentationResponse,
@@ -87,6 +90,12 @@ export class Conclusion {
   readonly sourceIds: string[] | null
   /** Number of times this conclusion has been independently derived. */
   readonly timesDerived: number
+  /**
+   * IDs of the messages the deriver cited as evidence for an 'explicit'
+   * conclusion, in citation order. Null for derived levels and for
+   * conclusions recorded before citations existed.
+   */
+  readonly sourceMessageIds: string[] | null
   readonly createdAt: string
 
   constructor(
@@ -98,7 +107,8 @@ export class Conclusion {
     createdAt: string,
     level: ConclusionLevel = 'explicit',
     sourceIds: string[] | null = null,
-    timesDerived: number = 1
+    timesDerived: number = 1,
+    sourceMessageIds: string[] | null = null
   ) {
     this.id = id
     this.content = content
@@ -108,6 +118,7 @@ export class Conclusion {
     this.level = level
     this.sourceIds = sourceIds
     this.timesDerived = timesDerived
+    this.sourceMessageIds = sourceMessageIds
     this.createdAt = createdAt
   }
 
@@ -121,7 +132,8 @@ export class Conclusion {
       data.created_at,
       data.level,
       data.source_ids ?? null,
-      data.times_derived ?? 1
+      data.times_derived ?? 1,
+      data.source_message_ids ?? null
     )
   }
 
@@ -166,6 +178,7 @@ export class ConclusionsView {
     filters?: Record<string, unknown>
     page?: number
     size?: number
+    cursor?: string
     reverse?: boolean
   }): Promise<PageResponse<ConclusionResponse>> {
     await this._ensureWorkspace()
@@ -176,6 +189,7 @@ export class ConclusionsView {
         query: {
           page: params.page,
           size: params.size,
+          cursor: params.cursor,
           reverse: params.reverse ? 'true' : undefined,
         },
       }
@@ -229,6 +243,7 @@ export class ConclusionsView {
     params: {
       page?: number
       size?: number
+      cursor?: string
       reverse?: boolean
     }
   ): Promise<PageResponse<ConclusionResponse>> {
@@ -242,6 +257,7 @@ export class ConclusionsView {
       },
       page: params.page,
       size: params.size,
+      cursor: params.cursor,
       reverse: params.reverse,
     })
   }
@@ -286,8 +302,10 @@ export class ConclusionsView {
    *   this view's observer/observed (and session, if given). Supports the same
    *   operators as other list endpoints — e.g. `{ level: 'explicit' }` to get
    *   only conclusions extracted directly from messages (i.e. not derived during
-   *   dreaming), or `{ source_ids: { contains: '<id>' } }` to get conclusions
-   *   derived from a given conclusion (see also `derived()`). See
+   *   dreaming), `{ source_ids: { contains: '<id>' } }` to get conclusions
+   *   derived from a given conclusion (see also `derived()`), or
+   *   `{ source_message_ids: { contains: '<message id>' } }` to get the
+   *   conclusions a message was cited for. See
    *   https://honcho.dev/docs/v3/documentation/features/advanced/using-filters
    * @returns Promise resolving to a Page of Conclusion objects
    */
@@ -330,10 +348,18 @@ export class ConclusionsView {
       return this._list({ filters, page, size, reverse })
     }
 
+    const fetchByCursor = async (
+      cursor: string,
+      size: number
+    ): Promise<CursorPageResponse<ConclusionResponse>> => {
+      return this._list({ filters, cursor, size, reverse })
+    }
+
     return new Page(
       response,
       (item) => Conclusion.fromApiResponse(item),
-      fetchNextPage
+      fetchNextPage,
+      fetchByCursor
     )
   }
 
@@ -375,7 +401,7 @@ export class ConclusionsView {
    *
    * @param conclusionId - The ID of the conclusion to retrieve
    * @returns Promise resolving to the Conclusion object, including its
-   *   attribution fields (`sourceIds`, `timesDerived`)
+   *   attribution fields (`sourceIds`, `sourceMessageIds`, `timesDerived`)
    */
   async get(conclusionId: string): Promise<Conclusion> {
     const response = await this._get(conclusionId)
@@ -451,17 +477,46 @@ export class ConclusionsView {
       return this._derived(conclusionId, { page, size, reverse })
     }
 
+    const fetchByCursor = async (
+      cursor: string,
+      size: number
+    ): Promise<CursorPageResponse<ConclusionResponse>> => {
+      return this._derived(conclusionId, { cursor, size, reverse })
+    }
+
     return new Page(
       response,
       (item) => Conclusion.fromApiResponse(item),
-      fetchNextPage
+      fetchNextPage,
+      fetchByCursor
     )
   }
 
   /**
-   * Delete a conclusion by ID.
+   * Delete a conclusion by ID, and every conclusion derived from it.
+   *
+   * @param options.dryRun - Delete nothing, and return what the delete would
+   *                         remove. Throws if the server is too old to
+   *                         preview deletes.
    */
-  async delete(conclusionId: string): Promise<void> {
+  async delete(
+    conclusionId: string,
+    options?: { dryRun?: false }
+  ): Promise<void>
+  async delete(
+    conclusionId: string,
+    options: { dryRun: true }
+  ): Promise<DeletionPreview>
+  async delete(
+    conclusionId: string,
+    options?: { dryRun?: boolean }
+  ): Promise<DeletionPreview | void> {
+    if (options?.dryRun) {
+      return previewDeletion(
+        this._http,
+        `/${API_VERSION}/workspaces/${this.workspaceId}/conclusions/${conclusionId}`
+      )
+    }
     await this._delete(conclusionId)
   }
 
@@ -547,6 +602,7 @@ export class WorkspaceConclusions {
     filters?: Record<string, unknown>
     page?: number
     size?: number
+    cursor?: string
     reverse?: boolean
   }): Promise<PageResponse<ConclusionResponse>> {
     await this._ensureWorkspace()
@@ -557,6 +613,7 @@ export class WorkspaceConclusions {
         query: {
           page: params.page,
           size: params.size,
+          cursor: params.cursor,
           reverse: params.reverse ? 'true' : undefined,
         },
       }
@@ -592,10 +649,18 @@ export class WorkspaceConclusions {
       return this._list({ filters, page, size, reverse })
     }
 
+    const fetchByCursor = async (
+      cursor: string,
+      size: number
+    ): Promise<CursorPageResponse<ConclusionResponse>> => {
+      return this._list({ filters, cursor, size, reverse })
+    }
+
     return new Page(
       response,
       (item) => Conclusion.fromApiResponse(item),
-      fetchNextPage
+      fetchNextPage,
+      fetchByCursor
     )
   }
 

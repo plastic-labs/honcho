@@ -11,6 +11,7 @@ SESSION_OBSERVERS_LIMIT = 10
 GET_CONTEXT_MAX_TOKENS = 100000
 MAX_FILE_SIZE = 5242880  # 5MB
 MAX_MESSAGE_SIZE = 25000 # Characters
+PAGINATION_COUNT_LIMIT = 100000 # Rows a list endpoint counts for `total` before it stops
 EMBED_MESSAGES = true
 # LANGFUSE_HOST = "https://api.langfuse.com"
 # LANGFUSE_PUBLIC_KEY = "your-public-key-here"
@@ -18,6 +19,13 @@ EMBED_MESSAGES = true
 # LOCAL_METRICS_FILE = "metrics.jsonl"
 # REASONING_TRACES_FILE = "traces.jsonl"  # Path to JSONL file for reasoning traces
 NAMESPACE = "honcho"
+# Multi-tenant mode for a shared instance. Needs row-level-security policies and an
+# RLS-bypassing service role provisioned on the database out of band, JWT auth on
+# (AUTH_USE_AUTH) with tenant-bearing tokens, and a session-mode or no pooler; the
+# app refuses to boot otherwise. Self-hosted: leave off.
+# MULTI_TENANT = false
+# The tenant that owns this instance's data, with MULTI_TENANT off.
+# TENANT_ID = "acme"
 
 # Database settings
 [db]
@@ -35,6 +43,10 @@ TRACING = false
 # Per-connection establish timeout (seconds) so a single connection attempt
 # fails fast instead of hanging when the server/pooler is unreachable.
 CONNECT_TIMEOUT_SECONDS = 2
+# Time budget for each message search and grep (milliseconds; 0 disables).
+# Covers the whole search; a search that runs out returns 504. A lower
+# statement_timeout already set on the database or role is kept.
+SEARCH_STATEMENT_TIMEOUT_MS = 60000
 # Seconds a migrator waits for another migrator's lock before failing.
 MIGRATION_LOCK_WAIT_SECONDS = 300
 
@@ -111,6 +123,8 @@ STALE_SESSION_TIMEOUT_MINUTES = 5
 # every seconds-scale poll (0.0 = run every poll, legacy behavior).
 STALE_WORK_UNIT_CLEANUP_INTERVAL_SECONDS = 60.0
 # QUEUE_ERROR_RETENTION_SECONDS = 2592000  # 30 days
+# How long a message write's receipt and its outcomes are kept, from the write
+# RECEIPT_RETENTION_SECONDS = 518400  # 6 days
 DEDUPLICATE = true
 LOG_OBSERVATIONS = false
 MAX_INPUT_TOKENS = 25000
@@ -155,7 +169,9 @@ ENABLED = true
 [dialectic]
 MAX_OUTPUT_TOKENS = 8192
 MAX_INPUT_TOKENS = 100000
+MAX_QUERY_LENGTH = 10000 # Characters
 SESSION_HISTORY_MAX_TOKENS = 4096
+WORKSPACE_PREFETCH_STATEMENT_TIMEOUT_MS = 3000 # Time budget for the workspace chat overview; 0 disables
 
 # Per-level settings for reasoning levels
 # MAX_OUTPUT_TOKENS is optional per level; if not set, uses global MAX_OUTPUT_TOKENS
@@ -206,8 +222,9 @@ model = "gpt-5.4-mini"
 ENABLED = true
 MESSAGES_PER_SHORT_SUMMARY = 20
 MESSAGES_PER_LONG_SUMMARY = 60
-MAX_TOKENS_SHORT = 1000
-MAX_TOKENS_LONG = 4000
+MAX_TOKENS_SHORT = 1500
+MAX_TOKENS_LONG = 6000
+MAX_INPUT_TOKENS = 100000
 
 [summary.model_config]
 transport = "openai"
@@ -219,6 +236,23 @@ model = "gpt-5.4-mini"
 # transport = "anthropic"
 # model = "claude-haiku-4-5"
 
+# Auto-workspace organizer (experimental): past the identity rules, one model
+# call reads the roster of accounts and groups the ones that are one person.
+[organizer]
+MODEL_ENABLED = true  # false: the identity rules only
+ROSTER_MAX_TOKENS = 100000  # longer rosters are read in batches
+ROSTER_MAX_OUTPUT_TOKENS = 16000
+CONCURRENCY = 4  # a long roster's batches read at a time
+AUTO_REFRESH = true  # refresh suggestions on their own after ingest changes records
+REFRESH_QUIET_SECONDS = 300  # once no change has come for this long
+REFRESH_MAX_WAIT_SECONDS = 3600  # or after this long of changes that don't stop
+HOLD_NEW_ACCOUNTS = true  # after the dry run, hold new accounts' records for review
+HOLD_MINUTES = 60  # a held account that matches no one is released after this long
+
+[organizer.model_config]  # skipped while this transport has no API key
+transport = "anthropic"
+model = "claude-sonnet-5-5"
+
 # Dream settings
 [dream]
 ENABLED = true
@@ -226,7 +260,16 @@ DOCUMENT_THRESHOLD = 50
 IDLE_TIMEOUT_MINUTES = 60
 MIN_HOURS_BETWEEN_DREAMS = 8
 ENABLED_TYPES = ["omni"]
+# Card-refresh dreams only
 MAX_TOOL_ITERATIONS = 20
+DEDUCTION_MAX_TOOL_ITERATIONS = 12
+INDUCTION_MAX_TOOL_ITERATIONS = 10
+BRIEF_MAX_NEW_CONCLUSIONS = 50
+BRIEF_MAX_NEW_CONCLUSION_TOKENS = 8000
+NOTES_MAX_TOKENS = 3000
+# WRITE_WINDOW_ITERATIONS = 2  # default: 15% of each specialist's limit
+HISTORY_ENABLED = true
+# HISTORY_RETENTION_DAYS = 30  # default: unset, history is kept forever
 
 [dream.deduction_model_config]
 transport = "openai"
@@ -251,6 +294,19 @@ INCLUDE_LEVELS = ["explicit", "deductive"]
 [webhook]
 SECRET = ""
 MAX_WORKSPACE_LIMIT = 10
+
+# Experimental features, each off unless turned on here or with its
+# EXPERIMENTAL_<FEATURE>_ENABLED environment variable.
+[experimental]
+# Auto workspaces and the ingest API. Off, no new workspace can be created auto
+# and every ingest route refuses (405).
+AUTO_WORKSPACES_ENABLED = false
+
+# Conclusion graph settings
+[graph]
+MAX_CONCLUSIONS = 150000
+# Graph requests that may wait in one process for the graph being built
+MAX_WAITING = 4
 
 # Prometheus metrics settings (pull-based metrics)
 [metrics]
@@ -278,6 +334,7 @@ DEFAULT_TTL_SECONDS = 300
 DEFAULT_LOCK_TTL_SECONDS = 5
 CONNECT_TIMEOUT_SECONDS = 5.0
 CONNECT_RETRIES = 3
+MAX_CONNECTIONS = 50
 
 # Vector store settings
 [vector_store]

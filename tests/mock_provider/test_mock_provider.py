@@ -20,6 +20,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field
 
+from src.mock_provider.chat import FAIL_SENTINEL
 from src.mock_provider.embeddings import content_to_embedding
 from src.mock_provider.main import app
 from src.mock_provider.schema_gen import HARD_MAX_DEPTH, MAX_DEPTH, generate
@@ -155,6 +156,32 @@ def test_plain_request_returns_prose(client: TestClient) -> None:
     assert "[mock]" in content
     with pytest.raises(json.JSONDecodeError):
         json.loads(content)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        f"remember this {FAIL_SENTINEL} please",
+        [{"type": "text", "text": f"part {FAIL_SENTINEL}"}],
+    ],
+    ids=["string", "parts"],
+)
+def test_the_fail_sentinel_fails_with_a_500(client: TestClient, content: Any) -> None:
+    messages = [
+        {"role": "system", "content": "system prompt"},
+        {"role": "user", "content": content},
+    ]
+    response = client.post(
+        "/v1/chat/completions",
+        json={"model": "mock-model", "messages": messages, "stream": True},
+    )
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "mock_forced_failure"
+
+
+def test_a_request_without_the_fail_sentinel_is_answered(client: TestClient) -> None:
+    body = _post_chat(client, messages=[{"role": "user", "content": "[mock] fine"}])
+    assert body["choices"][0]["message"]["content"]
 
 
 def test_tools_request_does_not_emit_tool_calls(client: TestClient) -> None:

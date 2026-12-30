@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
+import httpx2
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
@@ -21,6 +22,7 @@ from src.exceptions import VectorStoreError
 from src.startup.embedding_validator import (
     StartupValidationError,
     _assert_pgvector_dims_match,  # pyright: ignore[reportPrivateUsage]
+    _sample_external_namespaces,  # pyright: ignore[reportPrivateUsage]
     validate_embedding_schema,
 )
 from src.vector_store import VectorStore
@@ -39,9 +41,10 @@ def sampled_store(
         "src.startup.embedding_validator._introspect_pgvector_dims_once",
         AsyncMock(return_value={"documents": 4, "message_embeddings": 4}),
     )
+    # ai: (workspace_name, namespace_prefix) pairs since A8; flag-off ignores the prefix
     monkeypatch.setattr(
         "src.startup.embedding_validator._sample_workspace_names",
-        AsyncMock(return_value=["ws1", "ws2"]),
+        AsyncMock(return_value=[("ws1", None), ("ws2", None)]),
     )
     monkeypatch.setattr(
         "src.startup.embedding_validator._sample_collection_keys",
@@ -54,8 +57,8 @@ def sampled_store(
 
 
 def _wrapped_probe_outage() -> APIConnectionError:
-    error = APIConnectionError(request=httpx.Request("GET", "https://vector.test"))
-    error.__cause__ = httpx.ConnectError("offline")
+    error = APIConnectionError(request=httpx2.Request("GET", "https://vector.test"))
+    error.__cause__ = httpx2.ConnectError("offline")
     return error
 
 
@@ -282,3 +285,64 @@ def test_non_1536_pgvector_without_migrated_no_longer_raises_at_config_time() ->
     )
     last_line = result.stdout.strip().splitlines()[-1]
     assert last_line == "768 pgvector False"
+
+
+# ---------------------------------------------------------------------------
+# Sampling a tenant that has no vector namespace key
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_external_sample_skips_tenants_without_a_namespace_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tenant with no key is dropped from the sample instead of resolved.
+
+    Its namespace cannot be named, so there is nothing to probe. Passing the null
+    onward would read as "no prefix given" and send the resolver looking for an
+    ambient tenant, which startup does not have — a best-effort dim check would
+    then take the process down over a provisioning gap.
+    """
+    monkeypatch.setattr(settings, "MULTI_TENANT", True)
+    monkeypatch.setattr(settings.VECTOR_STORE, "TYPE", "turbopuffer")
+
+    probed: list[str] = []
+
+    class _Store:
+        async def get_vector_namespace(
+            self,
+            namespace_type: str,
+            workspace_name: str,
+            observer: str | None = None,
+            observed: str | None = None,
+            *,
+            prefix: str | None = None,
+        ) -> str:
+            del observer, observed
+            assert prefix, "an unkeyed tenant must never reach the resolver"
+            return f"{prefix}.{namespace_type[:3]}.{workspace_name}"
+
+    async def _workspaces(_engine: object, _limit: int) -> list[tuple[str, str | None]]:
+        return [("keyed-ws", "hch-old-app"), ("unkeyed-ws", None)]
+
+    async def _collections(
+        _engine: object, _limit: int
+    ) -> list[tuple[str, str, str, str | None]]:
+        return [("keyed-ws", "alice", "bob", "hch-old-app"), ("u", "a", "b", None)]
+
+    async def _probe(_store: object, namespace: str) -> int | None:
+        probed.append(namespace)
+        return None
+
+    monkeypatch.setattr(
+        "src.startup.embedding_validator._sample_workspace_names", _workspaces
+    )
+    monkeypatch.setattr(
+        "src.startup.embedding_validator._sample_collection_keys", _collections
+    )
+    monkeypatch.setattr("src.startup.embedding_validator._probe_namespace_dim", _probe)
+    monkeypatch.setattr("src.vector_store.get_external_vector_store", lambda: _Store())
+
+    await _sample_external_namespaces(AsyncMock(), target_dim=1536)
+
+    assert probed == ["hch-old-app.mes.keyed-ws", "hch-old-app.doc.keyed-ws"]

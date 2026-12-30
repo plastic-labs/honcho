@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
 from typing import TYPE_CHECKING, Any
 
@@ -15,16 +16,33 @@ logger = logging.getLogger("plugins.memory.honcho.session")
 _PEER_ID_HASH_ESCALATION_LENGTHS = (8, 12, 16, 24, 32, 64)
 # Author ids the bot-mode dispatcher assigns to other Hermes profiles (tools/bot_relay.py).
 BOT_AUTHOR_PREFIX = "bot:"
+# Peers on Hermes' A2A platform, whose ids carry no prefix of their own.
+A2A_AUTHOR_PREFIX = "a2a:"
 
 
 def sanitize_peer_id(id_str: str) -> str:
     """Sanitize an ID to match Honcho's pattern: ^[a-zA-Z0-9_-]+"""
-    return re.sub(r'[^a-zA-Z0-9_-]', '-', id_str)
+    return re.sub(r"[^a-zA-Z0-9_-]", "-", id_str)
+
+
+def observe_self(observe_me: bool = True) -> Any:
+    """How every peer joins a session: it observes itself and nobody else, so each peer's memory is its own
+    view. Reads therefore go to the peer itself, never to another peer's view of it. ``observe_me=False`` (the
+    agent's peer under ``observeAi: false``) leaves the peer unmodelled: nobody reasons about its messages."""
+    from honcho.session import SessionPeerConfig
+
+    return SessionPeerConfig(observe_me=observe_me, observe_others=False)
 
 
 def assistant_peer_id_for(config: Any) -> str:
     """The agent's own peer ID from ``aiPeer``, as the session builder derives it."""
     return sanitize_peer_id(getattr(config, "ai_peer", None) or "hermes-assistant")
+
+
+def machine_owner_id() -> str | None:
+    """How Hermes names this machine's own user on Desktop, the web app and signed-in phones
+    (``uid:<n>``). None on Windows, where the owner id is a SID."""
+    return f"uid:{os.getuid()}" if hasattr(os, "getuid") else None
 
 
 class HonchoPeerUnresolvedError(RuntimeError):
@@ -39,27 +57,57 @@ class SessionPeersMixin:
         return sanitize_peer_id(id_str)
 
     def _cfg(self, name: str, default: Any = None) -> Any:
-        return getattr(self._config, name, default) if self._config is not None else default
+        return (
+            getattr(self._config, name, default)
+            if self._config is not None
+            else default
+        )
 
     def _runtime_user_ids(self) -> list[str]:
         """Runtime identity candidates in lookup order (deduped, blanks dropped)."""
-        candidates = [str(v).strip() for v in (self._runtime_user_peer_name, self._runtime_user_peer_name_alt) if v is not None]
+        candidates = [
+            str(v).strip()
+            for v in (self._runtime_user_peer_name, self._runtime_user_peer_name_alt)
+            if v is not None
+        ]
         return list(dict.fromkeys(c for c in candidates if c))
 
     def _peer_aliases(self) -> dict:
         aliases = self._cfg("user_peer_aliases", {})
         return aliases if isinstance(aliases, dict) else {}
 
+    def _alias_for(self, runtime_id: str) -> str | None:
+        """The userPeerAliases target for ``runtime_id``, keyed by its raw spelling or, where its peer is the
+        sanitized ID, by that peer ID as Honcho shows it (#1565). With a runtimePeerPrefix, or for a bot, IDs
+        that sanitize alike get peers of their own, so they must not share an alias."""
+        aliases = self._peer_aliases()
+        keys = [runtime_id]
+        prefix = self._cfg("runtime_peer_prefix", "")
+        if not (
+            isinstance(prefix, str) and prefix.strip()
+        ) and not runtime_id.startswith(BOT_AUTHOR_PREFIX):
+            keys.append(self._sanitize_id(runtime_id))
+        for key in keys:
+            alias = aliases.get(key)
+            if isinstance(alias, str) and alias.strip():
+                return alias.strip()
+        return None
+
     def _explicit_user_peer_ids(self) -> set[str]:
         """Return sanitized user peer IDs that came from explicit config."""
-        explicit_ids = {self._sanitize_id(alias.strip()) for alias in self._peer_aliases().values()
-                        if isinstance(alias, str) and alias.strip()}
+        explicit_ids = {
+            self._sanitize_id(alias.strip())
+            for alias in self._peer_aliases().values()
+            if isinstance(alias, str) and alias.strip()
+        }
         owner = self._declared_owner_peer_id()
         if owner:
             explicit_ids.add(owner)
         return explicit_ids
 
-    def _generated_runtime_peer_id(self, prefix: str, runtime_id: str, reserved: set[str] | None = None) -> str:
+    def _generated_runtime_peer_id(
+        self, prefix: str, runtime_id: str, reserved: set[str] | None = None
+    ) -> str:
         """Stable peer ID for an unknown prefixed runtime user; a hash suffix is added when
         sanitizing changed the ID or it collides with an explicitly configured or ``reserved`` peer."""
         raw_peer_id = f"{prefix}{runtime_id}"
@@ -80,7 +128,8 @@ class SessionPeersMixin:
 
     def _resolve_user_peer_id(self, key: str) -> str:
         """Honcho user peer ID for this manager/session. Order: pinned peerName -> alias of a
-        runtime identity -> (prefixed) runtime identity -> configured peerName. Raises
+        runtime identity -> peerName for the machine owner -> (prefixed) runtime identity ->
+        configured peerName. Raises
         HonchoPeerUnresolvedError when none applies: every peer must be one the operator declared
         or one the transport supplied, never a name derived from the session key."""
         peer_name = str(self._cfg("peer_name") or "").strip()
@@ -89,11 +138,11 @@ class SessionPeersMixin:
 
         runtime_ids = self._runtime_user_ids()
         if runtime_ids:
-            aliases = self._peer_aliases()
             for runtime_id in runtime_ids:
-                alias = aliases.get(runtime_id)
-                if isinstance(alias, str) and alias.strip():
-                    return self._sanitize_id(alias.strip())
+                if alias := self._alias_for(runtime_id):
+                    return self._sanitize_id(alias)
+            if peer_name and machine_owner_id() in runtime_ids:
+                return self._sanitize_id(peer_name)
             prefix = self._cfg("runtime_peer_prefix", "")
             prefix = prefix.strip() if isinstance(prefix, str) else ""
             if prefix:
@@ -104,21 +153,22 @@ class SessionPeersMixin:
             return self._sanitize_id(peer_name)
         raise HonchoPeerUnresolvedError(
             f"Honcho has no user peer for session '{key}': the transport supplied no user identity and "
-            "honcho.json declares no peerName.")
+            "honcho.json declares no peerName."
+        )
 
     def _resolve_peer_id(self, session: HonchoSession, peer: str | None) -> str:
         """Resolve a peer alias ('user'/'ai') or explicit peer ID to a concrete, non-empty peer ID."""
         normalized = self._sanitize_id((peer or "user").strip() or "user")
-        return {"user": session.user_peer_id, "ai": session.assistant_peer_id}.get(normalized, normalized)
+        return {"user": session.user_peer_id, "ai": session.assistant_peer_id}.get(
+            normalized, normalized
+        )
 
-    def _resolve_observer_target(self, session: HonchoSession, peer: str | None) -> tuple[str, str | None]:
-        """Resolve (observer, target) peer IDs for context/search/profile queries."""
-        target_peer_id = self._resolve_peer_id(session, peer)
-        if target_peer_id == session.assistant_peer_id:
-            return session.assistant_peer_id, session.assistant_peer_id
-        if self._ai_observes_others(session):
-            return session.assistant_peer_id, target_peer_id
-        return target_peer_id, None
+    def _resolve_observer_target(
+        self, session: HonchoSession, peer: str | None
+    ) -> tuple[str, str | None]:
+        """(observer, target) for a read about ``peer``: always that peer's own view, since no peer observes
+        another (``observe_self``)."""
+        return self._resolve_peer_id(session, peer), None
 
     def _session_human_peer_ids(self, key: str | None) -> set[str]:
         """Peer IDs the session's human writes under: each runtime id and the peer resolved for ``key``."""
@@ -134,22 +184,32 @@ class SessionPeersMixin:
         without an alias, its peer is derived from everything after ``bot:`` with the same digest suffix
         rule as prefixed runtime users, so it never lands on ``peerName``, an alias target, or the peer
         the session's human writes under."""
-        alias = self._peer_aliases().get(runtime_id)
-        if isinstance(alias, str) and alias.strip():
-            return self._sanitize_id(alias.strip())
+        if alias := self._alias_for(runtime_id):
+            return self._sanitize_id(alias)
         if runtime_id.startswith(BOT_AUTHOR_PREFIX):
-            ident = runtime_id[len(BOT_AUTHOR_PREFIX):].strip()
-            return self._generated_runtime_peer_id("", ident or runtime_id, reserved=self._session_human_peer_ids(key))
+            ident = runtime_id[len(BOT_AUTHOR_PREFIX) :].strip()
+            return self._generated_runtime_peer_id(
+                "", ident or runtime_id, reserved=self._session_human_peer_ids(key)
+            )
         prefix = self._cfg("runtime_peer_prefix", "")
         prefix = prefix.strip() if isinstance(prefix, str) else ""
-        return self._generated_runtime_peer_id(prefix, runtime_id) if prefix else self._sanitize_id(runtime_id)
+        return (
+            self._generated_runtime_peer_id(prefix, runtime_id)
+            if prefix
+            else self._sanitize_id(runtime_id)
+        )
 
     def assistant_peer_id(self) -> str:
         """This agent's own peer ID, as the session builder derives it from ``aiPeer``."""
         return assistant_peer_id_for(self._config)
 
     def resolve_author_peer_id(
-        self, key: str, author_id: str | None, author_name: str | None = None, *, is_bot: bool = False,
+        self,
+        key: str,
+        author_id: str | None,
+        author_name: str | None = None,
+        *,
+        is_bot: bool = False,
     ) -> str | None:
         """Peer ID for the turn's author. None keeps the session's own peer.
 
@@ -161,8 +221,11 @@ class SessionPeersMixin:
             return None
         if is_bot or runtime_id.startswith(BOT_AUTHOR_PREFIX):
             return self._peer_id_for_runtime_id(runtime_id, key)
-        if self._config is not None and bool(getattr(self._config, "peer_name", None)) \
-                and getattr(self._config, "pin_peer_name", False) is True:
+        if (
+            self._config is not None
+            and bool(getattr(self._config, "peer_name", None))
+            and getattr(self._config, "pin_peer_name", False) is True
+        ):
             return None
         # Either runtime id (Telegram UID or username) names the session's participant.
         if runtime_id in self._runtime_user_ids():

@@ -44,12 +44,18 @@ Tests are defined in JSON files. A test definition consists of a name, optional 
       messages ingested after a session joins.
 
 3. **Waiting**:
-    * `wait`: Wait for duration or "queue_empty".
+    * `wait`: Wait for a duration, then for background work (`"target": "queue_empty"`).
+      Each message write since the last wait is waited on through its write
+      receipt, and the step fails if any part of that write's work failed. Work
+      with no receipt (a dream, a scope backfill) is waited on by the deriver
+      queue draining, and so is a wait with no write before it.
 
 4. **Querying & Assertions**:
     * `query`: Perform an action and assert on the result.
         * `target`: "chat", "get_context", "get_peer_card", "get_representation",
-          "workspace_chat"
+          "workspace_chat", "get_workspace_config"
+        * `get_workspace_config` returns `{"configuration": {...}}` containing
+          explicit workspace settings; it makes no model calls.
         * `scope`: confine the read to a scope (or, for chat/representation/
           workspace_chat, to the union of several). Valid for "chat",
           "get_representation", "get_context", and "workspace_chat"; get_context

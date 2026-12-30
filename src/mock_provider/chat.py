@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from fastapi import APIRouter
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from src.mock_provider.schema_gen import generate
 from src.mock_provider.schemas import ChatCompletionRequest, ChatMessage
@@ -21,6 +21,14 @@ router = APIRouter(tags=["mock-provider"])
 # into response_format (see _apply_json_object_mode in the OpenAI backend), so
 # the only machine-readable copy of the schema is inside a message.
 _SCHEMA_HINT = re.compile(r"schema:\s*(\{)", re.IGNORECASE)
+
+# A request whose messages contain this string fails, so a test can make one
+# write's model calls fail and leave the rest working. Honcho puts message text
+# into the deriver's prompt, so a message carrying it fails the work that reads
+# it. The failure is a 500, the shape of a provider outage. Not a 400: Honcho's
+# OpenAI backend reads a 400 on a structured request as "this provider doesn't
+# support json_schema" and returns an empty result, so the work would succeed.
+FAIL_SENTINEL = "[mock:fail]"
 
 
 def _completion_id(body: ChatCompletionRequest) -> str:
@@ -176,8 +184,27 @@ async def _stream(
     yield b"data: [DONE]\n\n"
 
 
+def _asks_to_fail(body: ChatCompletionRequest) -> bool:
+    # json.dumps reads string content and multimodal part lists alike.
+    return any(
+        FAIL_SENTINEL in json.dumps(message.content) for message in body.messages
+    )
+
+
 @router.post("/chat/completions")
 async def chat_completions(body: ChatCompletionRequest) -> Any:
+    if _asks_to_fail(body):
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": {
+                    "message": f"Failed: the request contains {FAIL_SENTINEL}.",
+                    "type": "server_error",
+                    "param": None,
+                    "code": "mock_forced_failure",
+                }
+            },
+        )
     model = body.model or "mock-model"
     content = _response_content(body)
     usage = _usage(body, content)

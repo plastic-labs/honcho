@@ -5,15 +5,15 @@ from contextlib import suppress
 from time import perf_counter
 
 from fastapi import APIRouter, Body, Depends, Path, Query, Response
-from fastapi_pagination import Page
-from fastapi_pagination.ext.sqlalchemy import apaginate
+from fastapi.responses import JSONResponse
+from fastapi_pagination.bases import AbstractParams
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import config, crud, schemas
 from src.cache.client import safe_cache_delete
 from src.crud.message import get_peer_session_names
 from src.crud.session import session_cache_key
-from src.dependencies import db, read_db
+from src.dependencies import DeletionDryRun, db, read_db
 from src.deriver.enqueue import enqueue_deletion
 from src.embedding_client import embedding_client
 from src.exceptions import (
@@ -25,6 +25,12 @@ from src.security import JWTParams, require_auth
 from src.telemetry.events import EmbeddingCallPurpose, GetContextEvent, emit
 from src.utils import summarizer
 from src.utils.filter import normalize_session_allowlist
+from src.utils.pagination import (
+    CursorPage,
+    Page,
+    paginate_offset_or_cursor,
+    pagination_params,
+)
 from src.utils.representation import Representation
 from src.utils.search import search
 from src.utils.tokens import estimate_tokens
@@ -266,18 +272,27 @@ def _select_summary_for_context(
 
 @router.post(
     "/list",
-    response_model=Page[schemas.Session],
+    response_model=Page[schemas.Session] | CursorPage[schemas.Session],
     dependencies=[Depends(require_auth(workspace_name="workspace_id"))],
 )
 async def get_sessions(
     workspace_id: str = Path(...),
-    options: schemas.SessionGet | None = Body(
+    options: schemas.WorkspaceSessionGet | None = Body(
         None, description="Filtering and pagination options for the sessions list"
     ),
     reverse: bool = Query(False, description="Whether to reverse the order of results"),
+    include_scopes: bool = Query(
+        False,
+        description="Whether to include each session's active scope names as `scopes`",
+    ),
+    params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
 ):
-    """Get all Sessions for a Workspace, paginated with optional filters."""
+    """Get all Sessions for a Workspace, paginated with optional filters.
+
+    Pass `scope` to list only a scope's member sessions (404 if the scope does
+    not exist), or `in_no_scope` to list only sessions that are in no scope.
+    """
     filter_param = None
 
     if options and hasattr(options, "filters") and options.filters:
@@ -285,14 +300,33 @@ async def get_sessions(
         if filter_param == {}:  # Explicitly check for empty dict
             filter_param = None
 
-    return await apaginate(
+    scope_name = options.scope if options else None
+    if scope_name is not None:
+        await crud.get_scope_or_raise(db, workspace_id, scope_name)
+
+    page = await paginate_offset_or_cursor(
         db,
         await crud.get_sessions(
             workspace_name=workspace_id,
             filters=filter_param,
             reverse=reverse,
+            scope_name=scope_name,
+            in_no_scope=options.in_no_scope if options else False,
         ),
+        params,
     )
+
+    if include_scopes:
+        scopes = await crud.get_session_scopes(
+            db, workspace_id, [session.name for session in page.items]
+        )
+        page.items = [
+            schemas.Session.model_validate(session).model_copy(
+                update={"scopes": scopes[session.name]}
+            )
+            for session in page.items
+        ]
+    return page
 
 
 @router.post(
@@ -305,7 +339,11 @@ async def get_or_create_session(
     session: schemas.SessionCreate = Body(
         ..., description="Session creation parameters"
     ),
-    jwt_params: JWTParams = Depends(require_auth()),
+    jwt_params: JWTParams = Depends(
+        require_auth(
+            workspace_name="workspace_id", allow_scope=True, authorize_body=True
+        )
+    ),
     db: AsyncSession = db,
 ):
     """
@@ -338,7 +376,11 @@ async def get_or_create_session(
     # admin only. Checked here rather than through `require_auth(...)` because
     # that closure only resolves path and query params, never the body, so a
     # declarative gate cannot see this field.
-    if session.scopes and not (
+    if jwt_params.sc is not None:
+        if session.scopes is not None and session.scopes != [jwt_params.sc]:
+            raise AuthenticationException("JWT not permissioned for these scopes")
+        session.scopes = [jwt_params.sc]
+    elif session.scopes and not (
         jwt_params.ad or (jwt_params.p is None and jwt_params.s is None)
     ):
         raise AuthenticationException("Scope membership requires a workspace-level key")
@@ -365,7 +407,10 @@ async def get_or_create_session(
             workspace_name=workspace_id,
             session=session,
             acting_peer=acting_peer,
+            acting_scope=jwt_params.sc,
         )
+        await db.commit()
+        await result.post_commit()
         response.status_code = 201 if result.created else 200
         return result.resource
     except ValueError as e:
@@ -402,6 +447,7 @@ async def update_session(
 @router.delete(
     "/{session_id}",
     status_code=202,
+    responses={200: {"model": schemas.DeletionPreview, "description": "Dry run"}},
     dependencies=[
         Depends(require_auth(workspace_name="workspace_id", session_name="session_id"))
     ],
@@ -409,16 +455,25 @@ async def update_session(
 async def delete_session(
     workspace_id: str = Path(...),
     session_id: str = Path(...),
+    dry_run: DeletionDryRun = False,
     db: AsyncSession = db,
 ):
     """
-    Delete a Session and all associated messages.
+    Delete a Session, its messages, and the conclusions drawn from them, including
+    conclusions stored elsewhere that were derived from those.
 
     The Session is marked as inactive immediately and returns 202 Accepted. The actual
     deletion of all related data happens asynchronously via the queue with retry support.
 
     This action cannot be undone.
+
+    With `dry_run=true`, nothing is deleted and the response counts what would be.
     """
+    if dry_run:
+        await crud.get_session(db, session_id, workspace_id)
+        preview = await crud.preview_session_deletion(db, workspace_id, session_id)
+        return JSONResponse(preview.model_dump(mode="json", exclude_none=True))
+
     try:
         # Mark session as inactive immediately (fast operation)
         session = await crud.get_session(db, session_id, workspace_id)
@@ -486,7 +541,7 @@ async def clone_session(
 async def add_peers_to_session(
     workspace_id: str = Path(...),
     session_id: str = Path(...),
-    peers: dict[str, schemas.SessionPeerConfig] = Body(
+    peers: dict[str, schemas.SessionPeerConfigInput] = Body(
         ...,
         description="List of peer IDs (with session-level configuration) to add to the session",
     ),
@@ -508,6 +563,8 @@ async def add_peers_to_session(
             ),
             workspace_name=workspace_id,
         )
+        await db.commit()
+        await result.post_commit()
         return result.resource
     except ValueError as e:
         logger.warning(f"Failed to add peers to session {session_id}: {str(e)}")
@@ -524,7 +581,7 @@ async def add_peers_to_session(
 async def set_session_peers(
     workspace_id: str = Path(...),
     session_id: str = Path(...),
-    peers: dict[str, schemas.SessionPeerConfig] = Body(
+    peers: dict[str, schemas.SessionPeerConfigInput] = Body(
         ...,
         description="List of peer IDs (with session-level configuration) to set for the session",
     ),
@@ -553,6 +610,8 @@ async def set_session_peers(
             session=schemas.SessionCreate(name=session_id),
             workspace_name=workspace_id,
         )
+        await db.commit()
+        await result.post_commit()
         logger.debug("Set peers for session %s successfully", session_id)
         return result.resource
     except ValueError as e:
@@ -595,6 +654,8 @@ async def remove_peers_from_session(
             session=schemas.SessionCreate(name=session_id),
             workspace_name=workspace_id,
         )
+        await db.commit()
+        await result.post_commit()
         logger.debug("Removed peers from session %s successfully", session_id)
         return result.resource
     except ValueError as e:
@@ -647,7 +708,9 @@ async def set_peer_config(
     workspace_id: str = Path(...),
     session_id: str = Path(...),
     peer_id: str = Path(...),
-    config: schemas.SessionPeerConfig = Body(..., description="New peer configuration"),
+    config: schemas.SessionPeerConfigInput = Body(
+        ..., description="New peer configuration"
+    ),
     db: AsyncSession = db,
 ):
     """Set the configuration for a Peer in a Session."""
@@ -671,7 +734,7 @@ async def set_peer_config(
 
 @router.get(
     "/{session_id}/peers",
-    response_model=Page[schemas.Peer],
+    response_model=Page[schemas.Peer] | CursorPage[schemas.Peer],
     dependencies=[
         Depends(
             require_auth(
@@ -685,6 +748,7 @@ async def set_peer_config(
 async def get_session_peers(
     workspace_id: str = Path(...),
     session_id: str = Path(...),
+    params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
 ):
     """Get all Peers in a Session. Results are paginated."""
@@ -692,10 +756,48 @@ async def get_session_peers(
         peers_query = await crud.get_peers_from_session(
             workspace_name=workspace_id, session_name=session_id
         )
-        return await apaginate(db, peers_query)
+        return await paginate_offset_or_cursor(db, peers_query, params)
     except ValueError as e:
         logger.warning(f"Failed to get peers from session {session_id}: {str(e)}")
         raise ResourceNotFoundException("Session not found") from e
+
+
+@router.get(
+    "/{session_id}/receipts/{receipt_id}",
+    response_model=schemas.WriteReceipt,
+    dependencies=[
+        Depends(
+            require_auth(
+                workspace_name="workspace_id",
+                session_name="session_id",
+                allow_member_read=True,
+                allow_scope=True,
+            )
+        )
+    ],
+)
+async def get_receipt(
+    workspace_id: str = Path(...),
+    session_id: str = Path(...),
+    receipt_id: str = Path(..., max_length=64),
+    db: AsyncSession = read_db,
+):
+    """Get the write receipt of a message write: what its background work
+    covers, and how each part ended.
+
+    A write's response carries the receipt's id on each message it created
+    (`receipt_id`). `status` is `pending` until every part of the work has
+    ended, then `applied`, or `failed` if any part failed; `applied` means
+    stored, not necessarily searchable yet. A receipt of a deleted session
+    reads `erased`. Receipts are deleted some days after their write
+    (`DERIVER_RECEIPT_RETENTION_SECONDS`), and then read as 404.
+    """
+    return await crud.get_receipt(
+        db,
+        workspace_name=workspace_id,
+        session_name=session_id,
+        receipt_id=receipt_id,
+    )
 
 
 @router.get(
@@ -710,6 +812,7 @@ async def get_session_context(
             workspace_name="workspace_id",
             session_name="session_id",
             allow_member_read=True,
+            allow_scope=True,
         )
     ),
     db: AsyncSession = read_db,
@@ -791,6 +894,17 @@ async def get_session_context(
     to the summary, and 60% to recent messages -- as many as can fit. Note that the summary will usually take up less space than
     this. If the caller does not want a summary, we allocate all the tokens to recent messages.
     """
+    if jwt_params.sc is not None:
+        if (
+            (scope is not None and scope != jwt_params.sc)
+            or peer_perspective
+            or sessions is not None
+            or limit_to_session
+        ):
+            raise AuthenticationException("JWT not permissioned for this perspective")
+        # A message-only context needs no perspective. When a target is requested,
+        # both its representation and card must come from the token's scope.
+        scope = jwt_params.sc if peer_target else None
     token_limit = (
         tokens if tokens is not None else config.settings.GET_CONTEXT_MAX_TOKENS
     )
@@ -1067,6 +1181,7 @@ async def get_session_context(
                 workspace_name="workspace_id",
                 session_name="session_id",
                 allow_member_read=True,
+                allow_scope=True,
             )
         )
     ],
@@ -1114,6 +1229,7 @@ async def get_session_summaries(
                 workspace_name="workspace_id",
                 session_name="session_id",
                 allow_member_read=True,
+                allow_scope=True,
             )
         )
     ],

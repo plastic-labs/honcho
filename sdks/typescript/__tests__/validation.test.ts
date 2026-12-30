@@ -4,14 +4,16 @@
  * Unit tests for Zod validation schemas. No server required.
  */
 
-import { describe, test, expect } from 'bun:test'
-import { z, ZodError } from 'zod'
+import { describe, expect, test } from 'bun:test'
+import { ZodError, z } from 'zod'
 import {
   ChatQuerySchema,
   ContextParamsSchema,
-  HonchoConfigSchema,
-  MessageInputSchema,
   FileUploadSchema,
+  HonchoConfigSchema,
+  ingestRecordToApi,
+  MessageInputSchema,
+  PeerAdditionToApiSchema,
   RepresentationOptionsSchema,
 } from '../src/validation'
 
@@ -59,23 +61,35 @@ describe('ChatQuerySchema', () => {
     expect(result.session).toBe('session-1')
   })
 
-  test.each(['minimal', 'low', 'medium', 'high', 'max'] as const)(
-    'reasoning level "%s" is valid',
-    (level) => {
-      const result = ChatQuerySchema.parse({ query: 'hello', reasoningLevel: level })
-      expect(result.reasoningLevel).toBe(level)
-    }
-  )
+  test.each([
+    'minimal',
+    'low',
+    'medium',
+    'high',
+    'max',
+  ] as const)('reasoning level "%s" is valid', (level) => {
+    const result = ChatQuerySchema.parse({
+      query: 'hello',
+      reasoningLevel: level,
+    })
+    expect(result.reasoningLevel).toBe(level)
+  })
 
   test('responseFormat as plain JSON schema object is valid', () => {
     const schema = { type: 'object', properties: { a: { type: 'string' } } }
-    const result = ChatQuerySchema.parse({ query: 'hello', responseFormat: schema })
+    const result = ChatQuerySchema.parse({
+      query: 'hello',
+      responseFormat: schema,
+    })
     expect(result.responseFormat).toEqual(schema)
   })
 
   test('responseFormat as Zod schema instance is valid and passed through', () => {
     const schema = z.object({ a: z.string() })
-    const result = ChatQuerySchema.parse({ query: 'hello', responseFormat: schema })
+    const result = ChatQuerySchema.parse({
+      query: 'hello',
+      responseFormat: schema,
+    })
     expect(result.responseFormat).toBe(schema)
   })
 
@@ -108,9 +122,9 @@ describe('ChatQuerySchema', () => {
   })
 
   test('empty target string throws', () => {
-    expect(() =>
-      ChatQuerySchema.parse({ query: 'hello', target: '' })
-    ).toThrow(ZodError)
+    expect(() => ChatQuerySchema.parse({ query: 'hello', target: '' })).toThrow(
+      ZodError
+    )
   })
 
   test('empty session string throws', () => {
@@ -420,5 +434,52 @@ describe('FileUploadSchema', () => {
         peer: 'peer-1',
       })
     ).toThrow(ZodError)
+  })
+})
+
+describe('PeerAdditionToApiSchema joinedAt', () => {
+  test('sends joinedAt as joined_at, alone or with other settings', () => {
+    const joinedAt = '2020-01-01T00:00:00Z'
+    expect(
+      PeerAdditionToApiSchema.parse([
+        ['alice', { joinedAt }],
+        [{ id: 'bob' }, { observeMe: false, joinedAt }],
+        'carol',
+      ])
+    ).toEqual({
+      alice: { joined_at: joinedAt },
+      bob: { observe_me: false, joined_at: joinedAt },
+      carol: {},
+    })
+    // A lone [peer, config] tuple is one entry, not a list of two peers.
+    expect(PeerAdditionToApiSchema.parse(['alice', { joinedAt }])).toEqual({
+      alice: { joined_at: joinedAt },
+    })
+  })
+})
+
+describe('ingestRecordToApi linkable', () => {
+  const record = {
+    source: 'granola',
+    sourceInstance: 'default',
+    sourceId: 'turn-1',
+    createdAt: '2026-11-04T10:00:00Z',
+    content: "We'll ship it Friday.",
+  }
+
+  test('sends an account marked unlinkable', () => {
+    const api = ingestRecordToApi({
+      ...record,
+      author: { id: 'room:1', name: 'Product Sync (room)', linkable: false },
+    }) as { author: Record<string, unknown> }
+    expect(api.author.linkable).toBe(false)
+  })
+
+  test('leaves linkable out when it is not set', () => {
+    const api = ingestRecordToApi({
+      ...record,
+      author: { id: 'u1', name: 'Alex' },
+    }) as { author: Record<string, unknown> }
+    expect(api.author.linkable).toBeUndefined()
   })
 })

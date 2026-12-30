@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, cast
 
 from google.genai import types as genai_types
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from src.exceptions import LLMError, ValidationException
 from src.llm.backend import CompletionResult, StreamChunk, ToolCallResult
@@ -19,7 +20,13 @@ from src.llm.request_builder import (
     coerce_passthrough_mapping,
     request_timeout_from_extra_params,
 )
-from src.llm.structured_output import repair_response_model_json, schema_instruction
+from src.llm.structured_output import (
+    StructuredOutputError,
+    note_attempt_usage,
+    repair_response_model_json,
+    schema_instruction,
+    validate_structured_output,
+)
 
 GEMINI_BLOCKED_FINISH_REASONS = {
     "SAFETY",
@@ -334,6 +341,13 @@ class GeminiBackend:
         response_format: type[BaseModel] | None,
         model_name: str,
     ) -> CompletionResult:
+        billed = getattr(response, "usage_metadata", None)
+        cached = getattr(billed, "cached_content_token_count", 0) if billed else 0
+        note_attempt_usage(
+            getattr(billed, "prompt_token_count", 0) if billed else 0,
+            getattr(billed, "candidates_token_count", 0) if billed else 0,
+            cache_read=cached if isinstance(cached, int) else 0,
+        )
         candidate = response.candidates[0] if response.candidates else None
         finish_reason = (
             candidate.finish_reason.name
@@ -398,12 +412,33 @@ class GeminiBackend:
         # fallback, failing the iteration.
         if response_format is not None and not tool_calls:
             parsed_response = getattr(response, "parsed", None)
-            if isinstance(parsed_response, response_format):
-                content = parsed_response
-            elif isinstance(parsed_response, dict):
-                content = response_format.model_validate(parsed_response)
-            elif isinstance(parsed_response, str):
-                content = response_format.model_validate_json(parsed_response)
+            if isinstance(parsed_response, response_format | dict | str):
+                try:
+                    raw_text = "".join(text_parts)
+                    validation_content = (
+                        raw_text
+                        if isinstance(parsed_response, response_format) and raw_text
+                        else cast(object, parsed_response)
+                    )
+                    content = validate_structured_output(
+                        validation_content, response_format
+                    )
+                except (json.JSONDecodeError, StructuredOutputError, ValidationError):
+                    raw_content = (
+                        parsed_response
+                        if isinstance(parsed_response, str)
+                        else "".join(text_parts)
+                        or json.dumps(
+                            parsed_response.model_dump(mode="json", exclude_unset=True)
+                            if isinstance(parsed_response, BaseModel)
+                            else parsed_response
+                        )
+                    )
+                    content = repair_response_model_json(
+                        raw_content,
+                        response_format,
+                        model_name,
+                    )
             else:
                 if finish_reason in GEMINI_BLOCKED_FINISH_REASONS:
                     raise LLMError(
@@ -546,14 +581,14 @@ class GeminiBackend:
                     else:
                         # Silently dropping non-"text" blocks would mask real
                         # input-shape bugs — e.g., an Anthropic-shaped
-                        # tool_use/tool_result payload accidentally routed to
-                        # the Gemini backend without going through the
-                        # history adapter. Fail fast so the caller knows.
+                        # tool_use/tool_result payload sent to the Gemini
+                        # backend without being rendered by its codec. Fail
+                        # fast so the caller knows.
                         raise ValidationException(
                             "Gemini backend cannot translate content block "
-                            + f"of type {block_type!r}; translate to "
-                            + "Gemini-native 'parts' via the history adapter "
-                            + "before passing to the backend"
+                            + f"of type {block_type!r}; render the history "
+                            + "with the Gemini codec (src/llm/codecs) before "
+                            + "passing it to the backend"
                         )
                 if parts:
                     contents.append({"role": role, "parts": parts})

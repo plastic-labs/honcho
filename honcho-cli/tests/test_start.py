@@ -40,7 +40,9 @@ def _stub_image_pin(monkeypatch):
         return f"{image_repository(image)}@sha256:cafedeadbeef"
 
     monkeypatch.setattr("honcho_cli.commands.stack.pin_image", fake_pin)
-    monkeypatch.setattr("honcho_cli.commands.stack.seed_config_toml", lambda profile: False)
+    monkeypatch.setattr(
+        "honcho_cli.commands.stack.seed_config_toml", lambda profile: False
+    )
 
 
 _PS = [
@@ -55,9 +57,15 @@ def test_start_does_not_rewrite_environment_url(cfg, runner, monkeypatch):
     cfg.write_text(
         json.dumps({"apiKey": "k", "environmentUrl": "https://api.honcho.dev"})
     )
-    monkeypatch.setattr("honcho_cli.commands.stack.stack_healthy", lambda profile: False)
-    monkeypatch.setattr("honcho_cli.commands.stack.compose_up", lambda profile, **k: None)
-    monkeypatch.setattr("honcho_cli.commands.stack.wait_for_health", lambda *a, **k: True)
+    monkeypatch.setattr(
+        "honcho_cli.commands.stack.stack_healthy", lambda profile: False
+    )
+    monkeypatch.setattr(
+        "honcho_cli.commands.stack.compose_up", lambda profile, **k: None
+    )
+    monkeypatch.setattr(
+        "honcho_cli.commands.stack.wait_for_health", lambda *a, **k: True
+    )
     monkeypatch.setattr("honcho_cli.commands.stack.compose_ps", lambda profile: _PS)
     monkeypatch.setenv("LLM_OPENAI_API_KEY", "sk-test")
     result = runner.invoke(app, ["start", "--json"])
@@ -70,7 +78,9 @@ def test_start_does_not_rewrite_environment_url(cfg, runner, monkeypatch):
 
 
 def test_start_requires_llm_key(cfg, runner, monkeypatch):
-    monkeypatch.setattr("honcho_cli.commands.stack.stack_healthy", lambda profile: False)
+    monkeypatch.setattr(
+        "honcho_cli.commands.stack.stack_healthy", lambda profile: False
+    )
     result = runner.invoke(app, ["start"])
     assert result.exit_code == 1
     assert json.loads(result.stderr)["error"]["code"] == "MISSING_LLM_KEY"
@@ -137,7 +147,9 @@ def test_start_setup_recreates_when_already_running(cfg, runner, monkeypatch):
         "honcho_cli.commands.stack.compose_up",
         lambda profile, **k: ups.append(k.get("recreate", ())),
     )
-    monkeypatch.setattr("honcho_cli.commands.stack.wait_for_health", lambda *a, **k: True)
+    monkeypatch.setattr(
+        "honcho_cli.commands.stack.wait_for_health", lambda *a, **k: True
+    )
     monkeypatch.setattr("honcho_cli.commands.stack.compose_ps", lambda profile: _PS)
     monkeypatch.setattr(
         "honcho_cli.commands.stack.run_setup",

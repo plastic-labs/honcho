@@ -1,8 +1,8 @@
 {
   "name": "@honcho-ai/harness-plugin-core",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Shared runtime for Honcho harness plugins",
-  "author": "Plastic Labs <hello@plasticlabs.ai>",
+  "author": "Plastic Labs <support@honcho.dev>",
   "license": "MIT",
   "type": "module",
   "main": "dist/index.js",
@@ -16,6 +16,7 @@
   "files": [
     "dist",
     "src",
+    "config.schema.json",
     "README.md",
     "CHANGELOG.md"
   ],
