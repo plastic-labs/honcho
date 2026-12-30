@@ -12,6 +12,7 @@ BASE_SYNC_ARGUMENTS = [
     "--no-install-project",
     "--no-group",
     "dev",
+    "--no-editable",
 ]
 
 
