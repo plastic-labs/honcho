@@ -1912,8 +1912,8 @@ async def _handle_edit_peer_card(
             observed=ctx.observed,
             for_update=True,
         )
-        # Before any feedback on the edit: a dream whose card was reset is told so,
-        # not that its removals missed.
+        # Before any feedback on the edit: against a card reset since the run started,
+        # that feedback would send the run back to retry from its stale prompt.
         if (
             ctx.peer_card_guard is not None
             and ctx.peer_card_guard.epoch != stored.epoch

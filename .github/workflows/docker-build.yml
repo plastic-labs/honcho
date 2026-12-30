@@ -1,4 +1,10 @@
-name: Build and Push Docker Image
+name: Build and Push Docker Images
+
+# Publishes the server image (honcho) and the MCP server image (honcho-mcp),
+# both with the same tags:
+#   :vX.Y.Z  each release
+#   :latest  the newest release
+#   :main    the last push to main
 
 on:
   push:
@@ -9,11 +15,19 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
 
 jobs:
   build:
+    name: build (${{ matrix.image }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ${{ github.repository }}
+            context: .
+          - image: ${{ github.repository }}-mcp
+            context: mcp
     permissions:
       id-token: write
       packages: write
@@ -22,6 +36,23 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      # :latest must never move to an older release: a patch for an old line
+      # (v3.9.1 after v3.10.0) lacks the newer line's migrations, and an image
+      # can't start on a database that is ahead of it. Pre-releases don't count.
+      - name: Check whether this tag is the newest release
+        id: release
+        if: github.ref_type == 'tag'
+        shell: bash # pipefail, so a failed tag lookup fails the job
+        run: |
+          newest=$(git ls-remote --tags --refs origin 'v*' \
+            | sed 's|.*refs/tags/||' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+            | sort -V \
+            | tail -n 1)
+          echo "Newest release: ${newest}, this tag: ${GITHUB_REF_NAME}"
+          if [ "$GITHUB_REF_NAME" = "$newest" ]; then
+            echo "newest=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3.3.0
         with:
@@ -30,12 +61,13 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5.5.1
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          # :latest comes only from the raw rule below (pushes to main), never from a v* tag
+          images: ${{ env.REGISTRY }}/${{ matrix.image }}
+          # :latest comes only from the raw rule below, never from the action's default
           flavor: latest=false
           tags: |
             type=ref,event=tag
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=main,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ steps.release.outputs.newest == 'true' }}
       - name: Log in to GitHub Container Registry
         if: github.event_name != 'pull_request'
         uses: docker/login-action@v3.1.0
@@ -47,7 +79,7 @@ jobs:
         id: push
         uses: docker/build-push-action@v5.3.0
         with:
-          context: .
+          context: ${{ matrix.context }}
           platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
@@ -55,6 +87,6 @@ jobs:
       - name: Generate artifact attestation
         uses: actions/attest-build-provenance@v1.1.2
         with:
-          subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          subject-name: ${{ env.REGISTRY }}/${{ matrix.image }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true

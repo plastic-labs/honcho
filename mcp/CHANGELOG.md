@@ -9,6 +9,13 @@ This package versions independently of the Honcho API, `@honcho-ai/sdk`, and hos
 
 ## [Unreleased]
 
+### Added
+
+- The HTTP host is published as a Docker image, `ghcr.io/plastic-labs/honcho-mcp`,
+  for `linux/amd64` and `linux/arm64`. Its tags follow Honcho server releases:
+  `:vX.Y.Z`, `:latest` for the newest release and `:main` for the last push to
+  `main` (#1813)
+
 ### Changed
 
 - `delete_session` and `delete_conclusion` take `confirm`. Without `confirm: true`

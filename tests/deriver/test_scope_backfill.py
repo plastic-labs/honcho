@@ -32,8 +32,9 @@ from fastapi.testclient import TestClient
 from nanoid import generate as generate_nanoid
 from sqlalchemy import func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy.sql.dml import Update
 
-from src import crud, models
+from src import crud, models, schemas
 from src.deriver import scope_backfill as scope_backfill_mod
 from src.deriver.scope_backfill import (
     COPIED_FROM_KEY,
@@ -1054,6 +1055,218 @@ async def test_removal_and_session_deletion_do_not_deadlock(
         )
     )
     assert remaining == 0
+
+
+async def test_removal_and_a_backfill_write_lock_collections_in_one_order(
+    db_session: AsyncSession,
+    sample_data: tuple[models.Workspace, models.Peer],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A removal and a concurrent copy into the same scope both commit.
+
+    The copy (another session's backfill) bumps the counters of each collection
+    it writes, in `observed` order by code point (`record_explicit_documents`).
+    The removal resets notes in every collection of the scope, in the same
+    order. The copy is held after its first counter update, with that row
+    locked, while the removal starts: the removal must wait on that first row
+    without holding the copy's next one. Locked in another order, each would
+    hold what the other wants next, and Postgres would abort one of them.
+
+    The two observed names sort differently by code point ("Zed" < "amy") than
+    under a linguistic collation such as en_US ("amy" < "Zed"), so on a
+    database with one this also fails if the removal drops `COLLATE "C"`.
+    """
+    test_workspace, _ = sample_data
+    workspace_name = test_workspace.name
+    scope_peer = await _create_scope_peer(
+        db_session, workspace_name, str(generate_nanoid())
+    )
+    observed_names: list[str] = []
+    for prefix in ("Zed", "amy"):
+        peer = models.Peer(
+            name=f"{prefix}-{generate_nanoid(size=8)}", workspace_name=workspace_name
+        )
+        db_session.add(peer)
+        observed_names.append(peer.name)
+    await db_session.commit()
+    assert sorted(observed_names) == observed_names
+
+    removed = await _create_session(db_session, workspace_name)
+    copied = await _create_session(db_session, workspace_name)
+    for session_name in (removed.name, copied.name):
+        await _join_scope(db_session, workspace_name, session_name, scope_peer.name)
+    await _set_left_at(
+        db_session, workspace_name, removed.name, scope_peer.name, left=True
+    )
+    for observed in observed_names:
+        await _create_collection(
+            db_session, workspace_name, observer=observed, observed=observed
+        )
+        await _create_collection(
+            db_session, workspace_name, observer=scope_peer.name, observed=observed
+        )
+        await _create_document(
+            db_session,
+            workspace_name,
+            observer=observed,
+            observed=observed,
+            session_name=copied.name,
+            content=f"fact about {observed}",
+        )
+
+    removal_box: dict[str, asyncio.Task[None]] = {}
+    removed_name, scope_name = removed.name, scope_peer.name
+
+    async def concurrent_removal() -> None:
+        await process_scope_removal(
+            ScopeRemovalPayload(scope_peer=scope_name, session_name=removed_name),
+            workspace_name,
+        )
+
+    original_tracked_db = scope_backfill_mod.tracked_db  # pyright: ignore[reportPrivateLocalImportUsage]
+
+    @asynccontextmanager
+    async def tracked_db_with_removal_race(
+        operation_name: str | None = None, *, read_only: bool = False
+    ) -> AsyncGenerator[AsyncSession]:
+        """Start the removal right after the copy's first counter update."""
+        async with original_tracked_db(operation_name, read_only=read_only) as db:
+            if operation_name == "scope_backfill.write":
+                real_execute = db.execute
+
+                async def execute_then_race(
+                    statement: Any, *args: Any, **kwargs: Any
+                ) -> Any:
+                    result = await real_execute(statement, *args, **kwargs)
+                    if (
+                        "task" not in removal_box
+                        and isinstance(statement, Update)
+                        and getattr(statement.table, "name", None) == "collections"
+                    ):
+                        removal_box["task"] = asyncio.create_task(concurrent_removal())
+                        # Let the removal lock all it can before the copy goes on.
+                        await asyncio.sleep(0.5)
+                        assert not removal_box["task"].done()
+                    return result
+
+                db.execute = execute_then_race  # type: ignore[method-assign]
+            yield db
+
+    monkeypatch.setattr(scope_backfill_mod, "tracked_db", tracked_db_with_removal_race)
+
+    await process_scope_backfill(
+        ScopeBackfillPayload(scope_peer=scope_name, session_name=copied.name),
+        workspace_name,
+    )
+    assert "task" in removal_box, "the copy never updated a collection's counters"
+    await asyncio.wait_for(removal_box["task"], timeout=10.0)
+
+    db_session.expire_all()
+    rows = await db_session.execute(
+        select(models.Collection.observed, models.Collection.explicit_count).where(
+            models.Collection.workspace_name == workspace_name,
+            models.Collection.observer == scope_name,
+        )
+    )
+    counts = {observed: count for observed, count in rows.all()}
+    assert counts == dict.fromkeys(observed_names, 1)
+    for observed in observed_names:
+        notes = await crud.get_collection_internal_metadata_value(
+            db_session, workspace_name, scope_name, observed, NOTES_KEY
+        )
+        assert notes is not None and notes["entries"] == []
+
+
+async def test_a_dream_write_does_not_wait_for_a_removal(
+    db_session: AsyncSession,
+    sample_data: tuple[models.Workspace, models.Peer],
+    db_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A conclusion written into a scope collection while a removal holds it.
+
+    The removal locks the scope's collections and the session's documents with
+    `FOR NO KEY UPDATE`, which an insert's foreign-key check (`FOR KEY SHARE`)
+    does not wait on. A dream writing a deduction into one of those collections,
+    citing one of those documents, goes ahead while the removal is still open.
+    With `FOR UPDATE` it would wait for the removal to commit.
+    """
+    test_workspace, sender = sample_data
+    workspace_name = test_workspace.name
+    scope_peer = await _create_scope_peer(
+        db_session, workspace_name, str(generate_nanoid())
+    )
+    removed = await _create_session(db_session, workspace_name)
+    await _create_collection(
+        db_session, workspace_name, observer=scope_peer.name, observed=sender.name
+    )
+    removed_doc = await _create_document(
+        db_session,
+        workspace_name,
+        observer=scope_peer.name,
+        observed=sender.name,
+        session_name=removed.name,
+    )
+    await _join_scope(db_session, workspace_name, removed.name, scope_peer.name)
+    await _set_left_at(
+        db_session, workspace_name, removed.name, scope_peer.name, left=True
+    )
+
+    factory = async_sessionmaker(bind=db_engine, expire_on_commit=False)
+    scope_name, sender_name, removed_id = scope_peer.name, sender.name, removed_doc.id
+    written: list[str] = []
+
+    async def dream_write() -> None:
+        async with factory() as dream_db:
+            result = await crud.create_documents(
+                dream_db,
+                [
+                    schemas.DocumentCreate(
+                        content="a deduction written mid-removal",
+                        session_name=None,
+                        level="deductive",
+                        metadata=schemas.DocumentMetadata(
+                            message_ids=[],
+                            message_created_at="2026-01-01T00:00:00Z",
+                        ),
+                        embedding=_embedding(0.9),
+                        source_ids=[removed_id],
+                    )
+                ],
+                workspace_name,
+                observer=scope_name,
+                observed=sender_name,
+            )
+            await dream_db.commit()
+            written.extend(doc.content for doc in result.created_documents)
+
+    original_tracked_db = scope_backfill_mod.tracked_db  # pyright: ignore[reportPrivateLocalImportUsage]
+
+    @asynccontextmanager
+    async def tracked_db_writing_before_commit(
+        operation_name: str | None = None, *, read_only: bool = False
+    ) -> AsyncGenerator[AsyncSession]:
+        """Run the dream write while the removal holds its locks, before it commits."""
+        async with original_tracked_db(operation_name, read_only=read_only) as db:
+            if operation_name == "scope_removal":
+                real_commit = db.commit
+
+                async def write_then_commit() -> None:
+                    await asyncio.wait_for(dream_write(), timeout=5.0)
+                    await real_commit()
+
+                db.commit = write_then_commit  # type: ignore[method-assign]
+            yield db
+
+    monkeypatch.setattr(
+        scope_backfill_mod, "tracked_db", tracked_db_writing_before_commit
+    )
+
+    await process_scope_removal(
+        ScopeRemovalPayload(scope_peer=scope_name, session_name=removed.name),
+        workspace_name,
+    )
+    assert written == ["a deduction written mid-removal"]
 
 
 # ---------------------------------------------------------------------------
