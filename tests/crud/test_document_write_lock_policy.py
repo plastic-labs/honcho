@@ -52,8 +52,8 @@ EXPECTED_WRITES: dict[str, tuple[str, int]] = {
         "id_order",
         1,
     ),
+    "src/crud/deletion_plan.py:soft_delete_conclusions [documents]": ("id_order", 1),
     "src/crud/document.py:delete_document [documents]": ("single_row", 1),
-    "src/crud/document.py:delete_document_by_id [documents]": ("single_row", 1),
     "src/reconciler/sync_vectors.py:_bump_document_sync_attempts [documents]": (
         "single_row",
         1,
