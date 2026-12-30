@@ -231,7 +231,8 @@ about another, or about itself, that card is:
    that reads only what remains. Until it finishes, usually within minutes, the card
    holds just your own entries. Several deletes in a row share a rebuild where they can.
    If no conclusion remains, the card keeps only your entries. A rebuild that fails is
-   tried up to three times; after that, the card fills again as later dreams run.
+   tried up to three times, a minute and then four minutes apart; after that, the card
+   fills again as later dreams run.
 
 A dream that was already running can't write the old entries back.
 
@@ -241,7 +242,9 @@ A dream that was already running can't write the old entries back.
   send again while they are still on the card are not recorded as yours.
 - Where [`peer_card.create`](/v3/documentation/features/advanced/peer-card#configuration)
   is `false`, you manage the cards yourself, and a delete leaves them alone.
-- Where dreams are turned off, cards are cleared but not rebuilt.
+- Where dreams are turned off, cards are cleared but not rebuilt. A card that no delete
+  or API write has recorded yet is left alone then, since it can't be told from yours
+  and nothing would fill it again.
 - Only the workspace's and the server's settings count for both, not a session's own.
 - A card that would lose no entry is not counted in the preview.
 - **A delete that removes no conclusion changes no card.** A dream can take an entry

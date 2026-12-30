@@ -678,13 +678,18 @@ class QueueManager:
             return
         try:
             async with tracked_db("dream.requeue_card_rebuild") as db:
-                await crud.requeue_card_rebuild(
+                delay = await crud.requeue_card_rebuild(
                     db,
                     work_unit.workspace_name,
                     observer=work_unit.observer,
                     observed=work_unit.observed,
                 )
                 await db.commit()
+            # A run after a failed one waits, so the attempts cover an outage. The
+            # worker keeps the unit meanwhile; the queued run is its next item.
+            if delay:
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self.shutdown_event.wait(), timeout=delay)
         except Exception:  # noqa: BLE001
             # The item is processed. The card stays cleared, and the next deletion
             # for it queues the rebuild again.

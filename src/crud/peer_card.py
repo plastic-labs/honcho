@@ -61,6 +61,11 @@ AUTOMATIC_REBUILD_REASONS = (CARD_CLEARED_BY_DELETION, CARD_CLEARED_BY_SCOPE_REM
 # the count again, and an ordinary dream can still fill the card.
 MAX_REBUILD_ATTEMPTS = 3
 
+# Seconds the worker waits before the next run, after the first and the second one
+# failed. Spaced so that the attempts cover a short model outage, not three calls in
+# a row.
+REBUILD_RETRY_DELAYS = (60.0, 240.0)
+
 
 @dataclass(frozen=True, slots=True)
 class PeerCardGuard:
@@ -414,15 +419,31 @@ def _rebuilds_cards(configuration: schemas.ResolvedConfiguration) -> bool:
     )
 
 
+def _leaves_alone(
+    configuration: schemas.ResolvedConfiguration, state: PeerCardState
+) -> bool:
+    """Whether a delete leaves this card as it is.
+
+    Where card creation is off, the cards are the user's. Where nothing rebuilds them,
+    a card no deletion or API write has recorded yet can't be told from the user's, and
+    clearing it can't be undone.
+    """
+    if not configuration.peer_card.create:
+        return True
+    return not _rebuilds_cards(configuration) and state.epoch is None
+
+
 async def count_cards_to_clear(
     db: AsyncSession, workspace_name: str, pairs: Iterable[tuple[str, str]]
 ) -> int:
     """How many cards `clear_peer_cards` would take entries from."""
-    if not (await _configuration(db, workspace_name)).peer_card.create:
+    configuration = await _configuration(db, workspace_name)
+    if not configuration.peer_card.create:
         return 0
     states = await _get_peer_card_states(db, workspace_name, pairs)
     return sum(
-        len(state.without_dream_entries()) < len(state.card or [])
+        not _leaves_alone(configuration, state)
+        and len(state.without_dream_entries()) < len(state.card or [])
         for state in states.values()
     )
 
@@ -438,7 +459,9 @@ async def clear_peer_cards(
 
     For the (observer, observed) pairs that lost a conclusion. Entries don't record what
     they rest on, so every entry goes but the user's own. Where card creation is off, the
-    cards are the user's to manage and stay as they are.
+    cards are the user's to manage and stay as they are. So does a card that nothing
+    has recorded, where dreams are off: it can't be told from the user's, and nothing
+    would rebuild it.
 
     Dream notes go too: they are free text that later dreams read. Running dreams can
     write neither back.
@@ -479,6 +502,8 @@ async def clear_peer_cards(
             observed = pair[1]
             state = stored[pair]
             if configuration.peer_card.create:
+                if _leaves_alone(configuration, state):
+                    continue
                 left = state.without_dream_entries()
                 if len(left) < len(state.card or []):
                     cards[observed] = left
@@ -492,7 +517,8 @@ async def clear_peer_cards(
             )
             if states[observed].rebuild_pending:
                 rebuilds.append(pair)
-        await _write_cards(db, workspace_name, observer, cards=cards, states=states)
+        if states:
+            await _write_cards(db, workspace_name, observer, cards=cards, states=states)
     if _rebuilds_cards(configuration):
         await insert_card_rebuilds(
             db, workspace_name, rebuilds, trigger_reason=trigger_reason
@@ -532,7 +558,7 @@ async def start_card_rebuild(
 
 async def requeue_card_rebuild(
     db: AsyncSession, workspace_name: str, *, observer: str, observed: str
-) -> None:
+) -> float | None:
     """Queue the rebuild a card still needs once a `card_refresh` has ended.
 
     Either that run failed, or a deletion landed while it was queued or running: the
@@ -540,6 +566,10 @@ async def requeue_card_rebuild(
     its own. Call it after the item is marked processed. It waits for a deletion that
     saw the item unprocessed: that deletion locks the card's row before it reads the
     queue. The caller commits.
+
+    Returns how many seconds the worker should wait before taking the queued run, or
+    None if no rebuild is needed. A run that follows a deletion starts at once; one
+    that follows a failed run waits, per `REBUILD_RETRY_DELAYS`.
     """
     from src.deriver.enqueue import insert_card_rebuilds
 
@@ -555,6 +585,11 @@ async def requeue_card_rebuild(
         and _rebuilds_cards(await _configuration(db, workspace_name))
     ):
         await insert_card_rebuilds(db, workspace_name, [(observer, observed)])
+        failed = stored.rebuild_attempts
+        if failed == 0:
+            return 0.0
+        return REBUILD_RETRY_DELAYS[min(failed, len(REBUILD_RETRY_DELAYS)) - 1]
+    return None
 
 
 async def rebuild_refused_card(

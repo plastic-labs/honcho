@@ -17,6 +17,7 @@ from src.config import settings
 from src.crud.ingest_fence import take_workspace_fence
 from src.crud.peer_card import (
     CARD_CLEARED_BY_DELETION,
+    REBUILD_RETRY_DELAYS,
     PeerCardGuard,
     PeerCardState,
     clear_peer_cards,
@@ -164,6 +165,8 @@ class Model:
         self.answers: list[str] = []
         self.meanwhile: Callable[[], Awaitable[None]] | None = None
         self.always: Callable[..., Awaitable[Any]] | None = None
+        # What the worker would wait before each run that followed another.
+        self.delays: list[float | None] = []
 
     @classmethod
     def failing(cls, call: Callable[..., Awaitable[Any]]) -> "Model":
@@ -196,8 +199,10 @@ class Model:
                 )
             item.processed = True
             await cards.db.commit()
-            await crud.requeue_card_rebuild(
-                cards.db, cards.workspace, observer=cards.peer, observed=cards.peer
+            self.delays.append(
+                await crud.requeue_card_rebuild(
+                    cards.db, cards.workspace, observer=cards.peer, observed=cards.peer
+                )
             )
             await cards.db.commit()
             taken += 1
@@ -301,16 +306,43 @@ async def test_cards_are_left_alone_where_card_creation_is_off(
     assert await cards.rebuilds() == []
 
 
-async def test_a_card_is_cleared_but_not_rebuilt_where_dreams_are_off(
+async def test_a_card_nothing_recorded_stays_where_dreams_are_off(
     cards: Cards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings.DREAM, "ENABLED", False)
     target = await cards.conclusion()
     await cards.write([NAME])
 
+    assert (
+        await crud.count_cards_to_clear(
+            cards.db, cards.workspace, [(cards.peer, cards.peer)]
+        )
+        == 0
+    )
     await cards.delete(target)
 
-    assert (await cards.state()).card == []
+    state = await cards.state()
+    assert (state.card, state.epoch) == ([NAME], None)
+    assert await cards.rebuilds() == []
+
+
+async def test_a_recorded_card_is_cleared_but_not_rebuilt_where_dreams_are_off(
+    cards: Cards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings.DREAM, "ENABLED", False)
+    target = await cards.conclusion()
+    await cards.write([NAME, BRIEF], user_written=True)
+    await cards.write([NAME, BRIEF, ROLE])
+
+    assert (
+        await crud.count_cards_to_clear(
+            cards.db, cards.workspace, [(cards.peer, cards.peer)]
+        )
+        == 1
+    )
+    await cards.delete(target)
+
+    assert (await cards.state()).card == [NAME, BRIEF]
     assert await cards.rebuilds() == []
 
 
@@ -455,7 +487,10 @@ async def test_a_rebuild_that_fails_is_tried_three_times(cards: Cards) -> None:
     await cards.delete(target)
 
     down = AsyncMock(side_effect=RuntimeError("model down"))
-    assert await Model.failing(down).rebuild(cards) == 3
+    model = Model.failing(down)
+    assert await model.rebuild(cards) == 3
+    # Spaced out, so a short outage doesn't use them all; none after the last.
+    assert model.delays == [*REBUILD_RETRY_DELAYS, None]
 
     state = await cards.state()
     assert (state.card, state.rebuild_pending) == ([], True)
@@ -463,6 +498,22 @@ async def test_a_rebuild_that_fails_is_tried_three_times(cards: Cards) -> None:
     await cards.delete(await cards.conclusion())
     await Model([ROLE]).rebuild(cards)
     assert (await cards.state()).card == [ROLE]
+
+
+async def test_a_run_after_a_delete_does_not_wait(cards: Cards) -> None:
+    first, second = await cards.conclusion(), await cards.conclusion()
+    await cards.conclusion()
+    await cards.write([NAME, ROLE])
+    await cards.delete(first)
+
+    model = Model([NAME])
+
+    async def delete_second() -> None:
+        await cards.delete(second)
+
+    model.meanwhile = delete_second
+    assert await model.rebuild(cards) == 2
+    assert model.delays == [0.0, None]
 
 
 async def test_a_rebuild_that_fails_once_still_happens(cards: Cards) -> None:
