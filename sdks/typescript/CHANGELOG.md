@@ -5,6 +5,85 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `IngestStatus.dryRuns` (`honcho.ingestStatus()`): each source instance and whether its dry run is still on (`IngestSourceDryRun`), and `IngestEstimateSource.dryRun`. Empty and `false` from an older server, where every source shares one dry run
+- `honcho.outline()` returns a `WorkspaceOutline`: `content`, a short text map of the workspace's recently active peers, scopes and sessions to put in an agent's prompt, with `totals` and the same rows as data (`lastMessageAt` is a `Date`, missing when there are no messages). `outline({ full: true })` returns every one, with exact times. Needs a server with workspace outlines; an older one throws `NotFoundError` (#1792)
+- `held` on `honcho.ingestPeers()` lists only the peers with records held for review, and `IngestPeer.heldSince` says when each was held. `includeLinked` on `ingestSuggestions()` also lists open same-peer suggestions whose accounts are already one peer, which a server with this change leaves out by default. (#1773)
+- `since` and `until` on `honcho.ingestPeers()`, each a `Date` or an ISO 8601 string: each peer's `messages` counts only the records whose message is from that window, and the peers are ranked by that count. Needs a server with the window on `GET /ingest/peers` (#1759)
+- `derived` and `failed` in `(await honcho.ingestStatus()).records`: released records whose derivation finished, and those some of whose work failed; `queued` counts only those still in flight on a server that reports them. 0 from an older server (#1762)
+- `{ dryRun: true }` on `session.delete()`, `conclusions.delete()` and `honcho.deleteWorkspace()` deletes nothing and returns a `DeletionPreview`: how many sessions, messages and conclusions the delete would remove. A self-hosted server too old for `dry_run` would ignore it and delete, so the SDK first reads `/openapi.json` and throws if the option is missing, sending no delete
+
+### Changed
+
+- `ingestPeople()` is `ingestPeers()`, and `IngestPerson` / `IngestPersonResponse` are `IngestPeer` / `IngestPeerResponse`, calling `GET /ingest/peers`. `IngestStatus.people`, `peopleHeld` and `peopleNotModeled` are `peers`, `peersHeld` and `peersNotModeled`. Rename the calls when upgrading; ingest is experimental (#1759)
+- The ingest suggestion and decision kind `same_person` is `same_peer` (`IngestSuggestion.kind`, `IngestDecision.kind`, and the `kind` options that take it). Needs a server with migration `5ab7c3e19d42` (#1765)
+
+## [2.12.0] - 2026-12-14
+
+### Added
+
+- `asOf` on `peer.chat()`, `peer.chatStream()`, `honcho.chat()` and `honcho.chatStream()`: the time the question is asked from, a `Date` (sent as its ISO string) or an ISO 8601 string (sent as given). The answer treats its date as today, so "this week" or "the most recent" count back from it. A time without a timezone is UTC; omitted, it is the current time. It does not limit which messages or conclusions are read. `PeerChatParams` and `WorkspaceChatParams` gain `as_of` (#1710)
+- Ingest (experimental): an author or participant can carry `linkable: false` for an account that must never be linked with another one (a meeting room's voices), which the server still models. Needs a server that knows the field; an older one ignores it (#1711)
+- `failedWorkUnits` on queue status (and on each session's status): work units that ended in an error, which the server no longer counts as completed. It is 0 from a server that doesn't report it (#1702)
+- Ingest (experimental): `ingestDecisions({ recordId })` lists the decisions about the account that wrote one record, by the `recordId` an ingest result gave it, and `IngestDecisionAction` gains `'promoted'` and `'dropped'` (#1667)
+- Ingest (experimental): `ingestEstimate({ days, source, sourceInstance })` returns the tokens an import will derive, per source instance: the first import (`firstImport`) and tokens per month at each window's pace (`pace`), with `asOf` and `dryRun`. `ingestDerive` takes `{ source, sourceInstance, createdBefore }`, sent on every call of its loop; without them it releases everything, as before (#1703)
+- Ingest (experimental): `ingestRelease(peers)` and `ingestDiscard(peers)` write or drop the records of people held for review after the dry run, returning `IngestHoldResult`. `IngestStatus.records.held` and `.discarded`, `heldTokens`, `peopleHeld` and `IngestPerson.held` count them, and `IngestDecisionAction` gains `'released'` and `'discarded'`. The organizer configuration takes `holdNewAccounts` and `holdMinutes` (#1684)
+- Write receipts: `Message.receiptId` is the receipt of the background work the write that created the message queued, the same for every message of one write and null on messages read any other way. `session.getReceipt(receiptId)` reads it: an overall `status` (`pending`, `applied`, `failed` or `erased`) and one entry per representation and summary tier, each with its own status. `applied` means stored, not necessarily searchable yet. `session.waitForReceipt(receiptId, { timeout })` polls until the receipt is no longer `pending` and returns the last read on timeout (default 60 seconds) without throwing. New types `WriteReceipt` and `WriteReceiptEntry`. `receiptId` is null from servers that predate receipts (#1720)
+- Ingest (experimental): `peer.mergedInto` (and `PeerResponse.merged_into`) is the ID of the peer a link merged this one into, else undefined, and `peers({ excludeMerged: true })` leaves those peers out. Undefined on servers that predate it (#1691)
+
+## [2.11.0] - 2026-12-04
+
+### Added
+
+- Iterating a list page (`for await (const item of page)`, `page.toArray()`) reads every page after the first in cursor mode when the server sends `next_cursor`: each request seeks past the last row read and runs no count, so a long walk is faster and does not skip or repeat rows when the list changes during it. Servers that predate cursor mode are still walked by page number, and `getNextPage()` stays in offset mode. Requires Honcho v3.8.0+ for cursor mode (#1619)
+- `page.totalKind` says what `page.total` is: `'exact'`, `'estimate'` (a background count past the server's count limit), `'at_least'` or `'at_most'`. Display anything but `'exact'` as approximate. For older servers it is `'at_least'` past 100,000 and `'exact'` otherwise. `page.nextCursor` returns the cursor that reads the rest of the list. New types `TotalKind` and `CursorPageResponse` (#1619)
+- `honcho.experimentalFeatures()` lists the server's experimental features, each with its name, description and whether the server has it on. Needs no workspace. Requires a server with `GET /v3/experimental` (#1662)
+- Ingest suggestions (experimental): `ingestRefreshSuggestions()`, `ingestSuggestions()`, `ingestAcceptSuggestion()` and `ingestDismissSuggestion()` refresh, list, accept and dismiss the server's suggestions of which imported accounts are one person. A person on an ingest record takes `handle`, `aliases` (up to 10) and `email`, used only for suggestions. Requires Honcho v3.8.0+ (#1626)
+- Ingest (experimental): `ingestSuggestions({ kind })` lists one kind: `same_person`, `bot` (an account that looks like a bot its source didn't flag) or `noisy_session` (a session whose records come mostly from bots). `IngestSuggestion` gains `excluded`, `keeps` (the person accepting a same-person suggestion keeps) and `session`, and `IngestSuggestionCounts` gains `bots` and `noisySessions`. New types `IngestSuggestionKind` and `IngestSuggestionSession`. Accepting a bot or noisy-session suggestion with `ingestAcceptSuggestion()` stops modeling it (#1630)
+- Ingest (experimental): `ingestUndoSuggestion()` takes back a link the organizer applied or a person accepted during the dry run, and `ingestDecisions({ peer })` lists the workspace's decision log. Link and unlink results gain `movedRecords` and `sessions`, a suggestion's status can be `applied`, `organizer.apply` in the workspace configuration turns the organizer's own links off, and `organizer.modelEnabled` its model work. New types `IngestSuggestionStatus`, `IngestSuggestionUndone`, `IngestDecision` and `IngestDecisionAction` (#1630, #1670)
+
+## [2.10.0] - 2026-11-24
+
+### Added
+
+- Ingest (experimental): `auto: true` on the client creates its workspace as an auto workspace, and `ingest()` sends source records to it, validated and 100 per request, returning one result per record. `ingestDerive()` releases records sent with `derive: 'later'`, `ingestStatus()`, `ingestPeople()` and `ingestSessions()` show what an import became, and `ingestLink()`, `ingestUnlink()` and `ingestReset()` merge one person's accounts and start an import over. Requires Honcho v3.7.0+ (#1608)
+- `joinedAt` on a session-peer configuration (an ISO 8601 string) sets when a peer joined a session, in `honcho.session(id, { peers })`, `session.addPeers()`, `session.setPeers()` and `session.setPeerConfiguration()`. Set it when importing messages with their original dates: a search with `peer_perspective` only returns messages created at or after the peer's join time. Write-only, so `getPeerConfiguration()` does not return it. Requires Honcho v3.7.0+ (#1613)
+- `honcho.dreams()` takes `filters`, for example a `started_at` range. Requires Honcho v3.7.0+ (#1604)
+
+## [2.9.0] - 2026-11-05
+
+### Added
+
+- `honcho.dreams()` and `honcho.getDream()` read Representation History: the dream runs over a workspace's representations, newest first and filterable by `observed` and `observer`, and one run's created conclusions with their sources, removed conclusions, and peer-card change. `pruned_at` marks a run that retention cut down to the created conclusions that still exist. New types `DreamRun` and `DreamRunDetail`. Requires Honcho v3.6.0+ (#1542)
+
+## [2.8.0] - 2026-10-29
+
+### Added
+
+- `honcho.sessions()` takes `scope`, `inNoScope` and `includeScopes`. `scope` lists only that scope's sessions, `inNoScope: true` only sessions in no scope, and `includeScopes: true` sets `Session.scopes` (and `SessionResponse.scopes`) to the names of the scopes each listed session is in. Requires Honcho v3.5.0+ (#1477)
+- `honcho.scopes()` takes `filters` (e.g. `{ id: { icontains: 'sup' } }`, matching the scope name) and `includeSessionCount`. With `includeSessionCount: true`, `Scope.sessionCount` (and `ScopeResponse.session_count`) holds each listed scope's member session count. Requires Honcho v3.5.0+ (#1478)
+- `scope.removeSessions()` removes up to 100 sessions from a scope in one request. All-or-nothing if any session doesn't exist; sessions that aren't members are ignored. Requires Honcho v3.5.0+ (#1480)
+- `Conclusion.sourceMessageIds`: the messages the deriver cited as evidence for an explicit conclusion (Honcho v3.5.0+). Null for derived levels, and for conclusions recorded before citations existed until a later derivation of the same conclusion merges citations into them. Filter with `{ source_message_ids: { contains: '<message id>' } }` to find the conclusions that cite a message as evidence (#935)
+
+### Changed
+
+- `setConfiguration()` on the client replaces the whole workspace configuration (Honcho v3.5.0+), so `setConfiguration({})` clears explicit settings and uses system defaults; settings left out are removed (#1458)
+
+## [2.7.0] - 2026-10-20
+
+### Added
+
+- `uid` on `Peer`, `Session` and the `Honcho` client (the workspace), plus on `PeerResponse`, `SessionResponse` and `WorkspaceResponse`: the immutable identifier the server assigns, next to the client-chosen `id`. Set from any API response that returns the object, and `undefined` before the first fetch or against servers that don't return it (#1394)
+
+## [2.6.0] - 2026-10-07
+
+### Added
+
+- `customInstructions` on workspace and session configuration (the shared fallback) and on the `summary`, `dream`, and `peerCard` sections, plus a new `dialectic` section (`DialecticConfig`) with its own `customInstructions`. Requires Honcho v3.3.0+ (#1303)
+
 ## [2.5.1] - 2026-09-22
 
 ### Added

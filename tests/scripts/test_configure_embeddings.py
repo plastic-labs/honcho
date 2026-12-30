@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -53,6 +54,29 @@ async def _current_dims(db_engine: AsyncEngine) -> dict[str, int]:
             {"tables": ["documents", "message_embeddings"]},
         )
         return {row.table_name: row.typmod for row in result}
+
+
+@pytest_asyncio.fixture
+async def hnsw_indexes(db_engine: AsyncEngine) -> AsyncGenerator[set[str]]:
+    """The migrations' HNSW indexes, which the shared test database goes without."""
+    tables = {
+        "ix_documents_embedding_hnsw": "documents",
+        "ix_message_embeddings_embedding_hnsw": "message_embeddings",
+    }
+    async with db_engine.begin() as conn:
+        for index, table in tables.items():
+            await conn.execute(
+                text(
+                    f"CREATE INDEX {index} ON {table} USING hnsw"
+                    + " (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64)"
+                )
+            )
+    try:
+        yield set(tables)
+    finally:
+        async with db_engine.begin() as conn:
+            for index in tables:
+                await conn.execute(text(f"DROP INDEX IF EXISTS {index}"))
 
 
 async def _hnsw_indexes(db_engine: AsyncEngine) -> set[str]:
@@ -105,14 +129,12 @@ async def test_plan_raises_on_missing_column(db_engine: AsyncEngine) -> None:
 @pytest.mark.asyncio
 async def test_apply_alters_dims_and_recreates_hnsw_indexes(
     db_engine: AsyncEngine,
+    hnsw_indexes: set[str],
 ) -> None:
     # 768 is the canonical "small" dim used in non-1536 deployments and is
     # well below pgvector's 2000-dim HNSW limit.
     target = 768
     async with _restore_schema_to(db_engine, dim=1536):
-        before_indexes = await _hnsw_indexes(db_engine)
-        assert before_indexes, "test fixture should have HNSW indexes pre-alter"
-
         plan = await _build_pgvector_plan(db_engine, target_dim=target, schema="public")
         assert plan.needs_alter is True
         await _apply_pgvector_alter(db_engine, plan)
@@ -121,7 +143,7 @@ async def test_apply_alters_dims_and_recreates_hnsw_indexes(
         assert after_dims == {"documents": target, "message_embeddings": target}
 
         after_indexes = await _hnsw_indexes(db_engine)
-        assert after_indexes == before_indexes, (
+        assert after_indexes == hnsw_indexes, (
             "HNSW indexes should be recreated with the same names"
         )
 

@@ -64,16 +64,17 @@ async def dialectic_test_data(
     db_session.add(observed)
     await db_session.flush()
 
-    session = (
-        await crud.get_or_create_session(
-            db_session,
-            schemas.SessionCreate(
-                name=str(generate_nanoid()),
-                peers={observed.name: schemas.SessionPeerConfig(observe_me=True)},
-            ),
-            workspace.name,
-        )
-    ).resource
+    write_result = await crud.get_or_create_session(
+        db_session,
+        schemas.SessionCreate(
+            name=str(generate_nanoid()),
+            peers={observed.name: schemas.SessionPeerConfigInput(observe_me=True)},
+        ),
+        workspace.name,
+    )
+    await db_session.commit()
+    await write_result.post_commit()
+    session = write_result.resource
     db_session.add(
         models.Collection(
             workspace_name=workspace.name,
@@ -197,6 +198,33 @@ class TestPrefetchEvidence:
         built = evidence.build()
         assert {c.content for c in built.conclusions} >= {"User drinks coffee"}
         assert all(c.id for c in built.conclusions)
+
+    async def test_a_query_over_the_embedding_cap_still_prefetches(
+        self, dialectic_test_data: Any, mock_openai_embeddings: dict[str, Any]
+    ):
+        """A chat query may be longer than one embedding input; prefetch embeds its head."""
+        cap = 1000
+        embed = mock_openai_embeddings["embed"]
+        fits = embed.side_effect
+
+        def strict_embed(content: str) -> list[float]:
+            if len(content) > cap:
+                raise ValueError("over the embedding cap")
+            return fits(content)
+
+        embed.side_effect = strict_embed
+        mock_openai_embeddings["truncate_to_token_limit"].side_effect = (
+            lambda text: text[:cap]  # pyright: ignore[reportUnknownLambdaType]
+        )
+        evidence = EvidenceAccumulator()
+        agent = make_agent(dialectic_test_data, evidence)
+        query = "What does the user drink? " + "context " * 20_000
+
+        mock_llm_call = AsyncMock(return_value=make_llm_response())
+        with patch("src.dialectic.core.honcho_llm_call", new=mock_llm_call):
+            await agent.answer(query)
+
+        assert evidence.conclusions, "prefetch was skipped for a long query"
 
     async def test_records_nothing_when_the_prefetch_block_is_dropped(
         self, dialectic_test_data: Any, monkeypatch: pytest.MonkeyPatch
@@ -339,13 +367,14 @@ class TestScopedEvidence:
         self, dialectic_test_data: Any, db_session: AsyncSession
     ):
         _, observer, observed, session, _, documents = dialectic_test_data
-        other_session = (
-            await crud.get_or_create_session(
-                db_session,
-                schemas.SessionCreate(name=str(generate_nanoid())),
-                observer.workspace_name,
-            )
-        ).resource
+        write_result = await crud.get_or_create_session(
+            db_session,
+            schemas.SessionCreate(name=str(generate_nanoid())),
+            observer.workspace_name,
+        )
+        await db_session.commit()
+        await write_result.post_commit()
+        other_session = write_result.resource
         outsider = models.Document(
             workspace_name=observer.workspace_name,
             observer=observer.name,

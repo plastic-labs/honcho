@@ -79,9 +79,30 @@ const answer = await peer.chat(query, { reasoningLevel: "high" });
 ```
 </CodeGroup>
 
+## Asking From a Date
+
+Chat tells the agent today's date, so "this week" or "the most recent meeting" count back from now. When the workspace's data is from the past, or you're replaying a question someone asked earlier, pass `as_of`, the time the question is asked from. The agent treats its date as today. A time without a timezone is UTC. `as_of` doesn't limit which messages or conclusions chat reads. Workspace chat takes it too.
+
+<CodeGroup>
+```python Python
+from datetime import datetime, timezone
+
+answer = peer.chat(
+    "What did the user decide last week?",
+    as_of=datetime(2023, 5, 30, tzinfo=timezone.utc),
+)
+```
+
+```typescript TypeScript
+const answer = await peer.chat("What did the user decide last week?", {
+  asOf: new Date("2023-05-30T00:00:00Z"),
+});
+```
+</CodeGroup>
+
 ## Streaming Responses
 
-For longer answers, use streaming to get incremental responses:
+You can also receive the answer as a stream of text chunks:
 
 <CodeGroup>
 ```python Python
@@ -102,7 +123,7 @@ for await (const chunk of responseStream.iter_text()) {
 ```
 </CodeGroup>
 
-Streaming is useful for displaying real-time responses in chat interfaces or when asking complex questions that require longer answers.
+The agent gathers context before it answers, so the answer usually arrives as a single chunk once it finishes; only an answer synthesized at the tool-call limit streams as it is generated. See [Streaming Responses](/v3/documentation/features/advanced/streaming-response).
 
 ## Scoping to Sessions
 
@@ -194,8 +215,8 @@ Evidence is collated from what the agent read rather than reported by the model,
 ## Workspace Chat
 
 `honcho.chat()` asks a question of the whole workspace. There is no observer
-peer and no `target`: the agent orients itself with workspace stats and the
-most active peers, works out which peers are relevant to the question, and then
+peer and no `target`: the agent orients itself with the most recently active
+peers, works out which peers are relevant to the question, and then
 reads their memory pair by pair.
 
 ### When to Use It
@@ -287,8 +308,9 @@ Workspace chat does not accept `filters` or `target`.
 
 ### Streaming
 
-Use `chat_stream` / `chatStream` for incremental output. The stream yields text
-chunks; the REST endpoint sends `text/event-stream` when `stream` is `true`.
+Use `chat_stream` / `chatStream` to receive the answer as a stream. The stream
+yields text chunks (usually one, as for peer chat); the REST endpoint sends
+`text/event-stream` when `stream` is `true`.
 
 <CodeGroup>
 ```python Python
@@ -351,7 +373,7 @@ const result = raw ? JSON.parse(raw) : null;
 
 When you call `honcho.chat(query)`:
 
-1. Honcho prefetches an orientation overview: workspace stats, the most active peers, and their peer cards. This is a routing aid, not the corpus.
+1. Honcho prefetches an orientation overview: the most recently active peers and their peer cards or, when the query is limited to a set of sessions, the most recently active peers and sessions. This is a routing aid, not the corpus.
 2. The agent is required to make at least one tool call before answering, so the overview alone is never mistaken for the whole workspace.
 3. Message search runs workspace-wide and reveals which peers discussed a topic. Conclusion search stays pair-scoped: the agent names an `observer` and `observed` per call, and results come back attributed as `[observer->observed]`.
 4. The agent synthesizes a grounded answer, citing which peers the evidence came from.
@@ -375,7 +397,7 @@ rules.
 | `session` / `session_id` | Yes | Yes (message tools only) |
 | `scope` | Single name swaps the observer; a list is an allowlist | Always an allowlist, even a single name |
 | `filters` (session allowlist) | Yes | No |
-| `reasoning_level`, `response_format`, streaming | Yes | Yes |
+| `reasoning_level`, `response_format`, `as_of`, streaming | Yes | Yes |
 | Key required | Peer, workspace, or admin | Workspace or admin |
 | CLI / Explore UI | `honcho peer chat`, Explore Chat tab | API and SDK only |
 

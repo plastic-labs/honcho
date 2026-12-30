@@ -2,9 +2,10 @@
 Custom exceptions for the Honcho application.
 """
 
+import hashlib
 import json
 from dataclasses import dataclass
-from typing import Any, ClassVar, Literal, final
+from typing import Any, ClassVar, Literal, Self, final
 
 from src.config import settings
 
@@ -50,6 +51,11 @@ class HonchoException(Exception):
         self.detail = detail or self.detail
         self.status_code = status_code or self.status_code
         super().__init__(self.detail)
+
+    def effective_sentry_policy(self) -> SentryPolicy | None:
+        """The policy for this occurrence. Override when the disposition
+        depends on the instance rather than only the class."""
+        return self.sentry_policy
 
 
 @final
@@ -166,11 +172,133 @@ class VectorStoreError(HonchoException):
 
 
 @final
+class VectorNamespaceUnresolved(HonchoException):
+    """Raised when a tenant's vector-store namespace cannot be determined.
+
+    Deliberately NOT a ``VectorStoreError``. That type means "the backend is
+    having trouble, try again", and callers catch it to defer work to the
+    reconciler. This one means the tenant is not provisioned for vector storage
+    at all — retrying cannot fix it, and letting it be mistaken for a transient
+    fault is exactly how a tenant ends up with a silently empty corpus.
+    """
+
+    status_code = 500
+    detail = "Vector namespace could not be resolved for this tenant"
+
+
+@final
 class RepresentationSaveError(HonchoException):
     """Raised when every observer's representation save fails in a batch."""
 
     status_code: int = 500
     detail: str = "Representation save failed for all observers"
+
+
+class DegradedLLMResponseError(HonchoException):
+    """Raised when a structured response came back empty in a way that looks
+    degraded -- truncated or withheld by the provider -- rather than a model
+    that read the input and had nothing to say.
+
+    Raised from a ``validate_response`` hook inside the retried LLM call, so it
+    is retried and reaches the fallback model like a provider error. The message
+    carries the prompt's length and digest, never its text, so a repeat can be
+    correlated across workers without logging user content.
+    """
+
+    status_code: int = 500
+    detail: str = "Structured LLM response was empty and degraded"
+
+    # Raised only after the retry budget and the fallback are spent, so it is
+    # memory or a summary that did not get written: an error, not a client
+    # response. Each subclass gets its own fingerprint so the per-issue spike
+    # alert counts that failure's real rate instead of splitting it by stack.
+    sentry_policy: ClassVar[SentryPolicy | None] = SentryPolicy(
+        level="error", fingerprint="honcho-llm-degraded-empty-response"
+    )
+
+    def __init__(
+        self,
+        detail: str,
+        *,
+        parse_class: str,
+        prompt_bytes: int,
+        prompt_digest: str,
+    ) -> None:
+        super().__init__(detail)
+        self.parse_class: str = parse_class
+        self.prompt_bytes: int = prompt_bytes
+        self.prompt_digest: str = prompt_digest
+
+    @classmethod
+    def for_prompt(
+        cls,
+        prompt: str,
+        *,
+        parse_class: str,
+        finish_reasons: list[str],
+        output_tokens: int,
+    ) -> Self:
+        """Build the error from the prompt that was sent, keeping only its
+        length and a digest."""
+        encoded = prompt.encode("utf-8")
+        prompt_digest = hashlib.sha256(encoded).hexdigest()[:16]
+        return cls(
+            f"{cls.detail} (parse_class={parse_class}, "
+            + f"finish_reasons={finish_reasons}, output_tokens={output_tokens}, "
+            + f"prompt_bytes={len(encoded)}, prompt_sha256={prompt_digest})",
+            parse_class=parse_class,
+            prompt_bytes=len(encoded),
+            prompt_digest=prompt_digest,
+        )
+
+
+@final
+class EmptyRepresentationError(DegradedLLMResponseError):
+    """The deriver's structured response for a batch was empty and degraded."""
+
+    detail: str = "Deriver generated an empty representation"
+    sentry_policy: ClassVar[SentryPolicy | None] = SentryPolicy(
+        level="error", fingerprint="honcho-deriver-degraded-empty-representation"
+    )
+
+
+@final
+class EmptySummaryError(DegradedLLMResponseError):
+    """The summarizer's response was empty and degraded."""
+
+    detail: str = "Summarizer generated an empty summary"
+    sentry_policy: ClassVar[SentryPolicy | None] = SentryPolicy(
+        level="error", fingerprint="honcho-summary-degraded-empty-summary"
+    )
+
+    def effective_sentry_policy(self) -> SentryPolicy | None:
+        # A filtered summary is the provider refusing the session's content.
+        # That repeats at every boundary of the session and nothing on our side
+        # fixes it, so it is counted in summary_rejections instead of reported.
+        if self.parse_class == "content_filtered":
+            return None
+        return self.sentry_policy
+
+
+@final
+class WebhookTenantUnresolved(HonchoException):
+    """Raised when a webhook work unit has no tenant to attribute on a multi-tenant deployment."""
+
+    # region ai
+    # Deliberately terminal, not transient: ``is_retryable_error``
+    # (``src/utils/retryable_errors.py``) only recognizes DB and transport
+    # failures, so this -- like any other plain exception -- is non-retryable by
+    # default and the deriver burns the queue item to ``errored`` on the first
+    # attempt (``src/deriver/queue_manager.py``'s ``_handle_processing_error`` /
+    # ``mark_queue_item_as_errored``) instead of endlessly retrying a body that
+    # would only ever be rejected. ``QueueItem.tenant_id`` is stamped by every
+    # tenant-bound writer, so this should be unreachable in production; it
+    # exists so a future writer that forgets the stamp fails loudly instead of
+    # posting an unattributed event the control plane has no way to route.
+    # endregion
+
+    status_code = 422
+    detail = "Webhook work unit has no tenant on a multi-tenant deployment"
 
 
 @final
@@ -185,9 +313,9 @@ class UpstreamLLMError(HonchoException):
     status_code = 503
     detail = "Upstream language model provider is unavailable"
 
-    # The one HonchoException Sentry keeps. Every other Honcho error is the
-    # caller's to see in the response; an outage is ours to notice, and the
-    # deriver has no status-code metric to notice it in the way the API does.
+    # Kept by Sentry, unlike most Honcho errors: an outage is ours to notice,
+    # and the deriver has no status-code metric to notice it in the way the
+    # API does.
     # Reported at error level because the retry budget and the fallback chain
     # have both been spent by the time this escapes, so it is a sustained
     # outage rather than a blip -- and the fingerprint already keeps that to a
@@ -195,6 +323,47 @@ class UpstreamLLMError(HonchoException):
     sentry_policy: ClassVar[SentryPolicy | None] = SentryPolicy(
         level="error",
         fingerprint="honcho-upstream-llm-unavailable",
+    )
+
+
+@final
+class DeletionPreviewTimeoutError(HonchoException):
+    """Raised when counting what a delete would remove takes too long."""
+
+    status_code = 503
+    detail = "The deletion preview timed out. Nothing was deleted."
+
+
+@final
+class SearchTimeoutError(HonchoException):
+    """Raised when a message search exceeds ``DB.SEARCH_STATEMENT_TIMEOUT_MS``.
+
+    The database cancelled the statement, so the work stopped with the request
+    instead of running on after the caller gave up.
+    """
+
+    status_code = 504
+    detail = "Search timed out"
+
+    # Kept by Sentry: a search slow enough to hit the timeout means a query
+    # plan has gone wrong, which is ours to notice rather than the caller's.
+    sentry_policy: ClassVar[SentryPolicy | None] = SentryPolicy(
+        level="warning",
+        fingerprint="honcho-search-timeout",
+    )
+
+
+@final
+class StructuredResponseError(HonchoException):
+    """Raised when a chat answer still fails its ``response_format`` schema after
+    the retry budget and the fallback chain are spent."""
+
+    status_code = 422
+    detail = "The model's answer did not match the requested response_format"
+
+    sentry_policy: ClassVar[SentryPolicy | None] = SentryPolicy(
+        level="warning",
+        fingerprint="honcho-dialectic-structured-response-invalid",
     )
 
 

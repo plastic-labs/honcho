@@ -1,6 +1,6 @@
 ---
-title: "Architecture & Intuition"
-description: "Understanding Honcho's core concepts and data model."
+title: "How Honcho works: architecture and data model"
+description: "How Honcho is built: workspaces, peers, sessions and messages, and how background reasoning turns messages into conclusions that the chat and context endpoints retrieve."
 icon: "sitemap"
 sidebarTitle: "Architecture"
 ---
@@ -92,7 +92,7 @@ Honcho runs as two cooperating processes: an **API server** that handles request
 
 **Query path (Dialectic).** A `chat()` call spawns a Dialectic agent that answers your question by exploring memory--searching conclusions semantically, pulling supporting messages, and tracing a conclusion back to the premises it was drawn from--before synthesizing a grounded answer. This all happens inline during the request, since answering well is worth the latency that write-path reasoning is designed to avoid.
 
-The same agent runs in two shapes. `peer.chat()` is anchored to one (observer, observed) pair and prefetches the conclusions relevant to the query, so it can often answer from that context alone. `honcho.chat()` has no anchor peer: it prefetches workspace stats and the most active peers' cards as a routing aid, is required to search before answering, and then reads memory pair by pair with `[observer->observed]` attribution. See [Workspace Chat](/v3/documentation/features/chat#workspace-chat).
+The same agent runs in two shapes. `peer.chat()` is anchored to one (observer, observed) pair and prefetches the conclusions relevant to the query, so it can often answer from that context alone. `honcho.chat()` has no anchor peer: it prefetches the most recently active peers and their cards as a routing aid, is required to search before answering, and then reads memory pair by pair with `[observer->observed]` attribution. See [Workspace Chat](/v3/documentation/features/chat#workspace-chat).
 
 ## Configuration & Extensibility
 

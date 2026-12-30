@@ -6,8 +6,7 @@ from time import perf_counter
 
 from fastapi import APIRouter, Body, Depends, Path, Query, Response
 from fastapi.responses import StreamingResponse
-from fastapi_pagination import Page
-from fastapi_pagination.ext.sqlalchemy import apaginate
+from fastapi_pagination.bases import AbstractParams
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,8 +27,15 @@ from src.telemetry import prometheus_metrics
 from src.telemetry.events import EmbeddingCallPurpose, GetContextEvent, emit
 from src.utils.evidence import EvidenceAccumulator
 from src.utils.filter import MAX_SESSION_ALLOWLIST_ENTRIES, extract_session_allowlist
+from src.utils.pagination import (
+    CursorPage,
+    Page,
+    paginate_offset_or_cursor,
+    pagination_params,
+)
 from src.utils.schema_conversion import json_response_schema_to_pydantic
 from src.utils.scopes import (
+    bind_scope_key,
     is_scope_peer,
     is_scope_peer_name,
     validate_no_scope_peer_names,
@@ -80,7 +86,7 @@ async def _resolve_scope_option(
 
 @router.post(
     "/list",
-    response_model=Page[schemas.Peer],
+    response_model=Page[schemas.Peer] | CursorPage[schemas.Peer],
     dependencies=[Depends(require_auth(workspace_name="workspace_id"))],
 )
 async def get_peers(
@@ -89,12 +95,14 @@ async def get_peers(
         None, description="Filtering options for the peers list"
     ),
     reverse: bool = Query(False, description="Whether to reverse the order of results"),
+    params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
 ):
     """Get all Peers for a Workspace, paginated with optional filters.
 
     Scope peers are excluded by default; set `kind` to "scope" for scope peers
-    only, or "all" for everything.
+    only, or "all" for everything. Set `exclude_merged` to leave out peers
+    linked into another peer.
     """
     filter_param = None
     if options and hasattr(options, "filters"):
@@ -102,14 +110,16 @@ async def get_peers(
         if filter_param == {}:
             filter_param = None
 
-    return await apaginate(
+    return await paginate_offset_or_cursor(
         db,
         await crud.get_peers(
             workspace_name=workspace_id,
             filters=filter_param,
             reverse=reverse,
             kind=options.kind if options else None,
+            exclude_merged=options.exclude_merged if options else False,
         ),
+        params,
     )
 
 
@@ -198,7 +208,7 @@ async def update_peer(
 
 @router.post(
     "/{peer_id}/sessions",
-    response_model=Page[schemas.Session],
+    response_model=Page[schemas.Session] | CursorPage[schemas.Session],
     dependencies=[
         Depends(require_auth(workspace_name="workspace_id", peer_name="peer_id"))
     ],
@@ -210,9 +220,26 @@ async def get_sessions_for_peer(
         None, description="Filtering options for the sessions list"
     ),
     reverse: bool = Query(False, description="Whether to reverse the order of results"),
+    params: AbstractParams = Depends(pagination_params),
     db: AsyncSession = read_db,
 ):
-    """Get all Sessions for a Peer, paginated with optional filters."""
+    """Get all Sessions for a Peer, paginated with optional filters.
+
+    Returns 422 if the peer is a scope; list a scope's sessions with
+    `POST /workspaces/{workspace_id}/scopes/{scope_id}/sessions/list` instead.
+    """
+    # Scope peers are hidden wherever peers are listed, so their name is refused
+    # here too and the scopes facade is the way in. Flag-based: a reserved name
+    # that does not exist lists no sessions, as any absent peer does, and a
+    # legacy peer merely occupying the namespace keeps its sessions.
+    if is_scope_peer_name(peer_id):
+        await crud.reject_scope_peers(
+            db,
+            workspace_id,
+            [peer_id],
+            action="List a scope's sessions through the scopes routes instead.",
+        )
+
     filter_param = None
 
     if options and hasattr(options, "filters"):
@@ -220,7 +247,7 @@ async def get_sessions_for_peer(
         if filter_param == {}:
             filter_param = None
 
-    return await apaginate(
+    return await paginate_offset_or_cursor(
         db,
         await crud.get_sessions_for_peer(
             workspace_name=workspace_id,
@@ -228,6 +255,7 @@ async def get_sessions_for_peer(
             filters=filter_param,
             reverse=reverse,
         ),
+        params,
     )
 
 
@@ -250,13 +278,16 @@ async def chat(
     peer_id: str = Path(...),
     options: schemas.DialecticOptions = Body(...),
     jwt_params: JWTParams = Depends(
-        require_auth(workspace_name="workspace_id", peer_name="peer_id")
+        require_auth(
+            workspace_name="workspace_id", peer_name="peer_id", allow_scope=True
+        )
     ),
 ):
     """
     Query a Peer's representation using natural language. Performs agentic search and reasoning to comprehensively
     answer the query based on all latent knowledge gathered about the peer from their messages and conclusions.
     """
+    options.scope = bind_scope_key(options.scope, jwt_params)
     # Scope peers are never observed, so no representation of them exists to
     # query. Covers the path-level observer too: a scope `peer_id` no longer
     # errors out downstream now that crud.get_peer takes a plain name, and
@@ -386,6 +417,7 @@ async def chat(
                     session_allowlist=session_allowlist,
                     response_model=response_model,
                     evidence=evidence,
+                    as_of=options.as_of,
                 ),
                 evidence,
             ),
@@ -405,6 +437,7 @@ async def chat(
         session_allowlist=session_allowlist,
         response_model=response_model,
         evidence=evidence,
+        as_of=options.as_of,
     )
 
     # Prometheus metrics
@@ -431,7 +464,9 @@ async def get_representation(
         ..., description="Options for getting the peer representation"
     ),
     jwt_params: JWTParams = Depends(
-        require_auth(workspace_name="workspace_id", peer_name="peer_id")
+        require_auth(
+            workspace_name="workspace_id", peer_name="peer_id", allow_scope=True
+        )
     ),
 ):
     """Get a curated subset of a Peer's Representation. A Representation is always a subset of the total
@@ -442,6 +477,7 @@ async def get_representation(
     If a target is provided, we get the Representation of the target from the perspective of the Peer.
     If no target is provided, we get the omniscient Honcho Representation of the Peer.
     """
+    options.scope = bind_scope_key(options.scope, jwt_params)
     # Fast-fail before any embedding work. Same guard as the authoritative one
     # below, so a reserved name is refused here rather than after paying for an
     # embedding; the check is repeated at the read because this session closes and
@@ -593,7 +629,28 @@ async def get_peer_card(
 
     Returns the peer card that the observer peer has for the target peer if it exists.
     If no target is specified, returns the observer's own peer card.
+
+    Returns 422 if the observer or the target is a scope; read a peer's card
+    from a scope's perspective with the `scope` option on session context.
     """
+    # Same guard as peer context, which returns this card alongside the
+    # representation: scope peers are hidden wherever peers are named, and the
+    # `scope` option is the way to read from a scope's perspective. Strict
+    # variant, so a reserved name that does not exist yet is refused too.
+    scope_candidates = [
+        n for n in (peer_id, target) if n is not None and is_scope_peer_name(n)
+    ]
+    if scope_candidates:
+        await crud.reject_scope_observed(
+            db,
+            workspace_id,
+            scope_candidates,
+            action=(
+                "Read a scoped peer card with the `scope` option on session "
+                "context instead."
+            ),
+        )
+
     # If no target specified, get the observer's own card
     observed = target if target is not None else peer_id
 
@@ -625,7 +682,9 @@ async def set_peer_card(
     """Set a peer card for a specific peer relationship.
 
     Sets the peer card that the observer peer has for the target peer.
-    If no target is specified, sets the observer's own peer card.
+    If no target is specified, sets the observer's own peer card. The cards
+    dreams recorded for this pair in Representation History are deleted, so
+    text the new card replaces is no longer readable there.
     """
     # If no target specified, set the observer's own card
     observed = target if target is not None else peer_id
@@ -634,13 +693,16 @@ async def set_peer_card(
     # JSONB write, so the Dreamer and agent-tool paths are covered too. Nothing
     # expensive happens between here and there, so a duplicate early check would
     # only cost an extra query.
-    await crud.set_peer_card(
+    card_write = await crud.set_peer_card(
         db,
         workspace_id,
         peer_card=peer_card_data.peer_card,
         observer=peer_id,
         observed=observed,
+        erase_history=True,
     )
+    await db.commit()
+    await card_write.post_commit()
 
     return schemas.PeerCardResponse(peer_card=peer_card_data.peer_card)
 

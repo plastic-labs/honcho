@@ -4,12 +4,21 @@ Covers workspace, session, and message-level configuration as well as
 the fully-resolved variants used at runtime.
 """
 
+import datetime
 from enum import Enum
 from typing import Annotated, Any, Self, cast
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from src.config import settings
+from src.utils.sanitization import strip_nul
 from src.utils.tokens import estimate_tokens
 
 
@@ -126,14 +135,36 @@ class DialecticConfiguration(BaseModel):
     )
 
 
-class WorkspaceConfiguration(BaseModel):
-    """
-    The set of options that can be in a workspace DB-level configuration dictionary.
+class OrganizerConfiguration(BaseModel):
+    model_enabled: bool | None = Field(
+        default=None,
+        description="Whether the organizer works out who is who in an auto workspace past the identity rules (experimental): one model call reads the workspace's accounts and groups the ones that are one person. `false` leaves it to the rules. Unset follows the server's setting, on by default.",
+    )
+    apply: bool | None = Field(
+        default=None,
+        description="Whether the organizer links two accounts it is confident are one person (a `high` `same_peer` suggestion) on its own during the dry run, instead of waiting for a person. Each one can be undone, and a dismissed suggestion is never applied. `false` leaves every suggestion for a person. Unset means `true`.",
+    )
+    hold_new_accounts: bool | None = Field(
+        default=None,
+        description="Whether records from an account first seen after the dry run wait for review (experimental): they stay out of memory until the account is linked into a person, released, or discarded. The organizer links an account it is confident about and releases one that matches no one after `hold_minutes`. `false` writes them right away. Unset follows the server's setting, on by default.",
+    )
+    hold_minutes: int | None = Field(
+        default=None,
+        ge=0,
+        description="How long a held account that matches no one waits before the organizer releases it as a new person (experimental). Unset follows the server's setting, 60 by default.",
+    )
 
-    All fields are optional. Session-level configuration overrides workspace-level configuration, which overrides global configuration.
-    """
+
+class _SharedConfiguration(BaseModel):
+    """The options a workspace and a session configuration share."""
 
     model_config = ConfigDict(extra="allow")  # pyright: ignore
+
+    # Extra keys are allowed and stored as JSONB, which rejects NUL anywhere
+    @model_validator(mode="before")
+    @classmethod
+    def _strip_nul(cls, data: Any) -> Any:
+        return strip_nul(data)
 
     custom_instructions: CustomInstructions = Field(
         default=None,
@@ -161,7 +192,20 @@ class WorkspaceConfiguration(BaseModel):
     )
 
 
-class SessionConfiguration(WorkspaceConfiguration):
+class WorkspaceConfiguration(_SharedConfiguration):
+    """
+    The set of options that can be in a workspace DB-level configuration dictionary.
+
+    All fields are optional. Session-level configuration overrides workspace-level configuration, which overrides global configuration.
+    """
+
+    organizer: OrganizerConfiguration | None = Field(
+        default=None,
+        description="Configuration for the auto-workspace organizer (experimental). Workspace-level only.",
+    )
+
+
+class SessionConfiguration(_SharedConfiguration):
     """
     The set of options that can be in a session DB-level configuration dictionary.
 
@@ -177,6 +221,27 @@ class MessageConfiguration(BaseModel):
 
     All fields are optional. Message-level configuration overrides all other configurations.
     """
+
+    @model_validator(mode="before")
+    @classmethod
+    def _strip_nul(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        # Both models ignore extras. Do not recursively sanitize values that
+        # will be discarded: a deeply nested unknown field must stay harmless.
+        fields = {
+            strip_nul(k): v
+            for k, v in cast(dict[str, Any], data).items()
+            if strip_nul(k) in cls.model_fields
+        }
+        reasoning = fields.get("reasoning")
+        if isinstance(reasoning, dict):
+            fields["reasoning"] = {
+                strip_nul(k): strip_nul(v) if isinstance(v, str) else v
+                for k, v in cast(dict[str, Any], reasoning).items()
+                if strip_nul(k) in ReasoningConfiguration.model_fields
+            }
+        return fields
 
     reasoning: ReasoningConfiguration | None = Field(
         default=None,
@@ -245,6 +310,9 @@ class ResolvedConfiguration(BaseModel):
         return config
 
 
+_JOINED_AT_SKEW = datetime.timedelta(minutes=5)
+
+
 class PeerConfig(BaseModel):
     # TODO: Update description - should say "Whether honcho forms a representation of the peer itself"
     observe_me: bool | None = Field(
@@ -259,3 +327,42 @@ class SessionPeerConfig(PeerConfig):
         default=None,
         description="Whether this peer should form a session-level theory-of-mind representation of other peers in the session",
     )
+
+
+class SessionPeerConfigInput(SessionPeerConfig):
+    """A session-peer configuration as a request sends it.
+
+    Adds ``joined_at``, which is write-only: it is a property of the membership
+    row, not of the configuration, so ``SessionPeerConfig`` (what is stored and
+    returned) does not have it.
+    """
+
+    # exclude=True keeps it out of the model_dump() that writes the stored
+    # configuration JSONB.
+    joined_at: datetime.datetime | None = Field(
+        default=None,
+        exclude=True,
+        description=(
+            "When this peer joined the session; defaults to now for a new "
+            "membership. Write-only. Set it when importing "
+            "historical messages: peer_perspective search only returns messages "
+            "created at or after the peer's join time. If the peer is already in "
+            "the session, its join time is changed to this value. A timestamp "
+            "without a timezone is read as UTC. A time more than five minutes in "
+            "the future is rejected."
+        ),
+    )
+
+    @field_validator("joined_at", mode="after")
+    @classmethod
+    def _joined_at_utc(cls, v: datetime.datetime | None) -> datetime.datetime | None:
+        if v is None:
+            return v
+        # The column is timestamptz; asyncpg rejects a naive datetime.
+        if v.tzinfo is None:
+            v = v.replace(tzinfo=datetime.UTC)
+        # A future join time would hide every message until then. The leeway
+        # absorbs clock skew for a client that sends its own "now".
+        if v > datetime.datetime.now(datetime.UTC) + _JOINED_AT_SKEW:
+            raise ValueError("joined_at must not be in the future")
+        return v

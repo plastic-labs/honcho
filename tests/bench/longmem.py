@@ -295,7 +295,7 @@ class LongMemEvalRunner(BaseRunner[TestResult]):
             # Add messages in batches
             for i in range(0, len(all_messages), 100):
                 batch = all_messages[i : i + 100]
-                await ctx.session.aio.add_messages(batch)
+                await ctx.add_messages(ctx.session, batch)
 
             total_messages = len(all_messages)
         else:
@@ -375,7 +375,7 @@ class LongMemEvalRunner(BaseRunner[TestResult]):
 
                 for i in range(0, len(honcho_messages), 100):
                     batch = honcho_messages[i : i + 100]
-                    await session.aio.add_messages(batch)
+                    await ctx.add_messages(session, batch)
 
                 total_messages += len(honcho_messages)
 
@@ -427,6 +427,11 @@ class LongMemEvalRunner(BaseRunner[TestResult]):
 
         question_with_date = (
             f"[{question_date}] {question}" if question_date else question
+        )
+        # Chat counts "last week" back from as_of, so it must be the dataset's
+        # question date, not the day the bench runs.
+        question_as_of = (
+            parse_longmemeval_date(question_date) if question_date else None
         )
         is_assistant_type = question_type == "single-session-assistant"
 
@@ -483,6 +488,7 @@ class LongMemEvalRunner(BaseRunner[TestResult]):
                 actual_response = await peer.aio.chat(
                     question_with_date,
                     reasoning_level=self.config.reasoning_level,
+                    as_of=question_as_of,
                 )
                 actual_response = (
                     actual_response if isinstance(actual_response, str) else ""

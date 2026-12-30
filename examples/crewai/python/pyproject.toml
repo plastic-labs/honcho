@@ -6,10 +6,10 @@ readme = "README.md"
 requires-python = ">=3.10,<3.14"
 license = {text = "AGPL-3.0-or-later"}
 authors = [
-    {name = "Plastic Labs", email = "hello@plasticlabs.ai"}
+    {name = "Plastic Labs", email = "support@honcho.dev"}
 ]
 maintainers = [
-    {name = "Plastic Labs", email = "hello@plasticlabs.ai"}
+    {name = "Plastic Labs", email = "support@honcho.dev"}
 ]
 keywords = [
     "honcho",
@@ -45,6 +45,11 @@ Documentation = "https://honcho.dev/docs/v3/integrations/crewai"
 Repository = "https://github.com/plastic-labs/honcho"
 "Bug Tracker" = "https://github.com/plastic-labs/honcho/issues"
 Changelog = "https://github.com/plastic-labs/honcho/blob/main/CHANGELOG.md"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+]
 
 [build-system]
 requires = ["setuptools>=68", "wheel"]

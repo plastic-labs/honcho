@@ -13,7 +13,7 @@ Asserts that:
 # endregion
 
 from collections.abc import Iterator
-from typing import cast
+from typing import Literal, cast, get_args
 from uuid import uuid4
 
 import pytest
@@ -21,16 +21,21 @@ from prometheus_client import REGISTRY
 
 from src.config import REASONING_LEVELS, settings
 from src.dreamer.specialists import BaseSpecialist
+from src.schemas.api import IngestRejectionReason
 from src.telemetry.events import ALL_EVENT_TYPES, HIGH_VOLUME_EVENT_TYPES
 from src.telemetry.events.base import BaseEvent
 from src.telemetry.prometheus.metrics import (
     _DERIVER_TOKEN_COMBOS_BY_TASK,  # pyright: ignore[reportPrivateUsage]
+    SUMMARY_REJECTION_CONTENT_FILTERED,
+    SUMMARY_REJECTION_DEGENERATE,
     DeriverComponents,
     DeriverTaskTypes,
     DialecticComponents,
+    PaginationShimOutcomes,
     TokenTypes,
     prometheus_metrics,
 )
+from src.telemetry.tenant import TENANTLESS_CATEGORIES
 from src.utils.types import walk_subclasses
 
 
@@ -55,14 +60,56 @@ def metrics_enabled(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     yield ns
 
 
+# The seven TenantScopedCounter metrics (`_total` names). `TenantScopedCounter.labels()`
+# always injects `tenant_id` -- "" when MULTI_TENANT is off or nothing is bound --
+# beside `namespace`. Prometheus treats an empty label value as
+# equivalent to an absent one, but the prometheus_client REGISTRY does not: it keeps
+# the child series keyed on the literal empty string. An exact-match
+# `REGISTRY.get_sample_value` lookup that omits `tenant_id` therefore misses the
+# series and reads back None even though `.labels()` created it.
+_TENANT_SCOPED_COUNTER_NAMES = frozenset(
+    {
+        "messages_created_total",
+        "dialectic_calls_total",
+        "deriver_queue_items_processed_total",
+        "deriver_tokens_processed_total",
+        "dialectic_tokens_processed_total",
+        "dreamer_tokens_processed_total",
+        "organizer_tokens_processed_total",
+    }
+)
+
+
+def test_tenant_scoped_counter_names_match_the_declared_counters():
+    """_TENANT_SCOPED_COUNTER_NAMES must equal every TenantScopedCounter in metrics.py.
+
+    If this fails, a TenantScopedCounter was added or renamed without updating the
+    set above, and ``sample()`` would silently stop defaulting ``tenant_id=""`` for
+    it — a zero-init assertion would then read None instead of 0.0.
+    """
+    from src.telemetry.prometheus import metrics as metrics_module
+    from src.telemetry.prometheus.metrics import TenantScopedCounter
+
+    declared = {
+        f"{counter._name}_total"  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
+        for counter in vars(metrics_module).values()
+        if isinstance(counter, TenantScopedCounter)
+    }
+    assert declared == _TENANT_SCOPED_COUNTER_NAMES
+
+
 def sample(name: str, **labels: str) -> float | None:
     """Value of a series if it exists, else None. Never materializes it.
 
     Resolves the namespace from settings, so it always reads the unique one the
-    active test pinned.
+    active test pinned. For the tenant-scoped counters, defaults `tenant_id` to ""
+    (see `_TENANT_SCOPED_COUNTER_NAMES` above) unless the caller already supplied one.
     """
     ns = cast(str, settings.METRICS.NAMESPACE)
-    return REGISTRY.get_sample_value(name, {"namespace": ns, **labels})
+    full_labels: dict[str, str] = {"namespace": ns, **labels}
+    if name in _TENANT_SCOPED_COUNTER_NAMES:
+        full_labels.setdefault("tenant_id", "")
+    return REGISTRY.get_sample_value(name, full_labels)
 
 
 # ---------------------------------------------------------------------------
@@ -138,10 +185,10 @@ _API_DERIVER_METRIC_GAUGES = (
     "deriver_queue_items_pending",
     "deriver_queue_oldest_pending_age_seconds",
     "dreams_due",
+    "message_embeddings_pending",
     "message_embeddings_pending_due",
+    "ingest_records_pending",
 )
-
-_SHARED_DERIVER_METRIC_GAUGES = ("message_embeddings_pending",)
 
 
 # ---------------------------------------------------------------------------
@@ -159,6 +206,14 @@ def test_api_init_materializes_event_type_children():
 
 
 @pytest.mark.usefixtures("metrics_enabled")
+def test_a_graph_request_refused_as_busy_is_counted():
+    prometheus_metrics.initialize_bounded_metrics(instance_type="api")
+    prometheus_metrics.record_graph_busy()
+    prometheus_metrics.record_graph_busy()
+    assert sample("graph_busy_total") == 2.0
+
+
+@pytest.mark.usefixtures("metrics_enabled")
 def test_api_init_materializes_dialectic_and_embed():
     prometheus_metrics.initialize_bounded_metrics(instance_type="api")
     for token_type in TokenTypes:
@@ -173,9 +228,26 @@ def test_api_init_materializes_dialectic_and_embed():
                 is not None
             )
     assert sample("embed_now_tasks_shed_total") is not None
+    assert sample("graph_busy_total") == 0.0
     assert sample("embed_now_tasks_in_flight") == 0.0  # gauge, explicit .set(0)
-    for gauge in (*_API_DERIVER_METRIC_GAUGES, *_SHARED_DERIVER_METRIC_GAUGES):
+    for gauge in _API_DERIVER_METRIC_GAUGES:
         assert sample(gauge) == 0.0, f"{gauge} was not zero-initialized"
+
+
+@pytest.mark.usefixtures("metrics_enabled")
+def test_api_init_materializes_every_ingest_outcome():
+    """Each outcome, and each rejection reason, exists at 0 on the API process."""
+    prometheus_metrics.initialize_bounded_metrics(instance_type="api")
+    assert sample("ingest_records_total", outcome="created", reason="") == 0.0
+    assert sample("ingest_records_total", outcome="duplicate", reason="") == 0.0
+    for reason in get_args(IngestRejectionReason):
+        assert sample("ingest_records_total", outcome="rejected", reason=reason) == 0.0
+
+
+@pytest.mark.usefixtures("metrics_enabled")
+def test_deriver_init_does_not_touch_ingest_records():
+    prometheus_metrics.initialize_bounded_metrics(instance_type="deriver")
+    assert sample("ingest_records_total", outcome="created", reason="") is None
 
 
 @pytest.mark.usefixtures("metrics_enabled")
@@ -227,7 +299,19 @@ def test_deriver_init_materializes_token_and_backlog():
             )
             is not None
         ), f"specialist {specialist_name!r} was not zero-initialized"
-    assert sample("message_embeddings_pending") == 0.0  # gauge zero-init
+    for summary_type in ("short", "long"):
+        for reason in (
+            SUMMARY_REJECTION_DEGENERATE,
+            SUMMARY_REJECTION_CONTENT_FILTERED,
+        ):
+            assert (
+                sample(
+                    "summary_rejections_total",
+                    summary_type=summary_type,
+                    reason=reason,
+                )
+                is not None
+            )
 
 
 @pytest.mark.usefixtures("metrics_enabled")
@@ -324,10 +408,28 @@ def test_deriver_init_does_not_touch_api_counters():
     assert before == after
     # the API-process embed_now counters are equally off-limits
     assert sample("embed_now_tasks_shed_total") is None
+    assert sample("graph_busy_total") is None
     assert sample("embed_now_tasks_in_flight") is None
     # so are the deriver-work gauges: the deriver never measures its own backlog
     for gauge in _API_DERIVER_METRIC_GAUGES:
         assert sample(gauge) is None, f"{gauge} must be API-only"
+
+
+@pytest.mark.usefixtures("metrics_enabled")
+@pytest.mark.parametrize("scheduler", ["api", "deriver"])
+@pytest.mark.parametrize("instance_type", ["api", "deriver"])
+def test_backfill_pending_zero_init_follows_scheduler(
+    monkeypatch: pytest.MonkeyPatch, scheduler: str, instance_type: str
+):
+    """Only the process running the reconciler scheduler refreshes the gauge."""
+    from src.reconciler.backfill import BACKFILLS
+
+    monkeypatch.setattr("src.config.settings.DERIVER.SCHEDULER", scheduler)
+    prometheus_metrics.initialize_bounded_metrics(instance_type=instance_type)
+    expected = 0.0 if scheduler == instance_type else None
+    assert BACKFILLS
+    for name in BACKFILLS:
+        assert sample("backfill_pending", task=name) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -373,3 +475,158 @@ def test_init_noop_when_metrics_disabled(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("src.config.settings.METRICS.NAMESPACE", unique_ns("disabled"))
     prometheus_metrics.initialize_bounded_metrics(instance_type="api")
     assert sample("telemetry_events_emitted_total", type="message.created") is None
+
+
+# ---------------------------------------------------------------------------
+# telemetry_events_untenanted: drift guard against TENANTLESS_CATEGORIES
+# ---------------------------------------------------------------------------
+
+
+def _reconciliation_event_types() -> set[str]:
+    return {
+        event_type
+        for cls in walk_subclasses(BaseEvent)
+        if cls.category() in TENANTLESS_CATEGORIES
+        and (event_type := getattr(cls, "_event_type", None)) is not None
+    }
+
+
+@pytest.mark.usefixtures("metrics_enabled")
+def test_api_init_materializes_untenanted_for_every_non_reconciliation_event_type(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Flag-on, telemetry_events_untenanted is zero-inited for every BaseEvent subclass whose
+    category is not in TENANTLESS_CATEGORIES, and NOT for the reconciliation types --
+    a permanently-0 series for an event that can never increment it would be exactly
+    the fabrication initialize_bounded_metrics's docstring rules out. Fails if a new
+    BaseEvent subclass or a TENANTLESS_CATEGORIES change falls out of sync with the
+    initializer."""
+    monkeypatch.setattr("src.config.settings.MULTI_TENANT", True)
+    prometheus_metrics.initialize_bounded_metrics(instance_type="api")
+    reconciliation_types = _reconciliation_event_types()
+    assert reconciliation_types, (
+        "fixture assumption: at least one tenant-less type exists"
+    )
+    for event_type in ALL_EVENT_TYPES:
+        value = sample("telemetry_events_untenanted_total", type=event_type)
+        if event_type in reconciliation_types:
+            assert value is None, f"{event_type} is tenant-less and must stay absent"
+        else:
+            assert value is not None, f"{event_type} should be zero-inited"
+
+
+@pytest.mark.usefixtures("metrics_enabled")
+def test_deriver_init_materializes_untenanted_for_every_non_reconciliation_event_type(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The same drift guard as the api-process test above, for the deriver process --
+    the untenanted zero-init runs in the "common" section of initialize_bounded_metrics,
+    shared by both instance types."""
+    monkeypatch.setattr("src.config.settings.MULTI_TENANT", True)
+    prometheus_metrics.initialize_bounded_metrics(instance_type="deriver")
+    reconciliation_types = _reconciliation_event_types()
+    for event_type in ALL_EVENT_TYPES:
+        value = sample("telemetry_events_untenanted_total", type=event_type)
+        if event_type in reconciliation_types:
+            assert value is None, f"{event_type} is tenant-less and must stay absent"
+        else:
+            assert value is not None, f"{event_type} should be zero-inited"
+
+
+@pytest.mark.usefixtures("metrics_enabled")
+@pytest.mark.parametrize("instance_type", ["api", "deriver"])
+def test_flag_off_init_materializes_no_untenanted_series(
+    monkeypatch: pytest.MonkeyPatch, instance_type: Literal["api", "deriver"]
+):
+    """Flag-off the counter can never increment (the emitter only records under
+    MULTI_TENANT), so a self-host or dedicated instance must not carry a
+    permanently-0 series per event type."""
+    monkeypatch.setattr("src.config.settings.MULTI_TENANT", False)
+    prometheus_metrics.initialize_bounded_metrics(instance_type=instance_type)
+    for event_type in ALL_EVENT_TYPES:
+        assert sample("telemetry_events_untenanted_total", type=event_type) is None
+
+
+# ---------------------------------------------------------------------------
+# Tenant-scoped zero-init is flag-independent
+# ---------------------------------------------------------------------------
+
+
+def test_tenant_scoped_zero_init_is_identical_regardless_of_multi_tenant_flag(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """initialize_bounded_metrics always runs before any request or work unit binds
+    a tenant, so TenantScopedCounter.labels() reads current_tenant_id() with nothing
+    bound -- None -- whether MULTI_TENANT is True or False at init time. The
+    zero-init series for a tenant-scoped counter must therefore carry the same
+    tenant_id="" both ways, never a "true"/"false"-flavored label."""
+    for flag in (True, False):
+        ns = unique_ns(f"flag_parity_{flag}")
+        monkeypatch.setattr(settings.METRICS, "ENABLED", True)
+        monkeypatch.setattr(settings.METRICS, "NAMESPACE", ns)
+        monkeypatch.setattr(settings, "MULTI_TENANT", flag)
+        prometheus_metrics.initialize_bounded_metrics(instance_type="api")
+        for token_type in TokenTypes:
+            for level in REASONING_LEVELS:
+                value = REGISTRY.get_sample_value(
+                    "dialectic_tokens_processed_total",
+                    {
+                        "namespace": ns,
+                        "tenant_id": "",
+                        "token_type": token_type.value,
+                        "component": DialecticComponents.TOTAL.value,
+                        "reasoning_level": level,
+                    },
+                )
+                assert value == 0.0, (
+                    f"MULTI_TENANT={flag}: missing tenant_id='' zero-init for "
+                    f"{token_type.value}/{level}"
+                )
+
+
+# ---------------------------------------------------------------------------
+# Pagination offset shim
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("metrics_enabled")
+@pytest.mark.parametrize(
+    ("instance_type", "cache_enabled", "shim", "materialized"),
+    [
+        ("api", True, True, True),
+        ("api", False, True, False),  # the shim only runs with the cache on
+        ("api", True, False, False),  # ... and the flag on
+        ("deriver", True, True, False),  # the deriver serves no list routes
+    ],
+)
+def test_pagination_offset_shim_init_follows_where_it_can_run(
+    monkeypatch: pytest.MonkeyPatch,
+    instance_type: str,
+    cache_enabled: bool,
+    shim: bool,
+    materialized: bool,
+):
+    monkeypatch.setattr(settings.CACHE, "ENABLED", cache_enabled)
+    monkeypatch.setattr(settings.CACHE, "PAGINATION_OFFSET_SHIM", shim)
+    prometheus_metrics.initialize_bounded_metrics(instance_type=instance_type)
+    for outcome in PaginationShimOutcomes:
+        value = sample("pagination_offset_shim_total", outcome=outcome.value)
+        assert value == (0.0 if materialized else None)
+
+
+@pytest.mark.usefixtures("metrics_enabled")
+def test_deriver_init_materializes_organizer_tokens():
+    """The organize task runs in the deriver: its token series exist at 0 there."""
+    from src.telemetry.prometheus.metrics import ORGANIZER_DECISIONS
+
+    prometheus_metrics.initialize_bounded_metrics(instance_type="deriver")
+    for decision in ORGANIZER_DECISIONS:
+        for token_type in TokenTypes:
+            assert (
+                sample(
+                    "organizer_tokens_processed_total",
+                    decision=decision,
+                    token_type=token_type.value,
+                )
+                == 0.0
+            )

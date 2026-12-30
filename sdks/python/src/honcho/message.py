@@ -24,6 +24,8 @@ class Message:
         metadata: Metadata associated with this message
         created_at: Timestamp for when the message was created
         token_count: Number of tokens in this message
+        receipt_id: The write receipt of this message's queued work, set only on
+            the messages a write returns (see Session.wait_for_receipt)
     """
 
     id: str
@@ -34,6 +36,7 @@ class Message:
     metadata: dict[str, Any]
     created_at: datetime.datetime
     token_count: int
+    receipt_id: str | None
 
     def __init__(
         self,
@@ -45,6 +48,7 @@ class Message:
         metadata: dict[str, Any],
         created_at: datetime.datetime,
         token_count: int,
+        receipt_id: str | None = None,
     ) -> None:
         self.id = id
         self.content = content
@@ -54,6 +58,7 @@ class Message:
         self.metadata = metadata
         self.created_at = created_at
         self.token_count = token_count
+        self.receipt_id = receipt_id
 
     @classmethod
     def from_api_response(cls, data: MessageResponse) -> "Message":
@@ -67,6 +72,7 @@ class Message:
             metadata=data.metadata,
             created_at=data.created_at,
             token_count=data.token_count,
+            receipt_id=data.receipt_id,
         )
 
     def __repr__(self) -> str:

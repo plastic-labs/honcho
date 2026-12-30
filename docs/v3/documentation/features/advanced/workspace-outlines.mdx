@@ -1,0 +1,112 @@
+---
+title: Workspace Outlines
+description: Start an agent off knowing who and what is in a workspace
+icon: "map"
+---
+
+A workspace outline is a short text map of a workspace: its recently active peers, scopes, and sessions. Put it in an agent's prompt when a session starts, and the agent knows which IDs it can ask Honcho about.
+
+<Info>
+Workspace outlines need a Honcho server newer than 3.10.0, and a Python or TypeScript SDK newer than 2.12.0.
+</Info>
+
+<CodeGroup>
+```python Python
+from honcho import Honcho
+
+honcho = Honcho(workspace_id="acme-support")
+
+outline = honcho.outline()
+system_prompt = f"{INSTRUCTIONS}\n\n{outline.content}"
+```
+
+```typescript TypeScript
+import { Honcho } from '@honcho-ai/sdk'
+
+const honcho = new Honcho({ workspaceId: 'acme-support' })
+
+const outline = await honcho.outline()
+const systemPrompt = `${INSTRUCTIONS}\n\n${outline.content}`
+```
+
+```bash CLI
+honcho workspace outline -w acme-support
+```
+</CodeGroup>
+
+`content` is the text:
+
+```text
+Workspace: acme-support (3 peers, 3 sessions, 1 scope)
+As of 2026-12-22 17:00 UTC
+
+Peers (recent)
+- ana | 2 sessions | last active 2h ago
+- support-agent | 3 sessions | last active 2h ago
+- ben | 1 session | last active 3d ago
+
+Scopes (recent)
+- billing | 2 sessions | last active 2h ago
+
+Sessions (recent)
+- refund-1042 | peers: ana, support-agent | 14 msgs | 2h ago
+- invoice-question | peers: ana, support-agent | 6 msgs | 1d ago
+- login-help | peers: ben, support-agent | 9 msgs | 3d ago
+```
+
+An outline holds IDs, counts, and times. It never holds message content or conclusions, and it is made without an LLM call, so it costs no tokens to make. It stays at about 500 tokens however large the workspace is: when there is more than fits, each list ends with how many were left out, such as `(+42 more sessions)`.
+
+<Warning>
+An outline names everyone in the workspace. Don't give it to an agent that talks to your end users, or one user can learn who the others are. Use [chat](/v3/documentation/features/chat) or [get context](/v3/documentation/features/get-context) for the user the agent is talking to.
+
+The text also goes into your prompt as it is. If your users can choose their own peer or session IDs, they can choose words the agent will read.
+</Warning>
+
+## Reading it as data
+
+The response also has the rows the text shows, and totals for the whole workspace:
+
+<CodeGroup>
+```python Python
+outline.totals.sessions  # 3
+
+for session in outline.sessions:
+    print(session.id, session.peer_ids, session.message_count, session.last_message_at)
+```
+
+```typescript TypeScript
+outline.totals.sessions // 3
+
+for (const session of outline.sessions) {
+  console.log(session.id, session.peerIds, session.messageCount, session.lastMessageAt)
+}
+```
+</CodeGroup>
+
+By default a session lists up to three of its participants. `peer_count` (`peerCount`) is how many it has.
+
+## Everything, with exact times
+
+Pass `full` to get every peer, scope, and session, with every participant and exact times. This is for a person or a script. It can be far too long for a prompt.
+
+<CodeGroup>
+```python Python
+outline = honcho.outline(full=True)
+```
+
+```typescript TypeScript
+const outline = await honcho.outline({ full: true })
+```
+
+```bash CLI
+honcho workspace outline -w acme-support --full
+```
+</CodeGroup>
+
+A workspace with more than 100,000 peers, sessions, and scopes in total is refused with a 422. Read those through the list endpoints instead.
+
+## Access
+
+An outline needs a workspace or admin key. Peer, session, and scope keys get a 401.
+
+Agents connected through [MCP](/v3/guides/integrations/mcp) can call `get_workspace_outline`, which returns the default outline's text.

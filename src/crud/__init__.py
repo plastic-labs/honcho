@@ -1,7 +1,17 @@
 from .collection import (
     get_collection,
+    get_collection_internal_metadata_value,
     get_or_create_collection,
+    invalidate_collection_cache,
+    merge_collection_internal_metadata_value,
+    merge_observer_collections_internal_metadata_value,
+    record_explicit_documents,
     update_collection_internal_metadata,
+)
+from .deletion_plan import (
+    preview_conclusion_deletion,
+    preview_session_deletion,
+    preview_workspace_deletion,
 )
 from .deriver import (
     cleanup_stale_work_units,
@@ -10,7 +20,9 @@ from .deriver import (
     get_queue_status,
 )
 from .document import (
+    ConclusionSourceMessages,
     CreateDocumentsResult,
+    DocumentLevelSummary,
     create_documents,
     create_observations,
     delete_document,
@@ -19,12 +31,25 @@ from .document import (
     fetch_documents_by_ids,
     get_all_documents,
     get_child_observations,
+    get_conclusion_source_messages,
     get_documents_by_ids,
     get_documents_with_filters,
+    get_explicit_sessions,
     query_documents,
     query_documents_most_derived,
     query_documents_recent,
+    query_explicit_documents_after,
     query_external_vector_document_ids,
+    soft_delete_session_explicit_documents,
+    summarize_documents_by_level,
+)
+from .dream_history import (
+    DreamHistoryTarget,
+    close_run,
+    get_run_detail,
+    list_runs_stmt,
+    open_run,
+    prune_dream_history,
 )
 from .message import (
     create_messages,
@@ -48,22 +73,27 @@ from .peer import (
     reject_scope_peers,
     update_peer,
 )
-from .peer_card import get_peer_card, set_peer_card
+from .peer_card import get_peer_card, get_peer_card_for_update, set_peer_card
 from .representation import (
     get_working_representation,
 )
 from .scope import (
     add_sessions_to_scope,
     clear_scope_backfill_status,
+    count_scope_sessions,
     get_or_create_scopes,
     get_scope_backfill_status,
     get_scope_or_raise,
     get_scope_sessions,
     get_scopes,
+    get_session_scopes,
     invalidate_scope_peer_cache,
     remove_session_from_scope,
+    remove_sessions_from_scope,
     resolve_scope_peers,
     resolve_scope_session_union,
+    session_in_no_scope_clause,
+    session_in_scope_clause,
     update_scope_backfill_status,
 )
 from .session import (
@@ -88,6 +118,8 @@ from .webhook import (
 )
 from .workspace import (
     ActivePeer,
+    RecentActivity,
+    ScopeActivity,
     WorkspaceDeletionResult,
     WorkspaceStats,
     check_no_active_sessions,
@@ -95,37 +127,68 @@ from .workspace import (
     get_active_peers,
     get_all_workspaces,
     get_or_create_workspace,
+    get_recent_peers,
+    get_scope_activity,
     get_workspace,
     get_workspace_stats,
+    get_workspace_uncached,
     update_workspace,
 )
+from .write_receipt import get_receipt
 
 __all__ = [
+    # Deletion previews
+    "preview_conclusion_deletion",
+    "preview_session_deletion",
+    "preview_workspace_deletion",
     "get_workspace_stats",
     "get_active_peers",
+    "get_recent_peers",
+    "get_scope_activity",
     "WorkspaceStats",
     "ActivePeer",
+    "RecentActivity",
+    "ScopeActivity",
+    # Dream history
+    "DreamHistoryTarget",
+    "close_run",
+    "get_run_detail",
+    "list_runs_stmt",
+    "open_run",
+    "prune_dream_history",
     # Collection
     "get_collection",
     "get_or_create_collection",
     "update_collection_internal_metadata",
+    "record_explicit_documents",
+    "get_collection_internal_metadata_value",
+    "invalidate_collection_cache",
+    "merge_collection_internal_metadata_value",
+    "merge_observer_collections_internal_metadata_value",
+    "soft_delete_session_explicit_documents",
     # Deriver
     "cleanup_stale_work_units",
     "get_deriver_metrics",
     "get_deriver_status",
     "get_queue_status",
     # Document
+    "ConclusionSourceMessages",
     "CreateDocumentsResult",
     "create_documents",
     "create_observations",
     "fetch_documents_by_ids",
     "get_all_documents",
     "get_child_observations",
+    "get_conclusion_source_messages",
     "get_documents_by_ids",
     "get_documents_with_filters",
+    "get_explicit_sessions",
     "query_documents",
     "query_documents_most_derived",
     "query_documents_recent",
+    "query_explicit_documents_after",
+    "summarize_documents_by_level",
+    "DocumentLevelSummary",
     "query_external_vector_document_ids",
     "delete_document",
     "delete_document_by_id",
@@ -152,26 +215,33 @@ __all__ = [
     "get_sessions_for_peer",
     # Peer Card
     "get_peer_card",
+    "get_peer_card_for_update",
     "set_peer_card",
     # Representation
     "get_working_representation",
     # Scope
     "add_sessions_to_scope",
     "clear_scope_backfill_status",
+    "count_scope_sessions",
     "get_or_create_scopes",
     "get_scope_backfill_status",
     "get_scope_or_raise",
     "get_scope_sessions",
     "get_scopes",
+    "get_session_scopes",
     "invalidate_scope_peer_cache",
     "remove_session_from_scope",
+    "remove_sessions_from_scope",
     "resolve_scope_peers",
     "resolve_scope_session_union",
+    "session_in_no_scope_clause",
+    "session_in_scope_clause",
     "update_scope_backfill_status",
     # Session
     "SessionDeletionResult",
     "get_sessions",
     "get_or_create_session",
+    "get_receipt",
     "get_session",
     "update_session",
     "delete_session",
@@ -192,6 +262,7 @@ __all__ = [
     "delete_workspace",
     "get_or_create_workspace",
     "get_workspace",
+    "get_workspace_uncached",
     "get_all_workspaces",
     "update_workspace",
 ]

@@ -106,6 +106,8 @@ DREAM_INDUCTION_MODEL_CONFIG__MODEL=anthropic/claude-haiku-4-5
 
 Instead of an OpenAI-compatible proxy, you can use vendor APIs directly. Each transport picks up its own `LLM_{TRANSPORT}_API_KEY`.
 
+At configuration load, Honcho warns if a non-empty `LLM_{TRANSPORT}_API_KEY` is set but no configured workload uses that transport. The check includes all dialectic levels, the deriver, summary, both dream specialists, fallback models, and embeddings. It logs the setting name, never the credential value, and does not prevent startup. Remove unused keys from your configuration when you migrate providers.
+
 If you keep the built-in defaults, only `LLM_OPENAI_API_KEY` is required:
 
 ```bash
@@ -211,6 +213,27 @@ chat paths keep tighter defaults.
 - A too-tight timeout doesn't fail once: the aborted request goes through the
   normal retry/fallback chain before the caller sees an error, so the
   observed latency is several multiples of the timeout.
+
+#### Extended thinking with forced tools and schemas
+
+Anthropic models reject extended thinking alongside a forced tool choice. `thinking_tool_choice_conflict` decides what Honcho does when a request would combine them:
+
+- **`throw`**: raise a validation error before the request is sent
+- **`override_thinking`**: drop thinking for that call
+- **`override_tool`**: keep thinking and relax the tool use instead
+
+```bash
+DIALECTIC_LEVELS__medium__MODEL_CONFIG__OVERRIDES__PROVIDER_PARAMS__THINKING_TOOL_CHOICE_CONFLICT=override_thinking
+```
+
+Any other value fails config load at startup, so a typo never reaches a request.
+
+How each transport applies it:
+
+- **Anthropic** checks forced tool choices (`any` or a named tool) when `thinking_budget_tokens` is set. Unset means `throw`. `override_tool` relaxes the tool choice to `auto`.
+- **OpenAI** is for Anthropic models behind an OpenAI-compatible proxy, which may turn a `json_schema` response format into a tool the model must call. So the check covers structured-output requests as well as forced tool choices, whenever the request asks for thinking (`thinking_effort`, `thinking_budget_tokens`, or an `extra_body` `reasoning_effort`, `reasoning` or `thinking` that isn't disabled). Unset means no check, because OpenAI's own reasoning models accept these combinations, so set it only on configs that reach Anthropic models. `override_thinking` removes `reasoning_effort` and those `extra_body` keys. `override_tool` relaxes a forced tool choice to `auto` and requests a schema as `json_object` with the schema in the prompt.
+
+Without a policy, a proxy may resolve the schema case itself by leaving the schema tool optional, so the model can answer in prose and the structured-output parse fails.
 
 #### Transport passthrough keys
 
@@ -350,7 +373,9 @@ The Dialectic API provides theory-of-mind informed responses. It uses a tiered r
 # Global dialectic settings
 DIALECTIC_MAX_OUTPUT_TOKENS=8192
 DIALECTIC_MAX_INPUT_TOKENS=100000
+DIALECTIC_MAX_QUERY_LENGTH=10000  # Peer chat query limit, in characters
 DIALECTIC_SESSION_HISTORY_MAX_TOKENS=4096
+DIALECTIC_WORKSPACE_PREFETCH_STATEMENT_TIMEOUT_MS=3000  # Time budget for the workspace chat overview, in milliseconds; 0 disables it
 ```
 
 **Per-Level Configuration:**
@@ -448,6 +473,7 @@ DERIVER_STALE_SESSION_TIMEOUT_MINUTES=5
 
 # Queue management
 DERIVER_QUEUE_ERROR_RETENTION_SECONDS=2592000  # 30 days
+DERIVER_RECEIPT_RETENTION_SECONDS=518400  # 6 days: message write receipts
 
 # Observation settings
 DERIVER_DEDUPLICATE=true
@@ -472,12 +498,43 @@ Session summaries provide compressed context for long conversations — short su
 SUMMARY_ENABLED=true
 SUMMARY_MODEL_CONFIG__TRANSPORT=openai
 SUMMARY_MODEL_CONFIG__MODEL=gpt-5.4-mini
-SUMMARY_MAX_TOKENS_SHORT=1000
-SUMMARY_MAX_TOKENS_LONG=4000
+SUMMARY_MAX_TOKENS_SHORT=1500
+SUMMARY_MAX_TOKENS_LONG=6000
+SUMMARY_MAX_INPUT_TOKENS=100000
 # SUMMARY_MODEL_CONFIG__THINKING_EFFORT=minimal
 # SUMMARY_MODEL_CONFIG__THINKING_BUDGET_TOKENS=1024
 SUMMARY_MESSAGES_PER_SHORT_SUMMARY=20
 SUMMARY_MESSAGES_PER_LONG_SUMMARY=60
+```
+
+`SUMMARY_MAX_TOKENS_SHORT` / `SUMMARY_MAX_TOKENS_LONG` are the output caps for each summary call. The prompt asks for about 60% of the cap as a soft target, so a summary has room to finish instead of being cut off. If you set `SUMMARY_MODEL_CONFIG__MAX_OUTPUT_TOKENS`, it acts as a ceiling: startup fails if either summary cap is larger than it.
+
+`SUMMARY_MAX_INPUT_TOKENS` caps the whole summary prompt: instructions, previous summary and messages. The messages in a summary are chosen by count (`SUMMARY_MESSAGES_PER_*`), so long messages can add up to more than the model accepts. When they do, the oldest messages are left out of that summary, with a warning in the log, and a single message larger than the budget on its own is clipped. Keep it below the context window of the summary model and of its fallback. It must be at least twice the larger of `SUMMARY_MAX_TOKENS_SHORT` and `SUMMARY_MAX_TOKENS_LONG`, because the previous summary is always sent in full and messages need room beside it.
+
+**Auto-Workspace Organizer (experimental):**
+
+When an auto workspace's suggestions are refreshed, the organizer works out who is who past the identity rules (see [Ingesting Source Records](/v3/contributing/experimental/ingest)): one model call reads the workspace's roster (every account's tool, names and handle, an email marker, how much it wrote and a few messages that link elsewhere) and groups the accounts that are one person, with `ORGANIZER_MODEL_CONFIG` (Claude Sonnet 5.5 by default). `ORGANIZER_MODEL_ENABLED=false` leaves it to the rules, with no model calls; a workspace sets its own with `{"organizer": {"model_enabled": false}}` in its configuration.
+
+During a workspace's dry run, the organizer applies the `high` same-peer suggestions after each refresh, when every source of the accounts involved is still in its dry run: it links them, and a person can undo each one. A link it applied whose two accounts later talk to each other is taken back at the next refresh and goes back to the person as a `low` suggestion. A workspace with `{"organizer": {"apply": false}}` in its configuration only gets suggestions. After the dry run the organizer only suggests.
+
+A refresh runs on its own once ingest has changed a workspace's records (created, edited or deleted one) and then gone quiet for `ORGANIZER_REFRESH_QUIET_SECONDS`, so an import of many batches is refreshed once, at its end. A source followed live may never go quiet: it gets a refresh after `ORGANIZER_REFRESH_MAX_WAIT_SECONDS` of changes. Each refresh with the model on makes a model call, so these two set how often a busy workspace pays for one. `ORGANIZER_AUTO_REFRESH=false` leaves refreshes to `POST /ingest/suggestions/refresh`.
+
+After the dry run, an account the workspace has never seen is held: its records wait outside memory (no message, no session membership, nothing derived) until the account is linked into a person, released, or discarded. At each refresh the organizer releases a held account that matches no one as a new person once it has waited `ORGANIZER_HOLD_MINUTES`. A held account a suggestion names, however confident, waits for a person: the organizer never links an account into someone after its source's dry run. `ORGANIZER_HOLD_NEW_ACCOUNTS=false` writes new accounts' records right away; a workspace sets its own with `{"organizer": {"hold_new_accounts": false}}` or `{"organizer": {"hold_minutes": 15}}`.
+
+The model's pairs go through the same check as the rules': accepting every `high` suggestion never joins two accounts of one source instance (those stay `low` for a person to decide), two accounts that talk to each other, or two that a person said are two people. With no API key for the model's transport (`LLM_ANTHROPIC_API_KEY` for the default) and no base URL, the organizer runs on the rules alone. On one team's real data (four sources, about 7M ingested tokens), the model costs about 8,600 tokens per million ingested, a few cents per refresh. A roster longer than `ORGANIZER_ROSTER_MAX_TOKENS` is read in overlapping batches, sorted by name.
+
+```bash
+ORGANIZER_MODEL_ENABLED=true  # false: the identity rules only
+ORGANIZER_MODEL_CONFIG__TRANSPORT=anthropic
+ORGANIZER_MODEL_CONFIG__MODEL=claude-sonnet-5-5
+ORGANIZER_ROSTER_MAX_TOKENS=100000  # longer rosters are read in batches
+ORGANIZER_ROSTER_MAX_OUTPUT_TOKENS=16000
+ORGANIZER_CONCURRENCY=4  # a long roster's batches read at a time
+ORGANIZER_AUTO_REFRESH=true  # refresh on its own after ingest changes records
+ORGANIZER_REFRESH_QUIET_SECONDS=300  # once no change has come for this long
+ORGANIZER_REFRESH_MAX_WAIT_SECONDS=3600  # or after this long of changes that don't stop
+ORGANIZER_HOLD_NEW_ACCOUNTS=true  # after the dry run, hold new accounts' records for review
+ORGANIZER_HOLD_MINUTES=60  # a held account that matches no one is released after this long
 ```
 
 **Dream Processing:**
@@ -490,7 +547,15 @@ DREAM_DOCUMENT_THRESHOLD=50
 DREAM_IDLE_TIMEOUT_MINUTES=60
 DREAM_MIN_HOURS_BETWEEN_DREAMS=8
 DREAM_ENABLED_TYPES=["omni"]
-DREAM_MAX_TOOL_ITERATIONS=20
+DREAM_MAX_TOOL_ITERATIONS=20  # card-refresh dreams only
+DREAM_DEDUCTION_MAX_TOOL_ITERATIONS=12
+DREAM_INDUCTION_MAX_TOOL_ITERATIONS=10
+DREAM_BRIEF_MAX_NEW_CONCLUSIONS=50
+DREAM_BRIEF_MAX_NEW_CONCLUSION_TOKENS=8000
+DREAM_NOTES_MAX_TOKENS=3000
+# DREAM_WRITE_WINDOW_ITERATIONS=2  # default: 15% of each specialist's limit
+DREAM_HISTORY_ENABLED=true  # Representation History: record each dream's changes
+# DREAM_HISTORY_RETENTION_DAYS=30  # default: unset, history is kept forever
 
 # Specialist model configs (each is independent)
 DREAM_DEDUCTION_MODEL_CONFIG__TRANSPORT=openai
@@ -509,8 +574,10 @@ Four of the seven tree types — `kdtree` (the default), `balltree`, `graph` and
 extra rather than as a base dependency (it pulls in scipy, ~200MB installed on
 Linux, for a subsystem that is disabled by default). Install it with
 `uv sync --extra surprisal`. The default Docker image does **not** include it,
-so enabling surprisal in a container requires adding the extra to the
-`uv sync` line in the Dockerfile.
+so build from source with `docker build --build-arg INSTALL_SURPRISAL=true .`
+or `INSTALL_SURPRISAL=true docker compose up -d --build` when using the example
+Compose file. This installs the dependencies; also set
+`DREAM_SURPRISAL__ENABLED=true` to enable sampling.
 
 `rptree`, `covertree` and `lsh` need only numpy and work out of the box. With
 `DREAM_SURPRISAL__ENABLED=false` (the default) none of this applies.
@@ -537,26 +604,43 @@ SESSION_OBSERVERS_LIMIT=10
 GET_CONTEXT_MAX_TOKENS=100000
 MAX_MESSAGE_SIZE=25000
 MAX_FILE_SIZE=5242880  # 5MB
+PAGINATION_COUNT_LIMIT=100000
 EMBED_MESSAGES=true
 EMBEDDING_MAX_INPUT_TOKENS=8192
 EMBEDDING_MAX_TOKENS_PER_REQUEST=300000
 NAMESPACE=honcho
 ```
 
+`PAGINATION_COUNT_LIMIT` caps the rows a list endpoint counts for `total`. Up to the limit `total` is exact; beyond it, `total` is the limit plus one (`100001` by default), raised just past the current page while a next page exists, so `pages` still carries a client to the end of the list. With the cache enabled, a list past the limit reports its last full count instead, taken in the background (see below). `total_kind` says how to read `total`: `exact`, `estimate` (the background full count), `at_least` (the limit plus one, or one more than the current page's last row), or `at_most` (an empty page after the first), so a display can show it as `950,040`, `~950,000`, or `100,000+`. Every offset page also carries `next_cursor`: send it as `cursor` to read the rest of the list in cursor mode, which never counts and does not skip or repeat rows when the list changes during the walk.
+
 **Optional Integrations:**
 ```bash
+TELEMETRY_ENABLED=true  # required for Langfuse
 LANGFUSE_HOST=https://cloud.langfuse.com
 LANGFUSE_PUBLIC_KEY=your-langfuse-public-key
+LANGFUSE_SECRET_KEY=your-langfuse-secret-key
 COLLECT_METRICS_LOCAL=false
 LOCAL_METRICS_FILE=metrics.jsonl
 REASONING_TRACES_FILE=traces.jsonl
 ```
+
+Langfuse traces are exported from the same LLM call stream as
+[CloudEvents telemetry](#cloudevents-telemetry), so the exporter only starts
+when `TELEMETRY_ENABLED=true`. With telemetry off, Langfuse keys are ignored.
+`TELEMETRY_ENDPOINT` is not required: without it, Langfuse still gets traces
+and no CloudEvents are sent.
+
+Honcho uses Langfuse Python SDK v5, which requires Langfuse Cloud or a
+self-hosted Langfuse server at v4.59.0 or later. A self-hosted Langfuse v3
+server does not accept its traces.
 
 ### Database
 
 ```bash
 # Connection (required)
 DB_CONNECTION_URI=postgresql+psycopg://postgres:postgres@localhost:5432/postgres
+# Role that owns the schema and runs migrations; defaults to DB_CONNECTION_URI
+# DB_OWNER_CONNECTION_URI=postgresql+psycopg://owner:owner@localhost:5432/postgres
 
 # Pool settings
 DB_SCHEMA=public
@@ -570,6 +654,10 @@ DB_SQL_DEBUG=false
 # Per-connection establish timeout (seconds) so a single connection attempt
 # fails fast instead of hanging when the server/pooler is unreachable.
 DB_CONNECT_TIMEOUT_SECONDS=2
+# Time budget for each message search and grep (milliseconds; 0 disables).
+# Covers the whole search; a search that runs out returns 504. A lower
+# statement_timeout already set on the database or role is kept.
+DB_SEARCH_STATEMENT_TIMEOUT_MS=60000
 # Seconds a migrator waits for another migrator's lock before failing
 DB_MIGRATION_LOCK_WAIT_SECONDS=300
 ```
@@ -595,12 +683,60 @@ CACHE_DEFAULT_TTL_SECONDS=300
 CACHE_DEFAULT_LOCK_TTL_SECONDS=5  # Cache stampede prevention
 ```
 
+With the cache enabled, offset-paginated list requests (`?page=N`) are also served faster: after each page, Honcho remembers where it ended, so the next page seeks straight to it instead of scanning past every earlier row. Responses are unchanged, except that `total` on pages after the first may be up to `CACHE_PAGINATION_COUNT_TTL_SECONDS` old.
+
+A list longer than `PAGINATION_COUNT_LIMIT` reports a full count instead of the limit plus one, so its `total` keeps growing past the limit. The full count runs in the background after a response, at most once per `CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS` for each distinct list query, so that `total` may be up to that old. Until the first full count lands, the list reports the limit plus one. While a full count is fresh, requests report it without running the capped count.
+
+```bash
+CACHE_PAGINATION_OFFSET_SHIM=true
+CACHE_PAGINATION_POSITION_TTL_SECONDS=600
+CACHE_PAGINATION_COUNT_TTL_SECONDS=60
+CACHE_PAGINATION_ESTIMATE_REFRESH_SECONDS=600
+```
+
+List endpoints also accept a `cursor` query parameter (empty for the first page, then each response's `next_page`), which pages by cursor with no count at all, with or without the cache.
+
 ### Webhooks
 
 ```bash
 WEBHOOK_SECRET=your-webhook-signing-secret
 WEBHOOK_MAX_WORKSPACE_LIMIT=10
 ```
+
+### Experimental Features
+
+Each [experimental feature](/v3/contributing/experimental/overview) has one switch, off by default: `EXPERIMENTAL_<FEATURE>_ENABLED`, or `<FEATURE>_ENABLED` under `[experimental]` in `config.toml`. At startup the API logs the ones that are on, and `GET /v3/experimental` lists every feature with whether it's on. The features are registered in `EXPERIMENTAL_FEATURES` in `src/config.py`.
+
+[Auto workspaces](/v3/contributing/experimental/auto-workspaces) and the ingest API are turned on with `EXPERIMENTAL_AUTO_WORKSPACES_ENABLED`. Off, creating a new workspace with `auto: true` on `POST /v3/workspaces` and every `/v3/workspaces/{workspace_id}/ingest` route answer 405, and nothing else changes. An auto workspace made while they were on stays auto, and its ingest routes work again once they're turned back on.
+
+```bash
+EXPERIMENTAL_AUTO_WORKSPACES_ENABLED=true
+```
+
+### Conclusion Graph
+
+`GET /v3/workspaces/{workspace_id}/graph` refuses a graph with more conclusions than this limit. The error asks the caller to filter by observer or observed, and `GET /v3/workspaces/{workspace_id}/graph/overview` lists each observer and observed pair with its count. A graph that names no observer leaves out scope perspectives, including the conclusions a scope backfill copied in, so they take no memory in it and don't count toward the limit; a request that names a scope gets its conclusions, and they count.
+
+```bash
+GRAPH_MAX_CONCLUSIONS=150000
+```
+
+While it builds a graph, the API process holds about 1 KB per conclusion, and each process builds one graph at a time. Other requests on that process wait for most of the build: on an M4 laptop, about 280 ms at 150,000 conclusions and 760 ms at 400,000. The default keeps that wait under the 500 ms p95 the shared pool is held to. It is provisional until it's measured on the shared pool itself. A deployment that runs one tenant per process can raise the limit, as long as 1 KB times the limit fits in the memory the process has free when idle.
+
+These metrics show whether the limit fits:
+
+- `graph_conclusions`: how many conclusions each served graph had. Many graphs close to the limit mean callers are filtering to get under it.
+- `graph_refused`: requests the limit turned away.
+- `graph_stage_seconds`: seconds per stage, including `wait`, the time a request waited for another graph build in the same process.
+- `process_resident_memory_bytes`: the API process's memory. Peaks close to the container's memory limit mean the limit is too high.
+
+Each process builds one graph at a time, and other graph requests wait for it. `GRAPH_MAX_WAITING` is how many may wait in one process. One more is answered 429 with a `Retry-After` header, and `graph_busy` counts those answers. `0` lets no request wait. A missing workspace or peer is still a 404 and a graph over the limit still a 422, whatever is waiting.
+
+```bash
+GRAPH_MAX_WAITING=4
+```
+
+A build of 140,000 conclusions took about 1.9 seconds on staging. With the default, the last request to wait starts within about ten seconds.
 
 ### Vector Store
 
@@ -696,7 +832,7 @@ before interruption. `trace.content` remains at schema version 1.
 | `run_id`, `trace_id`, `span_id`, `parent_span_id`, `iteration`, `step_seq` | Run and call correlation. Single-call operations can have a null iteration and step zero. |
 | `observers`, `observed`, `peer_name`, `agent_type`, `track_name` | LLM producer identity. `observers` lists every observer the call writes to, including single-observer agents, so batched derivation is not a special case. |
 | `source_message_ids`, `queue_item_ids` | Public message IDs and internal queue IDs associated with the LLM operation. Summary message IDs cover its current input window; these fields do not enumerate retrieved tool context or history compressed into an earlier summary. |
-| `duration_ms`, `outcome`, `error_class`, `attempt`, `retry_attempts`, `is_final_attempt` | Execution diagnostics for both LLM and embedding calls. `is_final_attempt` means the configured retry budget is exhausted, so an earlier successful attempt can have `false`. |
+| `duration_ms`, `outcome`, `error_class`, `attempt`, `retry_attempts`, `is_final_attempt` | Execution diagnostics for both LLM and embedding calls. `is_final_attempt` means the configured retry budget is exhausted, so an earlier successful attempt can have `false`, and so can a failed attempt that ends the call early because the provider rejected the request and no fallback is configured. |
 | `was_stream`, `was_fallback`, `effective_max_output_tokens` | LLM execution mode, selected fallback, and effective output limit. |
 | `system_prompt_ref`, `system_prompt_refs`, `output_reasoning_ref` | References into `trace.content` for the system prompt and normalized provider reasoning details. `system_prompt_refs` lists each system message as the provider saw it; `system_prompt_ref` is a single ref for the whole system prompt — the lone message when there is one, otherwise their concatenation shipped under its own hash. |
 | `custom_instructions_ref` | Reference into `trace.content` for the operator-written custom instructions added to this call's prompt (role `__custom_instructions__`, `honcho_authored=false`). Unset when no instructions applied. Unlike the system prompt that embeds them, this record is tenant-visible. |
@@ -799,8 +935,9 @@ model = "gpt-5.4-mini"
 
 [summary]
 ENABLED = true
-MAX_TOKENS_SHORT = 1000
-MAX_TOKENS_LONG = 4000
+MAX_TOKENS_SHORT = 1500
+MAX_TOKENS_LONG = 6000
+MAX_INPUT_TOKENS = 100000
 
 [summary.model_config]
 transport = "openai"
@@ -819,6 +956,9 @@ model = "gpt-5.4-mini"
 
 [webhook]
 MAX_WORKSPACE_LIMIT = 10
+
+[graph]
+MAX_CONCLUSIONS = 150000
 
 [metrics]
 ENABLED = false

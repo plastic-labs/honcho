@@ -96,14 +96,18 @@ describe('Session unit behavior', () => {
 
     const session = new Session('session-1', 'workspace-1', http)
 
-    await session.uploadFile(new Blob(['hello'], { type: 'text/plain' }), 'peer-1', {
-      configuration: {
-        reasoning: {
-          enabled: true,
-          customInstructions: 'Keep headings intact',
+    await session.uploadFile(
+      new Blob(['hello'], { type: 'text/plain' }),
+      'peer-1',
+      {
+        configuration: {
+          reasoning: {
+            enabled: true,
+            customInstructions: 'Keep headings intact',
+          },
         },
-      },
-    })
+      }
+    )
 
     expect(capturedFormData).toBeDefined()
 

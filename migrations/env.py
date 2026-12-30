@@ -5,7 +5,10 @@ from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
 from alembic import context
-from sqlalchemy import Connection, engine_from_config, text
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
+from sqlalchemy import Connection, engine_from_config, make_url, text
+from sqlalchemy.exc import DBAPIError
 
 from src.config import settings
 
@@ -16,6 +19,7 @@ from src.migrate import (
     release_migration_lock,
     run_with_lock_retry,
 )
+from src.startup.tenant_isolation_validator import apply_tenant_isolation
 
 # Import all models so they register with Base.metadata
 import src.models  # noqa: F401
@@ -50,11 +54,70 @@ target_metadata = Base.metadata
 # ... etc.
 
 
+# insufficient_privilege, feature_not_supported ("extension is not available")
+OPTIONAL_EXTENSION_ERRORS = frozenset({"42501", "0A000"})
+# Extension -> what runs unindexed without it
+OPTIONAL_EXTENSIONS = {
+    "pg_trgm": "message search will run unindexed",
+    "btree_gin": "message search and pending queue work by observer will run without their tenant-scoped indexes",
+}
+
+
 def get_url() -> str:
-    url = settings.DB.CONNECTION_URI
+    url = settings.DB.OWNER_CONNECTION_URI or settings.DB.CONNECTION_URI
     if url is None:
         raise ValueError("DB_CONNECTION_URI not set")
     return url
+
+
+def _at_head(connection: Connection) -> bool:
+    """Whether the database is at every head revision."""
+    current = MigrationContext.configure(
+        connection, opts={"version_table_schema": target_metadata.schema}
+    ).get_current_heads()
+    return set(current) == set(ScriptDirectory.from_config(config).get_heads())
+
+
+def _grant_app_roles(
+    connection: Connection, *, schema: str, app_role: str, service_role: str | None
+) -> None:
+    """Grant the app and service roles the tables and sequences the owner created."""
+    preparer = connection.dialect.identifier_preparer
+    roles = ", ".join(
+        preparer.quote(role)
+        for role in dict.fromkeys(r for r in (app_role, service_role) if r)
+    )
+    quoted_schema = preparer.quote_schema(schema)
+    for statement in (
+        f"GRANT USAGE ON SCHEMA {quoted_schema} TO {roles}",
+        f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {quoted_schema} TO {roles}",
+        f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {quoted_schema} TO {roles}",
+    ):
+        connection.execute(text(statement))
+
+
+def _apply_tenant_isolation(connection: Connection) -> None:
+    if not settings.MULTI_TENANT and not settings.DB.OWNER_CONNECTION_URI:
+        return
+    if not _at_head(connection):
+        return
+    schema = target_metadata.schema or "public"
+    app_role = make_url(settings.DB.CONNECTION_URI).username
+    if app_role is None:
+        raise ValueError("DB_CONNECTION_URI has no role to grant")
+    service_role = (
+        make_url(settings.DB.SERVICE_CONNECTION_URI).username
+        if settings.DB.SERVICE_CONNECTION_URI
+        else None
+    )
+    if settings.MULTI_TENANT:
+        apply_tenant_isolation(
+            connection, schema=schema, app_role=app_role, service_role=service_role
+        )
+    else:
+        _grant_app_roles(
+            connection, schema=schema, app_role=app_role, service_role=service_role
+        )
 
 
 def run_migrations_offline() -> None:
@@ -134,7 +197,29 @@ def _prepare_schema(connection: Connection) -> None:
     connection.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema}"))
     connection.execute(text(f"GRANT ALL ON SCHEMA {schema} TO current_user"))
     connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+    # region ai
+    # Optional extensions: pg_trgm backs the message-search ILIKE index and
+    # btree_gin the workspace-scoped queue observers index. Where one can't be
+    # created (no privilege, or not installed on the server) it is skipped; the
+    # revision that builds the index checks for it. Other errors, e.g. a lock
+    # timeout that run_with_lock_retry should retry, propagate.
+    # endregion
+    for extension, consequence in OPTIONAL_EXTENSIONS.items():
+        try:
+            with connection.begin_nested():
+                connection.execute(text(f"CREATE EXTENSION IF NOT EXISTS {extension}"))
+        except DBAPIError as e:
+            if getattr(e.orig, "sqlstate", None) not in OPTIONAL_EXTENSION_ERRORS:
+                raise
+            logging.getLogger("alembic").warning(
+                "Could not create extension %s; %s", extension, consequence
+            )
     connection.execute(text(f"SET search_path TO {schema}, public, extensions"))
+
+
+# Objects a migration creates without a models.py declaration: the legacy
+# session_peers key the previous release's upsert targets (e5fe7f8bcf62).
+_MIGRATION_ONLY_OBJECTS = frozenset({"uq_session_peers_legacy_ws_session_peer"})
 
 
 def _run_revisions(connection: Connection) -> None:
@@ -145,9 +230,13 @@ def _run_revisions(connection: Connection) -> None:
         include_schemas=True,
         include_object=lambda obj, name, type_, reflected, compare_to: (
             # Only include objects from our target schema
-            getattr(obj, "schema", None) == target_metadata.schema
-            if hasattr(obj, "schema")
-            else True
+            (
+                getattr(obj, "schema", None) == target_metadata.schema
+                if hasattr(obj, "schema")
+                else True
+            )
+            # Migration-only, so autogenerate must not offer to drop it.
+            and name not in _MIGRATION_ONLY_OBJECTS
         ),
     )
 
@@ -162,16 +251,22 @@ def _run_migrations_with_connection(
 
     A caller-owned transaction gets a transaction-scoped lock and no retry.
     """
+    # Revisions that need an autocommit block read this: it can only run when
+    # env.py owns the transaction.
+    config.attributes["owns_transaction"] = owns_transaction
     if not owns_transaction:
         acquire_migration_lock(connection, transaction_scoped=True)
         _prepare_schema(connection)
         _run_revisions(connection)
+        _apply_tenant_isolation(connection)
         return
 
     def attempt() -> None:
         _prepare_schema(connection)
         connection.commit()
         _run_revisions(connection)
+        _apply_tenant_isolation(connection)
+        connection.commit()
 
     acquire_migration_lock(connection)
     try:

@@ -8,25 +8,25 @@
  * - Integration tests: Test error scenarios against live server
  */
 
-import { describe, test, expect, beforeAll, afterAll } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { Honcho, Peer } from '../src'
 import {
-  HonchoError,
-  BadRequestError,
   AuthenticationError,
+  BadRequestError,
+  ConnectionError,
+  createErrorFromResponse,
+  HonchoError,
   NotFoundError,
   PermissionDeniedError,
   RateLimitError,
   ServerError,
   TimeoutError,
-  ConnectionError,
-  createErrorFromResponse,
 } from '../src/http/errors'
 import {
-  PeerIdSchema,
-  SessionIdSchema,
-  SearchQuerySchema,
   LimitSchema,
+  PeerIdSchema,
+  SearchQuerySchema,
+  SessionIdSchema,
 } from '../src/validation'
 import { createTestClient, requireServer, TEST_CONFIG } from './setup'
 

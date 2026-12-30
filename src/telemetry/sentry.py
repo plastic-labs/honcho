@@ -16,6 +16,8 @@ from sqlalchemy.exc import OperationalError
 from src.config import settings
 from src.exceptions import HonchoException, SentryPolicy
 from src.llm import errors as llm_errors
+from src.llm.structured_output import StructuredOutputError
+from src.telemetry.tenant import current_tenant_id
 
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -46,6 +48,16 @@ def _apply_policy(event: Event, policy: SentryPolicy | None) -> Event | None:
         event["fingerprint"] = [policy.fingerprint]
     event["level"] = policy.level
     return event
+
+
+# Model output that fails structured-output parsing or validation, after the
+# retry budget and fallback are spent. Collapsed into one issue so the per-issue
+# spike alert sees the real failure rate rather than one issue per backend and
+# call site.
+_STRUCTURED_OUTPUT_POLICY = SentryPolicy(
+    level="error",
+    fingerprint="honcho-llm-invalid-structured-output",
+)
 
 
 _LLM_SDK_INTEGRATION_MECHANISMS = frozenset({"google_genai", "openai", "anthropic"})
@@ -87,7 +99,10 @@ def default_before_send(event: Event, hint: Hint | None) -> Event | None:
         return None
 
     if isinstance(exc_value, HonchoException):
-        return _apply_policy(event, type(exc_value).sentry_policy)
+        return _apply_policy(event, exc_value.effective_sentry_policy())
+
+    if isinstance(exc_value, StructuredOutputError):
+        return _apply_policy(event, _STRUCTURED_OUTPUT_POLICY)
 
     # Filters out ValidationErrors and RequestValidationErrors (typically from Pydantic)
     if isinstance(exc_value, ValidationError | RequestValidationError):
@@ -187,6 +202,8 @@ def initialize_sentry(
     # instance. Set on the global scope so it applies regardless of the current
     # isolation/task scope.
     sentry_sdk.get_global_scope().set_tag("namespace", settings.NAMESPACE)
+    if (tenant_id := current_tenant_id()) is not None:
+        sentry_sdk.get_global_scope().set_tag("tenant_id", tenant_id)
 
 
 def with_sentry_transaction(

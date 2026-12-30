@@ -1,0 +1,65 @@
+name: Hermes Plugin Tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'hermes-plugin-honcho/**'
+      - '.github/workflows/hermes-plugin-tests.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'hermes-plugin-honcho/**'
+      - '.github/workflows/hermes-plugin-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # The tests are their own uv project (not a workspace member), apart from the plugin's
+    # pyproject.toml: they need a pinned Hermes install for the core modules the plugin
+    # imports, and no Honcho server.
+    defaults:
+      run:
+        working-directory: hermes-plugin-honcho/tests
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "hermes-plugin-honcho/tests/uv.lock"
+
+      - name: "Set up Python"
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: "hermes-plugin-honcho/tests/.python-version"
+
+      # Hermes's catalog lists plugin.yaml's version, and the plugin reports it at
+      # runtime (client._plugin_version); pyproject.toml must agree. tests/uv.lock
+      # records it too, which `uv sync --locked` checks below.
+      - name: Check plugin.yaml and pyproject.toml versions match
+        working-directory: hermes-plugin-honcho
+        run: |
+          MANIFEST="$(sed -n 's/^version:[[:space:]]*//p' plugin.yaml | head -n1 | tr -d "\"'[:space:]")"
+          PYPROJECT="$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["project"]["version"])' pyproject.toml)"
+          if [ "$MANIFEST" != "$PYPROJECT" ]; then
+            echo "::error::plugin.yaml is at $MANIFEST but pyproject.toml is at $PYPROJECT"
+            exit 1
+          fi
+
+      - name: Install the test environment
+        run: uv sync --locked
+
+      - name: Run tests
+        run: uv run pytest
+
+      # The check Hermes's catalog CI runs on a pin, here on the pinned Hermes.
+      - name: Validate the plugin with Hermes
+        run: |
+          HERMES_HOME="$(mktemp -d)"
+          export HERMES_HOME
+          uv run hermes plugins validate ..

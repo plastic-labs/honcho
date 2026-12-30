@@ -1,0 +1,762 @@
+"""Tests for plugins/memory/honcho/client.py — Honcho client configuration."""
+
+import importlib.util
+import json
+import os
+import sys
+import types
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+from hermes_cli.profiles import _get_default_hermes_home
+from hermes_plugin_honcho.client import (
+    HonchoClientConfig,
+    get_honcho_client,
+    profile_host_key,
+    reset_honcho_client,
+    resolve_active_host,
+    resolve_config_path,
+)
+
+
+def _sandboxed(env):
+    """`env` plus the per-test HOME and HERMES_HOME, for `patch.dict(os.environ, ..., clear=True)`.
+
+    Clearing those too would send config lookups to the developer's real ~/.honcho and ~/.hermes.
+    """
+    return {"HOME": os.environ["HOME"], "HERMES_HOME": os.environ["HERMES_HOME"], **env}
+
+
+class TestHonchoClientConfigDefaults:
+    def test_default_values(self):
+        config = HonchoClientConfig()
+        assert config.host == "hermes"
+        assert config.workspace_id == "hermes"
+        assert config.api_key is None
+        assert config.environment == "production"
+        assert config.timeout is None
+        assert config.enabled is False
+        assert config.a2a_sessions is True
+        assert config.raw == {}
+
+
+class TestFromEnv:
+    def test_reads_api_key_from_env(self):
+        with patch.dict(os.environ, {"HONCHO_API_KEY": "test-key-123"}):
+            config = HonchoClientConfig.from_env()
+        assert config.api_key == "test-key-123"
+        assert config.enabled is True
+
+    def test_defaults_without_env(self):
+        with patch.dict(os.environ, _sandboxed({}), clear=True):
+            # Remove HONCHO_API_KEY if it exists
+            os.environ.pop("HONCHO_API_KEY", None)
+            os.environ.pop("HONCHO_ENVIRONMENT", None)
+            config = HonchoClientConfig.from_env()
+        assert config.api_key is None
+        assert config.environment == "production"
+
+    def test_enabled_without_api_key_when_base_url_set(self):
+        """base_url alone (no API key) is sufficient to enable a local instance."""
+        with patch.dict(
+            os.environ, {"HONCHO_BASE_URL": "http://localhost:8000"}, clear=False
+        ):
+            os.environ.pop("HONCHO_API_KEY", None)
+            config = HonchoClientConfig.from_env()
+        assert config.api_key is None
+        assert config.base_url == "http://localhost:8000"
+        assert config.enabled is True
+
+    def test_honcho_url_env_var_is_honored(self):
+        """HONCHO_URL is the SDK's own env var; from_env() accepts it too."""
+        with patch.dict(
+            os.environ, {"HONCHO_URL": "http://localhost:8000"}, clear=False
+        ):
+            os.environ.pop("HONCHO_API_KEY", None)
+            os.environ.pop("HONCHO_BASE_URL", None)
+            config = HonchoClientConfig.from_env()
+        assert config.base_url == "http://localhost:8000"
+        assert config.enabled is True
+
+    def test_honcho_base_url_wins_over_honcho_url(self):
+        with patch.dict(
+            os.environ,
+            {
+                "HONCHO_BASE_URL": "http://localhost:8000",
+                "HONCHO_URL": "http://localhost:9999",
+            },
+            clear=False,
+        ):
+            config = HonchoClientConfig.from_env()
+        assert config.base_url == "http://localhost:8000"
+
+
+class TestFromGlobalConfig:
+    def test_missing_config_falls_back_to_env(self, tmp_path):
+        with patch.dict(os.environ, _sandboxed({}), clear=True):
+            config = HonchoClientConfig.from_global_config(
+                config_path=tmp_path / "nonexistent.json"
+            )
+        # Should fall back to from_env
+        assert config.enabled is False
+        assert config.api_key is None
+
+    def test_missing_config_still_reads_honcho_url(self, tmp_path):
+        """The env fallback path must honor HONCHO_URL, not just HONCHO_BASE_URL.
+
+        from_global_config() returns from_env() when the config file is
+        absent, so a fallback that only from_global_config() understood
+        would silently do nothing for users with no ~/.honcho/config.json.
+        """
+        with patch.dict(
+            os.environ, _sandboxed({"HONCHO_URL": "http://localhost:8000"}), clear=True
+        ):
+            config = HonchoClientConfig.from_global_config(
+                config_path=tmp_path / "nonexistent.json"
+            )
+        assert config.base_url == "http://localhost:8000"
+        assert config.enabled is True
+
+    def test_base_url_from_sdk_native_endpoint_block(self, tmp_path):
+        """endpoint.baseUrl is the SDK-native spelling Claude Desktop writes."""
+        config_file = tmp_path / "config.json"
+        config_file.write_text(
+            json.dumps(
+                {
+                    "apiKey": "key",
+                    "endpoint": {"baseUrl": "http://localhost:8000"},
+                }
+            )
+        )
+
+        with patch.dict(os.environ, _sandboxed({}), clear=True):
+            config = HonchoClientConfig.from_global_config(config_path=config_file)
+        assert config.base_url == "http://localhost:8000"
+
+    def test_endpoint_base_url_wins_over_top_level_and_env(self, tmp_path):
+        config_file = tmp_path / "config.json"
+        config_file.write_text(
+            json.dumps(
+                {
+                    "endpoint": {"baseUrl": "http://localhost:8000"},
+                    "baseUrl": "http://localhost:9001",
+                    "base_url": "http://localhost:9002",
+                }
+            )
+        )
+
+        with patch.dict(
+            os.environ,
+            _sandboxed({"HONCHO_BASE_URL": "http://localhost:9003"}),
+            clear=True,
+        ):
+            config = HonchoClientConfig.from_global_config(config_path=config_file)
+        assert config.base_url == "http://localhost:8000"
+
+    def test_endpoint_block_non_dict_is_ignored(self, tmp_path):
+        """A malformed endpoint value falls through instead of crashing."""
+        config_file = tmp_path / "config.json"
+        config_file.write_text(
+            json.dumps(
+                {
+                    "endpoint": "http://localhost:8000",
+                    "baseUrl": "http://localhost:9001",
+                }
+            )
+        )
+
+        with patch.dict(os.environ, _sandboxed({}), clear=True):
+            config = HonchoClientConfig.from_global_config(config_path=config_file)
+        assert config.base_url == "http://localhost:9001"
+
+    def test_host_block_overrides_root(self, tmp_path):
+        config_file = tmp_path / "config.json"
+        config_file.write_text(
+            json.dumps(
+                {
+                    "apiKey": "key",
+                    "workspace": "root-ws",
+                    "aiPeer": "root-ai",
+                    "hosts": {
+                        "hermes": {
+                            "workspace": "host-ws",
+                            "aiPeer": "host-ai",
+                        }
+                    },
+                }
+            )
+        )
+
+        config = HonchoClientConfig.from_global_config(config_path=config_file)
+        assert config.workspace_id == "host-ws"
+        assert config.ai_peer == "host-ai"
+
+    def test_corrupt_config_falls_back_to_env(self, tmp_path):
+        config_file = tmp_path / "config.json"
+        config_file.write_text("not valid json{{{")
+
+        config = HonchoClientConfig.from_global_config(config_path=config_file)
+        # Should fall back to from_env without crashing
+        assert isinstance(config, HonchoClientConfig)
+
+    def test_base_url_host_block_overrides_root_and_env(self, tmp_path):
+        """Host-specific baseUrl should win for self-hosted Honcho deployments."""
+        config_file = tmp_path / "config.json"
+        config_file.write_text(
+            json.dumps(
+                {
+                    "baseUrl": "http://root:9000",
+                    "hosts": {"hermes": {"baseUrl": "http://host-block:9001"}},
+                }
+            )
+        )
+
+        with patch.dict(
+            os.environ, {"HONCHO_BASE_URL": "http://env:8000"}, clear=False
+        ):
+            config = HonchoClientConfig.from_global_config(config_path=config_file)
+        assert config.base_url == "http://host-block:9001"
+
+    def test_base_url_full_precedence_chain(self, tmp_path):
+        """Invariant: host block > endpoint.baseUrl (SDK-native) > flat root
+        > HONCHO_BASE_URL > HONCHO_URL. Pins the composed order of #14489
+        (host block) and #43803 (endpoint block + HONCHO_URL)."""
+        config_file = tmp_path / "config.json"
+        layers = {
+            "hosts": {"hermes": {"baseUrl": "http://host:1"}},
+            "endpoint": {"baseUrl": "http://endpoint:2"},
+            "baseUrl": "http://flat:3",
+        }
+        env = {"HONCHO_BASE_URL": "http://envbase:4", "HONCHO_URL": "http://envurl:5"}
+        expected = [
+            "http://host:1",  # full stack -> host block wins
+            "http://endpoint:2",  # drop host block -> SDK-native endpoint
+            "http://flat:3",  # drop endpoint -> flat root key
+            "http://envbase:4",  # empty file -> HONCHO_BASE_URL
+            "http://envurl:5",  # drop HONCHO_BASE_URL -> HONCHO_URL
+        ]
+
+        for i, want in enumerate(expected):
+            cfg_dict = dict(layers)
+            if i >= 1:
+                cfg_dict.pop("hosts")
+            if i >= 2:
+                cfg_dict.pop("endpoint")
+            if i >= 3:
+                cfg_dict.pop("baseUrl")
+            env_dict = dict(env)
+            if i >= 4:
+                env_dict.pop("HONCHO_BASE_URL")
+            config_file.write_text(json.dumps(cfg_dict))
+            with patch.dict(os.environ, _sandboxed(env_dict), clear=True):
+                config = HonchoClientConfig.from_global_config(config_path=config_file)
+            assert config.base_url == want, (
+                f"layer {i}: got {config.base_url!r}, want {want!r}"
+            )
+
+
+class TestResolveSessionName:
+    """One Honcho session per Hermes chat, named by its session id on every surface."""
+
+    def test_session_id_names_the_session(self):
+        assert (
+            HonchoClientConfig.resolve_session_name(session_id="20260412_171002_69bb38")
+            == "20260412_171002_69bb38"
+        )
+
+    def test_no_chat_names_no_session(self):
+        assert HonchoClientConfig.resolve_session_name() is None
+
+
+class TestResolveConfigPath:
+    def test_prefers_hermes_home_when_exists(self, tmp_path):
+        hermes_home = tmp_path / "hermes"
+        hermes_home.mkdir()
+        local_cfg = hermes_home / "honcho.json"
+        local_cfg.write_text('{"apiKey": "local"}')
+
+        with patch.dict(os.environ, {"HERMES_HOME": str(hermes_home)}):
+            result = resolve_config_path()
+        assert result == local_cfg
+
+    def test_is_the_profiles_own_file_and_until_it_exists_reads_the_default_profiles(
+        self, tmp_path, monkeypatch
+    ):
+        # Profile mode: HERMES_HOME points at ~/.hermes/profiles/<name>, so
+        # _get_default_hermes_home() must resolve back to ~/.hermes — that's
+        # the bug the HOME-anchored helper fixes (vs. blindly using Path.home()).
+        from hermes_plugin_honcho.host_config import legacy_path
+
+        fake_home = tmp_path / "fakehome"
+        fake_home.mkdir()
+        default_home = fake_home / ".hermes"
+        profile_home = default_home / "profiles" / "work"
+        profile_home.mkdir(parents=True)
+        default_cfg = default_home / "honcho.json"
+        default_cfg.write_text('{"apiKey": "default-key"}')
+
+        monkeypatch.setattr(Path, "home", lambda: fake_home)
+        monkeypatch.setenv("HERMES_HOME", str(profile_home))
+
+        result = resolve_config_path()
+
+        assert _get_default_hermes_home() == default_home
+        assert result == profile_home / "honcho.json"
+        assert (
+            legacy_path(result) == default_cfg
+        )  # what 1.1.0 read, which the migration copies from
+
+
+class TestResolveActiveHost:
+    def test_profile_host_key_uses_honcho_safe_separator(self):
+        assert profile_host_key("coder") == "hermes_coder"
+        assert profile_host_key("default") == "hermes"
+
+    def test_explicit_env_var_wins(self):
+        with patch.dict(os.environ, {"HERMES_HONCHO_HOST": "hermes.coder"}):
+            assert resolve_active_host() == "hermes.coder"
+
+    def test_profiles_import_failure_falls_back(self):
+        import sys
+
+        with (
+            patch.dict(os.environ, {}, clear=False),
+            patch(
+                "hermes_plugin_honcho.client.resolve_config_path",
+                return_value=Path("/nonexistent/test-honcho-config.json"),
+            ),
+        ):
+            os.environ.pop("HERMES_HONCHO_HOST", None)
+            # Temporarily remove hermes_cli.profiles to simulate import failure
+            saved = sys.modules.get("hermes_cli.profiles")
+            sys.modules["hermes_cli.profiles"] = None  # type: ignore
+            try:
+                assert resolve_active_host() == "hermes"
+            finally:
+                if saved is not None:
+                    sys.modules["hermes_cli.profiles"] = saved
+                else:
+                    sys.modules.pop("hermes_cli.profiles", None)
+
+
+class TestProfileScopedConfig:
+    def test_from_env_uses_profile_host(self):
+        with patch.dict(os.environ, {"HONCHO_API_KEY": "key"}):
+            config = HonchoClientConfig.from_env(host="hermes_coder")
+        assert config.host == "hermes_coder"
+        assert config.workspace_id == "hermes"  # shared workspace
+        assert config.ai_peer == "hermes_coder"
+
+
+class TestGetHonchoClient:
+    def teardown_method(self):
+        reset_honcho_client()
+
+    @pytest.mark.skipif(
+        not importlib.util.find_spec("honcho"), reason="honcho SDK not installed"
+    )
+    def test_dot_form_legacy_host_key_keeps_local_api_key(self):
+        """Regression for #37436: a legacy dot-form host block (hermes.work)
+        must be found by the local-auth check. Before the _host_block fallback,
+        the direct dict lookup missed it, the stored apiKey was dropped for the
+        'local' placeholder, and every write 401'd silently."""
+        fake_honcho = MagicMock(name="Honcho")
+        cfg = HonchoClientConfig(
+            api_key="explicit-local-key",
+            base_url="http://localhost:8000",
+            host="hermes_work",
+            workspace_id="hermes",
+            raw={"hosts": {"hermes.work": {"apiKey": "explicit-local-key"}}},
+        )
+
+        with patch("honcho.Honcho", return_value=fake_honcho) as mock_honcho:
+            get_honcho_client(cfg)
+
+        assert mock_honcho.call_args.kwargs["api_key"] == "explicit-local-key"
+
+    @pytest.mark.skipif(
+        not importlib.util.find_spec("honcho"), reason="honcho SDK not installed"
+    )
+    @pytest.mark.parametrize(
+        "base_url", ["http://localhost:8000", "http://192.168.1.20:8000"]
+    )
+    def test_local_base_url_gets_the_key_from_the_environment(self, base_url):
+        """Regression for #1719: a key from HONCHO_API_KEY (not in honcho.json) reaches an authenticated
+        server on loopback or the LAN. It used to be swapped for the 'local' placeholder, so every
+        request 401'd while the same key in honcho.json worked."""
+        fake_honcho = MagicMock(name="Honcho")
+        cfg = HonchoClientConfig(
+            api_key="env-sourced-key",
+            base_url=base_url,
+            host="hermes",
+            workspace_id="hermes",
+            raw={},
+        )
+
+        with patch("honcho.Honcho", return_value=fake_honcho) as mock_honcho:
+            get_honcho_client(cfg)
+
+        assert mock_honcho.call_args.kwargs["api_key"] == "env-sourced-key"
+
+    @pytest.mark.skipif(
+        not importlib.util.find_spec("honcho"), reason="honcho SDK not installed"
+    )
+    @pytest.mark.parametrize(
+        "base_url", ["http://honcho:8000", "https://honcho.example.com"]
+    )
+    def test_no_key_sends_the_placeholder_to_any_server(self, base_url, monkeypatch):
+        """With no key resolved, the SDK gets 'local', never None: given None it reads
+        HONCHO_API_KEY from the process environment itself, past the profile's secret scope."""
+        monkeypatch.setenv("HONCHO_API_KEY", "process-wide-key")
+        fake_honcho = MagicMock(name="Honcho")
+        cfg = HonchoClientConfig(
+            api_key=None,
+            base_url=base_url,
+            host="hermes",
+            workspace_id="hermes",
+            raw={},
+        )
+
+        with patch("honcho.Honcho", return_value=fake_honcho) as mock_honcho:
+            get_honcho_client(cfg)
+
+        assert mock_honcho.call_args.kwargs["api_key"] == "local"
+
+    @pytest.mark.skipif(
+        not importlib.util.find_spec("honcho"), reason="honcho SDK not installed"
+    )
+    def test_local_base_url_honors_top_level_api_key(self):
+        """Regression for #36098 issue 2: a top-level apiKey in honcho.json is
+        explicit user intent and must be honored for local base_urls (AUTH_USE_AUTH
+        self-hosts). Previously only a host-block apiKey escaped the 'local'
+        placeholder, so the top-level key was dropped and every request 401'd."""
+        fake_honcho = MagicMock(name="Honcho")
+        cfg = HonchoClientConfig(
+            api_key="explicit-top-level-key",
+            base_url="http://localhost:8000",
+            host="hermes",
+            workspace_id="hermes",
+            raw={"apiKey": "explicit-top-level-key"},
+        )
+
+        with patch("honcho.Honcho", return_value=fake_honcho) as mock_honcho:
+            get_honcho_client(cfg)
+
+        assert mock_honcho.call_args.kwargs["api_key"] == "explicit-top-level-key"
+
+    @pytest.mark.skipif(
+        not importlib.util.find_spec("honcho"), reason="honcho SDK not installed"
+    )
+    def test_passes_timeout_from_config(self):
+        fake_honcho = MagicMock(name="Honcho")
+        cfg = HonchoClientConfig(
+            api_key="test-key",
+            timeout=91.0,
+            workspace_id="hermes",
+            environment="production",
+        )
+
+        with patch("honcho.Honcho", return_value=fake_honcho) as mock_honcho:
+            client = get_honcho_client(cfg)
+
+        assert client is fake_honcho
+        mock_honcho.assert_called_once()
+        assert mock_honcho.call_args.kwargs["timeout"] == 91.0
+
+    @pytest.mark.skipif(
+        not importlib.util.find_spec("honcho"), reason="honcho SDK not installed"
+    )
+    def test_timeout_change_triggers_client_rebuild(self):
+        """Changing timeout config must rebuild the cached client."""
+        from hermes_constants import get_hermes_home
+
+        cfg_yaml = get_hermes_home() / "config.yaml"
+        cfg_yaml.write_text("honcho:\n  timeout: 30\n")
+
+        fake_honcho_1 = MagicMock(name="Honcho_v1")
+        fake_honcho_2 = MagicMock(name="Honcho_v2")
+        cfg = HonchoClientConfig(
+            api_key="test-key",
+            workspace_id="hermes",
+            environment="production",
+        )
+
+        with patch("honcho.Honcho", return_value=fake_honcho_1) as mock_h1:
+            client1 = get_honcho_client(cfg)
+
+        assert client1 is fake_honcho_1
+        assert mock_h1.call_args.kwargs["timeout"] == 30.0
+
+        # Same config — should return cached client (no rebuild)
+        with patch("honcho.Honcho", return_value=fake_honcho_2) as mock_h2:
+            client2 = get_honcho_client(cfg)
+
+        assert client2 is fake_honcho_1  # still cached
+        mock_h2.assert_not_called()
+
+        # Changed timeout — must rebuild
+        cfg_yaml.write_text("honcho:\n  timeout: 300\n")
+        st = cfg_yaml.stat()
+        os.utime(cfg_yaml, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+
+        with patch("honcho.Honcho", return_value=fake_honcho_2) as mock_h3:
+            client3 = get_honcho_client(cfg)
+
+        assert client3 is fake_honcho_2  # rebuilt
+        mock_h3.assert_called_once()
+        assert mock_h3.call_args.kwargs["timeout"] == 300.0
+
+    @pytest.mark.skipif(
+        not importlib.util.find_spec("honcho"), reason="honcho SDK not installed"
+    )
+    def test_managed_config_timeout_does_not_thrash_singleton(
+        self, tmp_path, monkeypatch
+    ):
+        """A managed-scope honcho.timeout with no user config.yaml must be seen
+        by the staleness check (stable reuse), and a managed edit must trigger
+        a rebuild. Regression for a memo that keyed only on the user file."""
+        managed_dir = tmp_path / "managed"
+        managed_dir.mkdir()
+        managed_cfg = managed_dir / "config.yaml"
+        managed_cfg.write_text("honcho:\n  timeout: 88\n")
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed_dir))
+
+        fake_honcho_1 = MagicMock(name="Honcho_v1")
+        fake_honcho_2 = MagicMock(name="Honcho_v2")
+        cfg = HonchoClientConfig(
+            api_key="test-key",
+            workspace_id="hermes",
+            environment="production",
+        )
+
+        with patch("honcho.Honcho", return_value=fake_honcho_1) as mock_h1:
+            client1 = get_honcho_client(cfg)
+            client2 = get_honcho_client(cfg)
+
+        assert client1 is fake_honcho_1
+        assert client2 is fake_honcho_1
+        assert mock_h1.call_count == 1
+        assert mock_h1.call_args.kwargs["timeout"] == 88.0
+
+        # A managed-timeout edit is detected (same-size write, so bump mtime).
+        managed_cfg.write_text("honcho:\n  timeout: 99\n")
+        st = managed_cfg.stat()
+        os.utime(managed_cfg, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+
+        with patch("honcho.Honcho", return_value=fake_honcho_2) as mock_h2:
+            client3 = get_honcho_client(cfg)
+
+        assert client3 is fake_honcho_2
+        mock_h2.assert_called_once()
+        assert mock_h2.call_args.kwargs["timeout"] == 99.0
+
+
+class TestLocalGatewayKey:
+    """A LOCAL gateway key (``agent:<ns>:local:...``) is a Hermes CLI/TUI/Desktop/ACP chat the gateway routes.
+    It names its own Honcho session like any chat, but it has a real working directory, so it also joins its
+    repository's scope; a messaging chat joins only the machine's."""
+
+    LOCAL_KEY = "agent:main:local:dm:local-98538a20971158c0308ab21c193d3dbc508f54b85c00b71677ae2a91caaa6f95"
+    TELEGRAM_KEY = "agent:main:telegram:dm:8439114563"
+
+    def test_local_key_matches_core_platform_value(self):
+        """The literal the plugin compares against must track ``Platform.LOCAL`` in Hermes core."""
+        from gateway.config import Platform
+
+        assert Platform.LOCAL.value == HonchoClientConfig._LOCAL_GATEWAY_PLATFORM
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            LOCAL_KEY,
+            "agent:main:local:dm:local-abc",
+            "agent:coder:local:dm:local-abc",  # named profile namespace
+            "agent:main~:local:dm:local-abc",  # profile literally named "main"
+            "agent:main:local:dm",  # no chat id
+        ],
+    )
+    def test_recognizes_local_keys(self, key):
+        assert HonchoClientConfig.is_local_gateway_key(key) is True
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            TELEGRAM_KEY,
+            "agent:main:discord:group:123:456",
+            "agent:main:telegram:dm:local-abc",  # "local" as a chat id, not the platform slot
+            "agent:main:dm:1",  # malformed: too short to carry a platform
+            "local:dm:local-abc",  # no agent prefix
+            "agent:local",  # "local" in the namespace slot
+        ],
+    )
+    def test_rejects_non_local_keys(self, key):
+        assert HonchoClientConfig.is_local_gateway_key(key) is False
+
+
+class TestResolveSessionNameLengthLimit:
+    """Regression tests for Honcho's 100-char session ID limit (issue #13868).
+
+    A long session id can overflow Honcho's 100-char session_id limit after
+    sanitization. Before this fix, every Honcho API call for those sessions
+    400'd with "session_id too long".
+    """
+
+    HONCHO_MAX = 100
+
+    def test_short_session_id_unchanged(self):
+        """Short ids must not get a hash suffix appended."""
+        config = HonchoClientConfig()
+        result = config.resolve_session_name(session_id="local:abc")
+        # Unchanged fast-path: sanitize only, no truncation, no hash suffix.
+        assert result == "local-abc"
+        assert len(result) <= self.HONCHO_MAX
+
+    def test_long_session_id_truncated_to_limit(self):
+        """An over-limit sanitized key must truncate to exactly 100 chars."""
+        key = "!roomid:matrix.example.org|" + "$event_" + ("a" * 300)
+        config = HonchoClientConfig()
+        result = config.resolve_session_name(session_id=key)
+        assert result is not None
+        assert len(result) == self.HONCHO_MAX
+
+    def test_distinct_long_keys_do_not_collide(self):
+        """Two long keys sharing a prefix must produce different truncated IDs."""
+        prefix = "matrix:!room:example.org|" + "a" * 200
+        key_a = prefix + "-suffix-alpha"
+        key_b = prefix + "-suffix-beta"
+        config = HonchoClientConfig()
+        result_a = config.resolve_session_name(session_id=key_a)
+        result_b = config.resolve_session_name(session_id=key_b)
+        assert result_a != result_b
+        assert len(result_a) == self.HONCHO_MAX
+        assert len(result_b) == self.HONCHO_MAX
+
+
+class TestGetHonchoClientBaseUrlDoublePrefixFix:
+    """Regression tests for #20688 — Honcho SDK double-prefixing of /v3 for
+    self-hosted instances where base_url already contains a version path."""
+
+    def teardown_method(self):
+        reset_honcho_client()
+
+    @pytest.mark.skipif(
+        not importlib.util.find_spec("honcho"), reason="honcho SDK not installed"
+    )
+    def test_local_base_url_with_v3_suffix_stripped(self):
+        """base_url 'http://localhost:38000/v3' must become 'http://localhost:38000'
+        before passing to the Honcho SDK to avoid double '/v3/v3' prefixing."""
+        fake_honcho = MagicMock(name="Honcho")
+        cfg = HonchoClientConfig(
+            api_key=None,
+            base_url="http://localhost:38000/v3",
+            workspace_id="hermes",
+            environment="production",
+        )
+
+        with (
+            patch("honcho.Honcho", return_value=fake_honcho) as mock_honcho,
+            patch("hermes_cli.config.load_config", return_value={}),
+        ):
+            get_honcho_client(cfg)
+
+        mock_honcho.assert_called_once()
+        passed_base_url = mock_honcho.call_args.kwargs.get("base_url")
+        assert passed_base_url == "http://localhost:38000", (
+            f"Expected 'http://localhost:38000', got {passed_base_url!r}"
+        )
+
+    def test_lan_default_host_empty_key_uses_local_placeholder(self, tmp_path):
+        """Regression for #61661: setup-style root baseUrl + defaultHost + LAN IP
+        must not pass an empty/None api_key to the SDK for a no-auth local server."""
+        config_file = tmp_path / "honcho.json"
+        config_file.write_text(
+            json.dumps(
+                {
+                    "defaultHost": "local",
+                    "baseUrl": "http://192.168.2.112:8000",
+                    "hosts": {
+                        "local": {
+                            "workspace": "local-ws",
+                            "aiPeer": "local-ai",
+                            "apiKey": "",
+                        },
+                    },
+                }
+            )
+        )
+
+        with (
+            patch.dict(os.environ, _sandboxed({}), clear=True),
+            patch(
+                "hermes_cli.profiles.get_active_profile_name", return_value="default"
+            ),
+            patch(
+                "hermes_plugin_honcho.client.resolve_config_path",
+                return_value=config_file,
+            ),
+        ):
+            cfg = HonchoClientConfig.from_global_config(config_path=config_file)
+
+        assert cfg.host == "local"
+        assert cfg.workspace_id == "local-ws"
+        assert cfg.ai_peer == "local-ai"
+        assert cfg.api_key is None
+        assert cfg.base_url == "http://192.168.2.112:8000"
+
+        fake_honcho = MagicMock(name="Honcho")
+        mock_honcho = MagicMock(return_value=fake_honcho)
+        fake_honcho_module = types.SimpleNamespace(Honcho=mock_honcho)
+        with (
+            patch.dict(sys.modules, {"honcho": fake_honcho_module}),
+            patch("hermes_cli.config.load_config", return_value={}),
+        ):
+            get_honcho_client(cfg)
+
+        mock_honcho.assert_called_once()
+        assert mock_honcho.call_args.kwargs["api_key"] == "local"
+        assert mock_honcho.call_args.kwargs["base_url"] == "http://192.168.2.112:8000"
+
+    @pytest.mark.skipif(
+        not importlib.util.find_spec("honcho"), reason="honcho SDK not installed"
+    )
+    @pytest.mark.parametrize(
+        "raw_url, expected",
+        [
+            # LAN IP self-host
+            ("http://10.0.0.5:8000/v3", "http://10.0.0.5:8000"),
+            ("http://192.168.1.20:38000/v3/", "http://192.168.1.20:38000"),
+            # Tailscale / custom-domain self-host
+            ("https://honcho.my.ts.net/v3", "https://honcho.my.ts.net"),
+            ("https://honcho.lab.internal/v3", "https://honcho.lab.internal"),
+            ("https://honcho.fly.dev/v3", "https://honcho.fly.dev"),
+            # higher version segments are also stripped
+            ("https://honcho.lab.internal/v12", "https://honcho.lab.internal"),
+            # self-host without a version segment is left unchanged
+            ("https://honcho.my.ts.net", "https://honcho.my.ts.net"),
+            ("http://10.0.0.5:8000", "http://10.0.0.5:8000"),
+        ],
+    )
+    def test_self_hosted_base_url_version_stripped(self, raw_url, expected):
+        """Non-loopback self-hosted instances (LAN IPs, Tailscale, custom
+        domains) must get the same version-segment stripping as localhost.
+        Regression for #20688 recurring on any non-loopback self-host."""
+        fake_honcho = MagicMock(name="Honcho")
+        cfg = HonchoClientConfig(
+            api_key="self-host-key",
+            base_url=raw_url,
+            workspace_id="hermes",
+            environment="production",
+        )
+
+        with (
+            patch("honcho.Honcho", return_value=fake_honcho) as mock_honcho,
+            patch("hermes_cli.config.load_config", return_value={}),
+        ):
+            get_honcho_client(cfg)
+
+        mock_honcho.assert_called_once()
+        passed_base_url = mock_honcho.call_args.kwargs.get("base_url")
+        assert passed_base_url == expected, (
+            f"Expected {expected!r}, got {passed_base_url!r}"
+        )

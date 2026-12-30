@@ -28,19 +28,25 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server for [H
 
 Every workspace-scoped tool takes a `workspace_id` argument. If you set `X-Honcho-Workspace-ID` on the connection, that value fills `workspace_id` when the argument is omitted. Use `list_workspaces` to discover IDs.
 
+## Naming your client
+
+Set `X-Honcho-Plugin` on the connection to name whatever configured it: `<name>/<version>` for an integration (`cursor-honcho/0.2.0`), or a short slug for a hand-written config (`cursor`). Without it, the server records the caller's `User-Agent`. Optional; nothing changes without it.
+
 ## Available Tools
 
-**Workspace:** `list_workspaces` (id, metadata, created_at), `create_workspace` (get-or-create with optional metadata), `inspect_workspace` (aggregates metadata, configuration, and peer/session IDs), `search` (semantic search scoped by optional peer/session/scope params), `workspace_chat` (reasoned answer across all peers; optional session / scope recall bounds), `get_metadata`, `set_metadata`
+**Workspace:** `list_workspaces` (id, metadata, created_at), `create_workspace` (get-or-create with optional metadata), `inspect_workspace` (aggregates metadata, configuration, and peer/session IDs), `get_workspace_outline` (short text map of the recently active peers, scopes and sessions; workspace or admin key), `search` (semantic search scoped by optional peer/session/scope params), `workspace_chat` (reasoned answer across all peers; optional session / scope recall bounds), `get_metadata`, `set_metadata`
 
 **Peers:** `create_peer`, `list_peers`, `chat` (reasoned answer about one peer; optional session / scope / sessions recall bounds), `get_peer_card`, `set_peer_card`, `get_peer_context`, `get_representation` (optional session / scope / sessions recall bounds)
 
-**Sessions:** `create_session` (optional `scopes` to join at creation), `list_sessions`, `delete_session`, `clone_session`, `add_peers_to_session`, `remove_peers_from_session`, `get_session_peers`, `inspect_session`, `add_messages_to_session`, `get_session_messages`, `get_session_message`, `get_session_context` (optional `peer_target` with `peer_perspective` / `scope` / `limit_to_session` to include a peer's representation and card)
+**Sessions:** `create_session` (optional `scopes` to join at creation), `list_sessions`, `delete_session`, `clone_session`, `add_peers_to_session`, `remove_peers_from_session`, `get_session_peers`, `inspect_session`, `add_messages_to_session` (returns the write's `receipt_id`), `get_receipt` (whether a write's background work has been stored), `get_session_messages`, `get_session_message`, `get_session_context` (optional `peer_target` with `peer_perspective` / `scope` / `limit_to_session` to include a peer's representation and card)
 
 **Scopes:** `list_scopes`, `get_scope_sessions`, `create_scope` (get-or-create with optional metadata), `add_sessions_to_scope`, `remove_session_from_scope`, `get_scope_status` (backfill progress per session)
 
 **Conclusions:** `list_conclusions`, `query_conclusions`, `create_conclusions`, `delete_conclusion`
 
-**System:** `schedule_dream`, `get_queue_status`
+`delete_session` and `delete_conclusion` take `confirm`. Without `confirm: true` they delete nothing and return how much would be deleted. Call them again with `confirm: true` to delete.
+
+**System:** `schedule_dream`, `list_dreams` and `get_dream` (what each dream changed: created and removed conclusions and the peer card before and after; workspace or admin key), `get_queue_status`
 
 ## Architecture
 
@@ -51,14 +57,15 @@ src/
   http.ts               # Streamable HTTP host (bun src/http.ts / Docker)
   server.ts             # createServer() — registers all tools on an McpServer
   config.ts             # HonchoConfig, parseConfig(), Honcho clients + X-Honcho-* headers
+  reader.ts             # HonchoReader, the client read-only tools use: creates nothing
   types.ts              # ToolContext, result helpers
   tools/
-    workspace.ts        # inspect, list, search, workspace_chat, metadata
+    workspace.ts        # inspect, outline, list, search, workspace_chat, metadata
     peers.ts            # CRUD, chat (session / scope / sessions recall bounds), card, context, representation
     scopes.ts           # list/create scopes, scope membership, backfill status
     sessions.ts         # CRUD, peers, messages, inspect, context, clone
     conclusions.ts      # list, query, create, delete
-    system.ts           # dream, queue status
+    system.ts           # dreams (schedule, list, inspect), queue status
 ```
 
 Built on:
@@ -106,12 +113,19 @@ bunx mcp-remote http://127.0.0.1:3000 \
 
 Auth is the `Authorization: Bearer` header (same as the Worker). Established
 sessions still require that same bearer. Optional `X-Honcho-Workspace-ID`
-fills `workspace_id` when the tool argument is omitted.
+fills `workspace_id` when the tool argument is omitted, and optional
+`X-Honcho-Plugin` names the caller (see [Naming your client](#naming-your-client)).
 
 `HOST` defaults to `0.0.0.0`, `PORT` to `3000`. `GET /health` is unauthenticated.
 MCP is served at `/` and `/mcp`. Idle sessions expire after
 `MCP_SESSION_IDLE_MS` (default 30 minutes); `MCP_SESSION_MAX` (default 128)
-caps concurrent sessions.
+caps concurrent sessions, and `MCP_SESSION_MAX_PER_KEY` (default 32) caps them
+per bearer token. A key at its cap gives up its least recently used idle
+session for the new one (that client gets 404 and reinitializes), and gets 429
+only when every one of its sessions is busy. Before a session takes a slot, the host checks its token with
+`GET /v3/experimental` and answers 401 if Honcho refuses it. A self-hosted
+Honcho older than 3.8.0 has no such route, so there the check lets every token
+through.
 
 A platform start command is `bun src/http.ts` (or `bun run http` from `mcp/`).
 This repo does not ship a `vercel.json`; serverless replicas do not share the
@@ -120,11 +134,14 @@ in-memory session map.
 ### Docker
 
 ```bash
-docker build -f mcp/Dockerfile -t honcho-mcp mcp
 docker run --rm -p 3000:3000 \
   -e HONCHO_API_URL=http://host.docker.internal:8000 \
-  honcho-mcp
+  ghcr.io/plastic-labs/honcho-mcp:latest
 ```
+
+The image is published for releases after v3.10.0. Its tags follow Honcho server
+releases (`:vX.Y.Z`, `:latest`, `:main`), not this package's version. To build it
+from this repo instead, run `docker build -t honcho-mcp mcp`.
 
 `docker-compose.yml.example` includes an `mcp` service beside `api` and
 `deriver` (`HONCHO_API_URL=http://api:8000`, port `127.0.0.1:3000`).
@@ -175,6 +192,22 @@ Worker (`bun dev`, port 8787) or HTTP host (`bun run http`, port 3000):
 bunx mcp-remote http://localhost:8787 \
   --header "Authorization:Bearer <key>"
 ```
+
+### Conformance
+
+CI runs the official [MCP conformance suite](https://github.com/modelcontextprotocol/conformance)
+against both HTTP hosts. No Honcho key is needed: a stand-in Honcho answers the
+token check. Arguments after the host go to the suite.
+
+```bash
+bun run conformance worker    # the Worker, under wrangler dev
+bun run conformance http      # src/http.ts
+bun run conformance http --scenario tools-list
+```
+
+Failures for features this server does not have (prompts, resources, logging,
+and so on) are listed in `conformance/expected-failures/`. Remove an entry when
+its feature lands: the run fails on a listed failure that starts passing.
 
 ### Deploy
 
