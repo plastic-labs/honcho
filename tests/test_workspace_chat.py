@@ -1568,12 +1568,15 @@ async def test_get_recent_peers(
     recent = await crud.get_recent_peers(db_session, workspace.name, limit=3)
     assert [p.name for p in recent] == [peers["dave"], peers["bob"], peers["alice"]]
 
-    # Peers without messages come last, by name.
+    # Peers without messages come last. Their order is by name in the database's
+    # collation, which Python's sort need not match.
     everyone = await crud.get_recent_peers(db_session, workspace.name, limit=10)
     assert [p.name for p in everyone[:3]] == [p.name for p in recent]
-    assert [(p.name, p.last_message_at) for p in everyone[3:]] == [
-        (name, None) for name in sorted([peers["carol"], silent.name])
-    ]
+    assert len(everyone) == 5
+    assert {(p.name, p.last_message_at) for p in everyone[3:]} == {
+        (peers["carol"], None),
+        (silent.name, None),
+    }
     assert await crud.get_recent_peers(db_session, workspace.name, limit=0) == []
 
 
@@ -1615,15 +1618,17 @@ async def test_workspace_prefetch_unscoped_overview(
 
     assert result is not None
     dave, bob, alice = peers["dave"], peers["bob"], peers["alice"]
-    assert result.splitlines() == [
+    lines = result.splitlines()
+    assert lines[:-2] == [
         "Most recently active peers (top 5):",
         f"- {dave} (last active {dates[dave]})",
         "    - IDENTITY: dave fact",
         f"- {bob} (last active {dates[bob]})",
         "    - IDENTITY: bob fact",
         f"- {alice} (last active {dates[alice]})",
-        *(f"- {name}" for name in sorted([peers["carol"], silent.name])),
     ]
+    # The two without messages, in the database's name order.
+    assert set(lines[-2:]) == {f"- {peers['carol']}", f"- {silent.name}"}
 
 
 @pytest.mark.asyncio
