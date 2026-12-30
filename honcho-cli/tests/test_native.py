@@ -107,11 +107,10 @@ def test_first_child_failure_stops_sibling(checkout, profile, monkeypatch):
     monkeypatch.setenv("TEST_WORKER_FAIL", "1.5")
     launch(profile, checkout)
     deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        state = read_state(profile.dir())
-        if state["status"] == "stopped":
-            break
+    state = read_state(profile.dir())
+    while state["status"] != "stopped" and time.monotonic() < deadline:
         time.sleep(0.05)
+        state = read_state(profile.dir())
     assert state["exitCode"] == 7
     assert all(service["state"] == "exited" for service in state["services"].values())
     assert native.port_available(profile.api_port)
