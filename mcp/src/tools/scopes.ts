@@ -92,7 +92,7 @@ export function register(server: McpServer, ctx: ToolContext) {
       annotations: {
         title: 'Create Scope',
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         openWorldHint: false,
       },
       description: [
