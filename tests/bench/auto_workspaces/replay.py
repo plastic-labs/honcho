@@ -38,6 +38,7 @@ from typing import Any, get_args
 from urllib.parse import urlparse
 
 import httpx
+import httpx2
 
 from src import schemas
 from src.crud.ingest import BindingKey, author_key_for, peer_key_for, record_identity
@@ -53,6 +54,9 @@ from tests.bench.auto_workspaces.model import (
 )
 from tests.bench.auto_workspaces.scoring import count_tokens, score
 from tests.bench.auto_workspaces.split import Split, select
+
+# Starlette's TestClient is an httpx2.Client; a live run uses httpx.
+HttpClient = httpx.Client | httpx2.Client
 
 BATCH = 100
 _LOCAL = {"127.0.0.1", "localhost", "::1", "testserver"}
@@ -110,7 +114,7 @@ def _wire(r: BenchRecord) -> dict[str, Any]:
     }
 
 
-def _members(client: httpx.Client, workspace: str, session: str) -> set[str]:
+def _members(client: HttpClient, workspace: str, session: str) -> set[str]:
     """Every peer of a session, page by page."""
     names: set[str] = set()
     page = 1
@@ -214,7 +218,7 @@ def check_supported(dataset: Dataset) -> None:
 
 
 def replay(
-    client: httpx.Client, dataset: Dataset, workspace: str, *, derive: str = "later"
+    client: HttpClient, dataset: Dataset, workspace: str, *, derive: str = "later"
 ) -> tuple[ReplayReport, Prediction]:
     """Ingest the dataset into `workspace`; return the report and ingest's mapping.
 

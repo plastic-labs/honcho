@@ -14,17 +14,22 @@ from __future__ import annotations
 
 import os
 from dataclasses import replace
-from typing import Optional
+from typing import Any
 
 import typer
-
 from honcho import Honcho
 
 from honcho_cli import oauth
-from honcho_cli.config import ENV_MAP, CLIConfig, OAuthTokens, get_client_kwargs, identity_headers
+from honcho_cli.config import (
+    ENV_MAP,
+    CLIConfig,
+    OAuthTokens,
+    get_client_kwargs,
+    identity_headers,
+)
+from honcho_cli.lookup import existing_workspace, never_create_workspace
 from honcho_cli.output import print_error, set_json_mode
 from honcho_cli.validation import validate_resource_id
-
 
 # Global overrides from flags (commands read these)
 _global_overrides: dict[str, str | None] = {
@@ -44,11 +49,15 @@ def get_resolved_config():
     config = CLIConfig.load()
 
     if _global_overrides["workspace"]:
-        config.workspace_id = validate_resource_id(_global_overrides["workspace"], "workspace")
+        config.workspace_id = validate_resource_id(
+            _global_overrides["workspace"], "workspace"
+        )
     if _global_overrides["peer"]:
         config.peer_id = validate_resource_id(_global_overrides["peer"], "peer")
     if _global_overrides["session"]:
-        config.session_id = validate_resource_id(_global_overrides["session"], "session")
+        config.session_id = validate_resource_id(
+            _global_overrides["session"], "session"
+        )
 
     return config
 
@@ -109,17 +118,23 @@ def maybe_refresh_token(config: CLIConfig) -> None:
             err=True,
         )
         return
-    print_error("SESSION_EXPIRED", "OAuth session expired. Run `honcho init` to log in again.")
+    print_error(
+        "SESSION_EXPIRED", "OAuth session expired. Run `honcho init` to log in again."
+    )
     raise typer.Exit(1)
 
 
-def get_client(*, require_workspace: bool = True):
+def get_client(*, require_workspace: bool = True, must_exist: bool = False):
     """Create a Honcho client from resolved config.
 
     By default, refuses to build a client when no workspace is scoped — the
     SDK's get-or-create semantics would otherwise silently operate on an empty
     workspace. Commands that legitimately run without a workspace (e.g.
     ``workspace list``) pass ``require_workspace=False``.
+
+    Commands that only read or delete pass ``must_exist=True``: a missing
+    workspace is then a ``WORKSPACE_NOT_FOUND`` error, and the client never
+    creates one.
     """
     config = get_resolved_config()
     if require_workspace and not config.workspace_id:
@@ -129,7 +144,17 @@ def get_client(*, require_workspace: bool = True):
         )
         raise typer.Exit(1)
     maybe_refresh_token(config)
-    return Honcho(**get_client_kwargs(config)), config
+    client = Honcho(**get_client_kwargs(config))
+    if must_exist:
+        # Imported here because the commands import this module.
+        from honcho_cli.commands.workspace import _handle_error
+
+        try:
+            existing_workspace(client)
+        except Exception as e:
+            _handle_error(e, "workspace", config.workspace_id)
+        never_create_workspace(client)
+    return client, config
 
 
 def same_instance(url_a: str, url_b: str) -> bool:
@@ -158,7 +183,7 @@ def get_endpoint_client(
         maybe_refresh_token(config)
         key = config.resolved_api_key()
 
-    kwargs: dict = {
+    kwargs: dict[str, Any] = {
         "base_url": url,
         "workspace_id": workspace_id,
         "default_headers": identity_headers(),
@@ -204,9 +229,13 @@ def add_common_options(app: typer.Typer) -> None:
     def _callback(
         ctx: typer.Context,
         json_output: bool = typer.Option(False, "--json", help="Force JSON output"),
-        workspace: Optional[str] = typer.Option(None, "--workspace", "-w", help="Override workspace ID"),
-        peer: Optional[str] = typer.Option(None, "--peer", "-p", help="Override peer ID"),
-        session: Optional[str] = typer.Option(None, "--session", "-s", help="Override session ID"),
+        workspace: str | None = typer.Option(
+            None, "--workspace", "-w", help="Override workspace ID"
+        ),
+        peer: str | None = typer.Option(None, "--peer", "-p", help="Override peer ID"),
+        session: str | None = typer.Option(
+            None, "--session", "-s", help="Override session ID"
+        ),
     ) -> None:
         if json_output:
             set_json_mode(True)
@@ -222,7 +251,7 @@ def add_common_options(app: typer.Typer) -> None:
             typer.echo(ctx.get_help())
 
 
-def format_evidence(evidence) -> dict:
+def format_evidence(evidence) -> dict[str, Any]:
     """Shape a dialectic `Evidence` for output.
 
     Evidence is collated from what the agent accessed rather than reported by
@@ -232,7 +261,11 @@ def format_evidence(evidence) -> dict:
     than listed one by one.
     """
     if evidence is None:
-        return {"conclusions": [], "messages": {"total": 0, "sessions": []}, "tool_calls": []}
+        return {
+            "conclusions": [],
+            "messages": {"total": 0, "sessions": []},
+            "tool_calls": [],
+        }
 
     sessions: dict[str, int] = {}
     for m in evidence.messages:
@@ -258,6 +291,7 @@ def format_evidence(evidence) -> dict:
             ],
         },
         "tool_calls": [
-            {"tool_name": t.tool_name, "tool_input": t.tool_input} for t in evidence.tool_calls
+            {"tool_name": t.tool_name, "tool_input": t.tool_input}
+            for t in evidence.tool_calls
         ],
     }

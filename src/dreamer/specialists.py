@@ -104,6 +104,7 @@ SEARCH_TOOL_NAMES = frozenset(
         "get_recent_observations",
         "get_session_summaries",
         "search_memory",
+        "get_source_messages",
         "search_messages",
     }
 )
@@ -338,6 +339,14 @@ class BaseSpecialist(ABC):
         "Only update this with durable identity markers via `update_peer_card`.\n"
         + "If you update it, send the full deduplicated list and remove stale entries."
     )
+    # Shown in place of the card when the target observee has none yet, so the
+    # model still knows the card is its job. Without it an empty card left the
+    # section out entirely, and a cleared card stayed empty (DEV-3588).
+    empty_peer_card_instruction: str = (
+        "If the evidence supports durable identity markers, build it with "
+        + "`update_peer_card`. Otherwise leave it empty: an entry that only "
+        + "restates the target observee's id adds nothing."
+    )
     # Whether the specialist gets working memory: the memory layout, counts and
     # work list; the budget line and write window; and working notes.
     uses_working_memory: bool = True
@@ -396,10 +405,24 @@ The target observee is the peer identified above. When created observations need
 
 """
 
-    def _build_peer_card_context(self, peer_card: list[str] | None) -> str:
-        """Build the peer card context section for user prompts."""
+    def _build_peer_card_context(
+        self, peer_card: list[str] | None, *, peer_card_enabled: bool = False
+    ) -> str:
+        """Build the peer card context section for user prompts.
+
+        `peer_card_enabled` means the agent has the card tools and was shown the
+        stored card. Then a missing or empty card gets its own section, so the
+        agent knows there is a card to build rather than seeing no card at all.
+        """
         if not peer_card:
-            return ""
+            if not (peer_card_enabled and self.inject_peer_card):
+                return ""
+            return f"""
+## CURRENT PEER CARD (empty, 0 of {MAX_PEER_CARD_FACTS} entries)
+
+The target observee has no peer card yet. {self.empty_peer_card_instruction}
+
+"""
         facts = "\n".join(f"- {fact}" for fact in peer_card)
         return f"""
 ## CURRENT PEER CARD ({len(peer_card)} of {MAX_PEER_CARD_FACTS} entries)
@@ -424,6 +447,7 @@ The target observee is the peer identified above. When created observations need
         queue_item_id: int | None = None,
         state: DreamState | None = None,
         history: DreamHistoryTarget | None = None,
+        message_session_allowlist: list[str] | None = None,
     ) -> SpecialistResult:
         """
         Run the specialist agent.
@@ -442,6 +466,9 @@ The target observee is the peer identified above. When created observations need
                 the since-last-dream work list), when any of it is enabled
             history: The orchestrator's open Representation History run. Its
                 writes are recorded there under this specialist's name.
+            message_session_allowlist: When set, message search reads only
+                these sessions; `session_name` still resolves configuration and
+                stamps the observations created. Conclusion tools are unaffected
 
         Returns:
             SpecialistResult with metrics and content
@@ -593,6 +620,7 @@ The target observee is the peer identified above. When created observations need
                 observer=observer,
                 observed=observed,
                 session_name=session_name,
+                message_session_allowlist=message_session_allowlist,
                 include_observation_ids=True,
                 configuration=configuration,
                 run_id=run_id,
@@ -867,7 +895,7 @@ The target observee is the peer identified above. When created observations need
 DEDUCTION_CARD_STEP = """
 
 ### Peer Card Upkeep
-Before you output DONE, check the conclusions you reviewed against the peer card: a durable fact the card lacks goes on it, and an entry they show is wrong or has ended comes off. Do this every dream, including when the card is long or full."""
+Before you output DONE, check the conclusions you reviewed against the peer card: a durable fact the card lacks goes on it, and an entry they show is wrong or has ended comes off. Do this every dream, including when the card is empty, long or full."""
 
 
 class DeductionSpecialist(BaseSpecialist):
@@ -884,6 +912,7 @@ class DeductionSpecialist(BaseSpecialist):
 
     name: str = "deduction"
     peer_card_update_instruction: str = "Change this with `edit_peer_card` when the conclusions you review add a durable fact it lacks, or show that an entry is wrong or has ended. See the PEER CARD section in the system prompt for the allowed entry kinds and rules."
+    empty_peer_card_instruction: str = "Use `search_memory` to look for durable facts of each allowed entry kind, since the conclusions you review may not cover them, and start the card with `edit_peer_card` before DONE when the evidence supports entries. When nothing supports an entry, leave the card empty: an entry that only restates the target observee's id adds nothing. See the PEER CARD section in the system prompt for the allowed entry kinds and rules."
 
     def get_tools(self, *, peer_card_enabled: bool = True) -> list[dict[str, Any]]:
         if peer_card_enabled:
@@ -927,6 +956,7 @@ Create deductive observations by finding logical implications in what's already 
 Explore what's actually in memory. Use these tools freely:
 - `get_recent_observations` - See what's been learned recently
 - `search_memory` - Search for specific topics
+- `get_source_messages` - Read the messages a conclusion was drawn from (pass its [id:xxx])
 - `search_messages` - See actual conversation content
 
 Spend a few tool calls understanding the landscape before creating anything.
@@ -970,7 +1000,7 @@ Use `create_observations_deductive`.
 1. Don't explain your reasoning - just call tools
 2. Create observations based on what you ACTUALLY FIND, not what you expect
 3. Always include source_ids linking to the observations you're synthesizing
-4. Copy source_ids exactly from the [id:xxx] shown in observation results - `search_messages` results have no ID and cannot be cited; invented IDs are discarded
+4. Copy source_ids exactly from the [id:xxx] shown in observation results - messages from `get_source_messages` and `search_messages` have no ID and cannot be cited; invented IDs are discarded
 5. Empty or missing source_ids will be rejected
 6. Delete outdated observations - don't leave duplicates
 7. Quality over quantity - fewer good deductions beat many weak ones
@@ -986,7 +1016,9 @@ Use `create_observations_deductive`.
         peer_card_enabled: bool = False,
     ) -> str:
         target_observee_context = self._build_target_observee_context(observed)
-        peer_card_context = self._build_peer_card_context(peer_card)
+        peer_card_context = self._build_peer_card_context(
+            peer_card, peer_card_enabled=peer_card_enabled
+        )
         card_task = (
             "\n4. Durable facts the peer card lacks, and card entries that are wrong or have ended: change the card with `edit_peer_card` before DONE"
             if peer_card_enabled
@@ -1080,6 +1112,7 @@ Create inductive observations by finding patterns across multiple observations. 
 Explore broadly to find patterns. Use these tools:
 - `get_recent_observations` - Recent learnings
 - `search_memory` - Topic-specific search
+- `get_source_messages` - Read the messages a conclusion was drawn from (pass its [id:xxx])
 - `search_messages` - Actual conversation content
 
 Look at BOTH explicit observations AND deductive ones. Patterns often emerge from synthesizing across both levels.
@@ -1128,7 +1161,7 @@ Use `create_observations_inductive`.
 3. Confidence based on evidence count: 2=low, 3-4=medium, 5+=high
 4. Look for HOW things change over time, not just static facts
 5. Include source_ids - always link back to evidence
-6. Copy source_ids exactly from the [id:xxx] shown in observation results - `search_messages` results have no ID and cannot be cited; invented IDs are discarded
+6. Copy source_ids exactly from the [id:xxx] shown in observation results - messages from `get_source_messages` and `search_messages` have no ID and cannot be cited; invented IDs are discarded
 7. Empty or missing source_ids will be rejected
 8. When you are finished, do not output a summary of what you did - output only the token DONE"""
 
@@ -1196,6 +1229,7 @@ class CardRefreshSpecialist(BaseSpecialist):
     uses_working_memory: bool = False
     final_write_call: bool = True
     peer_card_update_instruction: str = "Change this with `edit_peer_card`. See the PEER CARD section in the system prompt for the allowed entry kinds and rules."
+    empty_peer_card_instruction: str = "If the evidence supports durable facts, build it with `edit_peer_card`. Otherwise leave it empty: an entry that only restates the target observee's id adds nothing. See the PEER CARD section in the system prompt for the allowed entry kinds and rules."
 
     # Low iteration ceiling for this lightweight, single-purpose run.
     MAX_ITERATIONS_CEILING: int = 6
@@ -1295,9 +1329,10 @@ Refresh the peer card and nothing else. You cannot create or delete observations
     ) -> str:
         _ = hints
         _ = work_list_shown
-        _ = peer_card_enabled
         target_observee_context = self._build_target_observee_context(observed)
-        peer_card_context = self._build_peer_card_context(peer_card)
+        peer_card_context = self._build_peer_card_context(
+            peer_card, peer_card_enabled=peer_card_enabled
+        )
 
         if self.rebuild:
             return f"""{target_observee_context}Rebuild the peer card from scratch.

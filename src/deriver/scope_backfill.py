@@ -564,30 +564,14 @@ async def process_scope_removal(
             )
             return
 
-        observed_result = await db.execute(
-            select(models.Collection.observed)
-            .where(
-                models.Collection.workspace_name == workspace_name,
-                models.Collection.observer == scope_peer,
-            )
-            .order_by(models.Collection.observed)
+        # One statement across all of the scope's collections, not one per
+        # collection: a scope can hold thousands of collections, and the
+        # session's explicit documents are in only the few its senders have.
+        explicit_by_observed = await crud.soft_delete_session_explicit_documents(
+            db, workspace_name, scope_peer, session_name
         )
-        observed_in_scope = [row[0] for row in observed_result.all()]
-        for observed in observed_in_scope:
-            explicit_stmt = (
-                update(models.Document)
-                .where(
-                    models.Document.workspace_name == workspace_name,
-                    models.Document.observer == scope_peer,
-                    models.Document.observed == observed,
-                    models.Document.session_name == session_name,
-                    models.Document.level == "explicit",
-                    models.Document.deleted_at.is_(None),
-                )
-                .values(deleted_at=func.now())
-                .returning(models.Document.id)
-            )
-            frontier = [row[0] for row in (await db.execute(explicit_stmt)).all()]
+        for observed in sorted(explicit_by_observed):
+            frontier = explicit_by_observed[observed]
             all_removed = list(frontier)
 
             # Fail-closed cascade: soft-delete derived documents whose support
@@ -633,18 +617,16 @@ async def process_scope_removal(
         # every collection in the scope, in the same commit as the conclusions.
         # Unlike the card they can't be rebuilt from what remains. A new epoch
         # turns away note writes from dreams that started before this, which
-        # may still hold the old notes. The cursor stays.
-        epoch = str(generate_nanoid())
-        for observed in observed_in_scope:
-            await crud.merge_collection_internal_metadata_value(
-                db,
-                workspace_name,
-                scope_peer,
-                observed,
-                NOTES_KEY,
-                {"entries": [], EPOCH_KEY: epoch},
-                commit=False,
-            )
+        # may still hold the old notes. The cursor stays. A scope's dream reads
+        # every session in the scope, so this can't be narrowed to the
+        # collections the session's senders have: it is one UPDATE instead.
+        await crud.merge_observer_collections_internal_metadata_value(
+            db,
+            workspace_name,
+            scope_peer,
+            NOTES_KEY,
+            {"entries": [], EPOCH_KEY: str(generate_nanoid())},
+        )
 
         # The session left the scope, so its backfill status entry is moot;
         # clearing it keeps a later re-add starting from a fresh "pending".
@@ -653,7 +635,11 @@ async def process_scope_removal(
         )
         await db.commit()
     await crud.invalidate_scope_peer_cache(workspace_name, scope_peer)
-    for observed in observed_in_scope:
+    # Only the collections that lost documents. The notes reset leaves every
+    # other cached row stale in its notes alone, which is safe: notes are read
+    # only from the database (`get_collection_internal_metadata_value`) and
+    # written only by server-side merges, never from a cached row.
+    for observed in removed_by_observed:
         await crud.invalidate_collection_cache(workspace_name, scope_peer, observed)
 
     # Delete the vectors eagerly so recall can't surface removed memory while

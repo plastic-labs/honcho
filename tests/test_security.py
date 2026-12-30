@@ -8,6 +8,7 @@ The contract now is: authorize by the token's narrowest claim, never widen.
 import datetime
 from contextlib import asynccontextmanager
 from typing import Any
+from unittest.mock import AsyncMock
 
 import jwt as pyjwt
 import pytest
@@ -28,6 +29,7 @@ from src.security import (
     require_auth,
     verify_jwt,
 )
+from src.utils import tenant_fence
 
 
 @pytest.fixture(autouse=True)
@@ -458,6 +460,10 @@ class TestRequireAuthTenantBinding:
         self, monkeypatch: pytest.MonkeyPatch
     ):
         monkeypatch.setattr(settings, "MULTI_TENANT", True)
+        # ai: this pins the binding, not the fence (tests/deriver/test_purge_fence.py), and runs without a database.
+        monkeypatch.setattr(
+            tenant_fence, "is_tenant_refused", AsyncMock(return_value=False)
+        )
         creds = _bearer(create_jwt(JWTParams(tn="tenant-a", w="ws-a")))
         assert tenant_context.get() is None
         agen = self._drive(creds)

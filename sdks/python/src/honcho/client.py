@@ -2,29 +2,29 @@
 
 from __future__ import annotations
 
-import datetime
 import asyncio
+import datetime
 import logging
 import os
 import weakref
 from collections.abc import Generator, Iterable, Mapping, Sequence
-from typing import Any, Literal
+from typing import Any, Literal, overload
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, validate_call
 
 from .aio import HonchoAio
 from .api_types import (
+    DeletionPreview,
     DreamRunDetailResponse,
     DreamRunResponse,
     ExperimentalFeature,
     IngestDecision,
     IngestDeriveResponse,
+    IngestEstimateResponse,
+    IngestHoldResult,
     IngestLinkResponse,
-    IngestSuggestion,
-    IngestSuggestionAccepted,
-    IngestSuggestionUndone,
-    IngestPerson,
+    IngestPeer,
     IngestRecord,
     IngestRecordDelete,
     IngestRecordResult,
@@ -32,6 +32,9 @@ from .api_types import (
     IngestResponse,
     IngestSession,
     IngestStatusResponse,
+    IngestSuggestion,
+    IngestSuggestionAccepted,
+    IngestSuggestionUndone,
     IngestSyncSource,
     IngestSyncState,
     IngestUnlinkResponse,
@@ -44,13 +47,15 @@ from .api_types import (
     SessionPeerConfig,
     SessionResponse,
     WorkspaceConfiguration,
+    WorkspaceOutline,
     WorkspaceResponse,
 )
 from .base import PeerBase, ScopeBase, SessionBase
 from .conclusions import WorkspaceConclusions
+from .deletion import preview_deletion
 from .http import AsyncHonchoHTTPClient, HonchoHTTPClient, routes
 from .http.exceptions import NotFoundError
-from .ingest import ingest_batches, offset_results
+from .ingest import derive_body, estimate_query, ingest_batches, offset_results
 from .message import Message
 from .mixins import MetadataConfigMixin
 from .pagination import SyncPage, cursor_query
@@ -455,6 +460,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             configuration=peer_data.configuration,
             created_at=peer_data.created_at,
             uid=peer_data.uid,
+            merged_into=peer_data.merged_into,
         )
 
     def peers(
@@ -464,6 +470,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         page: int = 1,
         size: int = 50,
         reverse: bool = False,
+        exclude_merged: bool = False,
     ) -> SyncPage[PeerResponse, Peer]:
         """
         Get all peers in the current workspace.
@@ -473,17 +480,24 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             page: Page number (1-indexed). Default: 1.
             size: Number of items per page. Default: 50.
             reverse: If True, reverses the default ordering. Default: False.
+            exclude_merged: Experimental. Leave out peers linked into another peer
+                (those whose ``merged_into`` is set). Default: False.
 
         Returns:
             A SyncPage of Peer objects representing all peers in the workspace
         """
         self._ensure_workspace()
+        body: dict[str, Any] = {}
+        if filters:
+            body["filters"] = filters
+        if exclude_merged:
+            body["exclude_merged"] = True
         query: dict[str, Any] = {"page": page, "size": size}
         if reverse:
             query["reverse"] = "true"
         data = self._http.post(
             routes.peers_list(self.workspace_id),
-            body={"filters": filters} if filters else None,
+            body=body or None,
             query=query,
         )
 
@@ -496,6 +510,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
                 configuration=peer.configuration,
                 created_at=peer.created_at,
                 uid=peer.uid,
+                merged_into=peer.merged_into,
             )
 
         def fetch_next(next_page: int) -> SyncPage[PeerResponse, Peer]:
@@ -505,7 +520,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
                 next_query["reverse"] = "true"
             next_data = self._http.post(
                 routes.peers_list(self.workspace_id),
-                body={"filters": filters} if filters else None,
+                body=body or None,
                 query=next_query,
             )
             return SyncPage(
@@ -516,7 +531,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             """Read on from `cursor` in cursor mode with the same filters and ordering."""
             return self._http.post(
                 routes.peers_list(self.workspace_id),
-                body={"filters": filters} if filters else None,
+                body=body or None,
                 query=cursor_query(query, cursor),
             )
 
@@ -892,13 +907,25 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
         return SyncPage(data, WorkspaceResponse, transform, fetch_next, fetch_cursor)
 
+    @overload
+    def delete_workspace(
+        self, workspace_id: str, *, dry_run: Literal[False] = False
+    ) -> None: ...
+
+    @overload
+    def delete_workspace(
+        self, workspace_id: str, *, dry_run: Literal[True]
+    ) -> DeletionPreview: ...
+
     @validate_call
     def delete_workspace(
         self,
         workspace_id: str = Field(
             ..., min_length=1, description="ID of the workspace to delete"
         ),
-    ) -> None:
+        *,
+        dry_run: bool = False,
+    ) -> DeletionPreview | None:
         """
         Delete a workspace.
 
@@ -906,7 +933,13 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
         Args:
             workspace_id: The ID of the workspace to delete
+            dry_run: Delete nothing, and return what the delete would remove.
+                Raises if the server is too old to preview deletes. While active
+                sessions remain, both raise a `ConflictError`; a dry run's `body`
+                carries the counts under `preview`.
         """
+        if dry_run:
+            return preview_deletion(self._http, routes.workspace(workspace_id))
         self._http.delete(routes.workspace(workspace_id))
 
     @validate_call(config=ConfigDict(arbitrary_types_allowed=True))
@@ -920,6 +953,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         response_format: type[BaseModel] | dict[str, Any] | None = None,
         scope: str | list[str] | None = None,
         include_evidence: bool = False,
+        as_of: datetime.datetime | None = None,
     ) -> ChatResponse[Any] | BaseModel | str | None:
         """
         Query the entire workspace with a natural language question.
@@ -943,6 +977,11 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
                    Evidence is collated from the agent's own reads rather than
                    reported by the model, so it is broader than a citation
                    list.
+            as_of: Optional time the question is asked from. The answer treats
+                   its date as today, so "this week" or "the most recent" count
+                   back from it. A time without a timezone is UTC. Defaults to
+                   the current time. It does not limit which messages or
+                   conclusions are read.
 
         Returns:
             The synthesized answer, or None if no relevant information. With
@@ -963,6 +1002,8 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             body["response_format"] = response_format_schema
         if include_evidence:
             body["include_evidence"] = True
+        if as_of is not None:
+            body["as_of"] = as_of.isoformat()
 
         data = self._http.post(
             routes.workspace_chat(self.workspace_id),
@@ -981,6 +1022,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         response_format: type[BaseModel] | dict[str, Any] | None = None,
         scope: str | list[str] | None = None,
         include_evidence: bool = False,
+        as_of: datetime.datetime | None = None,
     ) -> DialecticStreamResponse:
         """Streaming variant of :meth:`chat`. See chat() for argument docs.
 
@@ -1001,6 +1043,8 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             body["response_format"] = response_format_schema
         if include_evidence:
             body["include_evidence"] = True
+        if as_of is not None:
+            body["as_of"] = as_of.isoformat()
 
         # The parser holds the evidence that arrives on the final event, so it
         # has to outlive the generator that drains the stream.
@@ -1077,6 +1121,39 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         """
         data = self._http.get(routes.experimental())
         return [ExperimentalFeature.model_validate(f) for f in data]
+
+    def outline(self, *, full: bool = False) -> WorkspaceOutline:
+        """
+        Get an outline of this workspace: a short text map of who and what is in it.
+
+        ``outline().content`` is ready to put in an agent's prompt, so the agent
+        starts out knowing what it can look up. It lists the most recently active
+        peers, scopes and sessions in about 500 tokens, and counts the rest. The
+        same rows are returned as data. An outline holds IDs, counts and times,
+        never message content, and is made without an LLM call.
+
+        It names everyone in the workspace, so it needs a workspace or admin key,
+        and an agent that talks to your end users shouldn't be given it.
+
+        Args:
+            full: Return every peer, scope and session, with every participant and
+                exact times. This is for a person or a script: it can be far too
+                long for a prompt.
+
+        Returns:
+            The outline as text, the rows it shows, and totals for the workspace.
+
+        Raises:
+            NotFoundError: If the server is too old to have outlines.
+            UnprocessableEntityError: If ``full`` is set and the workspace has more
+                than 100,000 peers, sessions and scopes in total.
+        """
+        self._ensure_workspace()
+        data = self._http.get(
+            routes.workspace_outline(self.workspace_id),
+            query={"full": True} if full else None,
+        )
+        return WorkspaceOutline.model_validate(data)
 
     @validate_call(config=ConfigDict(arbitrary_types_allowed=True))
     def queue_status(
@@ -1157,7 +1234,13 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             results.extend(offset_results(data, offset))
         return IngestResponse(records=results)
 
-    def ingest_derive(self) -> IngestDeriveResponse:
+    def ingest_derive(
+        self,
+        *,
+        source: str | None = None,
+        source_instance: str | None = None,
+        created_before: datetime.datetime | None = None,
+    ) -> IngestDeriveResponse:
         """
         Derive the records ingested with ``derive="later"``.
 
@@ -1165,16 +1248,28 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
         Releases deferred records in batches until none remain, or until a
         call releases nothing (records still arriving with ``derive="later"``
-        are left for the next call).
+        are left for the next call). Any derive ends the workspace's dry run,
+        for every source.
+
+        Args:
+            source: Release only the sessions holding a record of this source,
+                whole (their other sources' deferred records too).
+            source_instance: With ``source``, only this instance of it.
+            created_before: Release only records stored before this time, such
+                as ``ingest_estimate().as_of``.
 
         Returns:
             ``pending``: records released by this call, in total;
-            ``remaining``: records still deferred afterwards.
+            ``remaining``: records still deferred afterwards, under the same
+            filters.
         """
+        body = derive_body(source, source_instance, created_before)
         released = 0
         while True:
             step = IngestDeriveResponse.model_validate(
-                self._http.post(routes.workspace_ingest_derive(self.workspace_id))
+                self._http.post(
+                    routes.workspace_ingest_derive(self.workspace_id), body=body
+                )
             )
             released += step.pending
             if step.remaining == 0 or step.pending == 0:
@@ -1182,20 +1277,56 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
     def ingest_link(self, peers: Sequence[str | PeerBase]) -> IngestLinkResponse:
         """
-        Link imported people into one.
+        Link imported peers into one.
 
         Experimental: ingest may change or stop working without notice.
 
         Every account of ``peers[1:]`` maps to ``peers[0]`` from now on, so
         every later import puts their records on one person. During the dry
         run the records already stored move too (``moved_records``). Once the
-        dry run has ended nothing already imported moves: the people being
+        dry run has ended nothing already imported moves: the peers being
         merged must have no imported messages, so call ``ingest_reset()``,
         link, then import again (``ConflictError`` otherwise).
         """
         return IngestLinkResponse.model_validate(
             self._http.post(
                 routes.workspace_ingest_link(self.workspace_id),
+                body={"peers": [resolve_id(p) for p in peers]},
+            )
+        )
+
+    def ingest_release(self, peers: Sequence[str | PeerBase]) -> IngestHoldResult:
+        """
+        Release peers whose accounts were held for review.
+
+        Experimental: ingest may change or stop working without notice.
+
+        After the dry run, records from an account the workspace hadn't seen
+        wait, unwritten (``derivation`` ``"held"``), until someone decides who
+        it is. Releasing writes them as messages by the peer and queues
+        their derivation. To put a held account on a peer who already
+        exists, ``ingest_link()`` them instead. ``ConflictError`` if a peer
+        has nothing held.
+        """
+        return IngestHoldResult.model_validate(
+            self._http.post(
+                routes.workspace_ingest_release(self.workspace_id),
+                body={"peers": [resolve_id(p) for p in peers]},
+            )
+        )
+
+    def ingest_discard(self, peers: Sequence[str | PeerBase]) -> IngestHoldResult:
+        """
+        Discard peers whose accounts were held for review.
+
+        Experimental: ingest may change or stop working without notice.
+
+        Their held records are dropped, and so is every later record from
+        those accounts. ``ConflictError`` if a peer has nothing held.
+        """
+        return IngestHoldResult.model_validate(
+            self._http.post(
+                routes.workspace_ingest_discard(self.workspace_id),
                 body={"peers": [resolve_id(p) for p in peers]},
             )
         )
@@ -1213,7 +1344,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
         Experimental: ingest may change or stop working without notice.
 
-        The account maps to the person it was linked from again. During the
+        The account maps to the peer it was linked from again. During the
         dry run its stored records go back too; once the dry run has ended,
         its records must not be imported yet: call ``ingest_reset()`` first.
         """
@@ -1238,10 +1369,41 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         Experimental: ingest may change or stop working without notice.
 
         The sessions are deleted in the background; ``ingest_status()`` shows
-        them gone at once. People, their configuration and links stay.
+        them gone at once. Peers, their configuration and links stay.
         """
         return IngestResetResponse.model_validate(
             self._http.post(routes.workspace_ingest_reset(self.workspace_id))
+        )
+
+    def ingest_estimate(
+        self,
+        *,
+        days: Sequence[int] | None = None,
+        source: str | None = None,
+        source_instance: str | None = None,
+    ) -> IngestEstimateResponse:
+        """
+        The tokens this workspace's imports will derive, per source instance.
+
+        Experimental: ingest may change or stop working without notice.
+
+        ``first_import`` counts the deferred records that will be derived;
+        ``pace`` gives tokens per month at the pace of each window (7 and 30
+        days unless ``days`` says otherwise), by the messages' own times, each
+        window ending at the source's newest message. Only what the deriver
+        will model is counted.
+
+        Args:
+            days: Pace windows in days, 1 to 365, at most 4.
+            source: Only this source: its pace, and the first import of the
+                sessions deriving it would release.
+            source_instance: With ``source``, only this instance of it.
+        """
+        return IngestEstimateResponse.model_validate(
+            self._http.get(
+                routes.workspace_ingest_estimate(self.workspace_id),
+                query=estimate_query(days, source, source_instance),
+            )
         )
 
     def ingest_status(self) -> IngestStatusResponse:
@@ -1251,7 +1413,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         Experimental: ingest may change or stop working without notice.
 
         Records by derivation state, the tokens still deferred, and how many
-        people and sessions the records map to, with how many of each are not
+        peers and sessions the records map to, with how many of each are not
         modeled.
         """
         return IngestStatusResponse.model_validate(
@@ -1329,9 +1491,15 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         )
         return bool(data.get("forgotten"))
 
-    def ingest_people(
-        self, *, page: int = 1, size: int = 50
-    ) -> SyncPage[IngestPerson, IngestPerson]:
+    def ingest_peers(
+        self,
+        *,
+        page: int = 1,
+        size: int = 50,
+        since: datetime.datetime | None = None,
+        until: datetime.datetime | None = None,
+        held: bool = False,
+    ) -> SyncPage[IngestPeer, IngestPeer]:
         """
         The peers created for imported accounts, most records first.
 
@@ -1341,26 +1509,41 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         whether the peer is modeled. Exclude one with
         ``peer.set_configuration(PeerConfig(observe_me=False))`` before
         ``ingest_derive()``.
+
+        With ``since`` (inclusive) or ``until`` (exclusive), each peer's
+        ``messages`` counts only the records whose message is from that window,
+        by the message's own time, and the peers are ranked by that count.
+        Peers with none there are listed with 0. A time without an offset is
+        UTC. With ``held``, only the peers with records held for review, each
+        with ``held_since``.
         """
+
+        window = {
+            key: value.isoformat()
+            for key, value in (("since", since), ("until", until))
+            if value is not None
+        }
+        if held:
+            window["held"] = "true"
 
         def fetch(next_page: int) -> dict[str, Any]:
             return self._http.get(
-                routes.workspace_ingest_people(self.workspace_id),
-                query={"page": next_page, "size": size},
+                routes.workspace_ingest_peers(self.workspace_id),
+                query={"page": next_page, "size": size, **window},
             )
 
         def fetch_cursor(cursor: str) -> dict[str, Any]:
             return self._http.get(
-                routes.workspace_ingest_people(self.workspace_id),
-                query={"cursor": cursor, "size": size},
+                routes.workspace_ingest_peers(self.workspace_id),
+                query={"cursor": cursor, "size": size, **window},
             )
 
-        def fetch_next(next_page: int) -> SyncPage[IngestPerson, IngestPerson]:
+        def fetch_next(next_page: int) -> SyncPage[IngestPeer, IngestPeer]:
             return SyncPage(
-                fetch(next_page), IngestPerson, None, fetch_next, fetch_cursor
+                fetch(next_page), IngestPeer, None, fetch_next, fetch_cursor
             )
 
-        return SyncPage(fetch(page), IngestPerson, None, fetch_next, fetch_cursor)
+        return SyncPage(fetch(page), IngestPeer, None, fetch_next, fetch_cursor)
 
     def ingest_refresh_suggestions(self) -> bool:
         """
@@ -1385,7 +1568,8 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         status: Literal["open", "applied", "accepted", "dismissed"] | None = "open",
         confidence: Literal["high", "low"] | None = None,
         stage: Literal["rules", "model"] | None = None,
-        kind: Literal["same_person", "bot", "noisy_session"] | None = None,
+        kind: Literal["same_peer", "bot", "noisy_session"] | None = None,
+        include_linked: bool = False,
         page: int = 1,
         size: int = 50,
     ) -> SyncPage[IngestSuggestion, IngestSuggestion]:
@@ -1395,15 +1579,17 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
         Experimental: ingest may change or stop working without notice.
 
-        Each suggestion's ``kind`` says what it is: ``same_person`` (two
+        Each suggestion's ``kind`` says what it is: ``same_peer`` (two
         accounts that look like one person), ``bot`` (an account that looks
         like a bot its source didn't flag) or ``noisy_session`` (a session whose
         records come mostly from bots). During the dry run the organizer
-        applies ``high`` ``same_person`` suggestions on its own (``applied``)
+        applies ``high`` ``same_peer`` suggestions on its own (``applied``)
         unless the workspace's ``organizer.apply`` is false; the rest wait for
         ``ingest_accept_suggestion``. ``status=None`` lists every
         state; ``kind``, ``stage`` and ``confidence`` narrow it, such as
-        ``stage="model", confidence="high"``.
+        ``stage="model", confidence="high"``. An open ``same_peer`` suggestion
+        whose accounts are already one peer, through other links, leaves
+        nothing to decide and is left out unless ``include_linked`` is True.
         """
         query: dict[str, Any] = {"page": page, "size": size, "status": status or "all"}
         if confidence is not None:
@@ -1412,6 +1598,8 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
             query["stage"] = stage
         if kind is not None:
             query["kind"] = kind
+        if include_linked:
+            query["include_linked"] = "true"
 
         def fetch(next_page: int) -> dict[str, Any]:
             return self._http.get(
@@ -1432,14 +1620,14 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
         Experimental: ingest may change or stop working without notice.
 
-        For ``same_person`` it is ``ingest_link`` for the suggestion's two
-        people, keeping the one in its ``keeps`` (or ``keep``): during the dry
+        For ``same_peer`` it is ``ingest_link`` for the suggestion's two
+        peers, keeping the one in its ``keeps`` (or ``keep``): during the dry
         run their stored records move, and after it it is refused as a link is
         (``ConflictError``). Accepting an ``applied`` suggestion confirms it.
         For ``bot`` it turns
-        ``observe_me`` off for the account's person (``ConflictError`` when
-        that person holds other accounts too); for ``noisy_session`` it turns
-        reasoning off for the session. ``keep`` applies to ``same_person``
+        ``observe_me`` off for the account's peer (``ConflictError`` when
+        that peer holds other accounts too); for ``noisy_session`` it turns
+        reasoning off for the session. ``keep`` applies to ``same_peer``
         only.
         """
         body: dict[str, Any] = {}
@@ -1473,12 +1661,12 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
     def ingest_undo_suggestion(self, suggestion_id: str) -> IngestSuggestionUndone:
         """
-        Take back the link an applied or accepted ``same_person`` suggestion made.
+        Take back the link an applied or accepted ``same_peer`` suggestion made.
 
         Experimental: ingest may change or stop working without notice.
 
         Only during the dry run (``ConflictError`` after it). Every account
-        the link moved goes back to the person it was on before, with its
+        the link moved goes back to the peer it was on before, with its
         stored records, and the suggestion becomes ``dismissed``, so the
         organizer never applies it again.
         """
@@ -1494,6 +1682,7 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
         self,
         *,
         peer: str | PeerBase | None = None,
+        record_id: str | None = None,
         page: int = 1,
         size: int = 50,
     ) -> SyncPage[IngestDecision, IngestDecision]:
@@ -1502,14 +1691,18 @@ class Honcho(BaseModel, MetadataConfigMixin):  # pyright: ignore[reportUnsafeMul
 
         Experimental: ingest may change or stop working without notice.
 
-        Every suggestion the organizer applied, and every one a person
-        accepted, dismissed or undid, with its evidence as it was then; and
-        every direct link and unlink. ``peer`` keeps only decisions about that
-        person.
+        Every suggestion the organizer applied, and every one a peer
+        accepted, dismissed or undid, with its evidence as it was then; every
+        suggestion a refresh promoted or dropped; and every direct link and
+        unlink. ``peer`` keeps only decisions about that peer; ``record_id``
+        (an ingested record's ``record_id``) only those about the account that
+        wrote it, which say why the record is on the peer it is.
         """
         query: dict[str, Any] = {"page": page, "size": size}
         if peer is not None:
             query["peer_id"] = resolve_id(peer)
+        if record_id is not None:
+            query["record_id"] = record_id
 
         def fetch(next_page: int) -> dict[str, Any]:
             return self._http.get(

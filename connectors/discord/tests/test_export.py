@@ -17,7 +17,7 @@ from honcho_discord.export import (
     export,
 )
 
-from .fakes import GUILD, JESS, FakeDiscord
+from .fakes import GUILD, JESS, MAYA, FakeDiscord, add_private, attach
 from .fakes import client_for as _client
 from .fakes import message as _msg
 from .fakes import user as _user
@@ -63,6 +63,15 @@ def test_export_walks_channels_then_threads_oldest_first(tmp_path: Path) -> None
     summary = json.loads((tmp_path / "export.json").read_text())
     assert summary["categories"] == {"100": "Engineering"}
     assert "test-token" not in (tmp_path / "records.jsonl").read_text()
+
+
+def test_export_reads_only_messages_after_a_starting_id(tmp_path: Path) -> None:
+    with _client(FakeDiscord(page=3)) as client:
+        export(client, GUILD, lambda: JsonlSink(tmp_path), after=20)
+
+    records = _read(tmp_path / "records.jsonl")
+    # Message IDs carry their time, so a starting ID is a starting time.
+    assert [r["source_id"] for r in records] == ["30", "40", "50"]
 
 
 def test_export_can_take_some_channels_only(tmp_path: Path) -> None:
@@ -630,6 +639,29 @@ def test_ingest_from_discord_hands_each_container_to_the_cli(
     assert sink.events[0][0] == "container"
 
 
+def test_ingest_from_discord_since_a_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from honcho_discord import source
+
+    token = tmp_path / "token"
+    token.write_text("test-token")
+
+    def fake_client(*_args: object, **_kwargs: object) -> DiscordClient:
+        return _client(FakeDiscord())
+
+    monkeypatch.setattr(source, "DiscordClient", fake_client)
+    sink = _CliSink()
+
+    # The fake's message IDs are all from Discord's first moments.
+    argv = ["--token-file", str(token), "--guild", GUILD, "--since", "2026-01-01"]
+    assert source.SOURCE.main(argv, sink) == 0
+    assert not [name for kind, name in sink.events if kind == "record"]
+
+    with pytest.raises(SystemExit, match="isn't a date"):
+        source.SOURCE.main([*argv[:-1], "last week"], _CliSink())
+
+
 def test_the_discord_source_is_registered() -> None:
     from importlib.metadata import entry_points
 
@@ -713,3 +745,86 @@ def test_unreadable_token_and_channels_files_are_errors_not_crashes(
                 missing,
             ]
         )
+
+
+def test_text_files_follow_their_message_and_the_rest_stay_names(
+    tmp_path: Path,
+) -> None:
+    fake = FakeDiscord()
+    big = attach(fake, "72", "big.md", b"x", size=2 * 1024 * 1024)
+    gone = attach(fake, "73", "gone.md", b"x")
+    del fake.files[gone["url"]]
+    fake.messages["210"] = [
+        _msg(
+            31,
+            "210",
+            JESS,
+            "The plan for <#200>, <@&50>",
+            attachments=[
+                attach(fake, "70", "plan.md", b"# Plan\nShip SSO"),
+                attach(fake, "71", "shot.png", b"\x89PNG", content_type="image/png"),
+                big,
+                gone,
+            ],
+        ),
+        _msg(32, "210", JESS, "after"),
+    ]
+    with _client(fake) as client:
+        stats, _ = export(
+            client, GUILD, lambda: JsonlSink(tmp_path), channel_ids={"210"}
+        )
+
+    message, file, after = _read(tmp_path / "records.jsonl")
+    assert message["content"] == (
+        "The plan for #dev, @backend\n[attachment: plan.md]\n[attachment: shot.png]"
+        "\n[attachment: big.md]\n[attachment: gone.md]"
+    )
+    assert file["source_id"] == "31:attachment:70"
+    assert file["content"] == "[attachment: plan.md]\n# Plan\nShip SSO"
+    assert file["metadata"]["attachment_of"] == "31"
+    assert file["metadata"]["url"] == "https://discord.com/channels/77/210/31"
+    assert after["source_id"] == "32"
+    assert stats.records == 3
+    # Only the readable text files were asked for, never with the bot's token.
+    assert len(fake.file_requests) == 2
+    assert not any("Authorization" in r.headers for r in fake.file_requests)
+
+
+@pytest.mark.parametrize(
+    ("channel_ids", "own_roles", "text"),
+    [
+        # Chosen channels: a private one nobody chose keeps its ID, as do a
+        # thread in it and a private thread; public ones are named.
+        ({"200"}, ["60"], "#dev #random #sso <#240> <#340> <#341> <#241>"),
+        ({"200", "240"}, [], "#dev #random #sso #layoffs #who <#341> <#241>"),
+        # Every channel: the private ones the bot itself can view are read too.
+        (None, [], "#dev #random #sso <#240> <#340> #hush <#241>"),
+        (None, ["60"], "#dev #random #sso #layoffs #who #hush <#241>"),
+    ],
+)
+def test_a_private_channel_that_isnt_read_is_never_named(
+    tmp_path: Path, channel_ids: set[str] | None, own_roles: list[str], text: str
+) -> None:
+    fake = FakeDiscord()
+    add_private(fake)
+    fake.own_roles = own_roles
+    mentions = "<#200> <#210> <#300> <#240> <#340> <#341> <#241>"
+    fake.messages["200"] = [_msg(9, "200", MAYA, mentions)]
+    with _client(fake) as client:
+        export(client, GUILD, lambda: JsonlSink(tmp_path), channel_ids=channel_ids)
+
+    records = _read(tmp_path / "records.jsonl")
+    assert [r["content"] for r in records if r["source_id"] == "9"] == [text]
+
+
+def test_without_the_servers_roles_only_chosen_channels_are_named(
+    tmp_path: Path,
+) -> None:
+    fake = FakeDiscord()
+    fake.failures[f"/guilds/{GUILD}/roles"] = 100
+    fake.messages["200"] = [_msg(9, "200", MAYA, "<#200> <#210> <@&50>")]
+    with _client(fake) as client:
+        export(client, GUILD, lambda: JsonlSink(tmp_path), channel_ids={"200"})
+
+    (record,) = [r for r in _read(tmp_path / "records.jsonl") if r["source_id"] == "9"]
+    assert record["content"] == "#dev <#210> <@&50>"

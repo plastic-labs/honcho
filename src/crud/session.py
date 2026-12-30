@@ -41,17 +41,26 @@ from src.cache.client import (
     safe_cache_set,
 )
 from src.config import settings
+from src.crud.collection import invalidate_collection_cache
+from src.crud.deletion_plan import (
+    lock_session_closure,
+    soft_delete_conclusions,
+)
 from src.crud.deriver import (
     active_queue_session_match,
     delete_queue_items_and_claims,
 )
-from src.crud.dream_history import delete_session_history
+from src.crud.dream_history import (
+    delete_session_history,
+    erase_conclusion_history,
+)
 from src.crud.ingest_fence import take_session_fences, take_workspace_fence
 from src.crud.lifecycle import (
     live_message_row,
     live_session_peer_row,
     live_session_row,
 )
+from src.crud.write_receipt import erase_deleted_session_receipts
 from src.exceptions import (
     AuthenticationException,
     ConflictException,
@@ -114,6 +123,7 @@ def session_cache_key(workspace_name: str, session_name: str) -> str:
     ttl=f"{settings.CACHE.DEFAULT_TTL_SECONDS}s",
     prefix=cache_prefix_namespace(),
     condition=NOT_NONE,
+    protected=False,  # in-flight task keys omit the tenant prefix the backend middleware adds
 )
 @cache.locked(
     key=SESSION_CACHE_KEY_TEMPLATE,
@@ -711,7 +721,9 @@ async def delete_session(
     - Queue items
     - Message embeddings (batched)
     - Documents (theory-of-mind data, batched)
-    - Representation History copies of the session's removed conclusions
+    - Documents elsewhere that cite the session's messages or derive from any of
+      these (soft-deleted; the reconciler removes them and their vectors)
+    - Representation History copies of the removed conclusions
     - Messages (batched)
     - Session peer associations
     - The session itself
@@ -730,6 +742,7 @@ async def delete_session(
     honcho_session = await get_session(
         db, session_name, workspace_name, include_inactive=True
     )
+    session_id = honcho_session.id
 
     # External-store vectors to delete once the rows are committed: deleting
     # them inside the transaction would hold its locks across network calls,
@@ -862,6 +875,11 @@ async def delete_session(
             )
         )
 
+        # Conclusions elsewhere that rest on this session's. Chosen before the
+        # deletes below, which cascade away the links they are found by.
+        derived_ids = await lock_session_closure(db, workspace_name, session_name)
+        derived_deleted = await soft_delete_conclusions(db, workspace_name, derived_ids)
+
         # Delete Document entries associated with this session in batches
         conclusions_deleted = await _batch_delete_matching(
             db,
@@ -890,7 +908,9 @@ async def delete_session(
         # was removing one of them holds its row until it commits the copy, so
         # the document delete above waits for that commit and this one sees it.
         # After the messages and before the session row, the order workspace
-        # deletion takes them in.
+        # deletion takes them in. The derived conclusions' copies go first: that
+        # erase locks dream runs, which come before the changes under them.
+        await erase_conclusion_history(db, workspace_name, derived_ids)
         await delete_session_history(db, workspace_name, session_name)
 
         # Finally, delete the session itself
@@ -899,12 +919,29 @@ async def delete_session(
 
         # Invalidate session cache
         await safe_cache_delete(session_cache_key(workspace_name, session_name))
+        for observer, observed in {(row[1], row[2]) for row in derived_deleted}:
+            await invalidate_collection_cache(workspace_name, observer, observed)
 
         logger.debug("Session %s and all associated data deleted", session_name)
     except Exception as e:
         logger.error("Failed to delete session %s: %s", session_name, e)
         await db.rollback()
         raise e
+
+    # After the commit, in transactions of their own (see the helper). Best
+    # effort: the session is gone either way, and the queue cleanup erases a
+    # receipt left unerased.
+    try:
+        await erase_deleted_session_receipts(
+            db, workspace_name=workspace_name, session_ids=[session_id]
+        )
+    except Exception:
+        await db.rollback()
+        logger.warning(
+            "Failed to erase the write receipts of deleted session %s",
+            session_name,
+            exc_info=True,
+        )
 
     if external_vector_store is not None:
         if message_vectors is not None:
@@ -933,7 +970,7 @@ async def delete_session(
 
     return SessionDeletionResult(
         messages_deleted=messages_deleted,
-        conclusions_deleted=conclusions_deleted,
+        conclusions_deleted=conclusions_deleted + len(derived_deleted),
     )
 
 

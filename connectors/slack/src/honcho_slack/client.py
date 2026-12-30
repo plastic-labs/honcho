@@ -6,12 +6,15 @@ raise `SlackError` with Slack's error code, never anything else from the
 response.
 """
 
+import contextlib
+import email.utils
 import logging
 import time
 from collections.abc import Callable, Iterator
 from typing import Any, final
 
 import httpx
+from honcho_connector_common.files import FileUnavailable, download
 
 from honcho_slack.mapping import Json, items, obj
 
@@ -79,6 +82,8 @@ class SlackClient:
             timeout=30,
         )
         self._sleep = sleep
+        self.server_time: float | None = None
+        """Slack's clock at its latest answer (its Date header), in epoch seconds."""
 
     def close(self) -> None:
         self._http.close()
@@ -114,6 +119,7 @@ class SlackClient:
                     ) from None
                 self._sleep(min(2.0**failures, 30.0))
                 continue
+            self._note_time(response)
             if response.status_code == 429:
                 rate_limited += 1
                 if rate_limited > _MAX_RATE_LIMIT_WAITS:
@@ -154,6 +160,13 @@ class SlackClient:
                 needed=str(needed)[:100] if isinstance(needed, str) else "",
             )
 
+    def _note_time(self, response: httpx.Response) -> None:
+        date = response.headers.get("Date")
+        if not date:
+            return
+        with contextlib.suppress(TypeError, ValueError):
+            self.server_time = email.utils.parsedate_to_datetime(date).timestamp()
+
     def _pages(self, method: str, key: str, params: dict[str, Any]) -> Iterator[Json]:
         """Every item of a cursor-paged list."""
         cursor = ""
@@ -168,7 +181,8 @@ class SlackClient:
                 return
 
     def team(self) -> Json:
-        """Who the token is: `team_id`, `team`, `user_id` and `bot_id`."""
+        """Who the token is: `team_id`, `team`, `user_id` and `bot_id`, and the
+        workspace's `url`."""
         return self.call("auth.test")
 
     def channels(self) -> Iterator[Json]:
@@ -202,6 +216,28 @@ class SlackClient:
             if error.code == "channel_not_found":
                 return None
             raise
+
+    def file(self, url: str) -> bytes:
+        """A shared file's bytes, from its `url_private`. Needs `files:read`.
+
+        Raises:
+            FileUnavailable: it couldn't be downloaded, or isn't kept by Slack: a
+                file shared from elsewhere has a link there, and the token is
+                never sent to another host.
+        """
+        try:
+            parsed = httpx.URL(url)
+        except httpx.InvalidURL:
+            raise FileUnavailable("its download link isn't a URL") from None
+        if parsed.scheme != "https" or not parsed.host.endswith(".slack.com"):
+            raise FileUnavailable("it isn't stored in Slack")
+        response = download(self._http, url, sleep=self._sleep)
+        if response.headers["Content-Type"].startswith("text/html"):
+            # What Slack answers, with a 200, to a token that can't read files.
+            raise FileUnavailable(
+                "Slack sent a sign-in page instead; does the app have files:read?"
+            )
+        return response.content
 
     def users(self) -> Iterator[Json]:
         """Every account in the workspace, deactivated ones too."""

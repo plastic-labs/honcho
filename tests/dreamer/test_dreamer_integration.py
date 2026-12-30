@@ -426,6 +426,7 @@ class TestExecuteDreamSessionFilter:
                     "observed": observed,
                     "dream_type": dream_type,
                     "session_name": session_name,
+                    "session_scoped": _scheduler_extra.get("session_scoped"),
                 }
             )
 
@@ -478,6 +479,9 @@ class TestExecuteDreamSessionFilter:
             f"that the count query ignores — the dream would be scoped to a "
             f"session that wasn't in the triggering cohort."
         )
+        # That session resolves configuration only: the dream's message search
+        # reads the sessions its explicit conclusions came from.
+        assert captured_kwargs["session_scoped"] is False
 
 
 class TestGuardPairCoherence:

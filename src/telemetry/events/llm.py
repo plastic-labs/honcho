@@ -256,7 +256,11 @@ class EmbeddingCallCompletedEvent(BaseEvent):
 
     run_id: str | None = Field(
         default=None,
-        description="Agent run id when called from an agentic loop; None for sync/CRUD paths",
+        description=(
+            "Id of the run the call belongs to: the agent run for dialectic and "
+            "dreamer, and the batch's run id for the deriver (matches "
+            "representation.completed run_id). None for calls outside a run."
+        ),
     )
 
     def get_resource_id(self) -> str:

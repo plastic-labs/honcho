@@ -46,12 +46,17 @@ honcho ingest from discord --token-file ~/.discord.token --guild GUILD_ID -w dis
 ```
 
 The package registers itself as the `discord` source for `honcho ingest from`
-(`pip install honcho-cli ./connectors/discord`). There the CLI sends the records
+(`pip install honcho-cli ./connectors/common ./connectors/discord`). There the CLI sends the records
 and holds back bot records no person interacted with (`--bots`).
 
 `--channels-file` takes one channel ID per line (`#` starts a comment). A
 channel's threads, active and archived, come with it. Private archived threads
 aren't read.
+
+`--since 2026-09-01` reads only the messages sent since that date (UTC), the
+way `--since` bounds the GitHub, Linear and Granola connectors; without it, a
+server's whole history is read. With `--follow` it bounds each channel's first
+read only: once a position is saved, the follower carries on from there.
 
 ## Following a server
 
@@ -72,7 +77,9 @@ during the dry run, derived as they arrive after it.
   from there. A message created and deleted while it was down isn't seen.
 - **Edits and deletes** are taken while it's connected. They change stored
   records only during the dry run; after it, Honcho refuses them
-  (`edited_after_derivation`). One made while it was down isn't seen.
+  (`edited_after_derivation`). One made while it was down isn't seen. A deleted
+  message's files are deleted with it only when the same run sent them: Discord
+  names just the message.
 - **New threads and channels** under the selected channels are followed as they
   appear.
 - **Bot messages** wait up to `--bot-window` minutes (60 by default) for a person
@@ -94,8 +101,25 @@ error.
 | `container` | the channel or thread. `parent_id` is a thread's channel, or a channel's category |
 | `author` | the account ID, the name the server shows (nickname, global name, username), and `bot: true` for bots and webhooks |
 | `participants` | the accounts it mentions, and the author of the message it replies to, bots marked the same way |
-| `content` | the text as written; mentions stay `<@id>`. A message without text keeps a short note of its embeds, attachments, stickers or poll |
-| `metadata` | the message type, the replied-to message ID, attachment names |
+| `content` | the text, with mentions as the names the server shows: `@JessD`, `@role`, `#channel`. Someone who left is `@user-<id>`, and an unknown role stays as sent. So does a private channel that isn't being read (see [Private channels](#private-channels)). A message without text keeps a short note of its embeds, attachments, stickers or poll |
+| `metadata` | `url`, the link to the message; `discord_message_id`; the message type, the replied-to message ID, attachment names |
+
+### Private channels
+
+Discord lists every channel's name to a bot, private ones too. A `#channel`
+mention is written as a name only when everyone in the server can view the
+channel, or when it's one being read: one named with `--channel` or
+`--channels-file`, or, with neither, one the bot itself can view. Any other stays
+`<#id>`, so a private channel's name doesn't show up in another channel's text.
+A thread goes by its channel; a private thread is named only when its channel is
+being read.
+
+**Attached text files.** Markdown and plain text files up to 1 MB are downloaded
+and sent as records of their own, right after their message: see
+[Shared connector code](../common/README.md#a-files-record) for what each holds.
+Other files, larger ones and any that can't be downloaded keep only their name
+in the message, and the log says why. The files of a
+forwarded message keep only their names: Discord doesn't say whose they are.
 
 System notices (joins, pins, thread created) aren't records. Bot and webhook
 messages are; Honcho stores them, and a bot's peer is created with nothing
@@ -114,4 +138,6 @@ flag), `containers.jsonl`, and `export.json` (counts and category names).
 - Deleting a whole channel or thread isn't followed: Discord sends no message
   IDs for it.
 - A link preview Discord adds after a message is sent isn't followed.
-- Names are as of the export, not as of each message.
+- Names, in mentions too, are as of the export, not as of each message. A message
+  read again after someone it mentions was renamed has different text, so ingest
+  refuses it (`content_conflict`) and keeps the stored one.

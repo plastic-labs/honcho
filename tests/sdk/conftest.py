@@ -14,6 +14,7 @@ sys.path.insert(0, str(sdk_src_path))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from sdks.python.src.honcho.client import Honcho  # noqa: E402
+from tests.sdk.transport import AppTransport  # noqa: E402
 
 
 @pytest.fixture
@@ -23,7 +24,7 @@ def honcho_sync_test_client(client: TestClient) -> Honcho:
     Uses sync operations directly.
     """
     http_client = httpx.Client(
-        transport=client._transport,  # pyright: ignore
+        transport=AppTransport(client),
         base_url=str(client.base_url),
         headers=client.headers,
     )
@@ -44,7 +45,7 @@ async def honcho_async_test_client(client: TestClient):
     """
     # For sync workspace creation
     http_client = httpx.Client(
-        transport=client._transport,  # pyright: ignore
+        transport=AppTransport(client),
         base_url=str(client.base_url),
         headers=client.headers,
     )

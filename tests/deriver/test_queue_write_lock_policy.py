@@ -182,6 +182,7 @@ EXPECTED_QUEUE_WRITES = {
     "src/deriver/queue_manager.py:mark_queue_item_as_errored": "single_row",
     "src/deriver/queue_manager.py:_fail_unscoped_work_unit": "id_order",
     "src/reconciler/queue_cleanup.py:cleanup_queue_items": "skip_locked",
+    "src/reconciler/tenant_purge.py:_delete_batch": "id_order",
 }
 
 # Text that shows a write statement locks the listed way, for ORM and raw SQL.

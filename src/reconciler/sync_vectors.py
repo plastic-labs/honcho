@@ -22,6 +22,7 @@ from sqlalchemy.sql.functions import func
 
 from src import models
 from src.config import settings
+from src.crud.tenant import live_tenant_clause
 from src.db import tenant_context
 from src.dependencies import service_db
 from src.embedding_client import embedding_client
@@ -60,6 +61,7 @@ async def has_pending_work(db: AsyncSession) -> bool:
         select(models.MessageEmbedding.id).where(
             models.MessageEmbedding.sync_state == "pending",
             backoff_eligible(models.MessageEmbedding.last_sync_at),
+            live_tenant_clause(models.MessageEmbedding.tenant_id),
         ),
         select(models.Document.id).where(
             models.Document.deleted_at.is_not(None), models.Document.deleted_at < cutoff
@@ -71,6 +73,7 @@ async def has_pending_work(db: AsyncSession) -> bool:
                 models.Document.deleted_at.is_(None),
                 models.Document.sync_state == "pending",
                 backoff_eligible(models.Document.last_sync_at),
+                live_tenant_clause(models.Document.tenant_id),
             )
         )
     return any([await db.scalar(c.limit(1)) is not None for c in checks])
@@ -120,6 +123,8 @@ async def _get_documents_needing_sync(
                 models.Document.deleted_at.is_(None),
                 models.Document.sync_state == "pending",  # Only pending items
                 backoff_eligible(models.Document.last_sync_at),
+                # ai: a purging tenant's vectors are being deleted; syncing would re-create them.
+                live_tenant_clause(models.Document.tenant_id),
             )
         )
         .order_by(models.Document.last_sync_at.asc().nullsfirst())
@@ -167,6 +172,7 @@ async def _get_message_embeddings_needing_sync(
             and_(
                 models.MessageEmbedding.sync_state == "pending",
                 backoff_eligible(models.MessageEmbedding.last_sync_at),
+                live_tenant_clause(models.MessageEmbedding.tenant_id),
             )
         )
         .order_by(models.MessageEmbedding.last_sync_at.asc().nullsfirst())

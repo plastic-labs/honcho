@@ -505,20 +505,37 @@ def review_comment_record(
     )
 
 
+# Git author emails coding agents commit with. GitHub can link one to an
+# ordinary user account (Claude Code's to `claude`), so these commits would
+# otherwise read as a person's.
+AGENT_COMMIT_EMAILS: frozenset[str] = frozenset({"noreply@anthropic.com"})
+
+# github.com accounts that are coding agents (Claude Code's commits link to
+# `claude`), so a mention of one names a bot even with none of its commits read.
+AGENT_LOGINS: frozenset[str] = frozenset({"claude"})
+
+
 def commit_author(node: Json) -> Person | None:
     """A commit's author: its linked account, or a bot named by git.
 
     A commit with no linked account and no bot name (an email that matches no
-    account) has no author: it can't be tied to a person.
+    account) has no author: it can't be tied to a person. A commit from a
+    coding agent's email is a bot's, whatever account the email links to.
     """
     git_author = obj(node.get("author"))
+    agent = str(git_author.get("email") or "").casefold() in AGENT_COMMIT_EMAILS
     user = obj(git_author.get("user"))
-    if user:
-        return person({"__typename": "User", **user})
     name = clean_name(git_author.get("name"))
-    if name and name.endswith("[bot]"):
-        return {"name": name, "bot": True}
-    return None
+    found: Person | None
+    if user:
+        found = person({"__typename": "User", **user})
+    elif name and (agent or name.endswith("[bot]")):
+        found = {"name": name}
+    else:
+        found = None
+    if found is not None and (agent or found["name"].endswith("[bot]")):
+        found["bot"] = True
+    return found
 
 
 def commit_record(

@@ -81,7 +81,7 @@ def test_every_ingest_route_refuses(
         ("post", base, {"derive": "later", "records": [record]}),
         ("post", f"{base}/derive", None),
         ("get", f"{base}/status", None),
-        ("get", f"{base}/people", None),
+        ("get", f"{base}/peers", None),
         ("get", f"{base}/sessions", None),
         ("post", f"{base}/link", {"peers": ["a", "b"]}),
         ("post", f"{base}/unlink", {"peer": "a", "account": account}),

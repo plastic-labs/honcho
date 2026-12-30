@@ -28,7 +28,7 @@ honcho conclusion create <content>
 </ParamField>
 </Accordion>
 <Accordion title="delete">
-Delete a conclusion.
+Delete a conclusion, and every conclusion derived from it.
 
 ```bash
 honcho conclusion delete <conclusion_id>
@@ -43,6 +43,9 @@ honcho conclusion delete <conclusion_id>
 </ParamField>
 <ParamField path="--yes" type="boolean">
   Skip confirmation. Short alias: `-y`.
+</ParamField>
+<ParamField path="--dry-run" type="boolean">
+  Show what would be deleted without deleting.
 </ParamField>
 </Accordion>
 <Accordion title="derived">
@@ -205,15 +208,20 @@ Experimental: import source records into an auto workspace, review them, and der
 Experimental: Who decided who is who, and why: the decision log, newest first.
 
 Every link the organizer applied, every suggestion you accepted, dismissed
-or undid, and every `honcho ingest link` and `unlink`, with the evidence
+or undid, every suggestion a refresh promoted to high or dropped (an applied
+link is dropped, and taken back, when its two accounts start talking to
+each other), and every `honcho ingest link` and `unlink`, with the evidence
 as it was when decided.
 
 ```bash
 honcho ingest decisions
 ```
 
-<ParamField path="--person" type="string">
-  Only decisions about this person: number from `ingest status`, peer ID, or display name. Short alias: `-p`.
+<ParamField path="--peer" type="string">
+  Only decisions about this peer: number from `ingest status`, peer ID, or display name. Short alias: `-p`.
+</ParamField>
+<ParamField path="--record" type="string">
+  Only decisions about the account that wrote this record (its record_id from the import): why the record is on the peer it is.
 </ParamField>
 <ParamField path="--limit" type="number" default="20">
   Decisions to list, newest first.
@@ -222,8 +230,12 @@ honcho ingest decisions
 <Accordion title="derive">
 Experimental: Derive the records imported with `--derive later`.
 
-Releases every deferred record for derivation. Exclusions made before this
-apply; changes made after it only affect records released later.
+Shows the estimate and asks before releasing anything; `--yes` skips the
+question, and is needed without a terminal. Releases only what the estimate
+counted: records arriving while you read it wait for the next derive. Any
+derive ends the dry run of what it takes: with `--source`, that source's
+instances; without, every source's. Exclusions made before this apply;
+changes made after it only affect records released later.
 
 ```bash
 honcho ingest derive
@@ -231,6 +243,49 @@ honcho ingest derive
 
 <ParamField path="--watch" type="boolean">
   Follow the queue until derivation finishes.
+</ParamField>
+<ParamField path="--yes" type="boolean">
+  Don't ask for confirmation. Short alias: `-y`.
+</ParamField>
+<ParamField path="--source" type="string">
+  Derive only the sessions holding this source's records, whole.
+</ParamField>
+<ParamField path="--source-instance" type="string">
+  With --source: only this instance of it.
+</ParamField>
+</Accordion>
+<Accordion title="discard">
+Experimental: Discard peers whose new accounts were held for review.
+
+Their held records are dropped, and so is every later record from those
+accounts: nothing about them is written or derived.
+
+```bash
+honcho ingest discard <refs>
+```
+
+<ParamField path="refs" type="string" required />
+</Accordion>
+<Accordion title="estimate">
+Experimental: The tokens deriving will use, per source.
+
+The first import: records waiting to be derived and their tokens. Going
+forward: tokens per month at the pace of the last 7 and 30 days, by the
+messages' own times, so you can see what keeping each source current costs
+as its traffic changes. Only what will be modeled is counted.
+
+```bash
+honcho ingest estimate
+```
+
+<ParamField path="--days" type="number">
+  A pace window in days (repeatable; default 7 and 30).
+</ParamField>
+<ParamField path="--source" type="string">
+  Only this source.
+</ParamField>
+<ParamField path="--source-instance" type="string">
+  With --source: only this instance of it.
 </ParamField>
 </Accordion>
 <Accordion title="from">
@@ -241,8 +296,8 @@ shows them. Records are sent the way `ingest import` sends a file: deriving
 later, and holding back bot records no person interacted with, judged one
 container at a time. With `--follow`, a source that can follows its source
 live: it catches up from the position it saved, then sends new records,
-edits and deletes as they happen, deriving `auto` (later during the dry run,
-as they arrive after it), until stopped. `--derive`, `--bots`, `--follow`,
+edits and deletes as they happen, deriving `auto` (later during the
+source's dry run, as they arrive after it), until stopped. `--derive`, `--bots`, `--follow`,
 `--bot-window`, `-w` and `--json` are this command's own; everything else
 goes to the source.
 
@@ -252,10 +307,10 @@ honcho ingest from [<source>]
 
 <ParamField path="source" type="string" />
 <ParamField path="--derive" type="string">
-  later (default): store without deriving until `honcho ingest derive`; now: derive as records arrive, which ends the dry run; auto: later during the dry run, now after it (default: later; auto with --follow).
+  later (default): store without deriving until `honcho ingest derive`; now: derive as records arrive, which ends their source's dry run; auto: later during the source's dry run, now after it (default: later; auto with --follow).
 </ParamField>
-<ParamField path="--bots" type="string" default="interacted">
-  Bot records to import. interacted (default): only those a person replied to or mentioned the bot about; all; none.
+<ParamField path="--bots" type="string">
+  Bot records to import. interacted (default): only those a person replied to or mentioned the bot about; all; none (a source whose bot records are its content sets its own).
 </ParamField>
 <ParamField path="--follow" type="boolean">
   Catch up from the saved position, then follow the source live until stopped (Ctrl-C); for sources that can.
@@ -272,7 +327,7 @@ author and participants the peers. Records already imported come back as
 duplicates, so running the same import again is safe.
 
 Bot records no person interacted with are held back by default: nothing is
-derived about a bot, but its text is read as context around the people, so
+derived about a bot, but its text is read as context around the peers, so
 unanswered bot posts cost tokens. The file is read whole first, since a
 reply can come after what it answers. `--bots all` imports them too.
 
@@ -285,7 +340,7 @@ honcho ingest import <file>
 
 <ParamField path="file" type="string" required />
 <ParamField path="--derive" type="string" default="later">
-  later (default): store without deriving until `honcho ingest derive`; now: derive as records arrive, which ends the dry run; auto: later during the dry run, now after it.
+  later (default): store without deriving until `honcho ingest derive`; now: derive as records arrive, which ends their source's dry run; auto: later during the source's dry run, now after it.
 </ParamField>
 <ParamField path="--bots" type="string" default="interacted">
   Bot records to import. interacted (default): only those a person replied to or mentioned the bot about; all; none.
@@ -297,8 +352,8 @@ honcho ingest import <file>
 <Accordion title="link">
 Experimental: Treat several imported accounts as one person.
 
-Every account of the other people maps to the first. During the dry run
-(before anything is derived) their stored records move to the first person
+Every account of the other peers maps to the first. During the dry run
+(before anything is derived) their stored records move to the first peer
 at once. After it, nothing already imported moves, so an import that holds
 their records is reset first: `honcho ingest link 1 24 --reset`, then
 `honcho ingest import` again.
@@ -309,20 +364,35 @@ honcho ingest link <refs>
 
 <ParamField path="refs" type="string" required />
 <ParamField path="--keep" type="string">
-  Keep this peer ID, taken literally (any peer, including one no import created); every person in REFS is linked into it.
+  Keep this peer ID, taken literally (any peer, including one no import created); every peer in REFS is linked into it.
 </ParamField>
 <ParamField path="--reset" type="boolean">
-  Reset the import first (deletes the imported sessions and waits); the people are found before the reset, so their numbers stay right.
+  Reset the import first (deletes the imported sessions and waits); the peers are found before the reset, so their numbers stay right.
 </ParamField>
 <ParamField path="--yes" type="boolean">
   Don't ask before --reset. Short alias: `-y`.
 </ParamField>
 </Accordion>
+<Accordion title="release">
+Experimental: Release peers whose new accounts were held for review.
+
+After the dry run, records from an account the workspace hadn't seen wait,
+unwritten, until someone decides who it is (`honcho ingest status` counts
+them). Releasing writes them as that peer's messages and derives them. To
+put a held account on someone already in the workspace, `honcho ingest
+link` them instead.
+
+```bash
+honcho ingest release <refs>
+```
+
+<ParamField path="refs" type="string" required />
+</Accordion>
 <Accordion title="reset">
 Experimental: Delete the imported sessions, to import again after a link or a fix.
 
 Deletes every session holding imported records, with their messages.
-People, their exclusions and links stay; session exclusions go with the
+Peers, their exclusions and links stay; session exclusions go with the
 sessions. Use it before anything is derived: the import runs again for free.
 
 ```bash
@@ -337,9 +407,9 @@ honcho ingest reset
 </ParamField>
 </Accordion>
 <Accordion title="status">
-Experimental: What the workspace's imports became: records, people and sessions.
+Experimental: What the workspace's imports became: records, peers and sessions.
 
-People and sessions are numbered, most records first; `honcho peer exclude
+Peers and sessions are numbered, most records first; `honcho peer exclude
 N` and `honcho session exclude N` take those numbers.
 
 ```bash
@@ -347,7 +417,7 @@ honcho ingest status
 ```
 
 <ParamField path="--limit" type="number" default="50">
-  People and sessions to list, most records first.
+  Peers and sessions to list, most records first.
 </ParamField>
 </Accordion>
 <Accordion title="suggestions">
@@ -364,7 +434,7 @@ honcho ingest suggestions
   Only suggestions with this label: rules:high, rules:low, model:high, model:low.
 </ParamField>
 <ParamField path="--kind" type="string">
-  Only suggestions of this kind: same_person, bot, noisy_session.
+  Only suggestions of this kind: same_peer, bot, noisy_session.
 </ParamField>
 <ParamField path="--status" type="string" default="open">
   open (default), applied, accepted, dismissed or all.
@@ -372,19 +442,22 @@ honcho ingest suggestions
 <ParamField path="--limit" type="number" default="50">
   Suggestions to list, strongest first.
 </ParamField>
+<ParamField path="--include-linked" type="boolean">
+  Also list open same-peer suggestions whose accounts are already one peer, which leave nothing to decide.
+</ParamField>
 </Accordion>
 <Accordion title="unlink">
-Experimental: Take a linked account back out of a person.
+Experimental: Take a linked account back out of a peer.
 
 During the dry run its stored records go back at once. After it, as for a
 link, an import that holds its records is reset first:
 `honcho ingest unlink 1 alexdev --reset`, then import again.
 
 ```bash
-honcho ingest unlink <person> <account>
+honcho ingest unlink <peer> <account>
 ```
 
-<ParamField path="person" type="string" required />
+<ParamField path="peer" type="string" required />
 <ParamField path="account" type="string" required />
 <ParamField path="--reset" type="boolean">
   Reset the import first (deletes the imported sessions and waits).
@@ -760,7 +833,10 @@ honcho session create <session_id>
 </ParamField>
 </Accordion>
 <Accordion title="delete">
-Delete a session and all its data. Destructive — requires --yes or interactive confirm.
+Delete a session and all its data. Use --dry-run first to see what will be deleted.
+
+That includes the conclusions drawn from it, and those derived from them.
+Destructive — requires --yes or interactive confirm.
 
 ```bash
 honcho session delete [<session_id>]
@@ -769,6 +845,9 @@ honcho session delete [<session_id>]
 <ParamField path="session_id" type="string" />
 <ParamField path="--yes" type="boolean">
   Skip confirmation. Short alias: `-y`.
+</ParamField>
+<ParamField path="--dry-run" type="boolean">
+  Show what would be deleted without deleting.
 </ParamField>
 </Accordion>
 <Accordion title="exclude">
@@ -829,6 +908,20 @@ honcho session peers [<session_id>]
 ```
 
 <ParamField path="session_id" type="string" />
+</Accordion>
+<Accordion title="receipt">
+Show a message write's receipt: what its background work covers and how
+each part ended. applied means stored, not necessarily searchable yet.
+
+```bash
+honcho session receipt <receipt_id> [<session_id>]
+```
+
+<ParamField path="receipt_id" type="string" required />
+<ParamField path="session_id" type="string" />
+<ParamField path="--wait" type="number">
+  Wait up to this many seconds for the work to end.
+</ParamField>
 </Accordion>
 <Accordion title="remove-peers">
 Remove peers from a session.
@@ -1075,6 +1168,17 @@ List all accessible workspaces.
 honcho workspace list
 ```
 
+</Accordion>
+<Accordion title="outline">
+Show a short map of the workspace: its recent peers, scopes and sessions.
+
+```bash
+honcho workspace outline
+```
+
+<ParamField path="--full" type="boolean">
+  List every peer, scope and session, with every participant and exact times.
+</ParamField>
 </Accordion>
 <Accordion title="queue-status">
 Get queue processing status.

@@ -55,6 +55,13 @@ the bot about it in the same issue or pull request, `all` sends every one,
 half of all text. `--out` always writes every record; `honcho ingest import
 --bots` makes the same choice when the file is imported.
 
+A commit is a bot's when git names a bot (`dependabot[bot]`) or when its author
+email is a coding agent's (`noreply@anthropic.com`, which Claude Code commits
+with). GitHub links that email to an ordinary user account, so without this
+those commits would read as that account's own. On github.com that account,
+`claude`, is a bot wherever it appears, so `@claude` in a pull request names
+the agent and keeps its commits under `--bots interacted`.
+
 `--since` keeps the issues and pull requests updated since that date, each one
 whole (all its comments and reviews), and the commits made since it.
 

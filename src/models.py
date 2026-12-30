@@ -242,6 +242,14 @@ class Tenant(Base):
     derivation_paused: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
     )
+    # region ai
+    # The deletion fence, set by DELETE /v3/tenants/{id} and never cleared:
+    # derivation stays paused (crud.tenant.update_tenant refuses to resume it),
+    # and the purge reconciler deletes the tenant's data and finally this row.
+    # endregion
+    purge_requested_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -254,6 +262,12 @@ class Tenant(Base):
             "tenant_id",
             postgresql_where=text("derivation_paused"),
         ),
+        # ai: the purge reconciler scans only the purging subset.
+        Index(
+            "ix_tenants_purge_requested",
+            "tenant_id",
+            postgresql_where=text("purge_requested_at IS NOT NULL"),
+        ),
         # ai: the key names the tenant's vector-store namespaces, so two tenants
         # holding one would share them; NULL (not yet set) is exempt.
         Index(
@@ -262,6 +276,34 @@ class Tenant(Base):
             unique=True,
             postgresql_where=text("vector_correlation_id IS NOT NULL"),
         ),
+    )
+
+
+@final
+class TenantPurgeNamespace(Base):
+    """A vector namespace a purging tenant owns, recorded before the rows that
+    name it are deleted, and marked ``deleted_at`` once the namespace is gone."""
+
+    # region ai
+    # A service table above tenant scope, like tenants itself: no RLS, not
+    # partitioned, read and written only on service sessions by the purge
+    # reconciler. The FK cascades because these rows
+    # are the purge's own bookkeeping: the reconciler deletes the tenant row
+    # only once every namespace here is marked deleted, so the cascade only
+    # ever removes finished records.
+    # endregion
+    __tablename__: str = "tenant_purge_namespaces"
+    tenant_id: Mapped[str] = mapped_column(
+        TEXT,
+        ForeignKey("tenants.tenant_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    namespace: Mapped[str] = mapped_column(TEXT, primary_key=True)
+    deleted_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
     )
 
 
@@ -306,11 +348,25 @@ class Workspace(Base, TenantPartitioned):
     auto_enabled_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    # When an auto workspace started deriving, which ends its dry run: edits and
-    # deletes of imported records are refused after it, and `derive: "auto"`
-    # queues. Set once, under the exclusive ingest fence, and never cleared: a
-    # reset doesn't undo memory already built.
+    # When an auto workspace started deriving all at once, which ends the dry
+    # run of every source (`crud.ingest_dry_run`); a derive of one source ends
+    # only that source's (`IngestDerivedSource`). Set once, under the exclusive
+    # ingest fence, and never cleared: a reset doesn't undo memory already built.
     ingest_derived_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # An auto workspace whose records ingest changed since its suggestions were
+    # last queued for a refresh: when the first such change came, and the
+    # latest. Both are cleared when a refresh is queued (`crud.ingest_refresh`).
+    organize_pending_since: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    organize_changed_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # When the next held account's hold window ends (`crud.ingest_hold`), so a
+    # refresh comes due then; set by each refresh, cleared when one is queued.
+    organize_hold_due_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
 
@@ -333,6 +389,17 @@ class Workspace(Base, TenantPartitioned):
         CheckConstraint("length(id) = 21", name="id_length"),
         CheckConstraint("length(name) <= 512", name=conv("ck_apps_name_length")),
         CheckConstraint("id ~ '^[A-Za-z0-9_-]+$'", name="id_format"),
+        # The workspaces waiting for a refresh, for the cross-tenant sweep.
+        Index(
+            "ix_workspaces_organize_pending",
+            "organize_pending_since",
+            postgresql_where=text("organize_pending_since IS NOT NULL"),
+        ),
+        Index(
+            "ix_workspaces_organize_hold_due",
+            "organize_hold_due_at",
+            postgresql_where=text("organize_hold_due_at IS NOT NULL"),
+        ),
         {"postgresql_partition_by": "HASH (tenant_id)"},
     )
 
@@ -553,6 +620,16 @@ class Message(Base, TenantPartitioned):
             "peer_name",
             "created_at",
         ),
+        # The messages of one workspace by time. The outline finds what was recently
+        # active, and counts messages, from the index only.
+        Index(
+            "ix_messages_tenant_workspace_recent",
+            "tenant_id",
+            "workspace_name",
+            "created_at",
+            postgresql_include=["session_name", "peer_name"],
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
         UniqueConstraint(
             "tenant_id",
             "workspace_name",
@@ -584,31 +661,42 @@ class Message(Base, TenantPartitioned):
         return f"Message(tenant_id={self.tenant_id}, id={self.id}, session_name={self.session_name}, peer_name={self.peer_name}, content={self.content})"
 
 
-MESSAGE_TEXT_MATCHES = "message_text_matches_page"
+MESSAGE_TEXT_MATCHES = "message_text_search_page"
 MESSAGE_TEXT_MATCHES_ARGS = (
-    "(text, text, text, text, boolean, double precision,"
-    + " timestamp with time zone, bigint, integer)"
+    "(text, text, text, text, boolean, text[], text[],"
+    + " timestamp with time zone, timestamp with time zone,"
+    + " text[], timestamp with time zone[], timestamp with time zone[],"
+    + " double precision, timestamp with time zone, bigint, integer)"
 )
 
 
 def message_text_matches_ddl(schema: str) -> tuple[str, ...]:
-    """Creates a paginated ILIKE equivalent function `message_text_matches`
-    using the SECURITY DEFINER feature.
+    """Creates ``message_text_search_page``, one ordered page of the live messages
+    of a workspace whose content matches a search query, as SECURITY DEFINER.
 
-    The row-level security we use for multi-tenant features defers using ILIKE/@@
-    with index until after the security checks because it might expose secrets
-    in its error messages (unless defined in a LEAKPROOF postgres function). But
-    that makes it much slower.
+    Row-level security keeps ILIKE and @@ from being evaluated ahead of the
+    policy, because they are not LEAKPROOF and their errors could reveal another
+    tenant's content. So under RLS they cannot be index conditions, and a text
+    search scans the workspace. This function runs as its owner, which bypasses
+    RLS, checks the tenant itself, and can use the content indexes.
 
-    `message_text_matches` is a specific function that runs as an escalated
-    user to bypass the RLS checks to use ILIKE specifically in certain cases.
-    If we don't use this, postgres will convert ILIKE into simpler row scan
-    instead of pre-filtering with an index.
+    Besides the query it takes the conditions a search's filters impose on
+    session, author and creation time, and the membership windows of a peer
+    whose perspective the search takes: a message is kept only if it was written
+    in one of those sessions while the peer was a member (``p_window_sessions``,
+    ``p_window_from`` and ``p_window_to``, one entry per membership, ``to`` NULL
+    for one still open). NULL imposes nothing. Postgres plans them together with
+    the text match and can start from whichever index is most selective. The
+    caller still applies its full filter to the rows returned.
     """
     name = f'"{schema}".{MESSAGE_TEXT_MATCHES}'
     create = f"""
 CREATE OR REPLACE FUNCTION {name}(
     p_tenant text, p_workspace text, p_query text, p_pattern text, p_use_fts boolean,
+    p_sessions text[], p_peers text[],
+    p_created_from timestamp with time zone, p_created_to timestamp with time zone,
+    p_window_sessions text[], p_window_from timestamp with time zone[],
+    p_window_to timestamp with time zone[],
     p_after_rank double precision, p_after_created_at timestamp with time zone,
     p_after_id bigint,
     p_limit integer
@@ -619,6 +707,7 @@ AS $$
 DECLARE
     match text := 'm.content ILIKE $2 ESCAPE ' || quote_literal('\\');
     rank_expr text := '0::double precision';
+    scope text := '';
     after text := '';
 BEGIN
     IF p_tenant IS NULL OR p_tenant IS DISTINCT FROM current_setting('app.tenant', true)
@@ -631,16 +720,37 @@ BEGIN
         rank_expr := 'coalesce(ts_rank(to_tsvector(''english'', m.content),'
             || ' plainto_tsquery(''english'', $3)), 0)::double precision';
     END IF;
+    IF p_sessions IS NOT NULL THEN
+        scope := scope || ' AND m.session_name = ANY($8)';
+    END IF;
+    IF p_peers IS NOT NULL THEN
+        scope := scope || ' AND m.peer_name = ANY($9)';
+    END IF;
+    IF p_created_from IS NOT NULL THEN
+        scope := scope || ' AND m.created_at >= $10';
+    END IF;
+    IF p_created_to IS NOT NULL THEN
+        scope := scope || ' AND m.created_at <= $11';
+    END IF;
+    IF p_window_sessions IS NOT NULL THEN
+        scope := scope || ' AND EXISTS (SELECT 1 FROM unnest($12, $13, $14)'
+            || ' AS w(session_name, joined_at, left_at)'
+            || ' WHERE w.session_name = m.session_name'
+            || ' AND m.created_at >= w.joined_at'
+            || ' AND (w.left_at IS NULL OR m.created_at <= w.left_at))';
+    END IF;
     IF p_after_id IS NOT NULL THEN
         after := ' AND (' || rank_expr || ', m.created_at, m.id) < ($4, $5, $6)';
     END IF;
     RETURN QUERY EXECUTE 'SELECT m.id, m.created_at, ' || rank_expr
         || ' FROM "{schema}".messages AS m'
         || ' WHERE m.tenant_id = ' || quote_literal(p_tenant)
-        || ' AND m.workspace_name = $1 AND (' || match || ')' || after
+        || ' AND m.workspace_name = $1 AND m.deleted_at IS NULL'
+        || scope || ' AND (' || match || ')' || after
         || ' ORDER BY 3 DESC, m.created_at DESC, m.id DESC LIMIT $7'
         USING p_workspace, p_pattern, p_query, p_after_rank, p_after_created_at,
-            p_after_id, p_limit;
+            p_after_id, p_limit, p_sessions, p_peers, p_created_from, p_created_to,
+            p_window_sessions, p_window_from, p_window_to;
 END
 $$
 """  # nosec B608
@@ -1636,6 +1746,11 @@ class IngestRecord(Base, TenantPartitioned):
         Boolean, nullable=False, server_default=text("false")
     )
     derivation: Mapped[str] = mapped_column(TEXT, nullable=False)
+    # The write receipt (WriteReceipt.id, same tenant) of the batch that last
+    # queued this record's message. No foreign key: receipts are deleted after
+    # DERIVER_RECEIPT_RETENTION_SECONDS and records are kept, so it can name a
+    # receipt that is gone. NULL until the record is queued.
+    receipt_id: Mapped[str | None] = mapped_column(TEXT, nullable=True)
     # The peer bindings of the record's author and participants, as received.
     # They say which external account wrote a message after people are linked,
     # so a link can be split again. Null author: an explicit `peer_id`.
@@ -1649,6 +1764,10 @@ class IngestRecord(Base, TenantPartitioned):
     # names, so this is the only place that says what a record was posted under
     # at the time.
     source_context: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # A held record's message (`content`, `metadata`, `created_at`, `token_count`),
+    # kept here instead of in `messages` until the record is released
+    # (`crud.ingest_hold`). Null for every other state.
+    held_message: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -1706,7 +1825,8 @@ class IngestRecord(Base, TenantPartitioned):
             name="identity_kind_valid",
         ),
         CheckConstraint(
-            "derivation IN ('pending', 'queued', 'deferred', 'deleted')",
+            "derivation IN ('pending', 'queued', 'deferred', 'deleted', 'held',"
+            + " 'discarded')",
             name="derivation_valid",
         ),
         CheckConstraint(
@@ -1821,6 +1941,15 @@ class IngestPeerBinding(Base, TenantPartitioned):
     confirmed_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # An account first seen after the dry run, whose records wait for review
+    # until it's released (`crud.ingest_hold`); and one a person discarded,
+    # whose records are never written.
+    held_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    discarded_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -1855,7 +1984,7 @@ class IngestPeerBinding(Base, TenantPartitioned):
 class IngestSuggestion(Base, TenantPartitioned):
     """A suggestion about an import for a person to confirm.
 
-    `kind` says what it suggests: `same_person`, two accounts that look like
+    `kind` says what it suggests: `same_peer`, two accounts that look like
     one person; `bot`, an account that looks like a bot its source didn't
     flag; or `noisy_session`, a session whose records come mostly from bots.
     `subject_key` names what it is about, so a refresh updates a suggestion
@@ -1914,7 +2043,10 @@ class IngestSuggestion(Base, TenantPartitioned):
             name="uq_ingest_suggestions_subject",
         ),
         CheckConstraint(
-            "kind IN ('same_person', 'bot', 'noisy_session')", name="kind_valid"
+            # Images before 5ab7c3e19d42 write `same_person`; a trigger that
+            # migration adds rewrites it to `same_peer` before this check runs.
+            "kind IN ('same_peer', 'bot', 'noisy_session')",
+            name="kind_valid",
         ),
         CheckConstraint("confidence IN ('high', 'low')", name="confidence_valid"),
         CheckConstraint(
@@ -1926,12 +2058,54 @@ class IngestSuggestion(Base, TenantPartitioned):
 
 
 @final
+class IngestDerivedSource(Base, TenantPartitioned):
+    """A source instance of an auto workspace whose dry run has ended.
+
+    A source's dry run ends the first time a derive takes its records on their
+    own (`POST /ingest/derive` with `source`, or an ingest batch sent with
+    `derive: "now"`); `workspaces.ingest_derived_at` ends every source's at
+    once. Written under the exclusive ingest fence and never deleted but with
+    its workspace: a reset doesn't undo memory already built.
+    """
+
+    __tablename__: str = "ingest_derived_sources"
+
+    tenant_id: Mapped[str] = mapped_column(
+        TEXT,
+        ForeignKey("tenants.tenant_id"),
+        nullable=False,
+        default=_default_tenant_id,
+    )
+    id: Mapped[str] = mapped_column(TEXT, default=generate_nanoid)
+    workspace_name: Mapped[str] = mapped_column(TEXT, nullable=False)
+    source: Mapped[str] = mapped_column(TEXT, nullable=False)
+    source_instance: Mapped[str] = mapped_column(TEXT, nullable=False)
+    derived_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__: tuple[Any, ...] = (
+        PrimaryKeyConstraint("tenant_id", "id"),
+        UniqueConstraint(
+            "tenant_id",
+            "workspace_name",
+            "source",
+            "source_instance",
+            name="uq_ingest_derived_sources_source",
+        ),
+        {"postgresql_partition_by": "HASH (tenant_id)"},
+    )
+
+
+@final
 class IngestDecision(Base, TenantPartitioned):
     """One decision about who is who in an auto workspace, kept as a log.
 
     A row is written whenever a suggestion is applied by the organizer, accepted,
-    dismissed or undone, and whenever a person links or unlinks accounts
-    directly (`suggestion_id` is then null). `actor` says who decided:
+    dismissed or undone, whenever a refresh promotes an open suggestion to
+    `high` or drops it (to `low`, withdrawn, or an applied link the organizer
+    took back), and whenever a person links or unlinks accounts directly
+    (`suggestion_id` is then null). `actor` says who decided:
     `organizer` or `person`. For a link, `peer_name` is the person kept and
     `merged` the people merged into it; for an unlink, `peer_name` is the person
     the account went back to. `accounts`, `confidence`, `score`, `stage`,
@@ -1992,11 +2166,14 @@ class IngestDecision(Base, TenantPartitioned):
             "id",
         ),
         CheckConstraint(
-            "kind IN ('same_person', 'bot', 'noisy_session')", name="kind_valid"
+            # Images before 5ab7c3e19d42 write `same_person`; a trigger that
+            # migration adds rewrites it to `same_peer` before this check runs.
+            "kind IN ('same_peer', 'bot', 'noisy_session')",
+            name="kind_valid",
         ),
         CheckConstraint(
             "action IN ('applied', 'accepted', 'dismissed', 'undone', 'linked',"
-            + " 'unlinked')",
+            + " 'unlinked', 'promoted', 'dropped', 'released', 'discarded')",
             name="action_valid",
         ),
         CheckConstraint("actor IN ('organizer', 'person')", name="actor_valid"),
@@ -2042,6 +2219,13 @@ class WriteReceipt(Base, TenantPartitioned):
         PrimaryKeyConstraint("tenant_id", "id"),
         # Retention, which runs across tenants.
         Index("ix_write_receipts_created_at", "created_at"),
+        # Erasure, which finds the receipts of a deleted session or workspace.
+        Index(
+            "ix_write_receipts_tenant_workspace_session",
+            "tenant_id",
+            "workspace_name",
+            "session_id",
+        ),
         {"postgresql_partition_by": "HASH (tenant_id)"},
     )
 
@@ -2058,7 +2242,9 @@ class WriteReceiptEntry(Base, TenantPartitioned):
 
     `status` starts `pending` and is set once, to `applied` or `failed` (see
     crud.write_receipt for when). A transient failure that will be retried
-    leaves it `pending`. An entry with `erased_at` set is never completed.
+    leaves it `pending`. Deleting the receipt's session sets `erased_at` and
+    clears `error`, whatever the status; an entry with `erased_at` set is never
+    completed.
     """
 
     __tablename__: str = "write_receipt_entries"

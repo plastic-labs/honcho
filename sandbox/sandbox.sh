@@ -50,7 +50,7 @@ Environment:
   SANDBOX_API_PORT         Host port for the api      (default 18000).
   SANDBOX_DB_PORT          Host port for Postgres     (default 15432).
   SANDBOX_REDIS_PORT       Host port for Redis        (default 16379).
-  SANDBOX_DRAIN_TIMEOUT    Seconds to wait for the deriver queue to drain
+  SANDBOX_DRAIN_TIMEOUT    Seconds to wait for the deriver's work to finish
                            while seeding (default 300).
 
 Examples:

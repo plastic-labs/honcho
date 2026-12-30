@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 
 import pytest
-
 from hermes_plugin_honcho import oauth
 from hermes_plugin_honcho.oauth import OAuthCredential
 
@@ -69,12 +68,12 @@ class TestEnsureFreshToken:
         path = tmp_path / "honcho.json"
         _write(path, {"hosts": {"hermes": _host_block(expires_at=10_000)}})
         monkeypatch.setattr(
-            oauth, "_http_post_form_status",
+            oauth,
+            "_http_post_form_status",
             lambda *a, **k: pytest.fail("refresh must not be called when fresh"),
         )
         token, refreshed = oauth.ensure_fresh_token(path, "hermes", now=0)
         assert token == "hch-at-old" and refreshed is False
-
 
     def test_expired_token_refreshes_and_persists_rotation(self, tmp_path, monkeypatch):
         path = tmp_path / "honcho.json"
@@ -125,11 +124,21 @@ class TestEnsureFreshToken:
         # Simulates a concurrent thread that rotated the token on disk after our
         # stale in-memory snapshot: the locked re-read must skip the HTTP call.
         path = tmp_path / "honcho.json"
-        _write(path, {"hosts": {"hermes": _host_block(refresh="hch-rt-fresh", expires_at=10_000)}})
-        stale_raw = {"hosts": {"hermes": _host_block(refresh="hch-rt-old", expires_at=100)}}
+        _write(
+            path,
+            {
+                "hosts": {
+                    "hermes": _host_block(refresh="hch-rt-fresh", expires_at=10_000)
+                }
+            },
+        )
+        stale_raw = {
+            "hosts": {"hermes": _host_block(refresh="hch-rt-old", expires_at=100)}
+        }
         stale_raw["hosts"]["hermes"]["apiKey"] = "hch-at-stale"
         monkeypatch.setattr(
-            oauth, "_http_post_form_status",
+            oauth,
+            "_http_post_form_status",
             lambda *a, **k: pytest.fail("must not refresh; disk token is fresh"),
         )
         token, refreshed = oauth.ensure_fresh_token(path, "hermes", stale_raw, now=1000)
@@ -139,13 +148,20 @@ class TestEnsureFreshToken:
 class TestInstallGrant:
     def test_applies_config_to_its_block_only_and_signs_in_to_cloud(self, tmp_path):
         path = tmp_path / "honcho.json"
-        _write(path, {
-            "apiKey": "hch-v3-root",  # root static key preserved
-            "hosts": {
-                "obsidian": {"workspace": "obsidian"},
-                "hermes": {"workspace": "hermes", "saveMessages": False, "baseUrl": "http://localhost:8000"},
+        _write(
+            path,
+            {
+                "apiKey": "hch-v3-root",  # root static key preserved
+                "hosts": {
+                    "obsidian": {"workspace": "obsidian"},
+                    "hermes": {
+                        "workspace": "hermes",
+                        "saveMessages": False,
+                        "baseUrl": "http://localhost:8000",
+                    },
+                },
             },
-        })
+        )
         grant = {
             "access_token": "hch-at-fresh",
             "refresh_token": "hch-rt-fresh",
@@ -158,7 +174,9 @@ class TestInstallGrant:
             },
         }
         cred = oauth.install_grant(
-            path, "hermes", grant,
+            path,
+            "hermes",
+            grant,
             client_id="hermes-desktop",
             token_endpoint="http://localhost:8000/oauth/token",
             now=1000,
@@ -174,8 +192,12 @@ class TestInstallGrant:
         # Settings this release removed never come back through a sign-in's config.
         assert "saveMessages" not in h and "recallMode" not in h
         assert h["workspace"] == "hermes"  # pre-existing key preserved
-        assert h["peerName"] == "user"  # the config's top-level settings land in the block too
-        assert "baseUrl" not in h and "environment" not in h  # signing in makes Honcho cloud the server
+        assert (
+            h["peerName"] == "user"
+        )  # the config's top-level settings land in the block too
+        assert (
+            "baseUrl" not in h and "environment" not in h
+        )  # signing in makes Honcho cloud the server
         assert "environment" not in saved and h["schemaVersion"] == 2
 
     def test_rejects_grant_without_tokens(self, tmp_path):
@@ -183,8 +205,11 @@ class TestInstallGrant:
         _write(path, {})
         with pytest.raises(ValueError):
             oauth.install_grant(
-                path, "hermes", {"access_token": "hch-at-x"},  # no refresh_token
-                client_id="c", token_endpoint="e",
+                path,
+                "hermes",
+                {"access_token": "hch-at-x"},  # no refresh_token
+                client_id="c",
+                token_endpoint="e",
             )
 
 
@@ -210,13 +235,16 @@ class TestPersistReadFailure:
 
     @staticmethod
     def _seed_two_hosts(path: Path) -> bytes:
-        _write(path, {
-            "hosts": {
-                "keep.example": _host_block(refresh="hch-rt-keep"),
-                "rotate.example": _host_block(refresh="hch-rt-rot"),
+        _write(
+            path,
+            {
+                "hosts": {
+                    "keep.example": _host_block(refresh="hch-rt-keep"),
+                    "rotate.example": _host_block(refresh="hch-rt-rot"),
+                },
+                "defaults": {"workspace": "w1"},
             },
-            "defaults": {"workspace": "w1"},
-        })
+        )
         return path.read_bytes()
 
     def _break(self, monkeypatch, path: Path, how: str) -> type:
@@ -235,21 +263,31 @@ class TestPersistReadFailure:
         return OSError
 
     @pytest.mark.parametrize("how", ["unreadable", "corrupt"])
-    def test_writers_raise_and_leave_the_store_untouched(self, tmp_path, monkeypatch, how):
+    def test_writers_raise_and_leave_the_store_untouched(
+        self, tmp_path, monkeypatch, how
+    ):
         path = tmp_path / "honcho.json"
         self._seed_two_hosts(path)
         exc = self._break(monkeypatch, path, how)
         before = path.read_bytes()
         cred = OAuthCredential.from_host_block(_host_block(refresh="hch-rt-new"))
-        grant = {"access_token": "hch-at-new", "refresh_token": "hch-rt-new", "expires_in": 3600}
+        grant = {
+            "access_token": "hch-at-new",
+            "refresh_token": "hch-rt-new",
+            "expires_in": 3600,
+        }
         with pytest.raises(exc):
             oauth._persist_credential(path, "rotate.example", cred)
         with pytest.raises(exc):
-            oauth.install_grant(path, "new.example", grant, client_id="c", token_endpoint="e")
+            oauth.install_grant(
+                path, "new.example", grant, client_id="c", token_endpoint="e"
+            )
         assert path.read_bytes() == before
 
     @pytest.mark.parametrize("how", ["unreadable", "corrupt"])
-    def test_rotate_refuses_before_spending_the_refresh_token(self, tmp_path, monkeypatch, how):
+    def test_rotate_refuses_before_spending_the_refresh_token(
+        self, tmp_path, monkeypatch, how
+    ):
         path = tmp_path / "honcho.json"
         self._seed_two_hosts(path)
         self._break(monkeypatch, path, how)
@@ -257,9 +295,17 @@ class TestPersistReadFailure:
         cred = OAuthCredential.from_host_block(_host_block(refresh="hch-rt-rot"))
         key = (str(path), "rotate.example")
         oauth._refresh_failure_at.pop(key, None)
-        monkeypatch.setattr(oauth, "_exchange_with_retry",
-                            lambda *a, **k: pytest.fail("exchange ran against a store that cannot be persisted"))
-        assert oauth._rotate_and_persist(path, "rotate.example", key, cred, now=1.0) is None
+        monkeypatch.setattr(
+            oauth,
+            "_exchange_with_retry",
+            lambda *a, **k: pytest.fail(
+                "exchange ran against a store that cannot be persisted"
+            ),
+        )
+        assert (
+            oauth._rotate_and_persist(path, "rotate.example", key, cred, now=1.0)
+            is None
+        )
         assert key in oauth._refresh_failure_at
         oauth._refresh_failure_at.pop(key, None)
         assert path.read_bytes() == before
@@ -267,5 +313,7 @@ class TestPersistReadFailure:
     def test_missing_store_bootstraps_empty_and_a_bom_is_not_corruption(self, tmp_path):
         assert oauth._read_config_strict(tmp_path / "honcho.json") == {}
         path = tmp_path / "honcho.json"
-        path.write_text(json.dumps({"hosts": {"keep.example": _host_block()}}), encoding="utf-8-sig")
+        path.write_text(
+            json.dumps({"hosts": {"keep.example": _host_block()}}), encoding="utf-8-sig"
+        )
         assert "keep.example" in oauth._read_config_strict(path).get("hosts", {})

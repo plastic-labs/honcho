@@ -22,6 +22,7 @@ from honcho import BotRecords, filter_bot_records
 
 from honcho_github.client import GitHubClient, GitHubError
 from honcho_github.mapping import (
+    AGENT_LOGINS,
     Json,
     Person,
     Repo,
@@ -52,7 +53,7 @@ _ACTOR = (
 _PAGE = "pageInfo { hasNextPage endCursor }"
 _COMMIT = (
     "id oid url committedDate message"
-    + " author { name user { databaseId login name } }"
+    + " author { name email user { databaseId login name } }"
     + " associatedPullRequests(first: 1) {"
     + " nodes { number files(first: 100) { nodes { path } } } }"
 )
@@ -537,9 +538,23 @@ def records_for(
         if found is None:
             return
         p = person(actor)
+        key = found["id"] or f"login:{found['login']}"
+        if (
+            p is not None
+            # The Claude GitHub App is a Bot also named `claude`: it stays
+            # `claude[bot]`, so `@claude[bot]` names it.
+            and not p.get("bot")
+            and instance == instance_for("github.com")
+            and p["name"].casefold() in AGENT_LOGINS
+        ):
+            # A coding agent's account: a bot under its plain login, so `@claude`
+            # finds it.
+            known[p["name"].casefold()] = {**p, "bot": True}
+            accounts[key] = {**found, "bot": True}
+            return
         if p is not None:
             known.setdefault(login_key(p), p)
-        accounts.setdefault(found["id"] or f"login:{found['login']}", found)
+        accounts.setdefault(key, found)
 
     texts: list[str] = []
     for thread, node, comments, reviews, review_threads in fetched.threads:
@@ -553,6 +568,18 @@ def records_for(
         user = obj(obj(commit.get("author")).get("user"))
         if user:
             note({"__typename": "User", **user})
+            agent = commit_author(commit)
+            if agent is not None and agent.get("bot"):
+                # A coding agent's account (`claude`) is a bot wherever it
+                # appears, and `@claude` names it: keyed by its plain login,
+                # a mention finds it and it is never looked up as a person.
+                known[agent["name"].casefold()] = agent
+                found = account({"__typename": "User", **user})
+                if found is not None:
+                    accounts[found["id"] or f"login:{found['login']}"] = {
+                        **found,
+                        "bot": True,
+                    }
         texts.append(clean(commit.get("message")))
 
     def resolve(login: str) -> Person | None:

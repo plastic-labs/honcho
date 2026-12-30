@@ -79,6 +79,27 @@ const answer = await peer.chat(query, { reasoningLevel: "high" });
 ```
 </CodeGroup>
 
+## Asking From a Date
+
+Chat tells the agent today's date, so "this week" or "the most recent meeting" count back from now. When the workspace's data is from the past, or you're replaying a question someone asked earlier, pass `as_of`, the time the question is asked from. The agent treats its date as today. A time without a timezone is UTC. `as_of` doesn't limit which messages or conclusions chat reads. Workspace chat takes it too.
+
+<CodeGroup>
+```python Python
+from datetime import datetime, timezone
+
+answer = peer.chat(
+    "What did the user decide last week?",
+    as_of=datetime(2023, 5, 30, tzinfo=timezone.utc),
+)
+```
+
+```typescript TypeScript
+const answer = await peer.chat("What did the user decide last week?", {
+  asOf: new Date("2023-05-30T00:00:00Z"),
+});
+```
+</CodeGroup>
+
 ## Streaming Responses
 
 You can also receive the answer as a stream of text chunks:
@@ -376,7 +397,7 @@ rules.
 | `session` / `session_id` | Yes | Yes (message tools only) |
 | `scope` | Single name swaps the observer; a list is an allowlist | Always an allowlist, even a single name |
 | `filters` (session allowlist) | Yes | No |
-| `reasoning_level`, `response_format`, streaming | Yes | Yes |
+| `reasoning_level`, `response_format`, `as_of`, streaming | Yes | Yes |
 | Key required | Peer, workspace, or admin | Workspace or admin |
 | CLI / Explore UI | `honcho peer chat`, Explore Chat tab | API and SDK only |
 

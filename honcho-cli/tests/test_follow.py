@@ -1,16 +1,20 @@
 """`honcho ingest from <source> --follow`: the follow sink, and the command around it."""
 
+# `cfg` and `runner` are pytest fixtures imported from test_ingest; naming them
+# as test parameters is how pytest injects them, not a redefinition.
+# ruff: noqa: F811
+
 from __future__ import annotations
 
 import datetime
 import json
+from typing import Any
 from unittest.mock import MagicMock
 
 import click
 import pytest
 from honcho import ConflictError, ServerError, UnprocessableEntityError
 from honcho.api_types import IngestSyncState
-
 from honcho_cli.follow import FollowConflict, FollowSink
 from honcho_cli.main import app
 
@@ -28,7 +32,7 @@ T0 = datetime.datetime(2026, 11, 20, 10, 0, tzinfo=datetime.UTC)
 BOT = {"id": "b1", "name": "ci", "bot": True}
 
 
-def _rec(n: int, minute: int, *, bot: bool = False, **extra) -> dict:
+def _rec(n: int, minute: int, *, bot: bool = False, **extra) -> dict[str, Any]:
     return {
         "source": "discord",
         "source_instance": "g1",
@@ -41,8 +45,13 @@ def _rec(n: int, minute: int, *, bot: bool = False, **extra) -> dict:
     }
 
 
-def _delete(n: int) -> dict:
-    return {"op": "delete", "source": "discord", "source_instance": "g1", "source_id": f"m{n}"}
+def _delete(n: int) -> dict[str, Any]:
+    return {
+        "op": "delete",
+        "source": "discord",
+        "source_instance": "g1",
+        "source_id": f"m{n}",
+    }
 
 
 class _Clock:
@@ -54,7 +63,9 @@ class _Clock:
 
 
 def _sink(*, bots: str = "interacted", ingest=None, **client_methods):
-    ingest = ingest or MagicMock(side_effect=lambda chunk, derive: _ingest_response(len(chunk)))
+    ingest = ingest or MagicMock(
+        side_effect=lambda chunk, derive: _ingest_response(len(chunk))
+    )
     client = _client(ingest=ingest, **client_methods)
     clock = _Clock()
     sink = FollowSink(client, "discord", derive="auto", bots=bots, now=clock)
@@ -206,7 +217,8 @@ def _state(revision: str) -> IngestSyncState:
 def test_a_position_is_saved_with_the_revision_it_was_read_at():
     save = MagicMock(side_effect=[_state("r2"), _state("r3")])
     sink, _, _ = _sink(
-        ingest_sync_state=MagicMock(return_value=_state("r1")), ingest_save_sync_state=save
+        ingest_sync_state=MagicMock(return_value=_state("r1")),
+        ingest_save_sync_state=save,
     )
     assert sink.position("g1") == {"messages": {"c1": "5"}}
 
@@ -227,11 +239,11 @@ def test_a_first_save_has_no_revision_and_a_race_is_a_conflict():
     assert save.call_args.kwargs["revision"] is None
 
 
-def _at(revision: str, position: dict) -> IngestSyncState:
+def _at(revision: str, position: dict[str, Any]) -> IngestSyncState:
     return _state(revision).model_copy(update={"position": position})
 
 
-def _sent_position(save: MagicMock, n: int = -1) -> dict:
+def _sent_position(save: MagicMock, n: int = -1) -> dict[str, Any]:
     return save.call_args_list[n].args[2]
 
 
@@ -246,7 +258,9 @@ def test_a_save_whose_answer_was_lost_is_not_a_conflict():
     sink.position("g1")
     assert sink.save_position("g1", mine)
     assert [c.kwargs["revision"] for c in save.call_args_list] == ["r1", "r2"]
-    assert {k: v for k, v in _sent_position(save).items() if k != "_follow_save"} == mine
+    assert {
+        k: v for k, v in _sent_position(save).items() if k != "_follow_save"
+    } == mine
 
     # Or the save gave up after landing: the next one finds that save stored.
     earlier, later = {"messages": {"c1": "7"}}, {"messages": {"c1": "8"}}
@@ -280,7 +294,7 @@ def test_a_read_position_has_no_save_tag():
     assert sink.position("g1") == {"messages": {"c1": "5"}}
 
 
-def _calls(effects: list):
+def _calls(effects: list[Any]):
     """A side_effect list where a callable is called for its value."""
     it = iter(effects)
 
@@ -306,9 +320,11 @@ def test_a_save_that_may_work_later_says_so():
 class _FollowingSource(_FakeSource):
     follows = True
 
-    def __init__(self, records: list[dict], *, save_error: Exception | None = None):
+    def __init__(
+        self, records: list[dict[str, Any]], *, save_error: Exception | None = None
+    ):
         super().__init__({"#dev": records})
-        self.position: dict | None = None
+        self.position: dict[str, Any] | None = None
         self.save_error = save_error
 
     def main(self, argv, sink):
@@ -338,7 +354,9 @@ def test_follow_runs_the_source_with_a_follow_sink_deriving_auto(cfg, runner):
     source = _FollowingSource([_rec(0, 0), _rec(1, 1)])
     client, ingest = _follow_client()
 
-    result = _from(runner, ["fake", "--guild", "1", "--follow", "-w", "ws1"], client, fake=source)
+    result = _from(
+        runner, ["fake", "--guild", "1", "--follow", "-w", "ws1"], client, fake=source
+    )
 
     assert result.exit_code == 0, result.stderr
     assert source.argv == ["--guild", "1", "--follow"]
@@ -364,7 +382,9 @@ def test_follow_keeps_an_explicit_derive(cfg, runner):
 
 def test_follow_is_refused_for_a_source_that_cant(cfg, runner):
     client, ingest = _follow_client()
-    result = _from(runner, ["fake", "--follow", "-w", "ws1"], client, fake=_FakeSource({}))
+    result = _from(
+        runner, ["fake", "--follow", "-w", "ws1"], client, fake=_FakeSource({})
+    )
     assert result.exit_code == 1
     assert json.loads(result.stderr)["error"]["code"] == "CANT_FOLLOW"
     ingest.assert_not_called()
@@ -385,7 +405,10 @@ def test_follow_wants_a_bot_window_of_a_minute_or_more(cfg, runner):
 def test_follow_stops_with_a_clear_error_when_another_runner_saved(cfg, runner):
     client, _ = _follow_client(save=MagicMock(side_effect=ConflictError("changed")))
     result = _from(
-        runner, ["fake", "--follow", "-w", "ws1"], client, fake=_FollowingSource([_rec(0, 0)])
+        runner,
+        ["fake", "--follow", "-w", "ws1"],
+        client,
+        fake=_FollowingSource([_rec(0, 0)]),
     )
     assert result.exit_code == 1
     error = json.loads(result.stderr)["error"]

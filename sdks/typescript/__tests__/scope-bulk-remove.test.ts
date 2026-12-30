@@ -5,7 +5,7 @@
  * server.
  */
 
-import { describe, test, expect, beforeAll, afterAll } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import type { Honcho } from '../src'
 import { createTestClient, generateId, requireServer } from './setup'
 

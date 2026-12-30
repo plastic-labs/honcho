@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from sdks.python.src.honcho.client import Honcho
 from sdks.python.src.honcho.session import Session
+from tests.sdk.transport import AppTransport
 
 WORKSPACE = "sdk-test-never-created"
 
@@ -35,7 +36,7 @@ def test_reads_on_an_ensured_client_do_not_create_the_workspace(
         workspace_id=WORKSPACE,
         base_url=str(client.base_url),
         http_client=httpx.Client(
-            transport=client._transport,  # pyright: ignore
+            transport=AppTransport(client),
             base_url=str(client.base_url),
             headers=client.headers,
         ),

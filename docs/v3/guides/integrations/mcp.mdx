@@ -375,7 +375,7 @@ Bearer auth is required on every request, including established sessions. Option
 
 `HOST` defaults to `0.0.0.0` (what Docker needs inside the container). For a laptop run, set `HOST=127.0.0.1`. `PORT` defaults to `3000`. `GET /health` is unauthenticated. MCP is served at `/` and `/mcp`.
 
-Sessions live in process memory — run **one** replica. Idle sessions expire after `MCP_SESSION_IDLE_MS` (default 30 minutes); `MCP_SESSION_MAX` (default 128) caps concurrent sessions.
+Sessions live in process memory — run **one** replica. Idle sessions expire after `MCP_SESSION_IDLE_MS` (default 30 minutes); `MCP_SESSION_MAX` (default 128) caps concurrent sessions, and `MCP_SESSION_MAX_PER_KEY` (default 32) caps them per bearer token. A key at its cap gives up its least recently used idle session for the new one (that client gets 404 and reinitializes), and gets 429 only when every one of its sessions is busy. Before a session takes a slot, the host checks its token with `GET /v3/experimental` and answers 401 if Honcho refuses it. A self-hosted Honcho older than 3.8.0 has no such route, so there the check lets every token through.
 
 ### HTTP in Docker
 
@@ -384,13 +384,14 @@ The HTTP host is what the image runs.
 **Standalone**, next to a Honcho API on the host:
 
 ```bash
-docker build -f mcp/Dockerfile -t honcho-mcp mcp
 docker run --rm -p 127.0.0.1:3000:3000 \
   -e HONCHO_API_URL=http://host.docker.internal:8000 \
-  honcho-mcp
+  ghcr.io/plastic-labs/honcho-mcp:latest
 ```
 
 On Linux, `host.docker.internal` may need `--add-host=host.docker.internal:host-gateway`.
+
+The image is published for releases after v3.10.0, with the same [tags](/v3/contributing/self-hosting#published-images) as the server image. Use the version your server runs. To build it from this repo instead, run `docker build -t honcho-mcp mcp`.
 
 **Compose:** `docker-compose.yml.example` already includes an `mcp` service beside `api` and `deriver` (`HONCHO_API_URL=http://api:8000`, published at `127.0.0.1:3000`). After `docker compose up -d --build`:
 

@@ -326,3 +326,46 @@ def test_a_broadcast_reply_is_kept_as_its_thread_has_it() -> None:
     ]
     assert broadcast["content"].endswith("trace attached")
     assert broadcast["metadata"]["broadcast"] is True
+
+
+def test_text_files_follow_their_message_and_the_rest_stay_names(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = FakeSlack()
+    refused = fake.share("F2", "refused.md", b"x")
+    del fake.files[refused["url_private"]]
+    elsewhere = {
+        "id": "F3",
+        "name": "drive.md",
+        "url_private": "https://docs.example/1",
+    }
+    fake.history["C1DEV"] = [
+        message(
+            "1000.000100",
+            "U1JESS",
+            "The plan, see <#C2RANDOM> and <#G1LEADS>",
+            subtype="file_share",
+            files=[fake.share("F1", "plan.md", b"# Plan\nShip"), refused, elsewhere],
+        ),
+        message("1001.000100", "U2MAYA", "after"),
+    ]
+    stats, collected = _export(fake)
+
+    posted, file, after = collected.records
+    # A private channel nobody selected isn't named.
+    assert posted["content"] == (
+        "The plan, see #random and <#G1LEADS>"
+        "\n[file: plan.md]\n[file: refused.md]\n[file: drive.md]"
+    )
+    link = "https://team.slack.com/archives/C1DEV/p1000000100"
+    assert posted["metadata"]["url"] == link
+    assert file["source_id"] == "C1DEV:1000.000100:file:F1"
+    assert file["content"] == "[attachment: plan.md]\n# Plan\nShip"
+    assert file["metadata"]["attachment_of"] == posted["source_id"]
+    assert file["metadata"]["url"] == link
+    assert after["source_id"] == "C1DEV:1001.000100"
+    assert stats.records == 3
+    assert "files:read" in caplog.text
+    # The token goes to Slack and nowhere else.
+    assert [r.url.host for r in fake.file_requests] == ["files.slack.com"] * 2
+    assert all("Authorization" in r.headers for r in fake.file_requests)

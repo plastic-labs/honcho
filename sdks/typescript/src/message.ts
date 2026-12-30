@@ -40,6 +40,14 @@ export class Message {
   readonly createdAt: string
   /** Number of tokens in this message */
   readonly tokenCount: number
+  /**
+   * The write receipt of the background work this message's write queued.
+   * Every message one write creates carries the same id; read it with
+   * `session.getReceipt()` or `session.waitForReceipt()`. Set only on the
+   * messages a write returns: null on messages read any other way, and from
+   * servers that predate receipts.
+   */
+  readonly receiptId: string | null
 
   constructor(
     id: string,
@@ -49,7 +57,8 @@ export class Message {
     workspaceId: string,
     metadata: Record<string, unknown>,
     createdAt: string,
-    tokenCount: number
+    tokenCount: number,
+    receiptId: string | null = null
   ) {
     this.id = id
     this.content = content
@@ -59,6 +68,7 @@ export class Message {
     this.metadata = metadata
     this.createdAt = createdAt
     this.tokenCount = tokenCount
+    this.receiptId = receiptId
   }
 
   /**
@@ -73,7 +83,8 @@ export class Message {
       data.workspace_id,
       data.metadata,
       data.created_at,
-      data.token_count
+      data.token_count,
+      data.receipt_id ?? null
     )
   }
 

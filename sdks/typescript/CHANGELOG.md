@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `IngestStatus.dryRuns` (`honcho.ingestStatus()`): each source instance and whether its dry run is still on (`IngestSourceDryRun`), and `IngestEstimateSource.dryRun`. Empty and `false` from an older server, where every source shares one dry run
+- `honcho.outline()` returns a `WorkspaceOutline`: `content`, a short text map of the workspace's recently active peers, scopes and sessions to put in an agent's prompt, with `totals` and the same rows as data (`lastMessageAt` is a `Date`, missing when there are no messages). `outline({ full: true })` returns every one, with exact times. Needs a server with workspace outlines; an older one throws `NotFoundError` (#1792)
+- `held` on `honcho.ingestPeers()` lists only the peers with records held for review, and `IngestPeer.heldSince` says when each was held. `includeLinked` on `ingestSuggestions()` also lists open same-peer suggestions whose accounts are already one peer, which a server with this change leaves out by default. (#1773)
+- `since` and `until` on `honcho.ingestPeers()`, each a `Date` or an ISO 8601 string: each peer's `messages` counts only the records whose message is from that window, and the peers are ranked by that count. Needs a server with the window on `GET /ingest/peers` (#1759)
+- `derived` and `failed` in `(await honcho.ingestStatus()).records`: released records whose derivation finished, and those some of whose work failed; `queued` counts only those still in flight on a server that reports them. 0 from an older server (#1762)
+- `{ dryRun: true }` on `session.delete()`, `conclusions.delete()` and `honcho.deleteWorkspace()` deletes nothing and returns a `DeletionPreview`: how many sessions, messages and conclusions the delete would remove. A self-hosted server too old for `dry_run` would ignore it and delete, so the SDK first reads `/openapi.json` and throws if the option is missing, sending no delete
+
+### Changed
+
+- `ingestPeople()` is `ingestPeers()`, and `IngestPerson` / `IngestPersonResponse` are `IngestPeer` / `IngestPeerResponse`, calling `GET /ingest/peers`. `IngestStatus.people`, `peopleHeld` and `peopleNotModeled` are `peers`, `peersHeld` and `peersNotModeled`. Rename the calls when upgrading; ingest is experimental (#1759)
+- The ingest suggestion and decision kind `same_person` is `same_peer` (`IngestSuggestion.kind`, `IngestDecision.kind`, and the `kind` options that take it). Needs a server with migration `5ab7c3e19d42` (#1765)
+
+## [2.12.0] - 2026-12-14
+
+### Added
+
+- `asOf` on `peer.chat()`, `peer.chatStream()`, `honcho.chat()` and `honcho.chatStream()`: the time the question is asked from, a `Date` (sent as its ISO string) or an ISO 8601 string (sent as given). The answer treats its date as today, so "this week" or "the most recent" count back from it. A time without a timezone is UTC; omitted, it is the current time. It does not limit which messages or conclusions are read. `PeerChatParams` and `WorkspaceChatParams` gain `as_of` (#1710)
+- Ingest (experimental): an author or participant can carry `linkable: false` for an account that must never be linked with another one (a meeting room's voices), which the server still models. Needs a server that knows the field; an older one ignores it (#1711)
+- `failedWorkUnits` on queue status (and on each session's status): work units that ended in an error, which the server no longer counts as completed. It is 0 from a server that doesn't report it (#1702)
+- Ingest (experimental): `ingestDecisions({ recordId })` lists the decisions about the account that wrote one record, by the `recordId` an ingest result gave it, and `IngestDecisionAction` gains `'promoted'` and `'dropped'` (#1667)
+- Ingest (experimental): `ingestEstimate({ days, source, sourceInstance })` returns the tokens an import will derive, per source instance: the first import (`firstImport`) and tokens per month at each window's pace (`pace`), with `asOf` and `dryRun`. `ingestDerive` takes `{ source, sourceInstance, createdBefore }`, sent on every call of its loop; without them it releases everything, as before (#1703)
+- Ingest (experimental): `ingestRelease(peers)` and `ingestDiscard(peers)` write or drop the records of people held for review after the dry run, returning `IngestHoldResult`. `IngestStatus.records.held` and `.discarded`, `heldTokens`, `peopleHeld` and `IngestPerson.held` count them, and `IngestDecisionAction` gains `'released'` and `'discarded'`. The organizer configuration takes `holdNewAccounts` and `holdMinutes` (#1684)
+- Write receipts: `Message.receiptId` is the receipt of the background work the write that created the message queued, the same for every message of one write and null on messages read any other way. `session.getReceipt(receiptId)` reads it: an overall `status` (`pending`, `applied`, `failed` or `erased`) and one entry per representation and summary tier, each with its own status. `applied` means stored, not necessarily searchable yet. `session.waitForReceipt(receiptId, { timeout })` polls until the receipt is no longer `pending` and returns the last read on timeout (default 60 seconds) without throwing. New types `WriteReceipt` and `WriteReceiptEntry`. `receiptId` is null from servers that predate receipts (#1720)
+- Ingest (experimental): `peer.mergedInto` (and `PeerResponse.merged_into`) is the ID of the peer a link merged this one into, else undefined, and `peers({ excludeMerged: true })` leaves those peers out. Undefined on servers that predate it (#1691)
+
 ## [2.11.0] - 2026-12-04
 
 ### Added

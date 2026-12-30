@@ -121,11 +121,16 @@ def run_combo(ctx: Context, tag: str, writer: str, workers: list[str]) -> str:
     )
     ctx.stack.wait_for_queue()
 
+    # The session goes before the dream. A session delete also removes the
+    # conclusions that rest on its own, so a dream run first could cite the
+    # doomed session's conclusions and lose its deduction with them.
+    api.delete_session(ws, "doomed")
+    ctx.stack.wait_for_queue()
+
     api.schedule_dream(ws, "alice", "alice")
     ctx.stack.wait_for_queue()
 
     api.delete_conclusion(ws, manual[1]["id"])
-    api.delete_session(ws, "doomed")
     ctx.stack.wait_for_queue()
     ctx.stack.stop(*workers)
 

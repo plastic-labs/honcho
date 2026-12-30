@@ -52,6 +52,7 @@ Run `/honcho`. It shows the connection, account, workspace, peers, session, memo
 - **Memory at session start** — your peer card and the session summary are added to the system prompt
 - **Recall on every turn** — before pi answers, Honcho is asked about your message (`chat`, the default) or returns the most relevant conclusions (`context`). It waits at most 30 seconds, then the turn continues without it
 - **Automatic capture** — your messages and pi's replies are saved to Honcho after every run
+- **Sub-agent labels** — when a pi session starts another `pi` process, as a sub-agent does, that process's messages have `subagent: true` and `parent_session_id` in their metadata, and the prompt it was handed also has `handoff: true`. A `pi` you open yourself from inside a pi session is labeled the same way
 - **Agent tools** — `honcho_chat` and `honcho_search` for when pi needs to look something up
 - **Visible context** — everything Honcho adds appears as a collapsible `◆ honcho` entry. Press `ctrl+o` to expand or collapse them
 - **Shared configuration** — the same `~/.honcho/config.json` the other Honcho integrations read

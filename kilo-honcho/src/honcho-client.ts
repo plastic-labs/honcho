@@ -1,8 +1,11 @@
-import { readFileSync } from "node:fs"
-import { Honcho } from "@honcho-ai/sdk"
-import { telemetryHeaders, type TelemetryIdentity } from "@honcho-ai/harness-plugin-core"
+import { readFileSync } from 'node:fs'
+import {
+  type TelemetryIdentity,
+  telemetryHeaders,
+} from '@honcho-ai/harness-plugin-core'
+import { Honcho } from '@honcho-ai/sdk'
 
-import { HOST_ID, PACKAGE_ID, PLUGIN_ID } from "./core.js"
+import { HOST_ID, PACKAGE_ID, PLUGIN_ID } from './core.js'
 
 export { HOST_ID, PACKAGE_ID, PLUGIN_ID }
 
@@ -15,16 +18,24 @@ let pluginVersion: string | undefined
 export const getPluginVersion = (): string => {
   if (pluginVersion) return pluginVersion
   try {
-    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf-8")) as { version?: unknown }
-    if (typeof pkg.version === "string" && pkg.version) return (pluginVersion = pkg.version)
+    const pkg = JSON.parse(
+      readFileSync(new URL('../package.json', import.meta.url), 'utf-8')
+    ) as { version?: unknown }
+    if (typeof pkg.version === 'string' && pkg.version) {
+      pluginVersion = pkg.version
+      return pluginVersion
+    }
   } catch {
     // fall through to "unknown"; the next call retries
   }
-  return "unknown"
+  return 'unknown'
 }
 
 /** The identity fields only the running host knows: its version and the agent model in use. */
-export type TelemetryOverrides = Pick<TelemetryIdentity, "hostVersion" | "model">
+export type TelemetryOverrides = Pick<
+  TelemetryIdentity,
+  'hostVersion' | 'model'
+>
 
 export type HonchoClientOptions = TelemetryOverrides & {
   apiKey: string
@@ -32,7 +43,9 @@ export type HonchoClientOptions = TelemetryOverrides & {
   workspaceId: string
 }
 
-export const telemetryIdentity = (overrides: TelemetryOverrides = {}): TelemetryIdentity => ({
+export const telemetryIdentity = (
+  overrides: TelemetryOverrides = {}
+): TelemetryIdentity => ({
   host: HOST_ID,
   plugin: PLUGIN_ID,
   pluginVersion: getPluginVersion(),

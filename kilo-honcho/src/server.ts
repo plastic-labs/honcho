@@ -1,5 +1,5 @@
-import { createHonchoRuntimePlugin } from "./index.js"
-import { PACKAGE_ID } from "./honcho-client.js"
+import { PACKAGE_ID } from './honcho-client.js'
+import { createHonchoRuntimePlugin } from './index.js'
 
 export const server = createHonchoRuntimePlugin({
   configPath: process.env.KILO_HONCHO_CONFIG_PATH,

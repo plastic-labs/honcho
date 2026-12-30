@@ -8,7 +8,7 @@
 
 ---
 
-![Static Badge](https://img.shields.io/badge/Server-3.8.0-blue)
+![Static Badge](https://img.shields.io/badge/Server-3.9.0-blue)
 [![PyPI version](https://img.shields.io/pypi/v/honcho-ai.svg)](https://pypi.org/project/honcho-ai/)
 [![NPM version](https://img.shields.io/npm/v/@honcho-ai/sdk.svg)](https://npmjs.org/package/@honcho-ai/sdk)
 [![CLI](https://img.shields.io/pypi/v/honcho-cli.svg?label=honcho-cli)](https://pypi.org/project/honcho-cli/)
@@ -192,6 +192,7 @@ It installs the plugin for Claude Code, Hermes, OpenClaw and Pi, and the MCP ser
 | Codex            | `npm install -g @honcho-ai/codex-honcho`                | [codex-honcho](https://github.com/plastic-labs/codex-honcho)       |
 | Cursor           | Install **Honcho** from the Cursor Marketplace          | [integrations/cursor](integrations/cursor/)                        |
 | Grok Bot         | **Add to Grok Bot** from the Honcho plugin page         | [integrations/cursor](integrations/cursor/)                        |
+| Copilot CLI and other [Agent Plugins](https://agent-plugins.org) clients | `copilot plugin marketplace add plastic-labs/honcho`, then `copilot plugin install honcho@honcho` | [integrations/agent-plugin](integrations/agent-plugin/) |
 | DeepSeek Harness | `dsh plugin --profile <name> add @honcho-ai/dsh-honcho` | [dsh-honcho](https://github.com/plastic-labs/dsh-honcho)           |
 | OpenCode         | `opencode plugin "@honcho-ai/opencode-honcho" --global` | [opencode-honcho](https://github.com/plastic-labs/opencode-honcho) |
 | Kilo Code        | `kilo plugin @honcho-ai/kilo-honcho --global`           | [kilo-honcho](kilo-honcho/)                                        |
@@ -543,11 +544,11 @@ last may be one role):
   `ILIKE` operators are not leakproof, so under RLS the content indexes cannot
   serve them, and the function reads as its owner, pinned to the bound tenant. If the function was
   created by a role without `BYPASSRLS`, boot fails with the repair:
-  `ALTER FUNCTION message_text_matches_page(...) OWNER TO <the BYPASSRLS role>`
+  `ALTER FUNCTION message_text_search_page(...) OWNER TO <the BYPASSRLS role>`
   (the full signature is in the error);
 - the app role (`DB_CONNECTION_URI`), an ordinary role with no `BYPASSRLS`, which
   every tenant-scoped query runs as. It needs `GRANT EXECUTE ON FUNCTION
-  message_text_matches_page(...) TO <app role>`, which `alembic upgrade head`
+  message_text_search_page(...) TO <app role>`, which `alembic upgrade head`
   grants with the flag on: EXECUTE is revoked from PUBLIC so no other role can
   reach the function's RLS bypass, and boot fails with the exact statement when
   the grant is missing;

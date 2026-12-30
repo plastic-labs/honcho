@@ -1,0 +1,17 @@
+{
+  "name": "honcho",
+  "owner": {
+    "name": "Plastic Labs",
+    "email": "hello@plasticlabs.ai"
+  },
+  "metadata": {
+    "description": "Honcho plugins for GitHub Copilot CLI: persistent memory powered by Honcho"
+  },
+  "plugins": [
+    {
+      "name": "honcho",
+      "source": "./integrations/agent-plugin",
+      "description": "Persistent memory for your coding agent, powered by Honcho"
+    }
+  ]
+}

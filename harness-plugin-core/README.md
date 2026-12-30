@@ -55,6 +55,34 @@ Resolution, highest wins: `HONCHO_*` env (`HONCHO_PEER_NAME`, `HONCHO_WORKSPACE`
 
 Versions: `saveHost` and `migrateHost` mark the block `"schemaVersion": 2`, which records that its plugin reads only that block and has already taken what it needed from the top level. A file whose top-level `schemaVersion` is newer than this package knows is read but never written: `saveHost` throws and `migrateHost` does nothing, so an old plugin cannot rewrite a shape it does not understand.
 
+## A folder's own config
+
+A project or agent folder can hold a `.honcho/config.json` of its own, with flat fields (for every plugin) or a `hosts.<host>` block:
+
+```json
+{ "workspace": "my-project" }
+```
+
+```ts
+const local = loadLocalConfig(cwd, { host: 'harness' })
+if (local?.invalid) return pauseMemory(local.invalid)
+const cfg = loadConfig({ host: 'harness', local })
+const cred = await ensureFreshCredential({ path: configPath(), host: 'harness', baseUrl: cfg.baseUrl, local })
+```
+
+It can set `workspace`, `peerName`, `aiPeer`, `baseUrl`, `apiKey`, `dashboardUrl`, `sessionName`, `sessionStrategy`, `splitSubmodules`, `enabled` and `saveMessages`. It ranks below `HONCHO_*` env and above `hosts.<host>`. Rules:
+
+- The nearest file at or above the folder applies. The search stops below the home folder, not at a git root, so one file can cover several repositories. The global config never matches, and a file another user owns is skipped.
+- `enabled` and `saveMessages` can only turn memory off. `true` is ignored.
+- A `baseUrl` that is not the global server gets the file's own `apiKey` or nothing. The env key, the OAuth grant and the block's key are never sent there.
+- The file is trusted, including its `baseUrl`, `apiKey` and `dashboardUrl`, so a developer can switch servers and keys between projects. **Don't commit it**: add `.honcho/` to `.gitignore`. It can hold a key, and everyone who clones the project would send their memory to its server. The other way round, a project you download can bring its own file, and the `localWarnings` notice is the only sign of it.
+- Those three settings are ignored in a file reached through a symlink, and on Windows in one outside the home folder. `routingRefused` says why, and the other settings still apply.
+- A `hosts.<host>` block that names its own server doesn't inherit the flat `apiKey` or `dashboardUrl`.
+- `localWarnings(local, globalUrl)` returns what to show at session start: memory going to another server, the file's own `apiKey` in use on the global server, or refused server settings.
+- A file that can't be read sets `invalid` and gives no settings. Memory meant for its own workspace would otherwise land in the shared one, so a plugin should pause rather than carry on.
+
+Where the folder is one the agent can write to, pass `fields` to limit what it accepts, for example `fields: ['workspace', 'aiPeer']`. Anything else the file sets is listed in `ignored`.
+
 ## Moving an older file
 
 Before schema 2, each plugin read this file its own way, so a plugin says what it was using with a `LegacyReader`: given the whole file, the `apiKey`, `baseUrl`, `peerName`, `workspace` and `aiPeer` its last release would have used. Each lives in its own file in `src/legacy/`, and its test compares it with fixtures recorded by running that plugin's latest published release:
@@ -140,3 +168,18 @@ if (cred?.reauthRequired) console.warn('Honcho sign-in expired; sign in again')
 Resolution, highest wins: `HONCHO_API_KEY` env → `hosts.<host>.oauth` → `hosts.<host>.apiKey` → that grant expired. Each plugin has one grant, in its own host block, and never uses another plugin's, so plugins signed in to different tenants stay separate.
 
 Every refresh supersedes the grant's previous access token (the API gateway may keep accepting it for up to 5 minutes from its cache, then rejects it), so a long-running process must call `ensureFreshCredential` before each batch of requests and update its SDK client's key in place rather than cache a token or build a new client.
+
+## Releases
+
+Maintainers cut releases from the `Release harness-plugin-core` workflow, which takes the version as a dispatch input:
+
+```bash
+gh workflow run harness-plugin-core-release.yml -f version=0.3.0
+```
+
+The workflow runs the typecheck and tests, stamps the version into `package.json`, and stages it on npm through trusted publishing. No npm token is stored anywhere, and nothing in the repo needs a version bump. A staged version is not installable until a maintainer approves it with 2FA:
+
+1. Wait for npm's malware scan to finish, then approve the staged version in the package's Staged Packages tab on npmjs.com, or run `npm stage list` and `npm stage approve <id>`.
+2. Publish the draft GitHub Release `harness-plugin-core-v0.3.0` that the workflow created. This creates the tag on the commit that was staged.
+
+If the stage is rejected, delete the draft release. Prerelease versions (`0.3.0-rc.1`) stage under the `next` dist-tag. Re-dispatching a version that is already on npm only fills in a missing draft release. Release notes come from the version's section in `CHANGELOG.md`. A plugin picks up a new core only when its own dependency range allows it, so a breaking core release also needs a release of each plugin that moves to it.

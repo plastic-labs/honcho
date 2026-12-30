@@ -1,5 +1,6 @@
 import { API_VERSION } from './api-version'
 import { WorkspaceConclusions } from './conclusions'
+import { previewDeletion } from './deletion'
 import { HonchoHTTPClient } from './http/client'
 import { NotFoundError } from './http/errors'
 import {
@@ -14,6 +15,7 @@ import { Session } from './session'
 import type {
   ChatResponse,
   CursorPageResponse,
+  DeletionPreview,
   DreamRun,
   DreamRunDetail,
   ExperimentalFeature,
@@ -23,10 +25,13 @@ import type {
   IngestDecisionResponse,
   IngestDeriveResponse,
   IngestDeriveResult,
+  IngestEstimate,
+  IngestEstimateResponse,
+  IngestHoldResult,
   IngestLinkResponse,
   IngestLinkResult,
-  IngestPerson,
-  IngestPersonResponse,
+  IngestPeer,
+  IngestPeerResponse,
   IngestRecordResult,
   IngestResponse,
   IngestResult,
@@ -57,10 +62,17 @@ import type {
   SessionResponse,
   WorkspaceChatParams,
   WorkspaceChatResponse,
+  WorkspaceOutline,
+  WorkspaceOutlineResponse,
   WorkspaceResponse,
 } from './types/api'
-import { resolveId, transformQueueStatus } from './utils'
 import {
+  resolveId,
+  transformQueueStatus,
+  transformWorkspaceOutline,
+} from './utils'
+import {
+  AsOfSchema,
   FilterSchema,
   type Filters,
   type HonchoConfig,
@@ -492,12 +504,16 @@ export class Honcho {
       size?: number
       cursor?: string
       reverse?: boolean
+      excludeMerged?: boolean
     }
   ): Promise<PageResponse<PeerResponse>> {
     return this._http.post<PageResponse<PeerResponse>>(
       `/${API_VERSION}/workspaces/${workspaceId}/peers/list`,
       {
-        body: { filters: params?.filters },
+        body: {
+          filters: params?.filters,
+          exclude_merged: params?.excludeMerged ? true : undefined,
+        },
         query: {
           page: params?.page,
           size: params?.size,
@@ -725,7 +741,8 @@ export class Honcho {
       peerConfigFromApi(peerData.configuration) ?? undefined,
       () => this._ensureWorkspace(),
       peerData.created_at,
-      peerData.uid
+      peerData.uid,
+      peerData.merged_into ?? undefined
     )
   }
 
@@ -736,8 +753,11 @@ export class Honcho {
    * within the current workspace. Returns a paginated result.
    *
    * @param options - Either a legacy raw filter object or an options object with
-   *                  `filters`, `page`, `size`, and `reverse`. See
+   *                  `filters`, `page`, `size`, `reverse`, and `excludeMerged`. See
    *                  [search filters documentation](https://honcho.dev/docs/v3/documentation/core-concepts/features/using-filters).
+   *                  `excludeMerged` leaves out peers linked into another peer
+   *                  (those whose `mergedInto` is set); experimental, it may
+   *                  change or stop working without notice.
    * @returns Promise resolving to a Page of Peer objects representing all peers in the workspace
    */
   async peers(
@@ -748,6 +768,7 @@ export class Honcho {
           page?: number
           size?: number
           reverse?: boolean
+          excludeMerged?: boolean
         }
   ): Promise<Page<Peer, PeerResponse>> {
     await this._ensureWorkspace()
@@ -756,16 +777,19 @@ export class Honcho {
       'page',
       'size',
       'reverse',
+      'excludeMerged',
     ])
     const validatedFilter = normalizedOptions.filters
       ? FilterSchema.parse(normalizedOptions.filters)
       : undefined
     const reverse = normalizedOptions.reverse
+    const excludeMerged = normalizedOptions.excludeMerged
     const peersPage = await this._listPeers(this.workspaceId, {
       filters: validatedFilter,
       page: normalizedOptions.page,
       size: normalizedOptions.size,
       reverse,
+      excludeMerged,
     })
 
     const fetchNextPage = async (
@@ -777,6 +801,7 @@ export class Honcho {
         page,
         size,
         reverse,
+        excludeMerged,
       })
     }
 
@@ -789,6 +814,7 @@ export class Honcho {
         cursor,
         size,
         reverse,
+        excludeMerged,
       })
     }
 
@@ -803,7 +829,8 @@ export class Honcho {
           peerConfigFromApi(peer.configuration) ?? undefined,
           () => this._ensureWorkspace(),
           peer.created_at,
-          peer.uid
+          peer.uid,
+          peer.merged_into ?? undefined
         ),
       fetchNextPage,
       fetchByCursor
@@ -1280,9 +1307,31 @@ export class Honcho {
    * Makes an API call to delete the specified workspace.
    *
    * @param workspaceId - The ID of the workspace to delete
+   * @param options.dryRun - Delete nothing, and return what the delete would
+   *                         remove. Throws if the server is too old to
+   *                         preview deletes. While active sessions remain, both
+   *                         throw a `ConflictError`; a dry run's `body` carries
+   *                         the server's counts under `preview`.
    * @returns Promise that resolves when the workspace is deleted
    */
-  async deleteWorkspace(workspaceId: string): Promise<void> {
+  async deleteWorkspace(
+    workspaceId: string,
+    options?: { dryRun?: false }
+  ): Promise<void>
+  async deleteWorkspace(
+    workspaceId: string,
+    options: { dryRun: true }
+  ): Promise<DeletionPreview>
+  async deleteWorkspace(
+    workspaceId: string,
+    options?: { dryRun?: boolean }
+  ): Promise<DeletionPreview | void> {
+    if (options?.dryRun) {
+      return previewDeletion(
+        this._http,
+        `/${API_VERSION}/workspaces/${workspaceId}`
+      )
+    }
     await this._deleteWorkspace(workspaceId)
   }
 
@@ -1352,6 +1401,11 @@ export class Honcho {
    *                                 Evidence is collated from the agent's own reads rather
    *                                 than reported by the model, so it is broader than a
    *                                 citation list.
+   * @param options.asOf - Optional time the question is asked from, as a Date or an
+   *                       ISO 8601 string. The answer treats its date as today, so
+   *                       "this week" or "the most recent" count back from it. A time
+   *                       without a timezone is UTC. Defaults to the current time. It
+   *                       does not limit which messages or conclusions are read.
    * @returns Promise resolving to the response string, or null if no relevant information.
    *          With includeEvidence, a ChatResponse wrapping that content plus its evidence.
    *
@@ -1372,6 +1426,7 @@ export class Honcho {
       responseFormat?: Record<string, unknown>
       scope?: string | string[]
       includeEvidence: true
+      asOf?: Date | string
     }
   ): Promise<ChatResponse<string>>
   async chat(
@@ -1382,6 +1437,7 @@ export class Honcho {
       responseFormat?: Record<string, unknown>
       scope?: string | string[]
       includeEvidence?: false
+      asOf?: Date | string
     }
   ): Promise<string | null>
   async chat(
@@ -1392,6 +1448,7 @@ export class Honcho {
       responseFormat?: Record<string, unknown>
       scope?: string | string[]
       includeEvidence?: boolean
+      asOf?: Date | string
     }
   ): Promise<ChatResponse<string> | string | null> {
     const validatedQuery = SearchQuerySchema.parse(query)
@@ -1407,6 +1464,7 @@ export class Honcho {
       response_format: options?.responseFormat,
       scope: options?.scope,
       include_evidence: options?.includeEvidence ? true : undefined,
+      as_of: AsOfSchema.optional().parse(options?.asOf),
     })
     const content = response.content || null
     if (!options?.includeEvidence) {
@@ -1434,6 +1492,7 @@ export class Honcho {
    *                                 populated once it has been fully consumed. It cannot
    *                                 be known before then, so the server sends it on the
    *                                 terminal chunk.
+   * @param options.asOf - Optional time the question is asked from. See {@link Honcho.chat}.
    * @returns Promise resolving to a DialecticStreamResponse that can be iterated over
    *
    * @example
@@ -1452,6 +1511,7 @@ export class Honcho {
       responseFormat?: Record<string, unknown>
       scope?: string | string[]
       includeEvidence?: boolean
+      asOf?: Date | string
     }
   ): Promise<DialecticStreamResponse> {
     const validatedQuery = SearchQuerySchema.parse(query)
@@ -1466,6 +1526,7 @@ export class Honcho {
       response_format: options?.responseFormat,
       scope: options?.scope,
       include_evidence: options?.includeEvidence ? true : undefined,
+      as_of: AsOfSchema.optional().parse(options?.asOf),
     })
 
     return createDialecticStream(response)
@@ -1481,6 +1542,41 @@ export class Honcho {
    */
   async experimentalFeatures(): Promise<ExperimentalFeature[]> {
     return this._http.get<ExperimentalFeature[]>(`/${API_VERSION}/experimental`)
+  }
+
+  /**
+   * Get an outline of this workspace: a short text map of who and what is in it.
+   *
+   * `content` is ready to put in an agent's prompt, so the agent starts out
+   * knowing what it can look up. It lists the most recently active peers, scopes
+   * and sessions in about 500 tokens, and counts the rest. The same rows are
+   * returned as data. An outline holds IDs, counts and times, never message
+   * content, and is made without an LLM call.
+   *
+   * It names everyone in the workspace, so it needs a workspace or admin key, and
+   * an agent that talks to your end users shouldn't be given it.
+   *
+   * @param options.full - Return every peer, scope and session, with every
+   *                       participant and exact times. This is for a person or a
+   *                       script: it can be far too long for a prompt.
+   * @returns The outline as text, the rows it shows, and totals for the workspace
+   * @throws {NotFoundError} If the server is too old to have outlines
+   * @throws {UnprocessableEntityError} If `full` is set and the workspace has more
+   *         than 100,000 peers, sessions and scopes in total
+   *
+   * @example
+   * ```typescript
+   * const { content } = await honcho.outline()
+   * const system = `${instructions}\n\n${content}`
+   * ```
+   */
+  async outline(options?: { full?: boolean }): Promise<WorkspaceOutline> {
+    await this._ensureWorkspace()
+    const outline = await this._http.get<WorkspaceOutlineResponse>(
+      `/${API_VERSION}/workspaces/${this.workspaceId}/outline`,
+      { query: options?.full ? { full: true } : undefined }
+    )
+    return transformWorkspaceOutline(outline)
   }
 
   /**
@@ -1597,16 +1693,44 @@ export class Honcho {
    * releases nothing (records still arriving with `derive: 'later'` are left
    * for the next call).
    *
+   * Any derive ends the workspace's dry run, for every source.
+   *
+   * @param options.source - Release only the sessions holding a record of
+   *   this source, whole (their other sources' deferred records too)
+   * @param options.sourceInstance - With `source`, only this instance of it
+   * @param options.createdBefore - Release only records stored before this
+   *   time, such as `(await ingestEstimate()).asOf`
    * @returns `pending`: records released by this call, in total;
-   *          `remaining`: records still deferred afterwards
+   *          `remaining`: records still deferred afterwards, under the same
+   *          filters
    *
    * @experimental Ingest may change or stop working without notice.
    */
-  async ingestDerive(): Promise<IngestDeriveResult> {
+  async ingestDerive(options?: {
+    source?: string
+    sourceInstance?: string
+    createdBefore?: Date | string
+  }): Promise<IngestDeriveResult> {
+    const filters = {
+      ...(options?.source !== undefined ? { source: options.source } : {}),
+      ...(options?.sourceInstance !== undefined
+        ? { source_instance: options.sourceInstance }
+        : {}),
+      ...(options?.createdBefore !== undefined
+        ? {
+            created_before:
+              options.createdBefore instanceof Date
+                ? options.createdBefore.toISOString()
+                : options.createdBefore,
+          }
+        : {}),
+    }
+    const body = Object.keys(filters).length > 0 ? filters : undefined
     let released = 0
     while (true) {
       const step = await this._http.post<IngestDeriveResponse>(
-        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/derive`
+        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/derive`,
+        body ? { body } : undefined
       )
       released += step.pending
       if (step.remaining === 0 || step.pending === 0) {
@@ -1616,12 +1740,12 @@ export class Honcho {
   }
 
   /**
-   * Link imported people into one, from the next import on.
+   * Link imported peers into one, from the next import on.
    *
    * Every account of `peers.slice(1)` maps to `peers[0]` from now on, so every
    * later import puts their records on one person. During the dry run the
    * records already stored move too (`movedRecords`). Once the dry run has
-   * ended nothing already imported moves: the people being merged must have no
+   * ended nothing already imported moves: the peers being merged must have no
    * imported messages, so call `ingestReset()`, link, then import again
    * (`ConflictError` otherwise).
    *
@@ -1636,9 +1760,41 @@ export class Honcho {
   }
 
   /**
+   * Release peers whose accounts were held for review.
+   *
+   * After the dry run, records from an account the workspace hadn't seen wait,
+   * unwritten (`derivation` `'held'`), until someone decides who it is.
+   * Releasing writes them as messages by the peer and queues their
+   * derivation. To put a held account on a peer who already exists,
+   * `ingestLink()` them instead. `ConflictError` if a peer has nothing held.
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  async ingestRelease(peers: Array<string | Peer>): Promise<IngestHoldResult> {
+    return await this._http.post<IngestHoldResult>(
+      `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/release`,
+      { body: { peers: peers.map((p) => resolveId(p)) } }
+    )
+  }
+
+  /**
+   * Discard peers whose accounts were held for review: their held records
+   * are dropped, and so is every later record from those accounts.
+   * `ConflictError` if a peer has nothing held.
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  async ingestDiscard(peers: Array<string | Peer>): Promise<IngestHoldResult> {
+    return await this._http.post<IngestHoldResult>(
+      `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/discard`,
+      { body: { peers: peers.map((p) => resolveId(p)) } }
+    )
+  }
+
+  /**
    * Take a linked account back out of `peer`.
    *
-   * The account maps to the person it was linked from again. During the dry
+   * The account maps to the peer it was linked from again. During the dry
    * run its stored records go back too; once the dry run has ended, its
    * records must not be imported yet: call `ingestReset()` first.
    *
@@ -1668,7 +1824,7 @@ export class Honcho {
    * Delete every session holding imported records, to import again.
    *
    * The sessions are deleted in the background; `ingestStatus()` shows them
-   * gone at once. People, their configuration and links stay.
+   * gone at once. Peers, their configuration and links stay.
    *
    * @returns The sessions whose deletion was started
    *
@@ -1681,10 +1837,71 @@ export class Honcho {
   }
 
   /**
+   * The tokens this workspace's imports will derive, per source instance.
+   *
+   * `firstImport` counts the deferred records that will be derived; `pace`
+   * gives tokens per month at the pace of each window (7 and 30 days unless
+   * `days` says otherwise), by the messages' own times, each window ending at
+   * the source's newest message. Only what the deriver will model is counted.
+   *
+   * @param options.days - Pace windows in days, 1 to 365, at most 4
+   * @param options.source - Only this source: its pace, and the first import of
+   *   the sessions deriving it would release
+   * @param options.sourceInstance - With `source`, only this instance of it
+   *
+   * @experimental Ingest may change or stop working without notice.
+   */
+  async ingestEstimate(options?: {
+    days?: number[]
+    source?: string
+    sourceInstance?: string
+  }): Promise<IngestEstimate> {
+    const e = await this._http.get<IngestEstimateResponse>(
+      `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/estimate`,
+      {
+        query: {
+          ...(options?.days !== undefined ? { days: options.days } : {}),
+          ...(options?.source !== undefined ? { source: options.source } : {}),
+          ...(options?.sourceInstance !== undefined
+            ? { source_instance: options.sourceInstance }
+            : {}),
+        },
+      }
+    )
+    return {
+      sources: e.sources.map((s) => ({
+        source: s.source,
+        sourceInstance: s.source_instance,
+        firstImport: s.first_import,
+        dryRun: s.dry_run ?? false,
+        organizerLinked: s.organizer_linked ?? 0,
+        pace: s.pace.map((p) => ({
+          days: p.days,
+          windowEnd: p.window_end === null ? null : new Date(p.window_end),
+          coveredDays: p.covered_days,
+          partial: p.partial,
+          records: p.records,
+          tokens: p.tokens,
+          tokensPerMonth: p.tokens_per_month,
+        })),
+      })),
+      total: {
+        firstImport: e.total.first_import,
+        pace: e.total.pace.map((p) => ({
+          days: p.days,
+          tokensPerMonth: p.tokens_per_month,
+        })),
+      },
+      asOf: new Date(e.as_of),
+      dryRun: e.dry_run,
+    }
+  }
+
+  /**
    * What this workspace's imports produced, for review before deriving.
    *
    * Records by derivation state, the tokens still deferred, and how many
-   * people and sessions the records map to, with how many of each are not
+   * peers and sessions the records map to, with how many of each are not
    * modeled.
    *
    * @experimental Ingest may change or stop working without notice.
@@ -1694,10 +1911,19 @@ export class Honcho {
       `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/status`
     )
     return {
-      records: { ...s.records, deleted: s.records.deleted ?? 0 },
+      records: {
+        ...s.records,
+        derived: s.records.derived ?? 0,
+        failed: s.records.failed ?? 0,
+        deleted: s.records.deleted ?? 0,
+        held: s.records.held ?? 0,
+        discarded: s.records.discarded ?? 0,
+      },
       deferredTokens: s.deferred_tokens,
-      people: s.people,
-      peopleNotModeled: s.people_not_modeled,
+      heldTokens: s.held_tokens ?? 0,
+      peers: s.peers,
+      peersNotModeled: s.peers_not_modeled,
+      peersHeld: s.peers_held ?? 0,
       sessions: s.sessions,
       sessionsNotModeled: s.sessions_not_modeled,
       sessionsBeingDeleted: s.sessions_being_deleted ?? 0,
@@ -1709,6 +1935,11 @@ export class Honcho {
         refreshing: s.suggestions?.refreshing ?? false,
       },
       sources: (s.sources ?? []).map(ingestSyncSourceFromApi),
+      dryRuns: (s.dry_runs ?? []).map((d) => ({
+        source: d.source,
+        sourceInstance: d.source_instance,
+        dryRun: d.dry_run,
+      })),
     }
   }
 
@@ -1827,14 +2058,17 @@ export class Honcho {
    * What the organizer noticed about the imports, strongest first, with the
    * evidence.
    *
-   * Each suggestion's `kind` says what it is: `same_person` (two accounts that
+   * Each suggestion's `kind` says what it is: `same_peer` (two accounts that
    * look like one person), `bot` (an account that looks like a bot its source
    * didn't flag) or `noisy_session` (a session whose records come mostly from
-   * bots). During the dry run the organizer applies `high` `same_person`
+   * bots). During the dry run the organizer applies `high` `same_peer`
    * suggestions on its own (`applied`) unless the workspace's
    * `organizer.apply` is false; the rest wait for `ingestAcceptSuggestion`.
    * `status: null` lists every state; `kind`, `stage`
    * and `confidence` narrow it, such as `{ stage: 'model', confidence: 'high' }`.
+   * An open `same_peer` suggestion whose accounts are already one peer,
+   * through other links, leaves nothing to decide and is left out unless
+   * `includeLinked` is true.
    *
    * @experimental Ingest may change or stop working without notice.
    */
@@ -1843,6 +2077,7 @@ export class Honcho {
     confidence?: 'high' | 'low'
     stage?: 'rules' | 'model'
     kind?: IngestSuggestionKind
+    includeLinked?: boolean
     page?: number
     size?: number
   }): Promise<Page<IngestSuggestion, IngestSuggestionResponse>> {
@@ -1861,6 +2096,7 @@ export class Honcho {
             ...(options?.confidence ? { confidence: options.confidence } : {}),
             ...(options?.stage ? { stage: options.stage } : {}),
             ...(options?.kind ? { kind: options.kind } : {}),
+            ...(options?.includeLinked ? { include_linked: 'true' } : {}),
           },
         }
       )
@@ -1874,13 +2110,13 @@ export class Honcho {
   /**
    * Accept a suggestion.
    *
-   * For `same_person` it is `ingestLink` for the suggestion's two people,
+   * For `same_peer` it is `ingestLink` for the suggestion's two peers,
    * keeping the one in its `keeps` (or `keep`): during the dry run their stored
    * records move, and after it it is refused as a link is. Accepting an
    * `applied` suggestion confirms it. For `bot` it
-   * turns `observeMe` off for the account's person (refused when that person
+   * turns `observeMe` off for the account's peer (refused when that peer
    * holds other accounts too); for `noisy_session` it turns reasoning off for
-   * the session. `keep` applies to `same_person` only.
+   * the session. `keep` applies to `same_peer` only.
    *
    * @experimental Ingest may change or stop working without notice.
    */
@@ -1920,10 +2156,10 @@ export class Honcho {
   }
 
   /**
-   * Take back the link an applied or accepted `same_person` suggestion made.
+   * Take back the link an applied or accepted `same_peer` suggestion made.
    *
    * Only during the dry run (`ConflictError` after it). Every account the link
-   * moved goes back to the person it was on before, with its stored records,
+   * moved goes back to the peer it was on before, with its stored records,
    * and the suggestion becomes `dismissed`, so the organizer never applies it
    * again.
    *
@@ -1948,24 +2184,36 @@ export class Honcho {
    * Who decided who is who, and why: the workspace's decision log, newest first.
    *
    * Every suggestion the organizer applied, and every one a person accepted,
-   * dismissed or undid, with its evidence as it was then; and every direct
-   * link and unlink. `peer` keeps only decisions about that person.
+   * dismissed or undid, with its evidence as it was then; every suggestion a
+   * refresh promoted or dropped; and every direct link and unlink. `peer`
+   * keeps only decisions about that peer; `recordId` (an ingested record's
+   * `recordId`) only those about the account that wrote it, which say why the
+   * record is on the peer it is.
    *
    * @experimental Ingest may change or stop working without notice.
    */
   async ingestDecisions(options?: {
     peer?: string | Peer
+    recordId?: string
     page?: number
     size?: number
   }): Promise<Page<IngestDecision, IngestDecisionResponse>> {
     const peer = options?.peer ? resolveId(options.peer) : undefined
+    const recordId = options?.recordId
     const fetchPage = (
       page?: number,
       size?: number
     ): Promise<PageResponse<IngestDecisionResponse>> =>
       this._http.get<PageResponse<IngestDecisionResponse>>(
         `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/decisions`,
-        { query: { page, size, ...(peer ? { peer_id: peer } : {}) } }
+        {
+          query: {
+            page,
+            size,
+            ...(peer ? { peer_id: peer } : {}),
+            ...(recordId ? { record_id: recordId } : {}),
+          },
+        }
       )
     return new Page(
       await fetchPage(options?.page, options?.size),
@@ -1981,27 +2229,44 @@ export class Honcho {
    * the peer is modeled. Exclude one with
    * `peer.setConfiguration({ observeMe: false })` before `ingestDerive()`.
    *
+   * @param options.since - Count only records whose message is from this time
+   *   on (inclusive), by the message's own time, and rank by that count
+   * @param options.until - Count only records whose message is from before
+   *   this time. Peers with no records in the window are listed with 0
+   * @param options.held - Only the peers with records held for review, each
+   *   with `heldSince`
+   *
    * @experimental Ingest may change or stop working without notice.
    */
-  async ingestPeople(options?: {
+  async ingestPeers(options?: {
     page?: number
     size?: number
-  }): Promise<Page<IngestPerson, IngestPersonResponse>> {
+    since?: Date | string
+    until?: Date | string
+    held?: boolean
+  }): Promise<Page<IngestPeer, IngestPeerResponse>> {
+    const iso = (value: Date | string): string =>
+      value instanceof Date ? value.toISOString() : value
+    const window = {
+      ...(options?.since !== undefined ? { since: iso(options.since) } : {}),
+      ...(options?.until !== undefined ? { until: iso(options.until) } : {}),
+      ...(options?.held ? { held: 'true' } : {}),
+    }
     const fetchPage = (
       page?: number,
       size?: number
-    ): Promise<PageResponse<IngestPersonResponse>> =>
-      this._http.get<PageResponse<IngestPersonResponse>>(
-        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/people`,
-        { query: { page, size } }
+    ): Promise<PageResponse<IngestPeerResponse>> =>
+      this._http.get<PageResponse<IngestPeerResponse>>(
+        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/peers`,
+        { query: { page, size, ...window } }
       )
     const fetchByCursor = (
       cursor: string,
       size: number
-    ): Promise<CursorPageResponse<IngestPersonResponse>> =>
-      this._http.get<CursorPageResponse<IngestPersonResponse>>(
-        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/people`,
-        { query: { cursor, size } }
+    ): Promise<CursorPageResponse<IngestPeerResponse>> =>
+      this._http.get<CursorPageResponse<IngestPeerResponse>>(
+        `/${API_VERSION}/workspaces/${this.workspaceId}/ingest/peers`,
+        { query: { cursor, size, ...window } }
       )
     return new Page(
       await fetchPage(options?.page, options?.size),
@@ -2010,6 +2275,8 @@ export class Honcho {
         displayName: p.display_name ?? undefined,
         accounts: p.accounts.map(ingestAccountFromApi),
         messages: p.messages,
+        held: p.held ?? 0,
+        heldSince: p.held_since ? new Date(p.held_since) : undefined,
         modeled: p.modeled,
       }),
       fetchPage,

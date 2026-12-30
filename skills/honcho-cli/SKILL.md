@@ -22,7 +22,7 @@ allowed-tools: Bash(honcho:*), Bash(jq:*), Read, Grep
 - `honcho start` / `stop` / `status` — local Docker stack (does not change `environmentUrl`). First start pins the Honcho image digest and writes `config.toml` into the profile. Pass `--setup basic` or `--setup advanced` for an interactive config wizard (TTY only; writes `.env` overrides). `honcho status` lists every profile; pass `--profile` for one.
 - `honcho workspace` — inspect, delete, search, chat, replay (copy to another workspace or instance)
 - `honcho peer` — inspect, card, chat, search
-- `honcho session` — inspect, view (transcript), context, summaries
+- `honcho session` — inspect, view (transcript), context, summaries, receipt (did a write's background work finish?)
 - `honcho scope` — list, create, inspect, sessions, add-sessions, remove-session, status
 - `honcho message` — list and get
 - `honcho conclusion` — list, search, create, delete
@@ -39,7 +39,7 @@ allowed-tools: Bash(honcho:*), Bash(jq:*), Read, Grep
 - After `honcho ingest import`, run `honcho ingest status` and exclude what shouldn't be modeled before `honcho ingest derive`: exclusions apply only to records not yet released.
 - Until the workspace first derives (its dry run), importing a record again with a later `revised_at` edits it and a line `{"op": "delete", ...}` deletes it; after `honcho ingest derive` both are refused (`edited_after_derivation`).
 - To find accounts across sources that are one person: `honcho ingest suggestions` (after importing, before any reset), then `honcho ingest suggestions accept N --reset --yes` (or a label: `accept rules:high --reset --yes`) and `honcho ingest import` again. Read the evidence of `rules:low` ones before accepting.
-- To make two imported accounts one person: `honcho ingest link <kept> <other> --reset --yes`, then `honcho ingest import` again. A link never moves imported messages, so it's refused without the reset. Resolve the people before any separate `ingest reset`: a reset re-sorts the numbered list.
+- To make two imported accounts one person: `honcho ingest link <kept> <other> --reset --yes`, then `honcho ingest import` again. A link never moves imported messages, so it's refused without the reset. Exception: after the dry run, an account first seen later is held for review (`honcho ingest status` counts it); `honcho ingest link <kept> <held>` writes its records onto the kept person with no reset, `honcho ingest release <held>` writes them as a new person, and `honcho ingest discard <held>` drops them. Resolve the people before any separate `ingest reset`: a reset re-sorts the numbered list.
 - Compare peer card with conclusions to understand memory state.
 - After `honcho scope add-sessions`, check `honcho scope status <name>` before a scoped `chat`: a `pending` backfill means the scope has not caught up yet, not that there is nothing to recall.
 - `honcho start` does not rewrite `environmentUrl`. Use `HONCHO_BASE_URL=http://127.0.0.1:8000` to talk to local stack.
@@ -139,6 +139,24 @@ honcho peer inspect <peer_id> --json | jq '.configuration'
 # What conclusions exist?
 honcho conclusion list --observer <peer_id> --json
 honcho conclusion search "expected topic" --observer <peer_id> --json
+```
+
+### Did my write get processed?
+
+Each message a write returns carries a `receipt_id`. Its receipt says whether the write's background work ended: `pending`, `applied` (stored, maybe not searchable for a few seconds more), `failed` (with the error per representation or summary tier) or `erased` (the session was deleted).
+
+```bash
+honcho session receipt <receipt_id> <session_id> --json
+honcho session receipt <receipt_id> <session_id> --wait 60 --json   # wait for it to end
+```
+
+### Did my write get processed?
+
+Each message a write returns carries a `receipt_id`. Its receipt says whether the write's background work ended: `pending`, `applied` (stored, maybe not searchable for a few seconds more), `failed` (with the error per representation or summary tier) or `erased` (the session was deleted).
+
+```bash
+honcho session receipt <receipt_id> <session_id> --json
+honcho session receipt <receipt_id> <session_id> --wait 60 --json   # wait for it to end
 ```
 
 ### Session context looks wrong?

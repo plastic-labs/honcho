@@ -8,6 +8,7 @@ import asyncio
 from collections.abc import Iterator
 
 import httpx
+import httpx2
 from sqlalchemy.exc import DBAPIError
 
 __all__ = ["is_retryable_conflict", "is_retryable_db_error", "is_retryable_error"]
@@ -38,6 +39,11 @@ _CONFLICT_SQLSTATES = frozenset(
 
 _TRANSPORT_ERRORS = (
     httpx.TransportError,
+    # turbopuffer 3.x runs on httpx2, whose errors are not httpx.TransportError.
+    # Its SDK chains every send failure to the original error with ``from err``,
+    # so matching the cause keeps non-transport failures (a closed client, a TLS
+    # certificate error) terminal.
+    httpx2.TransportError,
     ConnectionError,
     asyncio.TimeoutError,
     TimeoutError,

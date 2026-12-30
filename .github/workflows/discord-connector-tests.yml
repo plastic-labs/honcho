@@ -8,6 +8,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'connectors/common/**'
       - 'connectors/discord/**'
       - 'pyproject.toml'
       - 'uv.lock'
@@ -16,6 +17,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'connectors/common/**'
       - 'connectors/discord/**'
       - 'pyproject.toml'
       - 'uv.lock'

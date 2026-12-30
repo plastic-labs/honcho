@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Protocol, cast, final
 
 import httpx
+from honcho_connector_common.files import read_files
 
 from honcho_discord.client import DiscordClient, DiscordError
 from honcho_discord.mapping import (
@@ -27,10 +28,12 @@ from honcho_discord.mapping import (
     THREAD_TYPES,
     Container,
     Json,
+    Names,
     account,
     is_bot,
     items,
     obj,
+    shared_files,
     to_record,
 )
 
@@ -61,6 +64,7 @@ class Selection:
 
     channels: list[Container]
     threads: dict[str, list[Container]]
+    names: Names
     categories: dict[str, str]
     # Channels whose threads couldn't all be listed, with why.
     incomplete: dict[str, str] = field(default_factory=dict)
@@ -116,11 +120,15 @@ def select(
         and (channel_ids is None or str(c["id"]) in channel_ids)
     ]
     wanted_ids = {c.id for c in wanted}
+    names = _read_names(client, guild_id, channel_ids)
+    for channel in all_channels:
+        names.add_channel(channel)
     threads: dict[str, list[Container]] = {}
     seen: set[str] = set()
     incomplete: dict[str, str] = {}
 
     def keep(thread: Json) -> None:
+        names.add_channel(thread)
         if thread.get("type") not in THREAD_TYPES or str(thread["id"]) in seen:
             return
         parent = str(thread.get("parent_id"))
@@ -146,13 +154,48 @@ def select(
     for thread in client.active_threads(guild_id):
         keep(thread)
     return Selection(
-        channels=wanted, threads=threads, categories=categories, incomplete=incomplete
+        channels=wanted,
+        threads=threads,
+        categories=categories,
+        incomplete=incomplete,
+        names=names,
     )
+
+
+def _read_names(
+    client: DiscordClient, guild_id: str, channel_ids: Collection[str] | None
+) -> Names:
+    """The server's roles, and what says which channels may be named.
+
+    What can't be read leaves mentions as sent: roles, and the channels only
+    they (or the bot's own membership) show may be named.
+    """
+    names = Names(guild_id, channel_ids)
+    try:
+        for role in client.roles(guild_id):
+            names.add_role(role)
+    except DiscordError as error:
+        logger.warning(
+            "Couldn't list roles (%s); mentions of roles and of channels not"
+            + " selected keep IDs",
+            error,
+        )
+    if channel_ids is None:
+        try:
+            names.bot = client.own_member(guild_id)
+        except DiscordError as error:
+            logger.warning(
+                "Couldn't read the bot's roles (%s); mentions of private channels"
+                + " keep IDs",
+                error,
+            )
+    return names
 
 
 @dataclass
 class Stats:
     records: int = 0
+    """Messages and the text files attached to them."""
     skipped: Counter[str] = field(default_factory=Counter)
     containers: int = 0
     unreadable: list[str] = field(default_factory=list)
@@ -171,9 +214,13 @@ def export(
     *,
     channel_ids: Collection[str] | None = None,
     limit_per_container: int | None = None,
+    after: int = 0,
     progress: Callable[[str], None] = logger.info,
 ) -> tuple[Stats, Sink]:
     """Read the selected history into a sink, oldest first per container.
+
+    Only messages whose ID is above `after` are read; an ID carries the time it
+    was made, so `--since` is a starting ID.
 
     The sink is made only once the selection is known to be valid, so a bad
     selection never creates a workspace or an output file.
@@ -194,15 +241,18 @@ def export(
         sink.container(container)
         stats.containers += 1
         count = 0
+        before = stats.records
         try:
-            for message in client.messages(container.id):
+            for message in client.messages(container.id, after=str(after)):
                 author = message["author"]
                 author_id = str(author["id"])
                 if author_id not in accounts:
                     accounts[author_id] = account(
                         author, members.get(author_id), bot=is_bot(message)
                     )
-                record = to_record(message, container, guild_id, members)
+                record = to_record(
+                    message, container, guild_id, members, selection.names
+                )
                 if record is None:
                     stats.skipped["system_or_empty"] += 1
                     continue
@@ -217,13 +267,18 @@ def export(
                             )
                 sink.record(record)
                 stats.records += 1
+                # Read with its page: an attachment's link expires within a day.
+                files = read_files(record, shared_files(message), client.file)
+                for file_record in (r for found in files.values() for r in found):
+                    sink.record(file_record)
+                    stats.records += 1
                 count += 1
                 if limit_per_container is not None and count >= limit_per_container:
                     break
         except DiscordError as error:
             logger.warning("Couldn't read %s: %s", container.name, error)
             stats.unreadable.append(container.id)
-        progress(f"{container.name}: {count} records")
+        progress(f"{container.name}: {stats.records - before} records")
 
     summary = {
         "source": "discord",

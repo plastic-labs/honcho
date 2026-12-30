@@ -15,10 +15,9 @@
  * - POST /v3/workspaces/:workspaceId/peers/:peerId/search (search peer messages)
  */
 
-import { describe, test, expect, beforeAll, afterAll } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { z } from 'zod'
-import { Honcho, Peer } from '../src'
-import { createTestClient, generateId, requireServer } from './setup'
+import { type Honcho, Peer } from '../src'
 import {
   assertMessageShape,
   assertPeerShape,
@@ -26,6 +25,7 @@ import {
   testMessage,
   testMetadata,
 } from './helpers'
+import { createTestClient, generateId, requireServer } from './setup'
 
 describe('Peer', () => {
   let client: Honcho
@@ -77,7 +77,9 @@ describe('Peer', () => {
 
     test('creates peer with configuration', async () => {
       const config = { observeMe: false }
-      const peer = await client.peer('peer-with-config', { configuration: config })
+      const peer = await client.peer('peer-with-config', {
+        configuration: config,
+      })
 
       expect(peer.id).toBe('peer-with-config')
       expect(peer.configuration).toEqual(config)
@@ -86,7 +88,10 @@ describe('Peer', () => {
     test('creates peer with both metadata and configuration', async () => {
       const metadata = { role: 'user' }
       const config = { observeMe: true }
-      const peer = await client.peer('peer-with-both', { metadata, configuration: config })
+      const peer = await client.peer('peer-with-both', {
+        metadata,
+        configuration: config,
+      })
 
       expect(peer.metadata).toEqual(metadata)
       expect(peer.configuration).toEqual(config)
@@ -211,7 +216,9 @@ describe('Peer', () => {
   describe('POST /peers/:id/sessions/list', () => {
     test('sessions returns sessions peer is in', async () => {
       const peer = await client.peer('session-member-peer')
-      const session = await client.session('peer-sessions-test', { metadata: {} })
+      const session = await client.session('peer-sessions-test', {
+        metadata: {},
+      })
 
       await session.addPeers([peer.id])
 
@@ -238,17 +245,24 @@ describe('Peer', () => {
       })
       await session.addPeers([peer.id])
 
-      const sessions = await peer.sessions({ filters: { metadata: { category: 'special' } } })
+      const sessions = await peer.sessions({
+        filters: { metadata: { category: 'special' } },
+      })
 
       expect(sessions.items.length).toBeGreaterThanOrEqual(1)
     })
 
     test('sessions accept legacy raw filter objects', async () => {
       const category = `legacy-category-${Date.now()}`
-      const peer = await client.peer(`legacy-filter-sessions-peer-${Date.now()}`)
-      const session = await client.session(`legacy-filterable-session-${Date.now()}`, {
-        metadata: { category },
-      })
+      const peer = await client.peer(
+        `legacy-filter-sessions-peer-${Date.now()}`
+      )
+      const session = await client.session(
+        `legacy-filterable-session-${Date.now()}`,
+        {
+          metadata: { category },
+        }
+      )
       await session.addPeers([peer.id])
 
       const sessions = await peer.sessions({ metadata: { category } })
@@ -316,7 +330,9 @@ describe('Peer', () => {
   describe('POST /peers/:id/search', () => {
     test('search finds messages from this peer', async () => {
       const peer = await client.peer('search-author-peer')
-      const session = await client.session('search-author-session', { metadata: {} })
+      const session = await client.session('search-author-session', {
+        metadata: {},
+      })
 
       await session.addPeers([peer.id])
       await session.addMessages([
@@ -334,12 +350,12 @@ describe('Peer', () => {
 
     test('search with filters', async () => {
       const peer = await client.peer('search-filter-peer')
-      const session = await client.session('search-filter-session', { metadata: {} })
+      const session = await client.session('search-filter-session', {
+        metadata: {},
+      })
 
       await session.addPeers([peer.id])
-      await session.addMessages([
-        peer.message('Searchable content abc'),
-      ])
+      await session.addMessages([peer.message('Searchable content abc')])
 
       const results = await peer.search('searchable', {
         filters: { session_id: session.id },
@@ -381,7 +397,9 @@ describe('Peer', () => {
 
     test('representation scoped to session', async () => {
       const peer = await client.peer('repr-session-peer')
-      const session = await client.session('repr-session-scoped', { metadata: {} })
+      const session = await client.session('repr-session-scoped', {
+        metadata: {},
+      })
 
       await session.addPeers([peer.id])
       await session.addMessages([peer.message('Session-specific content')])
@@ -394,12 +412,12 @@ describe('Peer', () => {
     test('representation with target peer', async () => {
       const observer = await client.peer('repr-observer')
       const observed = await client.peer('repr-observed')
-      const session = await client.session('repr-target-session', { metadata: {} })
+      const session = await client.session('repr-target-session', {
+        metadata: {},
+      })
 
       await session.addPeers([observer.id, observed.id])
-      await session.addMessages([
-        observed.message('I am being observed'),
-      ])
+      await session.addMessages([observed.message('I am being observed')])
 
       const representation = await observer.representation({
         target: observed,
@@ -443,7 +461,10 @@ describe('Peer', () => {
       const observed = await client.peer('card-observed')
       const session = await client.session('card-target-session')
       await session.addPeers([observer.id, observed.id])
-      await session.addMessages([observer.message('hello'), observed.message('hi')])
+      await session.addMessages([
+        observer.message('hello'),
+        observed.message('hi'),
+      ])
 
       const card = await observer.card(observed)
 
@@ -546,7 +567,10 @@ describe('Peer', () => {
       const observed = await client.peer('context-observed')
       const session = await client.session('context-target-session')
       await session.addPeers([observer.id, observed.id])
-      await session.addMessages([observer.message('hello'), observed.message('hi')])
+      await session.addMessages([
+        observer.message('hello'),
+        observed.message('hi'),
+      ])
 
       const context = await observer.context({ target: observed })
 
@@ -623,7 +647,9 @@ describe('Peer', () => {
 
     test('chat with session scope', async () => {
       const peer = await client.peer('chat-session-peer')
-      const session = await client.session('chat-scoped-session', { metadata: {} })
+      const session = await client.session('chat-scoped-session', {
+        metadata: {},
+      })
 
       await session.addPeers([peer.id])
       await session.addMessages([peer.message('Session specific info')])
@@ -639,9 +665,12 @@ describe('Peer', () => {
       const observer = await client.peer('chat-observer')
       const target = await client.peer('chat-target')
 
-      const response = await observer.chat('What do you know about this user?', {
-        target: target,
-      })
+      const response = await observer.chat(
+        'What do you know about this user?',
+        {
+          target: target,
+        }
+      )
 
       expect(response === null || typeof response === 'string').toBe(true)
     })

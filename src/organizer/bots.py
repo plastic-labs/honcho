@@ -8,7 +8,11 @@ A source's own bot flag already keeps a bot from being modeled. These rules
 look for the bots a source doesn't flag, such as a webhook or an integration
 posting through an ordinary account, and for sessions that are mostly bots.
 Every suggestion waits for a person: flagging a person as a bot costs more
-than missing a bot.
+than missing a bot. An account whose person also has an account in another
+source is never suggested on how it writes alone: issues filed from a shared
+template open the same way, but a person who also chats or meets isn't a
+bot. Its name still counts: an integration's accounts linked into one peer
+are still flagged, and accepting that is refused until they're unlinked.
 
 An account gets one signal from each family it shows:
 
@@ -42,7 +46,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
-from src.organizer.identity import Account, Confidence, Evidence, Post
+from src.organizer.identity import Account, Confidence, Evidence, Post, blocks, without
 
 BOT_RULES_VERSION = 1
 
@@ -110,7 +114,6 @@ INTEGRATIONS = frozenset(
 _WORD_BREAK = re.compile(r"([a-z])([A-Z])")
 _NON_WORD = re.compile(r"[^a-z0-9]+")
 _FOLLOWED_CHANNEL = re.compile(r"\s#[a-z][\w-]*$", re.IGNORECASE)
-_DETAILS = re.compile(r"<details>.*?</details>", re.IGNORECASE | re.DOTALL)
 _URL = re.compile(r"<?https?://\S+>?", re.IGNORECASE)
 _VARIABLE = re.compile(
     r"\S+/\S+"  # a path or a repository
@@ -122,6 +125,11 @@ _VARIABLE = re.compile(
     re.IGNORECASE,
 )
 _OPENING_CHARS = 60
+# How much of a line the patterns read. An opening is its first 60 characters
+# once links and variables are blanked; the patterns cost the square of a long
+# run of non-space characters, so they read no more of a line than an opening
+# could come from.
+_SKELETON_READ = 1_000
 
 
 @dataclass(frozen=True)
@@ -163,14 +171,47 @@ def _name_evidence(account: Account) -> Evidence | None:
     return None
 
 
-def _skeleton(line: str) -> str:
-    blanked = _VARIABLE.sub("#", _URL.sub("<url>", line.casefold()))
-    return " ".join(blanked.split())[:_OPENING_CHARS]
+def _skeleton(line: str) -> str | None:
+    """How a line opens: its first characters with links and variables blanked.
+
+    None when how it opens is unknown. In a line longer than the patterns read,
+    the cut can split a token or a bold or code span, which read whole would be
+    one variable. The split token is left out. A backtick or `**` the patterns
+    left standing, with another past the cut, may open a span that closes
+    there: only what comes before it is the opening, and is unknown when it is
+    shorter than one. So is what is left when it blanks to less than an opening
+    (a link that long hides the text after it).
+    """
+    read = line[:_SKELETON_READ]
+    cut = len(line) > _SKELETON_READ
+    if cut and not line[_SKELETON_READ].isspace():
+        end = len(read)
+        while end and not read[end - 1].isspace():
+            end -= 1
+        read = read[:end]
+    blanked = _VARIABLE.sub("#", _URL.sub("<url>", read.casefold()))
+    if cut:
+        past = line[len(read) :]
+        opens = [
+            blanked.find(marker)
+            for marker in ("`", "**")
+            if marker in blanked and marker in past
+        ]
+        if opens:
+            blanked = blanked[: min(opens)]
+    opening = " ".join(blanked.split())[:_OPENING_CHARS]
+    if cut and len(opening) < _OPENING_CHARS:
+        return None
+    return opening
 
 
 def _lines(text: str) -> list[str]:
     return [
-        line.strip() for line in _DETAILS.sub(" ", text).splitlines() if line.strip()
+        line.strip()
+        for line in without(
+            text, blocks(text, "<details>", "</details>", ignore_case=True)
+        ).splitlines()
+        if line.strip()
     ]
 
 
@@ -187,7 +228,8 @@ def _openings(
     for key, messages in lines.items():
         for first in messages:
             for line in first:
-                users[(sources.get(key, ""), _skeleton(line))].add(key)
+                if (skeleton := _skeleton(line)) is not None:
+                    users[(sources.get(key, ""), skeleton)].add(key)
     openings: dict[str, list[str | None]] = {}
     for key, messages in lines.items():
         source = sources.get(key, "")
@@ -196,6 +238,9 @@ def _openings(
             opening = None
             for line in first:
                 skeleton = _skeleton(line)
+                if skeleton is None:
+                    # Unknown, so neither the source's framing nor an opening.
+                    break
                 if len(users[(source, skeleton)] - {key}) < FRAMING_ACCOUNTS:
                     opening = skeleton
                     break
@@ -248,6 +293,19 @@ def _schedule(posts: Sequence[Post]) -> Evidence | None:
     )
 
 
+def people_in_other_sources(accounts: Iterable[Account]) -> set[str]:
+    """Accounts on a person who also has an account in another source.
+
+    `find_bots` suggests them only when the name says they're automated.
+    """
+    sources: defaultdict[str, set[str]] = defaultdict(set)
+    accounts = list(accounts)
+    for account in accounts:
+        if account.peer is not None:
+            sources[account.peer].add(account.source)
+    return {a.key for a in accounts if a.peer is not None and len(sources[a.peer]) > 1}
+
+
 def find_bots(
     accounts: Iterable[Account],
     posts: Iterable[Post],
@@ -259,7 +317,8 @@ def find_bots(
     `posts` are all the records, for who addresses whom; `samples` are each
     account's latest messages with their full text. An account the source
     flags, an explicit or source peer, and an account whose person is already
-    excluded from modeling get no suggestion.
+    excluded from modeling get no suggestion, nor does an account whose person
+    has an account in another source unless its name says it's automated.
     """
     accounts = list(accounts)
     excluded = set(excluded_peers)
@@ -267,9 +326,11 @@ def find_bots(
         a.key: a
         for a in accounts
         if not a.bot
+        and a.linkable
         and a.kind in ("external", "provisional")
         and (a.peer is None or a.peer not in excluded)
     }
+    elsewhere = people_in_other_sources(accounts)
     written: Counter[str] = Counter()
     addressing: set[str] = set()
     addressed: Counter[str] = Counter()
@@ -312,6 +373,8 @@ def find_bots(
                 )
             )
         name = _name_evidence(account)
+        if name is None and key in elsewhere:
+            continue
         evidence = (*((name,) if name else ()), *behavior)
         if not evidence or [e.signal for e in evidence] == ["never_replies"]:
             continue

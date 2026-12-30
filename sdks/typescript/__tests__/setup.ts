@@ -89,11 +89,14 @@ export async function waitForServer(
       const response = await fetch(`${TEST_CONFIG.baseURL}/docs`)
       if (response.ok) {
         // Also verify the API is actually working by creating a test workspace
-        const apiResponse = await fetch(`${TEST_CONFIG.baseURL}/v3/workspaces`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: `health-check-${Date.now()}` }),
-        })
+        const apiResponse = await fetch(
+          `${TEST_CONFIG.baseURL}/v3/workspaces`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: `health-check-${Date.now()}` }),
+          }
+        )
         // 200/201 means working, 401 means auth required but server works
         if (apiResponse.ok || apiResponse.status === 401) {
           return true

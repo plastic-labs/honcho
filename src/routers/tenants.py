@@ -2,8 +2,9 @@
 
 The operator's provisioning system (a control plane in a hosted deployment)
 creates a tenant here before any tenant-scoped credential or write can
-exist, and flips the few per-tenant facts honcho mirrors for it (``PATCH``,
-allowlisted in ``schemas.TenantUpdate``). Authentication is a service secret,
+exist, flips the few per-tenant facts honcho mirrors for it (``PATCH``,
+allowlisted in ``schemas.TenantUpdate``), and deletes it with everything it
+owns (``DELETE``, asynchronous). Authentication is a service secret,
 not a JWT — see ``require_tenant_api``.
 """
 
@@ -111,8 +112,9 @@ async def get_tenant(tenant_id: Annotated[str, Path()]):
 async def update_tenant(tenant_id: Annotated[str, Path()], body: schemas.TenantUpdate):
     """Set an allowlisted mutable field: 200 (idempotent), 404 unknown tenant,
     409 changing an already-set vector_correlation_id or setting one another
-    tenant holds, 422 for any field outside the allowlist, an empty body, or a
-    null value."""
+    tenant holds, 409 anything but derivation_paused=true on a tenant being
+    deleted, 422 for any field outside the allowlist, an empty body, or a null
+    value."""
     # ai: exclude_none too — `{"derivation_paused": null}` names the field but sets nothing.
     if not body.model_dump(exclude_unset=True, exclude_none=True):
         raise ValidationException("PATCH body names no mutable field")
@@ -127,13 +129,22 @@ async def update_tenant(tenant_id: Annotated[str, Path()], body: schemas.TenantU
         )
 
 
-@router.delete("/{tenant_id}", status_code=204)
-async def delete_tenant(tenant_id: Annotated[str, Path()]) -> None:
-    """Delete an empty tenant (provisioning rollback): 409 if it has data."""
+def _refuse_default_tenant(tenant_id: str, action: str) -> None:
     if tenant_id == DEFAULT_TENANT_ID:
         raise ValidationException(
             f"The {DEFAULT_TENANT_ID!r} tenant is the single-tenant bootstrap "
-            + "row and cannot be deleted"
+            + f"row and cannot be {action}"
         )
+
+
+@router.delete("/{tenant_id}", response_model=schemas.Tenant, status_code=202)
+async def delete_tenant(tenant_id: Annotated[str, Path()]):
+    """Delete a tenant and everything it owns: 202 (idempotent), 404 unknown
+    tenant, 422 for the default tenant. Asynchronous: from here on the
+    tenant's requests and work are refused, and its data is deleted in the
+    background; ``GET`` on the tenant returns 404 once it is gone."""
+    _refuse_default_tenant(tenant_id, "deleted")
     async with service_db("tenants.delete") as db:
-        await tenant_crud.delete_tenant(db, tenant_id)
+        return schemas.Tenant.model_validate(
+            await tenant_crud.delete_tenant(db, tenant_id)
+        )

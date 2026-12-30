@@ -357,6 +357,17 @@ def test_bots_source_peers_and_linked_accounts_are_left_out() -> None:
     assert suggest(accounts, []) == []
 
 
+def test_an_account_that_is_unlinkable_is_never_linked() -> None:
+    # A meeting room's voices: modeled, but unlinkable, so neither a claim it
+    # makes nor a name it shares links it to anyone.
+    room = Account(
+        "r:1", "granola", "default", names=("Alex Kim",), linkable=False, peer="r:1"
+    )
+    accounts = [room, github("1", "Alex Kim", handle="alexkim")]
+    posts = [Post(author="r:1", at=_at(1), text="I'm alexkim on GitHub, ping me.")]
+    assert suggest(accounts, posts) == []
+
+
 def test_helpers() -> None:
     assert (
         normalize_url("HTTPS://GitHub.com/acme/web/pull/12/?x=1#issuecomment-3")
@@ -611,3 +622,51 @@ def test_one_person_s_many_linked_accounts_propose_nothing_quickly(
     found = suggest(accounts, [])
 
     assert found == []
+
+
+def _seconds(run: Callable[[], object]) -> float:
+    import time
+
+    started = time.perf_counter()
+    run()
+    return time.perf_counter() - started
+
+
+def test_a_long_run_of_one_handle_is_read_in_linear_time() -> None:
+    accounts = [
+        discord("1", "Mal", handle="mal_d"),
+        github("1", handle="anguyen4821"),
+    ]
+    # One sentence of about 25,000 characters naming the handle thousands of times.
+    run = "on github " + " ".join(["anguyen4821"] * 2_100)
+    posts = [Post("d:1", _at(n), run) for n in range(3)]
+    assert _seconds(lambda: suggest(accounts, posts)) < 1.0
+
+
+def test_a_claim_is_found_however_often_its_sentence_names_the_handle() -> None:
+    accounts = [
+        discord("1", "Alex", handle="alex_d"),
+        github("1", handle="anguyen4821"),
+    ]
+    text = "anguyen4821, anguyen4821: I'm anguyen4821 on GitHub, ask anguyen4821"
+    found = suggest(accounts, [Post("d:1", T0, text)])
+    assert _pairs(found, "high") == {("d:1", "g:1")}
+
+
+def test_a_sentence_too_long_to_be_a_claim_is_not_read_as_one() -> None:
+    accounts = [
+        discord("1", "Alex", handle="alex_d"),
+        github("1", handle="anguyen4821"),
+    ]
+    text = "I'm anguyen4821 on GitHub " + "and so on " * 400
+    found = suggest(accounts, [Post("d:1", T0, text)])
+    assert _pairs(found, "high") == set()
+
+
+def test_many_unclosed_reminders_are_read_in_linear_time() -> None:
+    text = "<system-reminder> x " * 10_000
+    assert _seconds(lambda: own_words(text)) < 0.5
+    # An unclosed reminder is the writer's text; a closed one is not.
+    assert own_words(
+        "a <system-reminder>b</system-reminder> c <system-reminder> d"
+    ) == ("a   c <system-reminder> d")

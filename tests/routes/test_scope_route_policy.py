@@ -18,8 +18,9 @@ One refinement, added with the `scope` read option: on the *read* routes an
 observer position is refused too, even though a scope there is mechanically
 legitimate. Asking for a scope's perspective is what `scope` is for, and routing
 through it is what keeps the observer mechanics hidden — so `peer_perspective`,
-`GET /peers/{peer_id}/context`, chat and representation all refuse a raw scope
-peer name and point at `scope` instead. The invariant above still governs the
+`GET /peers/{peer_id}/context`, `GET /peers/{peer_id}/card`, chat and
+representation all refuse a raw scope peer name and point at `scope` instead, and
+`POST /peers/{peer_id}/sessions` points at the scopes routes. The invariant above still governs the
 storage side, where `observer_id` / `observer` remain ALLOW: a scope observing is
 the entire mechanism. Read "OBSERVER" as "may observe", not "may be named as one
 on any route".
@@ -51,7 +52,7 @@ from dataclasses import dataclass
 import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
-from httpx import Response
+from httpx2 import Response
 from nanoid import generate as generate_nanoid
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
@@ -283,6 +284,14 @@ def _b_card_observer_get(c: TestClient, ws: str, _s: str, p: str):
     return c.get(f"/v3/workspaces/{ws}/peers/{p}/card?target={_OTHER}")
 
 
+def _b_card_target_get(c: TestClient, ws: str, _s: str, p: str):
+    return c.get(f"/v3/workspaces/{ws}/peers/{_OTHER}/card?target={p}")
+
+
+def _b_peer_sessions(c: TestClient, ws: str, _s: str, p: str):
+    return c.post(f"/v3/workspaces/{ws}/peers/{p}/sessions", json={})
+
+
 def _b_peer_context_observer(c: TestClient, ws: str, _s: str, p: str):
     return c.get(f"/v3/workspaces/{ws}/peers/{p}/context")
 
@@ -440,10 +449,9 @@ POLICY: tuple[Case, ...] = (
         "GET",
         f"{_W}/peers/{{peer_id}}/card",
         "peer_id",
-        False,
-        reason=_OBSERVER_OK,
+        True,
+        refuse_missing=True,
         build=_b_card_observer_get,
-        allow_status=(200,),
     ),
     Case(
         "GET",
@@ -679,11 +687,15 @@ POLICY: tuple[Case, ...] = (
         "POST",
         f"{_W}/peers/{{peer_id}}/sessions",
         "peer_id",
-        False,
-        reason=(
-            "Read-only. A scope legitimately has member sessions; this is the "
-            "observer-mechanics view of POST /scopes/{scope_id}/sessions/list."
+        True,
+        refuse_missing=False,
+        missing_reason=(
+            "Read-only list keyed on session membership. A reserved name that does "
+            "not exist has no memberships, so it lists nothing, the same 200 any "
+            "absent peer gets, and nothing on this path creates the peer."
         ),
+        missing_status=(200,),
+        build=_b_peer_sessions,
     ),
     Case(
         "GET",
@@ -705,11 +717,9 @@ POLICY: tuple[Case, ...] = (
         "GET",
         f"{_W}/peers/{{peer_id}}/card",
         "target",
-        False,
-        reason=(
-            "Read-only. The write side (PUT with target) IS refused, so this can only "
-            "return pre-existing rows, never create them."
-        ),
+        True,
+        refuse_missing=True,
+        build=_b_card_target_get,
     ),
     Case(
         "POST",

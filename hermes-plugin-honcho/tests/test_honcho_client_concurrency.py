@@ -9,7 +9,6 @@ import threading
 import types
 
 import pytest
-
 from hermes_plugin_honcho import client as honcho_client
 from hermes_plugin_honcho.client import (
     HonchoClientConfig,
@@ -33,6 +32,7 @@ def _install_fake_honcho_sdk(monkeypatch, build_count, build_lock):
             with build_lock:
                 build_count["n"] += 1
             import time
+
             time.sleep(0.01)  # widen the race window
             self.kwargs = kwargs
 

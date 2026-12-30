@@ -1,11 +1,13 @@
 """Slack Web API objects to Honcho ingest records.
 
 Pure functions over the JSON Slack's Web API returns, so they can be tested
-without a workspace. A record keeps what the source sent: the message text as
-written (mentions stay `<@U123>`), its timestamps, the channel it was posted in,
-its author and the people it names. A thread's replies stay in their channel:
-each carries `metadata.reply_to` and `metadata.thread`, the parent's
-`source_id`, so the conversation around a bot can still be told apart.
+without a workspace. A record keeps what the source sent: the message text, with
+mentions written as the names Slack shows and links as their addresses, its
+timestamps, the channel it was posted in, its author and the people it names, and
+a link back to it. A text file attached to it is a record of its own
+(`shared_files`). A thread's replies stay in their channel: each carries
+`metadata.reply_to` and `metadata.thread`, the parent's `source_id`, so the
+conversation around a bot can still be told apart.
 """
 
 import datetime
@@ -14,6 +16,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, cast
+
+from honcho_connector_common.files import SharedFile
+from honcho_connector_common.mentions import write_names
 
 SOURCE = "slack"
 
@@ -33,6 +38,9 @@ MESSAGE_SUBTYPES = frozenset(
 
 SLACKBOT = "USLACKBOT"
 _MENTION = re.compile(r"<@([UW][A-Z0-9]+)(?:\|[^>]*)?>")
+# The same, with channels and user groups, and the label each may carry.
+# https://docs.slack.dev/messaging/formatting-message-text
+_REFERENCE = re.compile(r"<(@|#|!subteam\^)([A-Z0-9]+)(?:\|([^>]*))?>")
 
 Json = Mapping[str, Any]
 
@@ -201,15 +209,19 @@ def _attachment_text(attachment: Json) -> str:
 
 
 def _inline(elements: list[Json]) -> str:
-    """A rich text paragraph's pieces, written the way a message's `text` is."""
+    """A rich text paragraph's pieces, written the way a message's `text` is,
+    escaped as Slack escapes it."""
     out: list[str] = []
     for element in elements:
         kind = element.get("type")
         if kind == "text" and isinstance(element.get("text"), str):
-            out.append(element["text"])
+            out.append(_escape(element["text"]))
         elif kind == "link":
             label, url = element.get("text"), element.get("url")
-            out.append(label if isinstance(label, str) and label else str(url or ""))
+            label = label if isinstance(label, str) else ""
+            out.append(
+                _link_text(_escape(str(url)), _escape(label)) if url else _escape(label)
+            )
         elif kind == "user" and element.get("user_id"):
             out.append(f"<@{element['user_id']}>")
         elif kind == "channel" and element.get("channel_id"):
@@ -240,6 +252,15 @@ def _rich_text(elements: list[Json]) -> str:
     return "\n".join(line for line in lines if line)
 
 
+def _text_object(text: Json) -> str | None:
+    """A block's text object as a message's `text` is written: Slack escapes
+    `mrkdwn` text, not `plain_text`."""
+    value = text.get("text")
+    if not isinstance(value, str):
+        return None
+    return value if text.get("type") == "mrkdwn" else _escape(value)
+
+
 def _block_text(blocks: list[Json]) -> list[str]:
     """Rich text, section and header text, for a message whose `text` is empty."""
     lines: list[str] = []
@@ -248,20 +269,22 @@ def _block_text(blocks: list[Json]) -> list[str]:
         if kind == "rich_text":
             lines.append(_rich_text(items(block.get("elements"))))
             continue
-        text = obj(block.get("text")).get("text")
-        if kind in ("section", "header") and isinstance(text, str):
+        text = _text_object(obj(block.get("text")))
+        if kind in ("section", "header") and text is not None:
             lines.append(text)
         for item in items(block.get("fields")):
-            if isinstance(item.get("text"), str):
-                lines.append(item["text"])
+            if (text := _text_object(item)) is not None:
+                lines.append(text)
     return [line for line in lines if line.strip()]
 
 
 def _body(message: Json) -> str:
-    """Everything a message says, as text.
+    """Everything a message says, as text, escaped as Slack escapes a message's.
 
     The text as written (or, when empty, its blocks' text), then attachments'
-    text, leaving out link previews, and a note for each file.
+    text, leaving out link previews, and a note for each file. What Slack sends
+    unescaped (rich text, plain text, file names) is escaped here, so `_readable`
+    undoes the escapes of the whole and markup is only what Slack wrote as markup.
     """
     lines: list[str] = []
     text = message.get("text")
@@ -277,7 +300,7 @@ def _body(message: Json) -> str:
             lines.append(body)
     for file in items(message.get("files")):
         name = clean_name(file.get("name")) or clean_name(file.get("title"))
-        lines.append(f"[file: {name or 'file'}]")
+        lines.append(f"[file: {_escape(name or 'file')}]")
     return "\n".join(lines)
 
 
@@ -287,17 +310,130 @@ def mentioned(message: Json) -> list[str]:
     return list(dict.fromkeys(_MENTION.findall(_body(message))))
 
 
+def permalink(workspace_url: str, channel_id: str, ts: str, thread_ts: Any) -> str:
+    """The link Slack's "Copy link" gives; a reply's also names its thread."""
+    link = f"{workspace_url.rstrip('/')}/archives/{channel_id}/p{ts.replace('.', '')}"
+    if thread_ts is not None and str(thread_ts) != ts:
+        link += f"?thread_ts={thread_ts}&cid={channel_id}"
+    return link
+
+
+def shared_files(message: Json, channel_id: str) -> list[SharedFile]:
+    """The files a message shares, but not ones deleted since."""
+    return [
+        SharedFile(
+            source_id=f"{source_id(channel_id, message['ts'])}:file:{file['id']}",
+            name=clean_name(file.get("name"))
+            or clean_name(file.get("title"))
+            or "file",
+            url=str(file["url_private"]) if file.get("url_private") else None,
+            size=size if isinstance(size := file.get("size"), int) else None,
+            content_type=file.get("mimetype"),
+        )
+        for file in items(message.get("files"))
+        if file.get("id") and file.get("mode") != "tombstone"
+    ]
+
+
+def _with_names(
+    text: str, users: Mapping[str, Json], channels: Mapping[str, str]
+) -> str:
+    """The text with its mentions of people, channels and user groups as names.
+
+    A person Slack doesn't know is `@user-<id>`, or the label the mention came
+    with; a channel or group nothing here names stays as sent.
+    """
+
+    def name(mention: re.Match[str]) -> str | None:
+        kind, found_id, label = mention.groups()
+        label = clean_name(label)
+        # Names from Slack's lists are plain text; the text around them, and a
+        # label written in the markup, are escaped.
+        if kind == "#":
+            known = channels.get(found_id)
+            channel = _escape(known) if known else label
+            return f"#{channel.removeprefix('#')}" if channel else None
+        if kind == "@":
+            user = users.get(found_id)
+            if user:
+                label = _escape(person(user)["name"])
+            else:
+                label = label or f"user-{found_id}"
+        return f"@{label.removeprefix('@')}" if label else None
+
+    return write_names(text, _REFERENCE, name)
+
+
+# Slack's link markup: `<https://…>`, or `<https://…|label>` with the text shown.
+# Slack's link markup: `<scheme:…>`, or `<scheme:…|label>` with the text shown, for
+# any scheme (`https:`, `mailto:`, `tel:`, `slack:`). A mention (`<@U1>`), a
+# channel (`<#C1>`) or `<!here>` starts with no scheme.
+_LINK = re.compile(r"<([a-z][a-z0-9+.-]*:[^|>\s]+)(?:\|([^>]*))?>", re.IGNORECASE)
+# The only characters Slack escapes in a message's text; `&amp;` last, so
+# `&amp;lt;` (an escaped `&lt;`) stays `&lt;`.
+_ESCAPES = (("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"))
+
+
+def _escape(text: str) -> str:
+    """Text as Slack escapes it in a message's `text`."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _link(match: re.Match[str]) -> str:
+    return _link_text(match.group(1), match.group(2) or "")
+
+
+def _link_text(url: str, label: str) -> str:
+    """A link as its address, and its label too when the label says more.
+
+    A label that is the address (with or without its scheme, in any case), or
+    the start of it cut short with "…" as Slack shows a long one, adds nothing.
+    """
+    label = label.strip()
+    if url.casefold().startswith("mailto:"):
+        url = url[len("mailto:") :]
+    bare = re.sub(r"^[a-z]+://(www\.)?", "", url, flags=re.IGNORECASE)
+    addresses = (url.casefold().rstrip("/"), bare.casefold().rstrip("/"))
+    shown = label.casefold().rstrip("/")
+    cut = shown.removesuffix("…").removesuffix("...")
+    if (
+        not shown
+        or shown in addresses
+        or (cut != shown and any(a.startswith(cut) for a in addresses))
+    ):
+        return url
+    return f"{label} ({url})"
+
+
+def _readable(text: str, users: Mapping[str, Json], channels: Mapping[str, str]) -> str:
+    """The text with links as addresses, mentions as names, and escapes undone.
+
+    Links go first, so a mention beside one is spaced apart from it, and escapes
+    last, so text written as `&lt;@U123&gt;` reads as typed and is never taken
+    for markup.
+    """
+    text = _with_names(write_names(text, _LINK, _link), users, channels)
+    for escaped, character in _ESCAPES:
+        text = text.replace(escaped, character)
+    return text
+
+
 def to_record(
     message: Json,
     container: Container,
     team_id: str,
     users: Mapping[str, Json],
     bots: Mapping[str, Json] | None = None,
+    *,
+    channels: Mapping[str, str] | None = None,
+    workspace_url: str | None = None,
 ) -> dict[str, Any] | None:
     """One Slack message as an ingest record, or None if it isn't one.
 
     None for notices and for messages with nothing to keep. An account `users`
-    doesn't have is named by its ID.
+    doesn't have is named by its ID. `channels` are the names of the channels a
+    message may mention, by ID, and `workspace_url` (`https://acme.slack.com/`)
+    is what its link is built on; without it a record has no link.
     """
     subtype = message.get("subtype")
     if subtype is not None and subtype not in MESSAGE_SUBTYPES:
@@ -306,9 +442,15 @@ def to_record(
     if not text:
         return None
     ts = str(message["ts"])
+    thread_ts = message.get("thread_ts")
     metadata: dict[str, Any] = {}
+    if workspace_url:
+        metadata["url"] = permalink(workspace_url, container.id, ts, thread_ts)
+    metadata["slack_channel_id"] = container.id
+    metadata["slack_ts"] = ts
     if subtype is not None:
         metadata["slack_subtype"] = subtype
+    text = _readable(text, users, channels or {})
     if len(text) > MAX_CONTENT:
         text = text[:MAX_CONTENT]
         metadata["truncated"] = True
@@ -331,7 +473,6 @@ def to_record(
         author = _bot_author(message, bots or {})
 
     named = mentioned(message)
-    thread_ts = message.get("thread_ts")
     if thread_ts is not None and str(thread_ts) != ts:
         # A reply: in its channel's session, linked to the thread's parent.
         parent = source_id(container.id, thread_ts)
@@ -377,11 +518,11 @@ def to_record(
     }
 
 
-def delete_record(team_id: str, channel_id: str, ts: Any) -> dict[str, Any]:
-    """The ingest record for a message deleted from a channel."""
+def delete_record(team_id: str, record_id: str) -> dict[str, Any]:
+    """The ingest record that deletes one sent before, by its `source_id`."""
     return {
         "op": "delete",
         "source": SOURCE,
         "source_instance": team_id,
-        "source_id": source_id(channel_id, ts),
+        "source_id": record_id,
     }

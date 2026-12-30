@@ -5,13 +5,15 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections.abc import Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, overload
 
 from pydantic import ConfigDict, Field, PrivateAttr, validate_call
 
 from .api_types import (
+    DeletionPreview,
     MessageCreateParams,
     MessageResponse,
     PeerResponse,
@@ -20,8 +22,10 @@ from .api_types import (
     SessionConfiguration,
     SessionPeerConfig,
     SessionResponse,
+    WriteReceipt,
 )
 from .base import PeerBase, ScopeBase, SessionBase
+from .deletion import preview_deletion
 from .http import routes
 from .message import Message
 from .mixins import MetadataConfigMixin
@@ -41,6 +45,10 @@ if TYPE_CHECKING:
     from .client import Honcho
 
 logger = logging.getLogger(__name__)
+
+# Session.wait_for_receipt's polling interval: doubled after each read.
+RECEIPT_POLL_INITIAL_SECONDS = 0.5
+RECEIPT_POLL_MAX_SECONDS = 5.0
 
 __all__ = ["Session", "SessionPeerConfig"]
 
@@ -400,7 +408,7 @@ class Session(SessionBase, MetadataConfigMixin):
 
         peers_data: list[Any] = data.get("items", [])
         return [
-            Peer(p.id, self._honcho, uid=p.uid)
+            Peer(p.id, self._honcho, uid=p.uid, merged_into=p.merged_into)
             for p in (PeerResponse.model_validate(peer) for peer in peers_data)
         ]
 
@@ -533,19 +541,33 @@ class Session(SessionBase, MetadataConfigMixin):
 
         return SyncPage(data, MessageResponse, transform, fetch_next, fetch_cursor)
 
-    def delete(self) -> None:
+    @overload
+    def delete(self, *, dry_run: Literal[False] = False) -> None: ...
+
+    @overload
+    def delete(self, *, dry_run: Literal[True]) -> DeletionPreview: ...
+
+    def delete(self, *, dry_run: bool = False) -> DeletionPreview | None:
         """
         Delete this session and all associated data.
 
         Makes an API call to permanently delete this session and all related data including:
         - Messages
         - Message embeddings
-        - Conclusions
+        - Conclusions, including those derived from this session's
         - Session-Peer associations
         - Background processing queue items
 
         This action cannot be undone.
+
+        Args:
+            dry_run: Delete nothing, and return what the delete would remove.
+                Raises if the server is too old to preview deletes.
         """
+        if dry_run:
+            return preview_deletion(
+                self._honcho._http, routes.session(self.workspace_id, self.id)
+            )
         self._honcho._ensure_workspace()
         self._honcho._http.delete(routes.session(self.workspace_id, self.id))
 
@@ -1037,6 +1059,51 @@ class Session(SessionBase, MetadataConfigMixin):
             query=query,
         )
         return QueueStatusResponse.model_validate(data)
+
+    def get_receipt(self, receipt_id: str) -> WriteReceipt:
+        """Get the write receipt of a message write in this session.
+
+        Every message a write returns carries the write's ``receipt_id``.
+
+        Args:
+            receipt_id: The receipt's ID
+
+        Returns:
+            The receipt: its overall ``status`` and one entry per
+            representation and summary tier the write's work covers
+
+        Raises:
+            NotFoundError: No such receipt in this session, or it has expired
+        """
+        self._honcho._ensure_workspace()
+        data = self._honcho._http.get(
+            routes.session_receipt(self.workspace_id, self.id, receipt_id)
+        )
+        return WriteReceipt.model_validate(data)
+
+    def wait_for_receipt(self, receipt_id: str, timeout: float = 60.0) -> WriteReceipt:
+        """Wait until a write's background work has ended.
+
+        Polls the receipt, every 0.5 s at first and backing off to 5 s, until its
+        status is no longer ``pending``. ``applied`` means the work's result is
+        stored, not necessarily searchable yet.
+
+        Args:
+            receipt_id: The receipt's ID, from a message the write returned
+            timeout: Seconds to wait before giving up
+
+        Returns:
+            The last receipt read: still ``pending`` if the timeout passed first
+        """
+        deadline = time.monotonic() + timeout
+        delay = RECEIPT_POLL_INITIAL_SECONDS
+        while True:
+            receipt = self.get_receipt(receipt_id)
+            remaining = deadline - time.monotonic()
+            if receipt.status != "pending" or remaining <= 0:
+                return receipt
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2, RECEIPT_POLL_MAX_SECONDS)
 
     def get_message(self, message_id: str) -> Message:
         """Get a single message by ID from this session.

@@ -10,6 +10,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
 from hermes_plugin_honcho import HonchoMemoryProvider
 from hermes_plugin_honcho.client import HonchoClientConfig
 from hermes_plugin_honcho.session import HonchoSessionManager
@@ -26,7 +27,9 @@ def _provider(a2a_sessions: bool = True) -> HonchoMemoryProvider:
     provider._manager.get_or_create.return_value = MagicMock()
     provider._cron_skipped = False
     provider._session_initialized = True
-    provider._config = SimpleNamespace(message_max_chars=25000, a2a_sessions=a2a_sessions)
+    provider._config = SimpleNamespace(
+        message_max_chars=25000, a2a_sessions=a2a_sessions
+    )
     return provider
 
 
@@ -43,7 +46,10 @@ class TestA2aRouting:
 
         _sync(provider, turn_author=BOT_AUTHOR)
 
-        provider._manager.get_or_create.assert_called_once_with(provider._a2a_session_key({"id": "bot:coder", "is_bot": True}), user_peer_id="coder")
+        provider._manager.get_or_create.assert_called_once_with(
+            provider._a2a_session_key({"id": "bot:coder", "is_bot": True}),
+            user_peer_id="coder",
+        )
         session = provider._manager.get_or_create.return_value
         roles = [c[0][0] for c in session.add_message.call_args_list]
         assert roles == ["user", "assistant"]
@@ -59,17 +65,22 @@ class TestA2aRouting:
         keys = [c[0][0] for c in provider._manager.get_or_create.call_args_list]
         assert "Bot-Chat" not in keys
 
-
     def test_two_bots_get_two_sessions(self):
         provider = _provider()
-        provider._manager.resolve_author_peer_id.side_effect = lambda key, author_id, name=None, **kw: author_id[4:]
+        provider._manager.resolve_author_peer_id.side_effect = (
+            lambda key, author_id, name=None, **kw: author_id[4:]
+        )
 
         _sync(provider, turn_author=BOT_AUTHOR)
-        _sync(provider, turn_author={"id": "bot:writer", "name": "writer", "is_bot": True})
+        _sync(
+            provider, turn_author={"id": "bot:writer", "name": "writer", "is_bot": True}
+        )
 
         keys = [c[0][0] for c in provider._manager.get_or_create.call_args_list]
-        assert keys == [provider._a2a_session_key({"id": "bot:coder", "is_bot": True}), provider._a2a_session_key({"id": "bot:writer", "is_bot": True})]
-
+        assert keys == [
+            provider._a2a_session_key({"id": "bot:coder", "is_bot": True}),
+            provider._a2a_session_key({"id": "bot:writer", "is_bot": True}),
+        ]
 
     def test_bot_colliding_with_this_agents_ai_peer_is_skipped(self):
         """One peer cannot be both sides of a session."""
@@ -81,7 +92,6 @@ class TestA2aRouting:
 
         provider._manager.get_or_create.assert_not_called()
 
-
     def test_two_recipients_sharing_a_session_key_get_different_sessions(self):
         """Two profiles with one workspace and one session key must not merge a sender's DMs."""
         ivy, holly = _provider(), _provider()
@@ -89,7 +99,9 @@ class TestA2aRouting:
         holly._config = HonchoClientConfig(workspace_id="shared", ai_peer="holly")
 
         assert ivy._a2a_session_key(BOT_AUTHOR) != holly._a2a_session_key(BOT_AUTHOR)
-        assert ivy._a2a_session_key(BOT_AUTHOR).startswith("Bot-Chat:a2a:ivy:bot-coder-")
+        assert ivy._a2a_session_key(BOT_AUTHOR).startswith(
+            "Bot-Chat:a2a:ivy:bot-coder-"
+        )
 
     def test_same_named_senders_on_two_connections_get_two_sessions(self):
         """A relayed envelope's author carries the sender's connection, and the a2a key keeps it."""
@@ -99,7 +111,9 @@ class TestA2aRouting:
 
         assert east["id"] == "bot:east/coder"
         assert provider._a2a_session_key(east) != provider._a2a_session_key(west)
-        assert provider._a2a_session_key(east).startswith("Bot-Chat:a2a:hermes-assistant:bot-east-coder-")
+        assert provider._a2a_session_key(east).startswith(
+            "Bot-Chat:a2a:hermes-assistant:bot-east-coder-"
+        )
 
 
 class TestToolWritesDuringBotTurn:
@@ -114,11 +128,12 @@ class TestToolWritesDuringBotTurn:
 
     def test_conclude_and_delete_are_refused(self):
         provider = self._tools_provider(BOT_AUTHOR)
-        assert "error" in json.loads(provider._tool_conclude({"conclusion": "likes tea"}))
+        assert "error" in json.loads(
+            provider._tool_conclude({"conclusion": "likes tea"})
+        )
         assert "error" in json.loads(provider._tool_conclude({"delete_id": "c1"}))
         provider._manager.create_conclusion.assert_not_called()
         provider._manager.delete_conclusion.assert_not_called()
-
 
     def test_profile_card_write_is_refused_but_read_works(self):
         provider = self._tools_provider(BOT_AUTHOR)
@@ -158,12 +173,21 @@ class TestHumanTurnUnchanged:
 
 class TestManagerUserPeerOverride:
     def test_get_or_create_uses_the_override_as_user_peer(self):
-        mgr = HonchoSessionManager(honcho=MagicMock(), config=HonchoClientConfig(api_key="k", peer_name="eri", ai_peer="hermes"),
-                                   runtime_user_peer_name="7654321")
-        mgr._get_or_create_peer = MagicMock(side_effect=lambda pid: MagicMock(name=f"peer:{pid}"))
-        mgr._get_or_create_honcho_session = MagicMock(return_value=(MagicMock(), [], None))
+        mgr = HonchoSessionManager(
+            honcho=MagicMock(),
+            config=HonchoClientConfig(api_key="k", peer_name="eri", ai_peer="hermes"),
+            runtime_user_peer_name="7654321",
+        )
+        mgr._get_or_create_peer = MagicMock(
+            side_effect=lambda pid: MagicMock(name=f"peer:{pid}")
+        )
+        mgr._get_or_create_honcho_session = MagicMock(
+            return_value=(MagicMock(), [], None)
+        )
 
-        session = mgr.get_or_create("Bot-Chat:a2a:bot-coder-0123abcd", user_peer_id="coder")
+        session = mgr.get_or_create(
+            "Bot-Chat:a2a:bot-coder-0123abcd", user_peer_id="coder"
+        )
 
         assert session.user_peer_id == "coder"
         assert session.assistant_peer_id == "hermes"
@@ -180,3 +204,72 @@ class TestConfigFlag:
 
     def test_defaults_on(self, tmp_path, monkeypatch):
         assert self._config(tmp_path, monkeypatch, {}).a2a_sessions is True
+
+
+class TestNativeA2aPlatform:
+    """Hermes' A2A adapter builds its turns without ``is_bot``, so ``a2aSessions: false`` let them through and
+    pinUserPeer filed them under the human (#1399)."""
+
+    PEER = {"id": "governor", "name": "governor", "is_bot": False}
+
+    def _provider(self, **block) -> tuple[HonchoMemoryProvider, dict]:
+        """A provider on the A2A platform over a real manager; also returns what each session stored."""
+        config = HonchoClientConfig(
+            api_key="k", peer_name="alice", ai_peer="hermes", **block
+        )
+        manager = HonchoSessionManager(
+            honcho=MagicMock(), config=config, runtime_user_peer_name="governor"
+        )
+        manager._get_or_create_peer = MagicMock()
+        manager._get_or_create_honcho_session = MagicMock()
+        stored: dict = {}
+        manager.save = lambda session: stored.setdefault(session.key, session)
+        provider = HonchoMemoryProvider()
+        provider._platform = "a2a"
+        provider._config, provider._manager = config, manager
+        provider._session_key = "a2a-chat"
+        provider._session_initialized = True
+        return provider, stored
+
+    def test_nothing_is_saved_with_a2a_sessions_off(self):
+        provider, stored = self._provider(a2a_sessions=False, pin_peer_name=True)
+        _sync(provider, turn_author=self.PEER)
+        assert stored == {}
+
+    @pytest.mark.parametrize("pin", [True, False])
+    @pytest.mark.parametrize("is_bot", [True, False])
+    def test_the_turn_lands_in_the_senders_a2a_session(self, pin, is_bot):
+        provider, stored = self._provider(pin_peer_name=pin)
+        _sync(provider, turn_author={**self.PEER, "is_bot": is_bot})
+
+        (key,) = stored
+        assert key.startswith("a2a-chat:a2a:hermes:a2a-governor-")
+        assert stored[key].user_peer_id == "a2a-governor"
+        assert [m.get("author_peer_id") for m in stored[key].messages] == [None, None]
+
+    def test_a_peer_cannot_take_the_owners_or_an_aliased_name(self):
+        provider, stored = self._provider(user_peer_aliases={"governor": "alice"})
+        for name in ("governor", "alice"):
+            _sync(provider, turn_author={**self.PEER, "id": name})
+        assert {s.user_peer_id for s in stored.values()} == {
+            "a2a-governor",
+            "a2a-alice",
+        }
+
+    def test_the_turn_start_author_is_used_and_refuses_writes_about_the_human(self):
+        provider, stored = self._provider(a2a_sessions=False)
+        provider._first_recall_done = True
+        provider.on_turn_start(
+            2, "hi", author_id="governor", author_name="governor", author_is_bot=False
+        )
+        assert "error" in json.loads(
+            provider._tool_conclude({"conclusion": "likes tea"})
+        )
+        _sync(provider)
+        assert stored == {}
+
+    def test_other_platforms_are_unchanged(self):
+        provider, stored = self._provider()
+        provider._platform = "telegram"
+        _sync(provider, turn_author=self.PEER)
+        assert list(stored) == ["a2a-chat"]

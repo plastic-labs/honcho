@@ -20,8 +20,10 @@ from honcho_discord.mapping import Container
 from honcho_discord.options import (
     add_limit_option,
     add_read_options,
+    add_since_option,
     channel_ids,
     read_token,
+    since_after,
 )
 
 
@@ -65,6 +67,7 @@ class DiscordSource:
         )
         add_read_options(parser)
         add_limit_option(parser)
+        add_since_option(parser)
         parser.add_argument(
             "--follow",
             action="store_true",
@@ -77,12 +80,16 @@ class DiscordSource:
         logging.getLogger("discord").setLevel(logging.WARNING)
 
         selected = channel_ids(args)
+        after = since_after(args.since)
         if args.follow:
             if args.limit_per_container is not None:
                 raise SystemExit("--follow and --limit-per-container don't go together")
             if not all(hasattr(sink, name) for name in FOLLOW_METHODS):
                 raise SystemExit("--follow needs `honcho ingest from discord --follow`")
-            return _follow(args.guild, selected, read_token(args.token_file), sink)  # pyright: ignore[reportArgumentType]
+            follow_sink: FollowSink = sink  # pyright: ignore[reportAssignmentType]
+            return _follow(
+                args.guild, selected, read_token(args.token_file), follow_sink, after
+            )
         token = read_token(args.token_file)
         try:
             with DiscordClient(token) as client:
@@ -92,6 +99,7 @@ class DiscordSource:
                     lambda: _ToCli(sink),
                     channel_ids=selected,
                     limit_per_container=args.limit_per_container,
+                    after=after,
                 )
         except (SelectionError, DiscordError) as error:
             raise SystemExit(str(error)) from None
@@ -112,13 +120,21 @@ class DiscordSource:
         return 0
 
 
-def _follow(guild: str, selected: set[str] | None, token: str, sink: FollowSink) -> int:
+def _follow(
+    guild: str, selected: set[str] | None, token: str, sink: FollowSink, after: int
+) -> int:
     with DiscordClient(token) as client:
         stats = Follower(
-            client, guild, sink, GatewayEvents(token), channel_ids=selected
+            client,
+            guild,
+            sink,
+            GatewayEvents(token),
+            channel_ids=selected,
+            start_after=after,
         ).run()
     print(
-        f"followed: {stats.records} new records, {stats.edits} edits,"
+        f"followed: {stats.records} new records, {stats.files} attached files,"
+        + f" {stats.edits} edits,"
         + f" {stats.deletes} deletes; {stats.catch_ups} catch-ups",
         file=sys.stderr,
     )

@@ -148,10 +148,10 @@ def save_profile(profile: LocalProfile) -> None:
 
 
 def _port(value: object, default: int) -> int:
-    if isinstance(value, bool):
+    if isinstance(value, bool) or not isinstance(value, (int, str, float)):
         return default
     try:
-        parsed = int(value)  # type: ignore[arg-type]
+        parsed = int(value)
     except (TypeError, ValueError):
         return default
     return parsed if 1 <= parsed <= 65535 else default

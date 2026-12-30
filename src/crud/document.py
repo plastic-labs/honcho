@@ -15,7 +15,16 @@ from sqlalchemy.sql.functions import func
 
 from src import models, schemas
 from src.config import settings
-from src.crud.collection import get_or_create_collection, record_explicit_documents
+from src.crud.collection import (
+    get_or_create_collection,
+    invalidate_collection_cache,
+    record_explicit_documents,
+)
+from src.crud.deletion_plan import (
+    lock_conclusion_closure,
+    require_deletable_conclusion,
+    soft_delete_conclusions,
+)
 from src.crud.dream_history import (
     CreatedConclusion,
     DreamHistoryTarget,
@@ -24,8 +33,12 @@ from src.crud.dream_history import (
     record_created,
     record_removed,
 )
-from src.crud.lifecycle import live_document_row
-from src.crud.peer import get_peer, reject_scope_observed
+from src.crud.lifecycle import live_document_row, live_message_row
+from src.crud.peer import (
+    exclude_scope_observers,
+    get_peer,
+    reject_scope_observed,
+)
 from src.crud.session import get_session
 from src.dependencies import tracked_db
 from src.embedding_client import EmbeddingTokenLimitError, embedding_client
@@ -36,6 +49,7 @@ from src.exceptions import (
     VectorStoreError,
 )
 from src.utils.filter import apply_filter
+from src.utils.representation import flatten_message_ids
 from src.vector_store import (
     VectorRecord,
     VectorStore,
@@ -145,7 +159,8 @@ def get_documents_with_filters(
     Get all documents using custom filters.
 
     Returns a Select query for pagination support via apaginate().
-    Results are ordered by created_at timestamp.
+    Results are ordered by created_at timestamp. Documents whose observer is a
+    scope peer are left out (see ``exclude_scope_observers``).
 
     Args:
         workspace_name: Name of the workspace
@@ -161,6 +176,7 @@ def get_documents_with_filters(
         .where(models.Document.workspace_name == workspace_name)
         .where(live_document_row(workspace_name))
     )
+    stmt = exclude_scope_observers(stmt, models.Document.observer, workspace_name)
 
     # Apply additional filters if provided
     stmt = apply_filter(stmt, models.Document, filters)
@@ -175,6 +191,52 @@ def get_documents_with_filters(
         )
 
     return stmt
+
+
+async def get_explicit_sessions(
+    db: AsyncSession,
+    workspace_name: str,
+    *,
+    observer: str,
+    observed: str,
+) -> list[models.Session]:
+    """The live sessions a collection's explicit conclusions came from.
+
+    The deriver formed those under each session's opt-outs, so these are the
+    sessions whose messages already reached this collection.
+
+    Args:
+        db: Database session
+        workspace_name: Name of the workspace
+        observer: The collection's observer
+        observed: The collection's observed peer
+
+    Returns:
+        The sessions, by name.
+    """
+    sources = (
+        select(models.Document.session_name)
+        .where(
+            live_document_row(workspace_name),
+            models.Document.observer == observer,
+            models.Document.observed == observed,
+            models.Document.level == "explicit",
+            models.Document.session_name.is_not(None),
+        )
+        .distinct()
+        .subquery()
+    )
+    stmt = (
+        select(models.Session)
+        .join(sources, models.Session.name == sources.c.session_name)
+        .where(
+            models.Session.tenant_id == models.scoped_tenant_id(),
+            models.Session.workspace_name == workspace_name,
+        )
+        .order_by(models.Session.name)
+    )
+    result = await db.execute(stmt)
+    return list(result.scalars())
 
 
 async def query_documents_recent(
@@ -1175,6 +1237,51 @@ async def _sync_created_documents(
         raise
 
 
+async def soft_delete_session_explicit_documents(
+    db: AsyncSession,
+    workspace_name: str,
+    observer: str,
+    session_name: str,
+) -> dict[str, list[str]]:
+    """Soft-delete one session's live explicit documents in all of `observer`'s collections.
+
+    One statement however many collections the observer has. The rows are
+    locked in id order first, as every multi-row writer of documents must. The
+    lock is `FOR NO KEY UPDATE`, what the UPDATE itself takes, so a concurrent
+    insert whose foreign key names one of these rows doesn't wait. Joins the
+    caller's transaction.
+
+    Returns:
+        The ids soft-deleted, by `observed`.
+    """
+    document = models.Document
+    tenant_match = document.tenant_id == models.scoped_tenant_id()
+    locked_in_order = (
+        select(document.id)
+        .where(
+            tenant_match,
+            document.workspace_name == workspace_name,
+            document.observer == observer,
+            document.session_name == session_name,
+            document.level == "explicit",
+            document.deleted_at.is_(None),
+        )
+        .order_by(document.id)
+        .with_for_update(key_share=True)
+    )
+    result = await db.execute(
+        update(document)
+        .where(tenant_match, document.id.in_(locked_in_order))
+        .values(deleted_at=func.now())
+        .returning(document.observed, document.id)
+        .execution_options(synchronize_session=False)
+    )
+    by_observed: dict[str, list[str]] = {}
+    for observed, document_id in result.all():
+        by_observed.setdefault(observed, []).append(document_id)
+    return by_observed
+
+
 async def delete_document(
     db: AsyncSession,
     workspace_name: str,
@@ -1258,9 +1365,17 @@ async def delete_documents(
     if session_name is not None:
         conditions.append(models.Document.session_name == session_name)
 
+    # Locked in id order, as a user's conclusion delete locks its closure: the two
+    # overlap, and a plain `IN (...)` update would lock in scan order.
+    locked_in_order = (
+        select(models.Document.id)
+        .where(*conditions)
+        .order_by(models.Document.id)
+        .with_for_update()
+    )
     stmt = (
         update(models.Document)
-        .where(*conditions)
+        .where(models.Document.id.in_(locked_in_order))
         .values(deleted_at=func.now())
         .returning(
             models.Document.id,
@@ -1294,13 +1409,14 @@ async def delete_document_by_id(
     db: AsyncSession,
     workspace_name: str,
     document_id: str,
-) -> None:
+) -> int:
     """
-    Soft-delete a document by ID and workspace, and erase its history copies.
+    Soft-delete a document and every document derived from it, and erase their
+    history copies.
 
-    Sets deleted_at timestamp to mark the document as deleted. The reconciliation
+    Sets deleted_at timestamp to mark the documents as deleted. The reconciliation
     job handles vector store cleanup and hard deletion from the database. Any
-    copy Representation History kept of it is deleted in the same transaction,
+    copy Representation History kept of them is deleted in the same transaction,
     so a conclusion a dream already removed can still be erased this way.
 
     Args:
@@ -1308,29 +1424,24 @@ async def delete_document_by_id(
         workspace_name: Name of the workspace
         document_id: ID of the document to delete
 
+    Returns:
+        The number of live documents deleted
+
     Raises:
-        ResourceNotFoundException: If neither a live document nor a history copy
-            with this ID exists in the workspace
+        ResourceNotFoundException: If the workspace has neither a row, live or
+            deleted, nor a history copy with this ID
     """
-    update_stmt = (
-        update(models.Document)
-        .where(
-            models.Document.id == document_id,
-            models.Document.workspace_name == workspace_name,
-            models.Document.deleted_at.is_(None),
-        )
-        .values(deleted_at=func.now())
-    )
-    result = cast(CursorResult[Any], await db.execute(update_stmt))
-    # After the document, the order a dream takes them in when it removes one.
-    erased = await erase_conclusion_history(db, workspace_name, document_id)
+    await require_deletable_conclusion(db, workspace_name, document_id)
+    ids = await lock_conclusion_closure(db, workspace_name, document_id)
+    deleted = await soft_delete_conclusions(db, workspace_name, ids)
 
-    if result.rowcount == 0 and erased == 0:
-        raise ResourceNotFoundException(
-            f"Document {document_id} not found or does not belong to workspace {workspace_name}"
-        )
-
+    # After the documents, the order a dream takes them in when it removes one.
+    await erase_conclusion_history(db, workspace_name, ids)
     await db.commit()
+
+    for observer, observed in {(row[1], row[2]) for row in deleted}:
+        await invalidate_collection_cache(workspace_name, observer, observed)
+    return len(deleted)
 
 
 async def create_observations(
@@ -2151,6 +2262,156 @@ async def get_documents_by_ids(
     )
     result = await db.execute(stmt)
     return result.scalars().all()
+
+
+# How far a derived conclusion is followed towards the explicit conclusions it
+# rests on: an inductive conclusion's sources, and their sources.
+_SOURCE_HOPS = 2
+
+
+def _batch_message_row_ids(document: models.Document) -> list[int]:
+    """Row ids of the messages in the deriver batch a conclusion was formed from."""
+    recorded: Any = document.internal_metadata.get("message_ids")
+    if not isinstance(recorded, list):
+        return []
+    return flatten_message_ids(cast(list[int], recorded))
+
+
+@dataclass(frozen=True)
+class ConclusionSourceMessages:
+    """The messages one conclusion was drawn from."""
+
+    conclusion_id: str
+    content: str
+    # Public ids in citation order, without repeats.
+    message_ids: list[str]
+    # Sessions of the explicit conclusions those messages came through.
+    session_names: frozenset[str]
+
+
+async def get_conclusion_source_messages(
+    db: AsyncSession,
+    workspace_name: str,
+    *,
+    observer: str,
+    observed: str,
+    conclusion_ids: list[str],
+) -> list[ConclusionSourceMessages]:
+    """Resolve conclusions of one collection to the messages they cite.
+
+    An explicit conclusion cites messages directly; one with no citations
+    uses the messages of the deriver batch it was formed from. A derived
+    conclusion is followed through its sources, up to `_SOURCE_HOPS` levels
+    down, to the explicit conclusions beneath it. Only live conclusions of
+    this collection are read, both as requested ids and as sources.
+
+    Args:
+        db: Database session
+        workspace_name: Name of the workspace
+        observer: The collection's observer
+        observed: The collection's observed peer
+        conclusion_ids: Conclusion ids to resolve
+
+    Returns:
+        One entry per requested conclusion found, in request order. A found
+        conclusion with no recorded messages has an empty `message_ids`.
+    """
+    requested = list(dict.fromkeys(conclusion_ids))
+    loaded: dict[str, models.Document] = {}
+    frontier = requested
+    for _ in range(_SOURCE_HOPS + 1):
+        if not frontier:
+            break
+        result = await db.execute(
+            select(models.Document).where(
+                live_document_row(workspace_name),
+                models.Document.observer == observer,
+                models.Document.observed == observed,
+                models.Document.id.in_(frontier),
+            )
+        )
+        rows = result.scalars().all()
+        loaded.update((row.id, row) for row in rows)
+        frontier = list(
+            dict.fromkeys(
+                source_id
+                for row in rows
+                if row.level != "explicit"
+                for source_id in row.source_ids or []
+                if source_id not in loaded
+            )
+        )
+
+    def explicit_beneath(
+        document: models.Document, seen: set[str]
+    ) -> list[models.Document]:
+        if document.id in seen:
+            return []
+        seen.add(document.id)
+        if document.level == "explicit":
+            return [document]
+        return [
+            explicit
+            for source_id in document.source_ids or []
+            if source_id in loaded
+            for explicit in explicit_beneath(loaded[source_id], seen)
+        ]
+
+    beneath = {
+        conclusion_id: explicit_beneath(loaded[conclusion_id], set())
+        for conclusion_id in requested
+        if conclusion_id in loaded
+    }
+
+    # An explicit conclusion with no citations falls back to the messages of
+    # the deriver batch it was formed from, which it records by row id.
+    batch_row_ids = {
+        explicit.id: _batch_message_row_ids(explicit)
+        for explicit_documents in beneath.values()
+        for explicit in explicit_documents
+        if not explicit.source_message_ids
+    }
+    row_ids = sorted({row_id for ids in batch_row_ids.values() for row_id in ids})
+    public_ids: dict[int, str] = {}
+    if row_ids:
+        rows = await db.execute(
+            select(models.Message.id, models.Message.public_id).where(
+                models.Message.tenant_id == models.scoped_tenant_id(),
+                models.Message.workspace_name == workspace_name,
+                models.Message.id.in_(row_ids),
+                live_message_row(),
+            )
+        )
+        public_ids = {row_id: public_id for row_id, public_id in rows.tuples()}
+
+    def message_ids(explicit: models.Document) -> list[str]:
+        if explicit.source_message_ids:
+            return explicit.source_message_ids
+        return [
+            public_ids[row_id]
+            for row_id in batch_row_ids[explicit.id]
+            if row_id in public_ids
+        ]
+
+    return [
+        ConclusionSourceMessages(
+            conclusion_id=conclusion_id,
+            content=loaded[conclusion_id].content,
+            message_ids=list(
+                dict.fromkeys(
+                    message_id
+                    for explicit in explicit_documents
+                    for message_id in message_ids(explicit)
+                )
+            ),
+            session_names=frozenset(
+                explicit.session_name
+                for explicit in explicit_documents
+                if explicit.session_name is not None
+            ),
+        )
+        for conclusion_id, explicit_documents in beneath.items()
+    ]
 
 
 def get_child_observations(

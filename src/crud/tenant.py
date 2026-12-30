@@ -4,18 +4,33 @@ Callers hold a service session (``service_db``): the registry sits above
 row-level security by design, and ``tracked_db`` would fail closed because no
 tenant is bound while the tenant is being created.
 
-Create never mutates (same id + different fields is a conflict); the only
-mutation door is ``update_tenant``, and what it may touch is the allowlist on
-``schemas.TenantUpdate``.
+Create never mutates (same id + different fields is a conflict); the
+mutation doors are ``update_tenant``, whose reach is the allowlist on
+``schemas.TenantUpdate``, and ``delete_tenant``, which only ever sets the
+deletion fence and the derivation pause.
 """
 
+import datetime
+import functools
 import logging
 
-from sqlalchemy import select
+from sqlalchemy import (
+    ColumnElement,
+    SQLColumnExpression,
+    Table,
+    exists,
+    literal,
+    or_,
+    select,
+    true,
+    union_all,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models
+from src.config import settings
+from src.db import Base
 from src.exceptions import ConflictException, ResourceNotFoundException
 from src.utils.types import GetOrCreateResult
 from src.vector_store.tenant_namespace import evict_prefix
@@ -23,6 +38,18 @@ from src.vector_store.tenant_namespace import evict_prefix
 logger = logging.getLogger(__name__)
 
 VECTOR_CORRELATION_ID_UNIQUE_INDEX = "uq_tenants_vector_correlation_id"
+
+# ai: tables with a tenant_id that are not tenant data — the registry row itself
+# and the purge's own bookkeeping, which it tracks separately.
+_NOT_TENANT_DATA = frozenset({"tenants", "tenant_purge_namespaces"})
+
+# region ai
+# Maintained by triggers on queue (models.QueueItemBatch) and never written by
+# application code, so the purge drains it by deleting queue rows rather than
+# deleting from it. It is left out of the completion check too: a row orphaned
+# by trigger drift would otherwise hold the tenant row forever.
+# endregion
+_TRIGGER_MAINTAINED = frozenset({"queue_item_batches"})
 
 
 def _is_vector_correlation_id_conflict(exc: IntegrityError) -> bool:
@@ -57,10 +84,21 @@ async def get_or_create_tenant(
 
     A retry with identical fields returns the existing row; the same
     tenant_id with different fields is a conflict — this API never mutates
-    an existing tenant (changing a tenant's fields is out of scope here).
+    an existing tenant (changing a tenant's fields is out of scope here). A
+    tenant whose deletion is pending is a conflict too, whatever the fields.
     """
 
     def _matching_or_conflict(existing: models.Tenant) -> models.Tenant:
+        # region ai
+        # A tenant whose deletion was requested is fenced, paused and about to
+        # be purged. Returning it as an idempotent create would tell a
+        # re-provisioning caller it holds a live tenant; refuse until the
+        # purge finishes and the id reads as 404.
+        # endregion
+        if existing.purge_requested_at is not None:
+            raise ConflictException(
+                f"Tenant {tenant_id} is being deleted; retry once it is gone"
+            )
         if existing.vector_correlation_id == vector_correlation_id:
             return existing
         raise ConflictException(
@@ -145,6 +183,20 @@ async def update_tenant(
     # endregion
     tenant = await get_tenant(db, tenant_id, for_update=True)
     needs_update = False
+    # region ai
+    # A tenant being deleted is frozen except for re-asserting the pause. The pause
+    # must hold until the tenant is gone: a control plane that re-syncs its own
+    # pause bit onto a purging tenant would otherwise let billable work claim
+    # rows mid-purge. And a vector key set mid-purge would name namespaces the
+    # purge recorded nothing for.
+    # endregion
+    if tenant.purge_requested_at is not None and (
+        derivation_paused is False or vector_correlation_id is not None
+    ):
+        raise ConflictException(
+            f"Tenant {tenant_id} is being deleted; only derivation_paused=true "
+            + "may be set"
+        )
     if derivation_paused is not None and tenant.derivation_paused != derivation_paused:
         logger.info(
             "Tenant %s derivation_paused %s -> %s",
@@ -179,26 +231,172 @@ async def update_tenant(
     return tenant
 
 
-async def delete_tenant(db: AsyncSession, tenant_id: str) -> None:
-    """Delete an EMPTY tenant (the provisioning-rollback primitive)."""
+async def delete_tenant(db: AsyncSession, tenant_id: str) -> models.Tenant:
+    """Request the tenant's deletion; 404 if unknown. Idempotent.
+
+    Asynchronous: this sets the one-way deletion fence and pauses derivation,
+    and the purge reconciler then deletes the tenant's data and, last, its
+    tenants row. The tenant reads as 404 once it is gone.
+    """
     # region ai
-    # Not eviction: every tenant-scoped table FKs tenants.tenant_id with no
-    # ON DELETE action, so Postgres refuses the delete while dependent rows
-    # exist and we surface that as a 409. Cascading the delete of a tenant
-    # that still owns data is deliberately out of scope for this endpoint;
-    # removing a populated tenant is an operational action performed through
-    # other tooling, never this API.
+    # The fence is purge_requested_at: once set it is never cleared. A repeat
+    # keeps the first timestamp and re-asserts the pause. The row lock makes a
+    # concurrent PATCH serialize behind this and then see the fence, which it
+    # refuses to undo (update_tenant).
     # endregion
-    tenant = await get_tenant(db, tenant_id)
+    tenant = await get_tenant(db, tenant_id, for_update=True)
+    if tenant.purge_requested_at is None:
+        tenant.purge_requested_at = datetime.datetime.now(datetime.UTC)
+        logger.info("Tenant %s deletion requested", tenant_id)
+    tenant.derivation_paused = True
+    await db.commit()
+    return tenant
+
+
+@functools.cache
+def purge_tracked_tables() -> tuple[Table, ...]:
+    """Every table holding tenant data: each table with a ``tenant_id``
+    column, whether or not it has an FK to tenants, sorted by name."""
+    # ai: derived from the metadata, not listed, so a new tenant table is purged (and holds up the tenant row's removal) without anyone registering it.
+    return tuple(
+        sorted(
+            (
+                table
+                for table in Base.metadata.tables.values()
+                if "tenant_id" in table.columns and table.name not in _NOT_TENANT_DATA
+            ),
+            key=lambda table: table.name,
+        )
+    )
+
+
+async def tenant_data_remaining(db: AsyncSession, tenant_id: str) -> list[str]:
+    """The tables that still hold rows for the tenant (the trigger-maintained
+    ``queue_item_batches`` aside), plus ``tenant_purge_namespaces`` while a
+    recorded namespace is not yet deleted."""
+    # region ai
+    # One round trip: a UNION ALL of per-table EXISTS probes. Each binds
+    # tenant_id, which leads the primary key of every partitioned table (and
+    # prunes it to one partition) and leads an index on queue and
+    # queue_item_batches. active_queue_sessions has no tenant_id index and is
+    # scanned, which is fine: it holds one row per work unit in flight. Runs on
+    # a service session, so RLS does not apply and the predicate is the scope.
+    # endregion
+    branches = [
+        select(literal(table.name).label("table_name")).where(
+            exists().where(table.c.tenant_id == tenant_id)
+        )
+        for table in purge_tracked_tables()
+        if table.name not in _TRIGGER_MAINTAINED
+    ]
+    namespaces = models.TenantPurgeNamespace
+    branches.append(
+        select(literal(namespaces.__tablename__).label("table_name")).where(
+            exists().where(
+                namespaces.tenant_id == tenant_id, namespaces.deleted_at.is_(None)
+            )
+        )
+    )
+    return list((await db.execute(union_all(*branches))).scalars().all())
+
+
+def purge_settle_seconds() -> int:
+    """How long after a deletion request the tenant row may be removed."""
+    configured = settings.TENANT_API.PURGE_SETTLE_SECONDS
+    if configured is not None:
+        return configured
+    return settings.TENANT_API.PURGE_FENCE_TTL_SECONDS + (
+        settings.DERIVER.STALE_SESSION_TIMEOUT_MINUTES * 60
+    )
+
+
+async def list_fenced_tenant_ids(db: AsyncSession) -> set[str]:
+    """Every tenant whose deletion is requested: the API refuses them all."""
+    result = await db.execute(
+        select(models.Tenant.tenant_id).where(
+            models.Tenant.purge_requested_at.is_not(None)
+        )
+    )
+    return set(result.scalars().all())
+
+
+async def list_deleting_tenants(
+    db: AsyncSession, limit: int
+) -> list[tuple[str, datetime.datetime]]:
+    """Tenants whose deletion is requested, with when, oldest request first."""
+    result = await db.execute(
+        select(models.Tenant.tenant_id, models.Tenant.purge_requested_at)
+        .where(models.Tenant.purge_requested_at.is_not(None))
+        .order_by(models.Tenant.purge_requested_at, models.Tenant.tenant_id)
+        .limit(limit)
+    )
+    return [(str(tenant_id), requested_at) for tenant_id, requested_at in result.all()]
+
+
+def deletion_settled(requested_at: datetime.datetime) -> bool:
+    """Whether the settle window since a deletion request has passed."""
+    return datetime.datetime.now(datetime.UTC) >= requested_at + datetime.timedelta(
+        seconds=purge_settle_seconds()
+    )
+
+
+async def finish_tenant_deletion(db: AsyncSession, tenant_id: str) -> bool:
+    """Remove the tenant row if its deletion has settled and nothing remains;
+    returns whether the tenant is gone. Called by the purge reconciler last."""
+    # region ai
+    # Under the row lock, and the check is made here rather than trusted from
+    # the reconciler's own pass: a write that slipped past a stale API fence,
+    # or a work unit's last batch, may have landed after that pass. Residue
+    # means not yet, and the reconciler's next cycle deletes it. The FK refusal
+    # on the row delete is a second net for the tables that FK tenants.
+    # endregion
+    tenant = await db.get(models.Tenant, tenant_id, with_for_update=True)
+    if tenant is None:
+        return True
+    if tenant.purge_requested_at is None or not deletion_settled(
+        tenant.purge_requested_at
+    ):
+        await db.rollback()
+        return False
+    if await tenant_data_remaining(db, tenant_id):
+        await db.rollback()
+        return False
     await db.delete(tenant)
     try:
         await db.commit()
-    except IntegrityError as exc:
+    except IntegrityError:
         await db.rollback()
-        raise ConflictException(
-            f"Tenant {tenant_id} is not empty; only tenants without data can "
-            + "be deleted here"
-        ) from exc
-    # ai: the id may be registered again with another key; see tenant_namespace.
+        return False
+    # ai: this process only; see the never-reuse-an-id rule for the others.
     evict_prefix(tenant_id)
-    logger.info("Deleted tenant %s", tenant_id)
+    logger.info("Tenant %s deleted", tenant_id)
+    return True
+
+
+def live_tenant_clause(
+    tenant_id: SQLColumnExpression[str | None],
+) -> ColumnElement[bool]:
+    """Rows whose tenant is registered and not being deleted (and tenant-less rows)."""
+    # region ai
+    # The deletion fence for every path that finds work by scanning rows across
+    # tenants (the claim, and the sweeps that enqueue or sync per tenant). A
+    # deleting tenant's rows are being purged, and work found for them would
+    # re-create what the purge removes or keep its queue from emptying. A tenant
+    # with no row at all is gone: queue rows carry tenant_id with no FK, so a
+    # follow-up enqueued by a unit that outlived the purge (its heartbeat keeps
+    # its claim alive however long it runs) would otherwise be claimed for a
+    # tenant that no longer exists. Tenant-less rows (the reconciler lane, where
+    # the purge itself runs) stay eligible. The probe is a primary-key lookup.
+    # Flag-off no tenant is deleted this way, so it is a constant true.
+    # endregion
+    if not settings.MULTI_TENANT:
+        return true()
+    return or_(
+        tenant_id.is_(None),
+        select(models.Tenant.tenant_id)
+        .where(
+            models.Tenant.tenant_id == tenant_id,
+            models.Tenant.purge_requested_at.is_(None),
+        )
+        .exists(),
+    )

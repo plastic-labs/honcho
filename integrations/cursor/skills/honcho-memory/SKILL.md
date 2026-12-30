@@ -111,3 +111,5 @@ first to avoid duplicates, and confirm what you saved in one line.
 - Never store API keys or secrets in Honcho, in any field.
 - If a tool call fails with an authentication error, stop calling tools and
   run the `honcho-setup` skill instead of retrying.
+- If a tool call fails because the account is out of credits, tell the user once
+  that memory is paused, with the link from the error, then carry on without it.

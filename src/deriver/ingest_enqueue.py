@@ -10,11 +10,13 @@ first). Per session, in batches, each its own transaction:
 2. Read the session's `pending` records with their messages, without row locks.
 3. Build the same queue work the message route builds for those messages
    (`generate_queue_records`), resolving configuration and observers now, as the
-   message route's enqueue does, and insert it in work_unit_key order.
-4. Mark the records `queued`, delete any whose message no longer exists, commit.
+   message route's enqueue does. Stage a write receipt for it
+   (src/crud/write_receipt.py), then insert it in work_unit_key order.
+4. Mark the records `queued` with the receipt's id, delete any whose message
+   no longer exists, commit.
 
-Its lock order is fence, then queue, then ingest rows: the same as deletion's,
-so the two can't cycle, and holding the session fence means it never queues work
+Its lock order is fence, then receipts and queue, then ingest rows: the same as
+deletion's, so the two can't cycle, and holding the session fence means it never queues work
 for a session mid-deletion or races another enqueuer on the same session.
 """
 
@@ -40,6 +42,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src import models
 from src.config import settings
 from src.crud.ingest_fence import take_session_fences, take_workspace_fence
+from src.crud.tenant import live_tenant_clause
+from src.crud.write_receipt import stage_write_receipt
 from src.dependencies import service_db, tracked_db
 from src.deriver.enqueue import (
     generate_queue_records,
@@ -139,6 +143,7 @@ async def _enqueue_batch(
     tenant_id = models.scoped_tenant_id()
     record = models.IngestRecord
     message = models.Message
+    receipt_id: str | None = None
     rows = (
         await db.execute(
             select(
@@ -195,6 +200,14 @@ async def _enqueue_batch(
         queue_records = await _queue_records(
             db, workspace_name, session, workspace, live
         )
+        if live:
+            # One receipt per batch: the batch is the write that queues the work.
+            receipt_id = await stage_write_receipt(
+                db,
+                workspace_name=workspace_name,
+                session_id=session.id,
+                queue_records=queue_records,
+            )
         await insert_queue_records_in_transaction(db, queue_records)
 
     if live:
@@ -204,7 +217,9 @@ async def _enqueue_batch(
                 record.tenant_id == tenant_id, record.id.in_([row[0] for row in live])
             )
             .values(
-                derivation="queued", derivation_changed_at=func.statement_timestamp()
+                derivation="queued",
+                derivation_changed_at=func.statement_timestamp(),
+                receipt_id=receipt_id,
             )
         )
     if orphaned_ids:
@@ -311,6 +326,7 @@ def sweep_due_clause() -> ColumnElement[bool]:
     record = models.IngestRecord
     return and_(
         record.derivation == "pending",
+        live_tenant_clause(record.tenant_id),
         record.derivation_changed_at < now - SWEEP_MIN_AGE,
         record.derivation_changed_at >= now - SWEEP_WAKE_WINDOW,
     )
@@ -347,7 +363,11 @@ async def sweep_pending_ingest() -> SweepResult:
     key = (record.tenant_id, record.workspace_name, record.session_name)
     statement = (
         select(*key)
-        .where(record.derivation == "pending", record.derivation_changed_at < cutoff)
+        .where(
+            record.derivation == "pending",
+            record.derivation_changed_at < cutoff,
+            live_tenant_clause(record.tenant_id),
+        )
         .group_by(*key)
         .order_by(*key)
         .limit(_SWEEP_SESSIONS)

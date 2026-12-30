@@ -2,7 +2,7 @@
 Queue cleanup job.
 
 This module provides a periodic cleanup job that removes old processed queue items
-and expired write receipts.
+and expired write receipts, and erases the receipts of deleted sessions.
 """
 
 import logging
@@ -13,7 +13,7 @@ from sqlalchemy import CursorResult, delete, select
 
 from src import models
 from src.config import settings
-from src.crud.write_receipt import delete_expired_receipts
+from src.crud.write_receipt import delete_expired_receipts, erase_orphaned_receipts
 from src.dependencies import service_db
 
 logger = logging.getLogger(__name__)
@@ -96,3 +96,35 @@ async def cleanup_write_receipts() -> int:
     if deleted:
         logger.info("Write receipt cleanup deleted %d receipts", deleted)
     return deleted
+
+
+_RECEIPT_ERASE_BATCH = 1000
+
+
+async def erase_orphaned_write_receipts() -> int:
+    """Erase the write receipts of sessions that no longer exist.
+
+    Deleting a session or a workspace erases its receipts after the deletion
+    commits, best effort; this erases the ones that step left. Works through
+    them in batches, each in its own transaction, and skips a receipt another
+    transaction holds.
+
+    Returns:
+        The number of entries erased.
+    """
+    erased = 0
+    after: tuple[str, str] | None = None
+    while True:
+        async with service_db("erase_orphaned_write_receipts") as db:
+            batch, after = await erase_orphaned_receipts(
+                db, after=after, limit=_RECEIPT_ERASE_BATCH
+            )
+            await db.commit()
+        erased += batch
+        if after is None:
+            break
+    if erased:
+        logger.info(
+            "Write receipt cleanup erased %d entries of deleted sessions", erased
+        )
+    return erased

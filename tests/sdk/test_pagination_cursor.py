@@ -254,7 +254,7 @@ def _ingest_person(peer_id: str) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_ingest_people_iteration_reads_on_by_cursor(
+async def test_ingest_peers_iteration_reads_on_by_cursor(
     client_fixture: tuple[Honcho, str], monkeypatch: pytest.MonkeyPatch
 ):
     """The ingest lists are GETs; iteration repeats them with `cursor` instead of `page`."""
@@ -262,7 +262,7 @@ async def test_ingest_people_iteration_reads_on_by_cursor(
     queries: list[dict[str, Any]] = []
 
     def respond(path: str, query: dict[str, Any] | None) -> dict[str, Any]:
-        assert path.endswith("/ingest/people")
+        assert path.endswith("/ingest/peers")
         queries.append(dict(query or {}))
         if len(queries) == 1:
             return {
@@ -284,7 +284,7 @@ async def test_ingest_people_iteration_reads_on_by_cursor(
             return respond(path, query)
 
         monkeypatch.setattr(honcho_client._async_http, "get", aget)  # pyright: ignore[reportPrivateUsage]
-        page = await honcho_client.aio.ingest_people(size=2)
+        page = await honcho_client.aio.ingest_peers(size=2)
         ids = [person.peer_id async for person in page]
     else:
 
@@ -292,7 +292,7 @@ async def test_ingest_people_iteration_reads_on_by_cursor(
             return respond(path, query)
 
         monkeypatch.setattr(honcho_client._http, "get", get)  # pyright: ignore[reportPrivateUsage]
-        ids = [person.peer_id for person in honcho_client.ingest_people(size=2)]
+        ids = [person.peer_id for person in honcho_client.ingest_peers(size=2)]
 
     assert ids == ["a", "b", "c"]
     assert queries == [{"page": 1, "size": 2}, {"cursor": "c1", "size": 2}]

@@ -497,11 +497,13 @@ async def _clear_all_tables(engine: AsyncEngine) -> None:
         # The preserved tenants rows still carry per-test mutable state: a pause
         # one test set must not exclude that tenant from another test's claim,
         # and a vector_correlation_id one test set must not collide, under the
-        # key's unique index, with the same literal key in a later test.
+        # key's unique index, with the same literal key in a later test. A deletion
+        # one test requested must not leave another test seeing it pending.
         # endregion
         statement += (
             f"; UPDATE {tenants_name} "
-            + "SET derivation_paused = false, vector_correlation_id = NULL"
+            + "SET derivation_paused = false, vector_correlation_id = NULL, "
+            + "purge_requested_at = NULL"
         )
     async with engine.begin() as conn:
         await conn.exec_driver_sql(statement)
@@ -541,6 +543,19 @@ async def db_engine(worker_id: str):
     finally:
         settings.DB.CONNECTION_URI = previous_uri
         settings.DB.OWNER_CONNECTION_URI = previous_owner_uri
+
+    # Vector searches here are exact, not approximate. _clear_all_tables uses DELETE,
+    # which leaves its rows in an HNSW index until a vacuum. After a few hundred, and
+    # an autoanalyze that makes the planner choose that index, a search spends its
+    # whole candidate list on them and misses the live rows. A test would then pass
+    # or fail by what ran before it. test_pgvector_peer_liveness.py covers HNSW, in
+    # a database of its own.
+    async with engine.begin() as conn:
+        for index in (
+            "ix_documents_embedding_hnsw",
+            "ix_message_embeddings_embedding_hnsw",
+        ):
+            await conn.exec_driver_sql(f'DROP INDEX "public"."{index}"')
 
     # The app's own sessionmakers (tracked_db, workers) use this database too,
     # with the read-only one in AUTOCOMMIT as in production.

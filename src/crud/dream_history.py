@@ -18,12 +18,15 @@ from sqlalchemy import (
     CursorResult,
     Select,
     and_,
+    any_,
     delete,
     literal,
     select,
     tuple_,
     update,
 )
+from sqlalchemy import cast as sql_cast
+from sqlalchemy.dialects.postgresql import ARRAY, TEXT
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import ColumnElement, func
 
@@ -234,7 +237,12 @@ def list_runs_stmt(
 
     ``observed`` and ``observer`` narrow to one peer's runs; ``filters`` is the
     shared filter object (see ``apply_filter``), ANDed with them.
+    Runs whose observer is a scope peer are left out, even when ``observer``
+    names a scope (see ``exclude_scope_observers``).
     """
+    # Imported here: crud.peer imports crud.workspace, which imports this module.
+    from src.crud.peer import exclude_scope_observers
+
     stmt = select(models.DreamRun).where(
         models.DreamRun.tenant_id == models.scoped_tenant_id(),
         models.DreamRun.workspace_name == workspace_name,
@@ -244,6 +252,7 @@ def list_runs_stmt(
         stmt = stmt.where(models.DreamRun.observed == observed)
     if observer is not None:
         stmt = stmt.where(models.DreamRun.observer == observer)
+    stmt = exclude_scope_observers(stmt, models.DreamRun.observer, workspace_name)
     stmt = apply_filter(stmt, models.DreamRun, filters)
     return stmt.order_by(models.DreamRun.started_at.desc(), models.DreamRun.id.desc())
 
@@ -427,20 +436,39 @@ async def delete_session_history(
     )
 
 
-async def erase_conclusion_history(
+async def has_conclusion_history(
     db: AsyncSession, workspace_name: str, conclusion_id: str
-) -> int:
-    """Delete the copies history keeps of a removed conclusion. The caller commits.
+) -> bool:
+    """Whether history keeps a copy that `erase_conclusion_history` would delete."""
+    copy_id = await db.scalar(
+        select(models.DreamRunChange.id)
+        .where(
+            models.DreamRunChange.tenant_id == models.scoped_tenant_id(),
+            models.DreamRunChange.workspace_name == workspace_name,
+            models.DreamRunChange.kind == "removed",
+            models.DreamRunChange.conclusion_id == conclusion_id,
+        )
+        .limit(1)
+    )
+    return copy_id is not None
 
-    For a user-requested deletion: afterwards the conclusion reads as
-    `unavailable` everywhere history references it. Returns the copies deleted.
+
+async def erase_conclusion_history(
+    db: AsyncSession, workspace_name: str, conclusion_ids: list[str]
+) -> int:
+    """Delete the copies history keeps of removed conclusions. The caller commits.
+
+    For a user-requested deletion: afterwards the conclusions read as
+    `unavailable` everywhere history references them. Returns the copies deleted.
     """
     tenant_id = models.scoped_tenant_id()
     copies = (
         models.DreamRunChange.tenant_id == tenant_id,
         models.DreamRunChange.workspace_name == workspace_name,
         models.DreamRunChange.kind == "removed",
-        models.DreamRunChange.conclusion_id == conclusion_id,
+        # One array parameter: an IN list would hit Postgres's parameter limit.
+        models.DreamRunChange.conclusion_id
+        == any_(sql_cast(conclusion_ids, ARRAY(TEXT))),
     )
     # The copies' runs first, in id order: workspace deletion and the prune lock
     # runs before the changes that cascade from them.

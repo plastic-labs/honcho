@@ -20,6 +20,7 @@ from typing import Any, cast
 from sqlalchemy import CursorResult, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.config import settings
 from src.db import Base
 
 BACKFILL_BATCH_SIZE = 500
@@ -48,11 +49,27 @@ def _drain_batch_sql() -> str:
     # (tenant_id, id) and document_sources partitions on tenant_id.
     # Interpolates only the schema-qualified table names and a constant
     # predicate; batch_size is a bound parameter.
+    # region ai
+    # A tenant being deleted is skipped: its documents are being purged, and
+    # copying their edges would only add rows the purge must delete again.
+    # Parenthesised so the pending predicate still implies the partial index's.
+    # Flag-off nothing is deleted this way, so single-tenant SQL is unchanged.
+    # endregion
+    tenants = _qualified("tenants")
+    not_deleting = (
+        f"""AND NOT EXISTS (
+                SELECT 1 FROM {tenants} t
+                WHERE t.tenant_id = {documents}.tenant_id
+                  AND t.purge_requested_at IS NOT NULL
+            )"""
+        if settings.MULTI_TENANT
+        else ""
+    )
     return f"""
         WITH batch AS (
             SELECT tenant_id, id
             FROM {documents}
-            WHERE {_PENDING_PREDICATE}
+            WHERE ({_PENDING_PREDICATE}) {not_deleting}
             ORDER BY tenant_id, id
             LIMIT :batch_size
             FOR UPDATE SKIP LOCKED

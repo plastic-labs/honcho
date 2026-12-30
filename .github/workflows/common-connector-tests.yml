@@ -1,0 +1,60 @@
+name: Shared Connector Code Tests
+
+# connectors/common is a uv workspace member outside the root `tests/` and
+# basedpyright `include`, so neither the unit-test nor the static-analysis
+# workflow covers it. Its tests fake the downloads: no
+# server, database or token. The connectors that use it run their own suites
+# when it changes.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'connectors/common/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.python-version'
+      - '.github/workflows/common-connector-tests.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'connectors/common/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.python-version'
+      - '.github/workflows/common-connector-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: "Set up Python"
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+
+      # The root dev dependencies bring ruff and basedpyright; the package's
+      # own extra brings pytest.
+      - name: Install
+        run: uv sync --locked --all-packages --extra dev
+
+      - name: Lint
+        run: uv run ruff check connectors/common && uv run ruff format --check connectors/common
+
+      # Uses the root basedpyright configuration; CI fails on any warning.
+      - name: Type check
+        run: uv run basedpyright connectors/common
+
+      - name: Run tests
+        working-directory: connectors/common
+        run: uv run pytest

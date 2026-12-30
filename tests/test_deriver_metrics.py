@@ -196,6 +196,9 @@ class TestPoller:
         assert first_call.kwargs["observed"] == due[0].observed
         assert first_call.kwargs["dream_type"] == due[0].dream_type
         assert first_call.kwargs["session_name"] == due[0].session_name
+        # The session is for configuration; message search reads the sessions
+        # the explicit conclusions came from.
+        assert first_call.kwargs["session_scoped"] is False
 
     async def test_api_scheduler_does_not_reenqueue_from_the_cached_list(
         self, monkeypatch: pytest.MonkeyPatch

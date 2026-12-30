@@ -21,6 +21,9 @@ it saves in Honcho, so a restart, on any machine, carries on from them.
   and deletes are best effort: taken while connected, and they change stored
   records only during the dry run. One made while the follower was down isn't
   seen: a cursor over message IDs can't see changes to older messages.
+* **Attached text files** are records of their own, sent with their message, and
+  a message counts as sent only once they are too. A delete names only the
+  message, so the files' records go with it only when this run sent them.
 
 Experimental, like the rest of ingest.
 """
@@ -39,6 +42,8 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from honcho_connector_common.files import SentFiles, read_files
+
 from honcho_discord.client import DiscordClient, DiscordError
 from honcho_discord.export import Selection, SelectionError, select
 from honcho_discord.mapping import (
@@ -48,8 +53,10 @@ from honcho_discord.mapping import (
     THREAD_TYPES,
     Container,
     Json,
+    Names,
     items,
     obj,
+    shared_files,
     to_record,
 )
 
@@ -80,6 +87,8 @@ EVENTS = frozenset(
         "THREAD_LIST_SYNC",
         "CHANNEL_CREATE",
         "CHANNEL_UPDATE",
+        "GUILD_ROLE_CREATE",
+        "GUILD_ROLE_UPDATE",
     }
 )
 
@@ -89,6 +98,12 @@ def snowflake_time(snowflake: int) -> datetime.datetime:
     return datetime.datetime.fromtimestamp(
         ((snowflake >> 22) + DISCORD_EPOCH_MS) / 1000, datetime.UTC
     )
+
+
+def snowflake_at(when: datetime.datetime) -> int:
+    """The first ID Discord made at `when` (0 before Discord's epoch)."""
+    ms = int(when.timestamp() * 1000) - DISCORD_EPOCH_MS
+    return max(0, ms) << 22
 
 
 def snowflake_before(snowflake: int, span: datetime.timedelta) -> int:
@@ -288,8 +303,9 @@ class GatewayEvents:
 class _Cursor:
     at: int = 0
     """Every message up to this ID is settled; 0 before the first."""
-    pending: dict[int, bool] = field(default_factory=dict)
-    """Messages handed to the sink since, and whether each is settled."""
+    pending: dict[int, set[str]] = field(default_factory=dict)
+    """Messages handed to the sink since, and which of each one's records (its
+    own, and its files') aren't settled yet."""
     done: int = 0
     """The newest message taken off `pending` (settled, with all before it)."""
 
@@ -297,6 +313,7 @@ class _Cursor:
 @dataclass
 class FollowStats:
     records: int = 0
+    files: int = 0
     edits: int = 0
     deletes: int = 0
     skipped: Counter[str] = field(default_factory=Counter)
@@ -315,8 +332,12 @@ class Follower:
         *,
         channel_ids: Collection[str] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        start_after: int = 0,
     ) -> None:
+        """`start_after` is the message ID a channel with no saved position is
+        first read after (`--since`); a saved position always wins."""
         self.client: DiscordClient = client
+        self.start_after: int = start_after
         self.guild: str = guild_id
         self.sink: FollowSink = sink
         self.events: Events = events
@@ -329,7 +350,10 @@ class Follower:
         self._ignored: set[str] = set()
         self._members: dict[str, Json] = {}
         self._members_read: bool = False
-        self._where: dict[int, str] = {}
+        self._names: Names = Names(guild_id, channel_ids)
+        self._sent_files: SentFiles = SentFiles()
+        # The message each record handed over belongs to: its container and ID.
+        self._where: dict[str, tuple[str, int]] = {}
         # Containers whose cursor mustn't move until a catch-up has read them
         # again, with the overflow epoch that put them there.
         self._gaps: dict[str, int] = {}
@@ -504,6 +528,11 @@ class Follower:
     def _take_selection(self, selection: Selection) -> None:
         """Follow what a listing found; list again later if it was incomplete."""
         self._incomplete = dict(selection.incomplete)
+        # A live channel or role this listing doesn't have keeps its name.
+        self._names.channels.update(selection.names.channels)
+        self._names.roles.update(selection.names.roles)
+        self._names.channel_ids = selection.names.channel_ids
+        self._names.bot = selection.names.bot or self._names.bot
         if self._incomplete:
             self._rediscover_at = self.clock() + RETRY_SECONDS
         for channel in selection.channels:
@@ -549,7 +578,11 @@ class Follower:
             newest = self.client.newest_message_id(cid)
             if newest is not None:
                 cutoff = int(newest)
-                start = snowflake_before(before, self.sink.window) if before else 0
+                start = (
+                    snowflake_before(before, self.sink.window)
+                    if before
+                    else self.start_after
+                )
                 self.sink.container(f"#{container.name}")
                 for message in self.client.messages(cid, after=str(start)):
                     mid = int(message["id"])
@@ -560,7 +593,7 @@ class Follower:
                         if record is not None:
                             self.sink.context(record)
                         continue
-                    self._take(cid, mid, record)
+                    self._take(cid, mid, record, message)
                     self._keep_up()
                     if self.sink.stop.is_set():
                         return
@@ -585,6 +618,10 @@ class Follower:
         self._check_overflow()
         if self._gaps.get(cid, -1) <= epoch:
             self._gaps.pop(cid, None)
+            # Nothing at or before the starting ID is wanted, so it is a position
+            # a quiet channel keeps too; a restart without `--since` then doesn't
+            # read its whole history.
+            cursor.at = max(cursor.at, self.start_after)
         self._advance(cid)
 
     def _check_overflow(self) -> None:
@@ -634,6 +671,10 @@ class Follower:
         elif kind == "THREAD_LIST_SYNC":
             for thread in items(data.get("threads")):
                 self._container_changed({**thread, "guild_id": self.guild})
+        elif kind in ("GUILD_ROLE_CREATE", "GUILD_ROLE_UPDATE"):
+            role = obj(data.get("role"))
+            if role.get("id"):
+                self._names.add_role(role)
         else:
             self._container_changed(data)
 
@@ -644,7 +685,8 @@ class Follower:
         author, member = obj(message.get("author")), obj(message.get("member"))
         if author.get("id") and member:
             self._members[str(author["id"])] = {**member, "user": author}
-        self._take(container.id, int(message["id"]), self._record(message, container))
+        record = self._record(message, container)
+        self._take(container.id, int(message["id"]), record, message)
 
     def _edited(self, message: Json) -> None:
         # An update without an edit time is Discord adding a link preview.
@@ -668,25 +710,34 @@ class Follower:
             self.sink.record(record)
             self._handed += 1
             self.stats.edits += 1
+            kept = {file.source_id for file in shared_files(current)}
+            self._delete(self._sent_files.drop(record["source_id"], keep=kept))
+            self._take_files(record, current)
 
     def _deleted(self, channel_id: str, ids: Iterable[Any]) -> None:
         if self._container(channel_id) is None:
             return
         for message_id in ids:
+            self._delete([str(message_id), *self._sent_files.drop(str(message_id))])
+            self.stats.deletes += 1
+
+    def _delete(self, source_ids: Iterable[str]) -> None:
+        for source_id in source_ids:
             self.sink.record(
                 {
                     "op": "delete",
                     "source": SOURCE,
                     "source_instance": self.guild,
-                    "source_id": str(message_id),
+                    "source_id": source_id,
                 }
             )
             self._handed += 1
-            self.stats.deletes += 1
 
     def _container_changed(self, channel: Json) -> None:
         """A channel or thread was created, renamed or joined."""
         cid = str(channel.get("id"))
+        if channel.get("id"):
+            self._names.add_channel(channel)
         if cid in self.containers:
             self.containers[cid] = Container.from_channel(channel)
             return
@@ -714,6 +765,8 @@ class Follower:
             self._lookups[channel_id] = self.clock() + RETRY_SECONDS
             return None
         self._lookups.pop(channel_id, None)
+        if channel is not None:
+            self._names.add_channel(channel)
         if channel is None:
             self._ignored.add(channel_id)
             return None
@@ -771,42 +824,62 @@ class Follower:
 
     def _record(self, message: Json, container: Container) -> dict[str, Any] | None:
         try:
-            return to_record(message, container, self.guild, self._members)
+            return to_record(message, container, self.guild, self._members, self._names)
         except (KeyError, TypeError, ValueError) as error:
             logger.warning(
                 "Skipping a malformed message in #%s: %r", container.name, error
             )
             return None
 
-    def _take(self, cid: str, mid: int, record: dict[str, Any] | None) -> None:
-        """Hand a new message's record to the sink, and track it for the cursor."""
+    def _take(
+        self, cid: str, mid: int, record: dict[str, Any] | None, message: Json
+    ) -> None:
+        """Hand a new message's records to the sink, and track them for the cursor."""
         if record is None:
             self.stats.skipped["system_or_empty"] += 1
-            self._track(cid, mid, settled=True)
+            self._track(cid, mid, [])
             return
         self.sink.container(f"#{self.containers[cid].name}")
         self.sink.record(record)
         self._handed += 1
         self.stats.records += 1
-        self._track(cid, mid)
+        self._track(cid, mid, [record["source_id"], *self._take_files(record, message)])
+
+    def _take_files(self, record: dict[str, Any], message: Json) -> list[str]:
+        """Hand over the records of a message's text files that weren't yet;
+        their source IDs."""
+        message_id = str(record["source_id"])
+        new = self._sent_files.unsent(message_id, shared_files(message))
+        files = read_files(record, new, self.client.file)
+        self._sent_files.add(message_id, files)
+        records = [r for found in files.values() for r in found]
+        for file_record in records:
+            self.sink.record(file_record)
+        self._handed += len(records)
+        self.stats.files += len(files)
+        return [str(r["source_id"]) for r in records]
 
     def _cursor(self, cid: str) -> _Cursor:
         return self.cursors.setdefault(cid, _Cursor())
 
-    def _track(self, cid: str, mid: int, *, settled: bool = False) -> None:
+    def _track(self, cid: str, mid: int, source_ids: Collection[str]) -> None:
+        """Wait for a message's records to settle; one without any already is."""
         cursor = self._cursor(cid)
         if mid <= cursor.at:
             return  # sent again: ingest takes it as a duplicate
-        cursor.pending[mid] = settled or cursor.pending.get(mid, False)
-        self._where[mid] = cid
+        waiting = cursor.pending.get(mid)
+        if waiting is not None and not waiting:
+            return  # settled already
+        cursor.pending[mid] = {*(waiting or ()), *source_ids}
+        for source_id in source_ids:
+            self._where[source_id] = (cid, mid)
 
     def _advance(self, cid: str) -> None:
         cursor = self._cursor(cid)
         for mid in sorted(cursor.pending):
-            if not cursor.pending[mid]:
+            if cursor.pending[mid]:
                 break
             del cursor.pending[mid]
-            self._where.pop(mid, None)
             cursor.done = max(cursor.done, mid)
         if cid in self._gaps:
             return
@@ -841,11 +914,12 @@ class Follower:
         flushed = self.sink.flush(live=not self._catching_up)
         touched: set[str] = set()
         for key in flushed.settled - flushed.held:
-            if not key.isdigit():
+            where = self._where.pop(key, None)
+            if where is None:
                 continue
-            cid = self._where.get(int(key))
-            if cid is not None and int(key) in self.cursors[cid].pending:
-                self.cursors[cid].pending[int(key)] = True
+            cid, mid = where
+            if waiting := self.cursors[cid].pending.get(mid):
+                waiting.discard(key)
                 touched.add(cid)
         for cid in touched:
             self._advance(cid)

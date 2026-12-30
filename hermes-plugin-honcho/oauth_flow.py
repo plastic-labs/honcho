@@ -16,10 +16,10 @@ import os
 import secrets
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from typing import Callable
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from . import oauth
@@ -45,6 +45,7 @@ _LOCAL_TOKEN_URL = "http://localhost:8000/oauth/token"
 # grant identity to refresh — no clientId/refresh-token desync.
 _DEFAULT_CLIENT_ID = "hermes-agent"
 
+
 def _display_config_path(path: object) -> str:
     """Home-relative display string for the consent screen (never the write path); outside ``$HOME``, the bare name."""
     p = Path(str(path))
@@ -52,6 +53,7 @@ def _display_config_path(path: object) -> str:
         return "~/" + str(p.relative_to(Path.home()))
     except ValueError:
         return p.name
+
 
 @dataclass(frozen=True)
 class OAuthEndpoints:
@@ -63,7 +65,10 @@ class OAuthEndpoints:
     scope: str
     device_authorization_url: str = ""  # API /oauth/device_authorization
 
-def resolve_endpoints(environment: str | None = None, base_url: str | None = None) -> OAuthEndpoints:
+
+def resolve_endpoints(
+    environment: str | None = None, base_url: str | None = None
+) -> OAuthEndpoints:
     """Resolve OAuth endpoints, zero-config by default: the host's honcho ``environment`` picks cloud vs
     localhost, a self-hosted ``base_url`` derives the token endpoint from the API host, env vars override all."""
     if environment is None or base_url is None:
@@ -74,69 +79,120 @@ def resolve_endpoints(environment: str | None = None, base_url: str | None = Non
         except Exception:
             environment = environment or "production"
 
-    is_loopback = bool(base_url) and any(h in base_url for h in ("localhost", "127.0.0.1", "::1"))
+    is_loopback = bool(base_url) and any(
+        h in base_url for h in ("localhost", "127.0.0.1", "::1")
+    )
     is_local = (environment or "").lower() == "local" or is_loopback
     default_token = _LOCAL_TOKEN_URL if is_local else _CLOUD_TOKEN_URL
     if base_url and not is_local:  # self-hosted API: token rides the same host
         default_token = f"{base_url.rstrip('/')}/oauth/token"
-    dashboard = os.environ.get("HONCHO_OAUTH_DASHBOARD", _LOCAL_DASHBOARD if is_local else _CLOUD_DASHBOARD).rstrip("/")
+    dashboard = os.environ.get(
+        "HONCHO_OAUTH_DASHBOARD", _LOCAL_DASHBOARD if is_local else _CLOUD_DASHBOARD
+    ).rstrip("/")
     token_url = os.environ.get("HONCHO_OAUTH_TOKEN_URL", default_token)
     default_device = f"{token_url.rsplit('/', 1)[0]}/device_authorization"  # rides the token endpoint's origin
     return OAuthEndpoints(
-        authorize_url=os.environ.get("HONCHO_OAUTH_AUTHORIZE_URL", f"{dashboard}/authorize"),
+        authorize_url=os.environ.get(
+            "HONCHO_OAUTH_AUTHORIZE_URL", f"{dashboard}/authorize"
+        ),
         token_url=token_url,
         client_id=os.environ.get("HONCHO_OAUTH_CLIENT_ID", _DEFAULT_CLIENT_ID),
         scope=os.environ.get("HONCHO_OAUTH_SCOPE", "write"),
-        device_authorization_url=os.environ.get("HONCHO_OAUTH_DEVICE_AUTH_URL", default_device),
+        device_authorization_url=os.environ.get(
+            "HONCHO_OAUTH_DEVICE_AUTH_URL", default_device
+        ),
     )
 
-_pending: dict[str, tuple[str, str, float]] = {}  # state -> (verifier, redirect_uri, created_at)
+
+_pending: dict[
+    str, tuple[str, str, float]
+] = {}  # state -> (verifier, redirect_uri, created_at)
 _pending_lock = threading.Lock()
 
+
 def begin_authorization(
-    endpoints: OAuthEndpoints, redirect_uri: str = LOOPBACK_REDIRECT_URI, *,
-    source: str | None = None, config_path: str | None = None, now: float | None = None,
+    endpoints: OAuthEndpoints,
+    redirect_uri: str = LOOPBACK_REDIRECT_URI,
+    *,
+    source: str | None = None,
+    config_path: str | None = None,
+    now: float | None = None,
 ) -> tuple[str, str]:
     """Start an authorization: return ``(authorize_url, state)`` and stash PKCE. ``source`` tags the initiating
     surface for consent branding; ``config_path`` is the home-relative *display* string (the real write path
     goes to ``complete_authorization``)."""
     now = time.time() if now is None else now
     verifier = secrets.token_urlsafe(64)  # PKCE: S256 challenge of a fresh verifier
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+        .rstrip(b"=")
+        .decode()
+    )
     state = secrets.token_urlsafe(32)
     with _pending_lock:
-        for stale in [s for s, p in _pending.items() if now - p[2] > _PENDING_TTL_SECONDS]:
+        for stale in [
+            s for s, p in _pending.items() if now - p[2] > _PENDING_TTL_SECONDS
+        ]:
             _pending.pop(stale, None)
         _pending[state] = (verifier, redirect_uri, now)
     params = {
-        "client_id": endpoints.client_id, "redirect_uri": redirect_uri, "scope": endpoints.scope,
-        "code_challenge": challenge, "code_challenge_method": "S256", "response_type": "code", "state": state,
+        "client_id": endpoints.client_id,
+        "redirect_uri": redirect_uri,
+        "scope": endpoints.scope,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "response_type": "code",
+        "state": state,
     }
-    params.update({k: v for k, v in (("source", source), ("config_path", config_path)) if v})
+    params.update(
+        {k: v for k, v in (("source", source), ("config_path", config_path)) if v}
+    )
     # HONCHO_OAUTH_AUTHORIZE_URL may already carry a query; extend it rather than starting a second one.
     sep = "&" if "?" in endpoints.authorize_url else "?"
     # Authorization servers ignore parameters they don't recognize (RFC 6749 §3.1); the dashboard's
     # analytics reads these so a sign-in that starts in Hermes is attributed to Hermes.
-    return attribution_url(f"{endpoints.authorize_url}{sep}{urlencode(params)}", "oauth"), state
+    return attribution_url(
+        f"{endpoints.authorize_url}{sep}{urlencode(params)}", "oauth"
+    ), state
+
 
 def _install(
-    endpoints: OAuthEndpoints, grant: dict, *, path: Path | None, host: str | None,
-    apply_config: bool, now: float | None, kind: str,
+    endpoints: OAuthEndpoints,
+    grant: dict,
+    *,
+    path: Path | None,
+    host: str | None,
+    apply_config: bool,
+    now: float | None,
+    kind: str,
 ) -> oauth.OAuthCredential:
     """Persist ``grant`` for the target host; drop the cached client so the next acquisition uses the new token."""
     target_host = host or resolve_active_host()
     cred = oauth.install_grant(
-        path or resolve_config_path(), target_host, grant,
-        client_id=endpoints.client_id, token_endpoint=endpoints.token_url, apply_config=apply_config, now=now,
+        path or resolve_config_path(),
+        target_host,
+        grant,
+        client_id=endpoints.client_id,
+        token_endpoint=endpoints.token_url,
+        apply_config=apply_config,
+        now=now,
     )
     from .client import reset_honcho_client
+
     reset_honcho_client()
     logger.info("Honcho OAuth %sgrant installed for host %s", kind, target_host)
     return cred
 
+
 def complete_authorization(
-    endpoints: OAuthEndpoints, code: str, state: str, *,
-    config_path: Path | None = None, host: str | None = None, apply_config: bool = True, now: float | None = None,
+    endpoints: OAuthEndpoints,
+    code: str,
+    state: str,
+    *,
+    config_path: Path | None = None,
+    host: str | None = None,
+    apply_config: bool = True,
+    now: float | None = None,
 ) -> oauth.OAuthCredential:
     """Exchange ``code`` for a grant and persist it. Raises on bad state/exchange. ``apply_config=False``
     stores tokens only (CLI path: settings stay wizard-owned)."""
@@ -145,10 +201,26 @@ def complete_authorization(
     if pending is None:
         raise ValueError("unknown or expired authorization state")
     verifier, redirect_uri, _ = pending
-    form = {"grant_type": "authorization_code", "client_id": endpoints.client_id, "code": code,
-            "redirect_uri": redirect_uri, "code_verifier": verifier}
-    _, grant = oauth._http_json("POST", endpoints.token_url, timeout=oauth._REFRESH_TIMEOUT_SECONDS, data=form)
-    return _install(endpoints, grant, path=config_path, host=host, apply_config=apply_config, now=now, kind="")
+    form = {
+        "grant_type": "authorization_code",
+        "client_id": endpoints.client_id,
+        "code": code,
+        "redirect_uri": redirect_uri,
+        "code_verifier": verifier,
+    }
+    _, grant = oauth._http_json(
+        "POST", endpoints.token_url, timeout=oauth._REFRESH_TIMEOUT_SECONDS, data=form
+    )
+    return _install(
+        endpoints,
+        grant,
+        path=config_path,
+        host=host,
+        apply_config=apply_config,
+        now=now,
+        kind="",
+    )
+
 
 _CALLBACK_PAGE = (
     "<!doctype html><meta charset=utf-8><title>{title}</title>"
@@ -156,11 +228,14 @@ _CALLBACK_PAGE = (
     "display:flex;align-items:center;justify-content:center;height:100vh;margin:0'><div>{body}</div>"
 )
 _CALLBACK_HTML = _CALLBACK_PAGE.format(
-    title="Honcho connected", body="Connected to Honcho. You can close this tab and return to Hermes."
+    title="Honcho connected",
+    body="Connected to Honcho. You can close this tab and return to Hermes.",
 ).encode()
 _CALLBACK_ERROR_HTML = _CALLBACK_PAGE.format(  # ``{error}`` is filled per request
-    title="Honcho sign-in failed", body="Sign-in was not completed ({error}). You can close this tab and re-run setup."
+    title="Honcho sign-in failed",
+    body="Sign-in was not completed ({error}). You can close this tab and re-run setup.",
 )
+
 
 def _bind_loopback_server() -> tuple[HTTPServer, dict[str, str]]:
     """Bind the one-shot callback server, returning it and its capture dict. Prefers :8765, else an
@@ -181,7 +256,11 @@ def _bind_loopback_server() -> tuple[HTTPServer, dict[str, str]]:
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
             error = captured["error"]
-            self.wfile.write(_CALLBACK_ERROR_HTML.format(error=html.escape(error)).encode() if error else _CALLBACK_HTML)
+            self.wfile.write(
+                _CALLBACK_ERROR_HTML.format(error=html.escape(error)).encode()
+                if error
+                else _CALLBACK_HTML
+            )
 
         def log_message(self, *args):  # silence stdlib request logging
             return
@@ -191,7 +270,10 @@ def _bind_loopback_server() -> tuple[HTTPServer, dict[str, str]]:
     except OSError:
         return HTTPServer((LOOPBACK_HOST, 0), _Handler), captured
 
-def capture_loopback_code(server: HTTPServer, captured: dict[str, str], *, timeout: float = 300.0) -> tuple[str, str]:
+
+def capture_loopback_code(
+    server: HTTPServer, captured: dict[str, str], *, timeout: float = 300.0
+) -> tuple[str, str]:
     """Serve ``/callback`` until our code lands; return ``(code, state)``. Loops so a stray probe to another
     path doesn't end the wait; raises ``TimeoutError`` if nothing arrives within ``timeout``."""
     server.timeout = timeout
@@ -204,14 +286,22 @@ def capture_loopback_code(server: HTTPServer, captured: dict[str, str], *, timeo
 
     if error := captured.get("error"):
         detail = captured.get("error_description")
-        raise ValueError(f"authorization denied: {error}{f' ({detail})' if detail else ''}")
+        raise ValueError(
+            f"authorization denied: {error}{f' ({detail})' if detail else ''}"
+        )
     if "code" not in captured:
         raise TimeoutError("no OAuth callback received before timeout")
     return captured["code"], captured.get("state", "")
 
+
 def authorize_via_loopback(
-    *, config_path: Path | None = None, host: str | None = None, source: str | None = None,
-    apply_config: bool = True, open_url: Callable[[str], None] | None = None, timeout: float = 300.0,
+    *,
+    config_path: Path | None = None,
+    host: str | None = None,
+    source: str | None = None,
+    apply_config: bool = True,
+    open_url: Callable[[str], None] | None = None,
+    timeout: float = 300.0,
 ) -> oauth.OAuthCredential:
     """Full loopback flow: open browser → capture code → exchange → persist. ``open_url`` (default: system
     browser) always receives the authorize URL, so a CLI caller can print it for browserless setups."""
@@ -220,18 +310,26 @@ def authorize_via_loopback(
     redirect_uri = f"http://{LOOPBACK_HOST}:{server.server_address[1]}/callback"
     endpoints = resolve_endpoints()
     path = config_path or resolve_config_path()
-    authorize_url, state = begin_authorization(endpoints, redirect_uri, source=source,
-                                               config_path=_display_config_path(path))
+    authorize_url, state = begin_authorization(
+        endpoints, redirect_uri, source=source, config_path=_display_config_path(path)
+    )
     if open_url is None:
         import webbrowser
+
         open_url = webbrowser.open
     # Socket is already bound, so a fast redirect can't beat the browser thread.
     threading.Thread(target=lambda: open_url(authorize_url), daemon=True).start()
     code, returned_state = capture_loopback_code(server, captured, timeout=timeout)
     if returned_state != state:
         raise ValueError("OAuth state mismatch — possible CSRF, aborting")
-    return complete_authorization(endpoints, code, returned_state, config_path=path, host=host,
-                                  apply_config=apply_config)
+    return complete_authorization(
+        endpoints,
+        code,
+        returned_state,
+        config_path=path,
+        host=host,
+        apply_config=apply_config,
+    )
 
 
 # — Device authorization grant (RFC 8628), for headless / remote-VM clients —
@@ -243,6 +341,7 @@ _POLL_INTERVAL_CAP = 60
 # RFC 8414 metadata; advertising the device grant marks a host as device-login capable.
 _AS_METADATA_PATH = "/.well-known/oauth-authorization-server"
 
+
 class DeviceFlowError(RuntimeError):
     """A device-flow request failed. ``error`` is the RFC error code when known."""
 
@@ -250,17 +349,25 @@ class DeviceFlowError(RuntimeError):
         self.error, self.description = error, description
         super().__init__(f"{error}: {description}" if description else error)
 
+
 class AccessDenied(DeviceFlowError):
     """The user denied the authorization request."""
+
 
 class DeviceCodeExpired(DeviceFlowError):
     """The device code expired before the user approved it."""
 
+
 class AuthorizationTimeout(DeviceFlowError):
     """Polling ran past the device code's lifetime with no decision."""
 
+
 # Terminal server outcomes for a device-token poll (RFC 8628 §3.5).
-_DEVICE_POLL_ERRORS = {"access_denied": AccessDenied, "expired_token": DeviceCodeExpired}
+_DEVICE_POLL_ERRORS = {
+    "access_denied": AccessDenied,
+    "expired_token": DeviceCodeExpired,
+}
+
 
 @dataclass(frozen=True)
 class DeviceCode:
@@ -273,80 +380,130 @@ class DeviceCode:
     expires_in: int
     interval: int
 
+
 def supports_device_login(endpoints: OAuthEndpoints, *, timeout: float = 5.0) -> bool:
     """Whether the host advertises the device grant in its RFC 8414 metadata. Fails closed on any error."""
     origin = endpoints.token_url.rsplit("/oauth/", 1)[0]
     try:
-        body = oauth._http_json("GET", f"{origin}{_AS_METADATA_PATH}", timeout=timeout)[1]
+        body = oauth._http_json("GET", f"{origin}{_AS_METADATA_PATH}", timeout=timeout)[
+            1
+        ]
     except Exception:
         return False
     grants = body.get("grant_types_supported") if isinstance(body, dict) else None
     return isinstance(grants, list) and DEVICE_GRANT_TYPE in grants
 
-def request_device_code(endpoints: OAuthEndpoints, *, source: str | None = None) -> DeviceCode:
+
+def request_device_code(
+    endpoints: OAuthEndpoints, *, source: str | None = None
+) -> DeviceCode:
     """Request a device + user code pair (RFC 8628 §3.1)."""
     if not endpoints.device_authorization_url:
         raise ValueError("no device authorization endpoint resolved")
-    data = {"client_id": endpoints.client_id, "scope": endpoints.scope, **({"source": source} if source else {})}
+    data = {
+        "client_id": endpoints.client_id,
+        "scope": endpoints.scope,
+        **({"source": source} if source else {}),
+    }
     url = endpoints.device_authorization_url
-    status, body = oauth._http_post_form_status(url, data, oauth._REFRESH_TIMEOUT_SECONDS)
+    status, body = oauth._http_post_form_status(
+        url, data, oauth._REFRESH_TIMEOUT_SECONDS
+    )
     if status != 200:
-        raise DeviceFlowError(str(body.get("error") or f"http_{status}"), body.get("error_description"))
+        raise DeviceFlowError(
+            str(body.get("error") or f"http_{status}"), body.get("error_description")
+        )
     try:
         uri = body["verification_uri"]
         return DeviceCode(
-            device_code=body["device_code"], user_code=body["user_code"], verification_uri=uri,
+            device_code=body["device_code"],
+            user_code=body["user_code"],
+            verification_uri=uri,
             verification_uri_complete=attribution_url(
-                body.get("verification_uri_complete", f"{uri}?user_code={body['user_code']}"), "device"),
-            expires_in=int(body["expires_in"]), interval=int(body.get("interval", 5)),  # §3.2: default 5s
+                body.get(
+                    "verification_uri_complete", f"{uri}?user_code={body['user_code']}"
+                ),
+                "device",
+            ),
+            expires_in=int(body["expires_in"]),
+            interval=int(body.get("interval", 5)),  # §3.2: default 5s
         )
     except (KeyError, TypeError, ValueError) as e:
-        raise DeviceFlowError("invalid_response", f"malformed device authorization response: {e}") from e
+        raise DeviceFlowError(
+            "invalid_response", f"malformed device authorization response: {e}"
+        ) from e
+
 
 def poll_for_token(
-    endpoints: OAuthEndpoints, device: DeviceCode, *, on_poll: Callable[[], None] | None = None,
-    sleep: Callable[[float], None] = time.sleep, monotonic: Callable[[], float] = time.monotonic,
+    endpoints: OAuthEndpoints,
+    device: DeviceCode,
+    *,
+    on_poll: Callable[[], None] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> dict[str, object]:
     """Poll the token endpoint until approved (RFC 8628 §3.4/§3.5). Sleeps ``interval`` before each poll,
     bumping it on ``slow_down``. Raises ``AccessDenied`` / ``DeviceCodeExpired`` on terminal outcomes and
     ``AuthorizationTimeout`` when ``expires_in`` elapses with no decision."""
     import httpx
 
-    form = {"grant_type": DEVICE_GRANT_TYPE, "device_code": device.device_code, "client_id": endpoints.client_id}
+    form = {
+        "grant_type": DEVICE_GRANT_TYPE,
+        "device_code": device.device_code,
+        "client_id": endpoints.client_id,
+    }
     interval = max(1, min(device.interval, _POLL_INTERVAL_CAP))
     deadline = monotonic() + max(1, device.expires_in)
     while True:
         if monotonic() + interval >= deadline:
-            raise AuthorizationTimeout("expired_token", "timed out waiting for approval")
+            raise AuthorizationTimeout(
+                "expired_token", "timed out waiting for approval"
+            )
         sleep(interval)
         if on_poll:
             on_poll()
         try:
-            status, body = oauth._http_post_form_status(endpoints.token_url, form, oauth._REFRESH_TIMEOUT_SECONDS)
-        except httpx.TransportError as e:  # a network blip mid-poll shouldn't kill a 10-minute wait
+            status, body = oauth._http_post_form_status(
+                endpoints.token_url, form, oauth._REFRESH_TIMEOUT_SECONDS
+            )
+        except (
+            httpx.TransportError
+        ) as e:  # a network blip mid-poll shouldn't kill a 10-minute wait
             logger.debug("device token poll transport error, retrying: %s", e)
             continue
 
         if status == 200:
             if not body.get("access_token"):
-                raise DeviceFlowError("invalid_response", "token response missing access_token")
+                raise DeviceFlowError(
+                    "invalid_response", "token response missing access_token"
+                )
             return body
         error = str(body.get("error") or f"http_{status}")
         if error == "slow_down":
             interval = min(interval + _SLOW_DOWN_STEP, _POLL_INTERVAL_CAP)
         elif error != "authorization_pending":
-            raise _DEVICE_POLL_ERRORS.get(error, DeviceFlowError)(error, body.get("error_description"))
+            raise _DEVICE_POLL_ERRORS.get(error, DeviceFlowError)(
+                error, body.get("error_description")
+            )
+
 
 def authorize_via_device_code(
-    *, config_path: Path | None = None, host: str | None = None, source: str | None = None,
-    apply_config: bool = True, display: Callable[[DeviceCode], None] | None = None,
-    open_url: Callable[[str], None] | None = None, on_poll: Callable[[], None] | None = None,
+    *,
+    config_path: Path | None = None,
+    host: str | None = None,
+    source: str | None = None,
+    apply_config: bool = True,
+    display: Callable[[DeviceCode], None] | None = None,
+    open_url: Callable[[str], None] | None = None,
+    on_poll: Callable[[], None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> oauth.OAuthCredential:
     """Full device flow: request codes → show user code → poll → persist. ``open_url`` (if given) receives
     ``verification_uri_complete``; no default browser open, since the approving browser may be on another machine."""
     endpoints = resolve_endpoints()
-    path = config_path or resolve_config_path()  # resolve NOW so a later ambient lookup can't drift
+    path = (
+        config_path or resolve_config_path()
+    )  # resolve NOW so a later ambient lookup can't drift
     target_host = host or resolve_active_host()
 
     device = request_device_code(endpoints, source=source)
@@ -355,17 +512,26 @@ def authorize_via_device_code(
     if open_url:
         open_url(device.verification_uri_complete)
     grant = poll_for_token(endpoints, device, on_poll=on_poll, sleep=sleep)
-    return _install(endpoints, grant, path=path, host=target_host, apply_config=apply_config, now=None,
-                    kind="device ")
+    return _install(
+        endpoints,
+        grant,
+        path=path,
+        host=target_host,
+        apply_config=apply_config,
+        now=None,
+        kind="device ",
+    )
 
 
 # — Background launcher + status, for the desktop "Connect" button — the flow
 # blocks on a browser round-trip, so web_server runs it in a thread and the UI polls.
 
+
 @dataclass
 class FlowStatus:
     state: str = "idle"  # idle | pending | connected | error
     detail: str = ""
+
 
 _status = FlowStatus()
 _status_lock = threading.Lock()
@@ -385,20 +551,30 @@ def _flow_target() -> tuple[str, str] | None:
     return str(resolve_config_path()), resolve_active_host()
 
 
-def _flow_state(target: tuple[str, str] | None) -> tuple[FlowStatus, threading.Thread | None]:
+def _flow_state(
+    target: tuple[str, str] | None,
+) -> tuple[FlowStatus, threading.Thread | None]:
     if target is None:
         return _status, _flow_thread
     return _flows_by_target.setdefault(target, (FlowStatus(), None))
+
 
 def _detect_connection() -> tuple[bool, str | None]:
     """Report whether a credential is already stored: 'oauth', 'apikey', or none."""
     try:
         cfg = HonchoClientConfig.from_global_config()
         block = (cfg.raw.get("hosts") or {}).get(cfg.host) or {}
-        auth = "oauth" if oauth.OAuthCredential.from_host_block(block) is not None else "apikey" if cfg.api_key else None
+        auth = (
+            "oauth"
+            if oauth.OAuthCredential.from_host_block(block) is not None
+            else "apikey"
+            if cfg.api_key
+            else None
+        )
     except Exception:
         auth = None
     return auth is not None, auth
+
 
 def get_flow_status() -> dict[str, object]:
     status, _thread = _flow_state(_flow_target())
@@ -407,12 +583,17 @@ def get_flow_status() -> dict[str, object]:
     connected, auth = _detect_connection()
     return {"state": state, "detail": detail, "connected": connected, "auth": auth}
 
+
 def _set_status(status: FlowStatus, state: str, detail: str = "") -> None:
     with _status_lock:
         status.state, status.detail = state, detail
 
+
 def start_loopback_flow_background(
-    *, config_path: Path | None = None, host: str | None = None, source: str = "hermes-desktop",
+    *,
+    config_path: Path | None = None,
+    host: str | None = None,
+    source: str = "hermes-desktop",
     timeout: float = 300.0,
 ) -> dict[str, str]:
     """Launch the loopback flow in a daemon thread; returns the initial status.
@@ -430,7 +611,9 @@ def start_loopback_flow_background(
 
     def _run() -> None:
         try:
-            authorize_via_loopback(config_path=config_path, host=host, source=source, timeout=timeout)
+            authorize_via_loopback(
+                config_path=config_path, host=host, source=source, timeout=timeout
+            )
             _set_status(status, "connected", "Honcho connected")
         except Exception as exc:
             logger.warning("Honcho OAuth loopback flow failed: %s", exc)

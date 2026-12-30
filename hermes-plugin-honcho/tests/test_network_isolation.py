@@ -12,7 +12,6 @@ import time
 from unittest.mock import MagicMock
 
 import pytest
-
 from hermes_plugin_honcho import session as session_module
 from hermes_plugin_honcho.client import HonchoClientConfig
 from hermes_plugin_honcho.session import HonchoSession, HonchoSessionManager
@@ -64,11 +63,17 @@ class TestAmbientProductionConfig:
         requests - hygiene (factory injection) keeps the suite green."""
         home = tmp_path / "hermes-home"
         home.mkdir()
-        (home / "honcho.json").write_text(json.dumps({
-            "baseUrl": "http://localhost:8000",
-            "workspace": "iris_curated_v1",
-            "hosts": {"hermes": {"apiKey": "live-looking-key", "saveMessages": True}},
-        }))
+        (home / "honcho.json").write_text(
+            json.dumps(
+                {
+                    "baseUrl": "http://localhost:8000",
+                    "workspace": "iris_curated_v1",
+                    "hosts": {
+                        "hermes": {"apiKey": "live-looking-key", "saveMessages": True}
+                    },
+                }
+            )
+        )
         monkeypatch.setenv("HERMES_HOME", str(home))
         fake = MagicMock()
         monkeypatch.setattr(session_module, "get_honcho_client", lambda *a, **k: fake)
@@ -104,5 +109,6 @@ class TestThreadCleanup:
         mgr.shutdown()
         assert mgr._async_queue.empty()
         assert not any(
-            t.name == "honcho-async-writer" and t.is_alive() for t in threading.enumerate()
+            t.name == "honcho-async-writer" and t.is_alive()
+            for t in threading.enumerate()
         )

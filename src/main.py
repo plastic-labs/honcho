@@ -217,7 +217,7 @@ app = FastAPI(
     contact={
         "name": "Plastic Labs",
         "url": "https://honcho.dev",
-        "email": "hello@plasticlabs.ai",
+        "email": "support@honcho.dev",
     },
     license_info={
         # The 3.1 License Object treats `identifier` and `url` as mutually
@@ -227,12 +227,22 @@ app = FastAPI(
     },
 )
 
+# A browser on another origin can read a response header only if it is named here
+EXPOSED_HEADERS = [
+    "ETag",
+    "Graph-Conclusions",
+    "Graph-Created-First",
+    "Graph-Created-Last",
+    "Retry-After",
+]
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=EXPOSED_HEADERS,
 )
 
 

@@ -32,22 +32,34 @@ describe('telemetryHeaders', () => {
   })
 
   test('strips separators that would break parsing', () => {
-    expect(telemetryHeaders({ host: 'a b;(c)/d', hostVersion: '1\r\n2', platform: 'darwin' })).toEqual({
+    expect(
+      telemetryHeaders({
+        host: 'a b;(c)/d',
+        hostVersion: '1\r\n2',
+        platform: 'darwin',
+      })
+    ).toEqual({
       [HEADER_HOST]: 'a-b-c-d/1-2 (darwin)',
     })
   })
 
   test('extra headers win, blanks are dropped', () => {
-    const headers = telemetryHeaders({ plugin: 'harness-honcho' }, {
-      [HEADER_PLUGIN]: 'override',
-      'X-Empty': '  ',
-    })
+    const headers = telemetryHeaders(
+      { plugin: 'harness-honcho' },
+      {
+        [HEADER_PLUGIN]: 'override',
+        'X-Empty': '  ',
+      }
+    )
     expect(headers).toEqual({ [HEADER_PLUGIN]: 'override' })
   })
 })
 
 test('setTelemetryHeaders updates only the named fields in place', () => {
-  const headers = telemetryHeaders({ plugin: 'harness-honcho', pluginVersion: '0.1.2' })
+  const headers = telemetryHeaders({
+    plugin: 'harness-honcho',
+    pluginVersion: '0.1.2',
+  })
   expect(setTelemetryHeaders(headers, { model: 'claude-opus-4' })).toBe(headers)
   expect(headers).toEqual({
     [HEADER_PLUGIN]: 'harness-honcho/0.1.2',

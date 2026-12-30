@@ -206,6 +206,14 @@ def test_api_init_materializes_event_type_children():
 
 
 @pytest.mark.usefixtures("metrics_enabled")
+def test_a_graph_request_refused_as_busy_is_counted():
+    prometheus_metrics.initialize_bounded_metrics(instance_type="api")
+    prometheus_metrics.record_graph_busy()
+    prometheus_metrics.record_graph_busy()
+    assert sample("graph_busy_total") == 2.0
+
+
+@pytest.mark.usefixtures("metrics_enabled")
 def test_api_init_materializes_dialectic_and_embed():
     prometheus_metrics.initialize_bounded_metrics(instance_type="api")
     for token_type in TokenTypes:
@@ -220,6 +228,7 @@ def test_api_init_materializes_dialectic_and_embed():
                 is not None
             )
     assert sample("embed_now_tasks_shed_total") is not None
+    assert sample("graph_busy_total") == 0.0
     assert sample("embed_now_tasks_in_flight") == 0.0  # gauge, explicit .set(0)
     for gauge in _API_DERIVER_METRIC_GAUGES:
         assert sample(gauge) == 0.0, f"{gauge} was not zero-initialized"
@@ -399,6 +408,7 @@ def test_deriver_init_does_not_touch_api_counters():
     assert before == after
     # the API-process embed_now counters are equally off-limits
     assert sample("embed_now_tasks_shed_total") is None
+    assert sample("graph_busy_total") is None
     assert sample("embed_now_tasks_in_flight") is None
     # so are the deriver-work gauges: the deriver never measures its own backlog
     for gauge in _API_DERIVER_METRIC_GAUGES:

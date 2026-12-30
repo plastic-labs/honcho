@@ -9,6 +9,12 @@ This package versions independently of the Honcho API, `@honcho-ai/sdk`, and hos
 
 ## [Unreleased]
 
+### Added
+
+- Folder config: a project or agent folder can hold its own `.honcho/config.json`, as claude-honcho, codex-honcho and opencode-honcho already read. `loadLocalConfig(cwd, { host, fields? })` finds the nearest one and reads this plugin's settings from it; `fields` limits what a plugin accepts. Pass the result as `local` to `resolveConfig`, `loadConfig`, `pickCredential` and `ensureFreshCredential`. `HONCHO_*` env still wins. A folder can turn memory off but not on, and a server that only the folder names is sent that file's `apiKey` or nothing. The file is trusted, so don't commit it: anyone who clones the project would use its server. A file reached through a symlink, or on Windows one outside the home folder, can't pick a server (`routingRefused`).
+- `localWarnings` (another server, a key of the file's own, or refused server settings), plus `findLocalConfig`, `readLocalSettings` and `sameServerUrl`.
+- `CredentialSource` has a new value, `project`: the key came from a folder's file.
+
 ## [0.2.0] - 2026-11-11
 
 ### Added

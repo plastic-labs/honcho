@@ -5,6 +5,7 @@ from contextlib import suppress
 from time import perf_counter
 
 from fastapi import APIRouter, Body, Depends, Path, Query, Response
+from fastapi.responses import JSONResponse
 from fastapi_pagination.bases import AbstractParams
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,7 +13,7 @@ from src import config, crud, schemas
 from src.cache.client import safe_cache_delete
 from src.crud.message import get_peer_session_names
 from src.crud.session import session_cache_key
-from src.dependencies import db, read_db
+from src.dependencies import DeletionDryRun, db, read_db
 from src.deriver.enqueue import enqueue_deletion
 from src.embedding_client import embedding_client
 from src.exceptions import (
@@ -446,6 +447,7 @@ async def update_session(
 @router.delete(
     "/{session_id}",
     status_code=202,
+    responses={200: {"model": schemas.DeletionPreview, "description": "Dry run"}},
     dependencies=[
         Depends(require_auth(workspace_name="workspace_id", session_name="session_id"))
     ],
@@ -453,16 +455,25 @@ async def update_session(
 async def delete_session(
     workspace_id: str = Path(...),
     session_id: str = Path(...),
+    dry_run: DeletionDryRun = False,
     db: AsyncSession = db,
 ):
     """
-    Delete a Session and all associated messages.
+    Delete a Session, its messages, and the conclusions drawn from them, including
+    conclusions stored elsewhere that were derived from those.
 
     The Session is marked as inactive immediately and returns 202 Accepted. The actual
     deletion of all related data happens asynchronously via the queue with retry support.
 
     This action cannot be undone.
+
+    With `dry_run=true`, nothing is deleted and the response counts what would be.
     """
+    if dry_run:
+        await crud.get_session(db, session_id, workspace_id)
+        preview = await crud.preview_session_deletion(db, workspace_id, session_id)
+        return JSONResponse(preview.model_dump(mode="json", exclude_none=True))
+
     try:
         # Mark session as inactive immediately (fast operation)
         session = await crud.get_session(db, session_id, workspace_id)
@@ -749,6 +760,44 @@ async def get_session_peers(
     except ValueError as e:
         logger.warning(f"Failed to get peers from session {session_id}: {str(e)}")
         raise ResourceNotFoundException("Session not found") from e
+
+
+@router.get(
+    "/{session_id}/receipts/{receipt_id}",
+    response_model=schemas.WriteReceipt,
+    dependencies=[
+        Depends(
+            require_auth(
+                workspace_name="workspace_id",
+                session_name="session_id",
+                allow_member_read=True,
+                allow_scope=True,
+            )
+        )
+    ],
+)
+async def get_receipt(
+    workspace_id: str = Path(...),
+    session_id: str = Path(...),
+    receipt_id: str = Path(..., max_length=64),
+    db: AsyncSession = read_db,
+):
+    """Get the write receipt of a message write: what its background work
+    covers, and how each part ended.
+
+    A write's response carries the receipt's id on each message it created
+    (`receipt_id`). `status` is `pending` until every part of the work has
+    ended, then `applied`, or `failed` if any part failed; `applied` means
+    stored, not necessarily searchable yet. A receipt of a deleted session
+    reads `erased`. Receipts are deleted some days after their write
+    (`DERIVER_RECEIPT_RETENTION_SECONDS`), and then read as 404.
+    """
+    return await crud.get_receipt(
+        db,
+        workspace_name=workspace_id,
+        session_name=session_id,
+        receipt_id=receipt_id,
+    )
 
 
 @router.get(

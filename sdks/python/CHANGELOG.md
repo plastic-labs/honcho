@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `IngestStatusResponse.dry_runs` (`Honcho.ingest_status()`): each source instance and whether its dry run is still on (`IngestSourceDryRun`), and `IngestEstimateSource.dry_run`. Empty and `False` from an older server, where every source shares one dry run
+- `Honcho.outline()` (sync and async) returns a `WorkspaceOutline`: `content`, a short text map of the workspace's recently active peers, scopes and sessions to put in an agent's prompt, with `totals` and the same rows as data. `full=True` returns every one, with exact times. Needs a server with workspace outlines; an older one raises `NotFoundError` (#1792)
+- `held` on `Honcho.ingest_peers()` (sync and async) lists only the peers with records held for review, and `IngestPeer.held_since` says when each was held. `include_linked` on `ingest_suggestions()` also lists open same-peer suggestions whose accounts are already one peer, which a server with this change leaves out by default. (#1773)
+- `since` and `until` on `Honcho.ingest_peers()` (sync and async): each peer's `messages` counts only the records whose message is from that window, and the peers are ranked by that count. A time without a timezone is UTC. Needs a server with the window on `GET /ingest/peers` (#1759)
+- `derived` and `failed` on `IngestRecordCounts` (`Honcho.ingest_status().records`): released records whose derivation finished, and those some of whose work failed; `queued` counts only those still in flight on a server that reports them. 0 from an older server (#1762)
+- `dry_run=True` on `Session.delete()`, `conclusions.delete()` and `Honcho.delete_workspace()` (sync and async) deletes nothing and returns a `DeletionPreview`: how many sessions, messages and conclusions the delete would remove. A self-hosted server too old for `dry_run` would ignore it and delete, so the SDK first reads `/openapi.json` and raises if the option is missing, sending no delete
+- `DeletionPerformedError` (a `HonchoError`) is raised when a delete sent with `dry_run` was performed anyway, by a server too old to honor it. It tells a caller the resource is gone, where "`dry_run` unsupported" means nothing was deleted
+
+### Changed
+
+- `filter_bot_records` keeps or holds back a bot's attached file with its message: a record whose `metadata.attachment_of` names another record's `source_id` is no longer judged by itself. Experimental, like the rest of ingest
+- `ingest_people()` is `ingest_peers()` (sync and async), and `IngestPerson` is `IngestPeer`, calling `GET /ingest/peers`. `IngestStatus.people`, `people_held` and `people_not_modeled` are `peers`, `peers_held` and `peers_not_modeled`. Rename the calls when upgrading; ingest is experimental (#1759)
+- The ingest suggestion and decision kind `same_person` is `same_peer` (`IngestSuggestion.kind`, `IngestDecision.kind`, the `kind` filter of `ingest_suggestions()` and `ingest_accept()`). Needs a server with migration `5ab7c3e19d42` (#1765)
+
+## [2.12.0] - 2026-12-14
+
+### Added
+
+- `as_of` on `peer.chat()`, `peer.chat_stream()`, `Honcho.chat()` and `Honcho.chat_stream()` (sync and async), and on `DialecticParams`: the time the question is asked from, sent as an ISO 8601 string. The answer treats its date as today, so "this week" or "the most recent" count back from it. A time without a timezone is UTC; omitted, it is the current time. It does not limit which messages or conclusions are read (#1710)
+- Ingest (experimental): `IngestParticipant.linkable`: `False` for an account that must never be linked with another one (a meeting room's voices), which the server still models. Needs a server that knows the field; an older one ignores it (#1711)
+- `QueueStatusResponse.failed_work_units` (and on each session's status): work units that ended in an error, which the server no longer counts as completed. It is 0 from a server that doesn't report it (#1702)
+- Ingest (experimental): `ingest_decisions(record_id=...)` lists the decisions about the account that wrote one record, by the `record_id` an ingest result gave it, and `IngestDecision.action` can be `promoted` or `dropped`. Sync and async (#1667)
+- Ingest (experimental): `ingest_estimate(days=..., source=..., source_instance=...)` returns the tokens an import will derive, per source instance: the first import (`first_import`) and tokens per month at each window's pace (`pace`), with `as_of` and `dry_run`. `ingest_derive` takes `source`, `source_instance` and `created_before`, sent on every call of its loop; without them it releases everything, as before (sync and async) (#1703)
+- Ingest (experimental): `ingest_release(peers)` and `ingest_discard(peers)` (sync and async) write or drop the records of people held for review after the dry run, returning `IngestHoldResult`. `IngestRecordCounts.held` and `.discarded`, `IngestStatusResponse.held_tokens` and `.people_held`, and `IngestPerson.held` count them, and `IngestDecision.action` can be `released` or `discarded`. `OrganizerConfiguration.hold_new_accounts` and `.hold_minutes` set the workspace's hold policy (#1684)
+- Ingest (experimental): `Peer.merged_into` (and `PeerResponse.merged_into`) is the ID of the peer a link merged this one into, else `None`, and `peers(exclude_merged=True)` leaves those peers out. Sync and async. `None` on servers that predate it (#1691)
+- Write receipts: each `Message` a write returns carries `receipt_id`, and `session.get_receipt(id)` reads the receipt (`WriteReceipt`: an overall `status` of `pending`, `applied`, `failed` or `erased`, and one entry per representation and summary tier the write's work covers). `session.wait_for_receipt(id, timeout=60)` polls it, every 0.5 s backing off to 5 s, until it is no longer pending, and returns the last receipt read, still `pending` if the timeout passed first. `applied` means stored, not necessarily searchable yet. `receipt_id` is `None` on messages read any other way and from a server without receipts. Sync and async (#1720)
+
+### Fixed
+
+- `requires-python` is now `>=3.11`, which is what the SDK already needed: it imports `typing.Self` (3.11+) and its pydantic models use `X | None` annotations (3.10+). Earlier releases claimed `>=3.8` and failed at import on 3.8 to 3.10. Classifiers now list 3.11 to 3.14 (#1692)
+
 ## [2.11.0] - 2026-12-04
 
 ### Added

@@ -17,6 +17,11 @@ This module is the ingest write transaction. In order:
 7. Insert the messages under each session's sequence lock, mark the records
    `pending` (or `deferred`), and commit.
 
+After its source's dry run, an account first seen is held while the workspace's
+policy is on (`crud.ingest_hold`): its records are claimed `held`, with their message kept
+on the record instead of written, and it isn't added to any session. A record by
+an account a person discarded is claimed `discarded` and nothing is kept.
+
 Every set of row locks is taken in a sorted order, so two batches can't deadlock
 each other. Turning `pending` records into queue work is a separate step (the
 enqueuer), so this transaction never touches a queue table.
@@ -27,20 +32,41 @@ enqueuer), so this transaction never touches a queue table.
 
 import datetime
 import hashlib
+import json
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from logging import getLogger
 from typing import Any, Literal, NamedTuple, cast
 
-from sqlalchemy import and_, delete, func, or_, select, tuple_, update
+from sqlalchemy import (
+    ColumnElement,
+    and_,
+    delete,
+    func,
+    literal,
+    or_,
+    select,
+    tuple_,
+    update,
+)
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models, schemas
 from src.cache.client import safe_cache_delete
-from src.crud.ingest_dry_run import end_dry_run
+from src.crud.ingest_dry_run import (
+    DryRun,
+    SourceKey,
+    end_dry_run,
+    read_dry_run,
+    workspace_sources,
+)
+from src.crud.ingest_estimate import session_in, source_sessions
 from src.crud.ingest_fence import take_session_fences, take_workspace_fence
+from src.crud.ingest_hold import holds_new_accounts
+from src.crud.ingest_refresh import mark_refresh_due
 from src.crud.message import add_pending_embeddings, insert_messages_locked
 from src.crud.peer import peer_cache_key, reject_scope_observed
 from src.crud.session import session_cache_key, upsert_session_peers
@@ -64,8 +90,13 @@ _LONG_SUFFIX = 16
 _SLUG_MAX = 48
 _SLUG_INVALID = re.compile(r"[^a-z0-9_-]+")
 _NAME_PATTERN = re.compile(schemas.RESOURCE_NAME_PATTERN)
+# Record outcomes that change what a refresh of the suggestions would read.
+_CHANGES = frozenset({"created", "updated", "deleted"})
 
 IdentityKind = Literal["source_id", "content_hash"]
+# Whether an account's records are written (`admitted`), wait for review
+# (`held`), or are never written (`discarded`).
+Admission = Literal["admitted", "held", "discarded"]
 _Identity = tuple[str, str, str, str]  # (source, source_instance, kind, identity)
 
 
@@ -300,7 +331,7 @@ class IngestResult:
     # Authors of the created messages, whose pending dreams are cancelled.
     authors: set[str] = field(default_factory=set)
     # What the batch's `derive` resolved to under the fence: `auto` is `later`
-    # during the workspace's dry run and `now` after it.
+    # while any of the batch's sources is in its dry run and `now` after.
     derive: Literal["now", "later"] = "later"
 
 
@@ -428,10 +459,151 @@ def _unique_items(
     return unique, repeats, superseded
 
 
+def batch_sources(batch: schemas.IngestBatch) -> frozenset[SourceKey]:
+    """The source instances of a batch's records to store (not its deletes)."""
+    return frozenset(
+        (record.source, record.source_instance)
+        for record in batch.records
+        if isinstance(record, schemas.IngestRecordCreate)
+    )
+
+
+async def in_dry_run_now(
+    db: AsyncSession, workspace_name: str, sources: frozenset[SourceKey]
+) -> frozenset[SourceKey]:
+    """Which of `sources` are still in their dry run, read without a lock."""
+    state = await read_dry_run(db, workspace_name)
+    if state is None:
+        return frozenset()
+    return frozenset(key for key in sources if state.on(*key))
+
+
+UNWRITTEN_INITIAL_BATCHES = "ingest_unwritten_initial_batches"
+"""The workspace `internal_metadata` key naming batches that ended dry runs and
+then failed to write: each entry is a batch's fingerprint and the sources it
+was the initial import of (`_unwritten_entry`), whose accounts its retry still
+doesn't hold. A bare fingerprint names every source of its batch."""
+_KEPT_UNWRITTEN_BATCHES = 20
+
+
+def _source_digest(source: SourceKey) -> str:
+    return hashlib.sha256("\x1f".join(source).encode()).hexdigest()[:16]
+
+
+def _unwritten_entry(fingerprint: str, sources: Iterable[SourceKey]) -> str:
+    """One entry per batch, so the oldest batches are let go whole."""
+    return f"{fingerprint}:{'.'.join(sorted(_source_digest(s) for s in sources))}"
+
+
+def batch_fingerprint(batch: schemas.IngestBatch) -> str:
+    """A batch's records as sent, hashed: a client's retry has the same one."""
+    payload = json.dumps(
+        [record.model_dump(mode="json") for record in batch.records],
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+async def remember_unwritten_initial_batch(
+    db: AsyncSession,
+    workspace_name: str,
+    fingerprint: str,
+    sources: Iterable[SourceKey],
+) -> None:
+    """Note a batch that may have ended `sources`' dry runs and failed; commits.
+
+    A batch that derives now ends its sources' dry runs in a transaction of
+    its own before it writes, so a failed write leaves them ended with nothing
+    of the batch stored, and its retry would arrive after them, its accounts
+    held as new ones. A retry of a noted batch still counts as the initial
+    import of the sources noted with it, and only of those: a source whose dry
+    run had ended before the batch still holds its new accounts. Only an auto
+    workspace is noted, and only the latest few entries are kept; a stale one
+    matches nothing but that same batch, which after a successful retry is all
+    duplicates.
+    """
+    entry = _unwritten_entry(fingerprint, sources)
+    workspace = models.Workspace
+    row = (
+        await db.execute(
+            select(workspace.id, workspace.internal_metadata)
+            .where(
+                workspace.tenant_id == models.scoped_tenant_id(),
+                workspace.name == workspace_name,
+                workspace.auto_enabled_at.is_not(None),
+            )
+            .with_for_update()
+        )
+    ).one_or_none()
+    if row is None:
+        await db.commit()
+        return
+    metadata: dict[str, Any] = row.internal_metadata or {}
+    noted = cast(list[Any], metadata.get(UNWRITTEN_INITIAL_BATCHES) or [])
+    kept: list[str] = [
+        f
+        for f in noted
+        if isinstance(f, str)
+        and f != fingerprint
+        and not f.startswith(f"{fingerprint}:")
+    ]
+    kept = [*kept, entry][-_KEPT_UNWRITTEN_BATCHES:]
+    await db.execute(
+        update(workspace)
+        .where(workspace.tenant_id == models.scoped_tenant_id(), workspace.id == row.id)
+        .values(
+            internal_metadata=func.jsonb_set(
+                func.coalesce(workspace.internal_metadata, literal({}, JSONB)),
+                [UNWRITTEN_INITIAL_BATCHES],
+                literal(kept, JSONB),
+            )
+        )
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+
+
+async def _unwritten_sources(
+    db: AsyncSession,
+    workspace_name: str,
+    batch: schemas.IngestBatch,
+    sources: frozenset[SourceKey],
+) -> frozenset[SourceKey]:
+    """Of `sources`, those a failed earlier attempt of this batch was the
+    initial import of (`remember_unwritten_initial_batch`)."""
+    noted = await db.scalar(
+        select(models.Workspace.internal_metadata[UNWRITTEN_INITIAL_BATCHES]).where(
+            models.Workspace.tenant_id == models.scoped_tenant_id(),
+            models.Workspace.name == workspace_name,
+        )
+    )
+    if not isinstance(noted, list):
+        return frozenset()
+    fingerprint = batch_fingerprint(batch)
+    if fingerprint in noted:
+        return sources
+    digests: set[str] = set()
+    for entry in cast(list[Any], noted):
+        if isinstance(entry, str) and entry.startswith(f"{fingerprint}:"):
+            digests.update(entry.split(":", 1)[1].split("."))
+    return frozenset(s for s in sources if _source_digest(s) in digests)
+
+
 async def ingest_batch(
-    db: AsyncSession, workspace_name: str, batch: schemas.IngestBatch
+    db: AsyncSession,
+    workspace_name: str,
+    batch: schemas.IngestBatch,
+    *,
+    began_in_dry_run: frozenset[SourceKey] | None = None,
 ) -> IngestResult:
     """Run the ingest write transaction for one batch and commit it.
+
+    `began_in_dry_run` is which of the batch's sources were in their dry run
+    when the request began, read once before its first attempt: a batch that
+    derives now ends those, and is their initial import, whose accounts aren't
+    held; a retry after the first attempt ended them must still know it.
+    Unset, it's read here.
 
     Raises:
         ValidationException: An explicit `peer_id` is a scope, is a reserved scope
@@ -444,11 +616,10 @@ async def ingest_batch(
             For these two, nothing was committed and the caller retries the whole
             batch, which is safe because records dedup on their identity.
     """
-    # Deriving now ends the workspace's dry run, in a transaction of its own
-    # before this one. A batch of deletes alone has nothing to derive.
-    wants_now = batch.derive == "now" and any(
-        isinstance(record, schemas.IngestRecordCreate) for record in batch.records
-    )
+    # Deriving now ends the dry run of the batch's sources, in a transaction of
+    # its own before this one. A batch of deletes alone has nothing to derive.
+    creates = batch_sources(batch)
+    wants_now = batch.derive == "now" and bool(creates)
     tenant_id = models.scoped_tenant_id()
     prepared = _prepare(batch)
     upserts = [r for r in prepared if isinstance(r, _Record)]
@@ -462,8 +633,19 @@ async def ingest_batch(
     unique, repeats, superseded = _unique_items(prepared)
     pre_fence = await _classify_stored(db, tenant_id, workspace_name, unique, {}, {})
     derives_now = wants_now and bool(pre_fence.remaining or pre_fence.changes)
+    # The sources whose dry run this batch ends: their accounts are the initial
+    # import, so none is held. Two batches ending one at once both count as its
+    # initial import.
+    if began_in_dry_run is None:
+        began_in_dry_run = await in_dry_run_now(db, workspace_name, creates)
+    ending: frozenset[SourceKey] = frozenset()
     if derives_now:
-        await end_dry_run(db, workspace_name)
+        ending = began_in_dry_run
+        if began_in_dry_run != creates:
+            ending |= await _unwritten_sources(
+                db, workspace_name, batch, creates - began_in_dry_run
+            )
+        await end_dry_run(db, workspace_name, creates)
     results: dict[int, schemas.IngestRecordResult] = {}
     outcome = IngestResult(results=[])
     # The stored row each identity was classified against, so a repeat inside the
@@ -502,7 +684,7 @@ async def ingest_batch(
             select(
                 models.Workspace.id,
                 models.Workspace.auto_enabled_at,
-                models.Workspace.ingest_derived_at,
+                models.Workspace.configuration,
             ).where(
                 models.Workspace.tenant_id == tenant_id,
                 models.Workspace.name == workspace_name,
@@ -516,16 +698,32 @@ async def ingest_batch(
             f"Workspace {workspace_name} isn't an auto workspace. Ingest writes"
             + " only to auto workspaces: create one with auto: true."
         )
-    in_dry_run = workspace.ingest_derived_at is None
+    dry_run = await read_dry_run(db, workspace_name)
+    if dry_run is None:
+        raise ResourceNotFoundException(f"Workspace {workspace_name} not found")
+    # Whether any of the batch's sources is still in its dry run.
+    in_dry_run = any(dry_run.on(*key) for key in creates)
     if derives_now and in_dry_run:
-        # The dry run was ended above; a workspace deleted and created again
-        # since is in a new one, which the retry ends too.
+        # The dry runs were ended above; a workspace deleted and created again
+        # since is in new ones, which the retry ends too.
         raise IngestRaced
+    # `auto` derives once every source of the batch is past its dry run.
     outcome.derive = (
         "later"
         if batch.derive == "later" or (batch.derive == "auto" and in_dry_run)
         else "now"
     )
+    # Accounts first seen after their source's dry run are held. Not in the
+    # batch that ends it: those are the initial import, as the dry run's
+    # accounts are.
+    holds = holds_new_accounts(workspace.configuration)
+
+    def hold_for(key: BindingKey | str) -> bool:
+        if not holds or not isinstance(key, BindingKey):
+            return False
+        source = (key.source, key.source_instance)
+        return not dry_run.on(*source) and source not in ending
+
     # Explicit peers again, against the workspace held under the fence: the one
     # checked above may since have been deleted and created again.
     await _validate_explicit_peers(db, tenant_id, workspace_name, upserts)
@@ -558,7 +756,7 @@ async def ingest_batch(
         tenant_id,
         workspace_name,
         classified,
-        in_dry_run=in_dry_run,
+        dry_run=dry_run,
         results=results,
     )
 
@@ -613,18 +811,27 @@ async def ingest_batch(
     # can't be used rejects the records that name it.
     peer_names: dict[BindingKey | str, str | _Refused] = {}
     peer_bindings: dict[BindingKey, str] = {}
+    admissions: dict[BindingKey | str, Admission] = {}
     bots = {k for group in groups.values() for r in group for k in r.bot_keys}
     for key in sorted(
         {k for group in groups.values() for r in group for k in r.peer_keys()},
         key=_peer_sort_key,
     ):
         try:
-            peer_names[key], binding_id = await _ensure_peer(
-                db, tenant_id, workspace_name, key, outcome, bot=key in bots
+            peer = await _ensure_peer(
+                db,
+                tenant_id,
+                workspace_name,
+                key,
+                outcome,
+                bot=key in bots,
+                hold=hold_for(key),
             )
         except _Refused as refused:
             peer_names[key] = refused
             continue
+        peer_names[key], binding_id = peer.name, peer.binding_id
+        admissions[key] = peer.admission
         if isinstance(key, BindingKey) and binding_id is not None:
             peer_bindings[key] = binding_id
             if key in newest_names:
@@ -669,8 +876,10 @@ async def ingest_batch(
                 group,
                 peer_names,
                 peer_bindings,
+                admissions,
                 results,
                 basis,
+                derivation_later=outcome.derive == "later",
             )
         except _Refused as refused:
             await savepoint.rollback()
@@ -691,10 +900,24 @@ async def ingest_batch(
         "deferred" if outcome.derive == "later" else "pending"
     )
     for session_name in sorted(accepted):
-        group = sorted(
-            accepted[session_name],
-            key=lambda r: (_comparable(r.record.created_at), r.identity),
-        )
+        written: list[_Record] = []
+        for r in accepted[session_name]:
+            admission = admissions[r.author_key]
+            if admission == "admitted":
+                written.append(r)
+                continue
+            # Held or discarded: claimed with no message (`_write_group`).
+            results[r.index] = schemas.IngestRecordResult(
+                index=r.index,
+                outcome="created",
+                record_id=r.record_id,
+                session_id=session_name,
+                peer_id=r.author_name,
+                derivation=admission,
+            )
+        if not written:
+            continue
+        written.sort(key=lambda r: (_comparable(r.record.created_at), r.identity))
         created = await insert_messages_locked(
             db,
             [
@@ -707,7 +930,7 @@ async def ingest_batch(
                         "created_at": r.record.created_at,
                     }
                 )
-                for r in group
+                for r in written
             ],
             workspace_name,
             session_name,
@@ -716,7 +939,7 @@ async def ingest_batch(
             embed=outcome.derive == "now",
         )
         await db.flush()
-        for r, message in zip(group, created, strict=True):
+        for r, message in zip(written, created, strict=True):
             await db.execute(
                 update(models.IngestRecord)
                 .where(
@@ -738,6 +961,9 @@ async def ingest_batch(
         outcome.created_messages[session_name] = [m.public_id for m in created]
         outcome.created_token_counts[session_name] = sum(m.token_count for m in created)
 
+    # Last before the commit: the workspace row is locked only from here on.
+    if any(r.outcome in _CHANGES for r in results.values()):
+        await mark_refresh_due(db, tenant_id, workspace_name)
     await db.commit()
 
     for r, first in repeats:
@@ -850,16 +1076,18 @@ async def _apply_changes(
     workspace_name: str,
     classified: _Classified,
     *,
-    in_dry_run: bool,
+    dry_run: DryRun,
     results: dict[int, schemas.IngestRecordResult],
 ) -> None:
     """Apply edits, newer revisions and deletes, under the exclusive workspace fence.
 
     A newer revision with the same content only moves `revised_at` forward. An
-    edit or a delete changes a record only during the dry run, and only while
-    its message has never been embedded and its session is active; otherwise
+    edit or a delete changes a record only during its source's dry run, and
+    only while its message has never been embedded and its session is active; otherwise
     it's refused and nothing changes. An edit replaces the text, metadata and
     revision; who wrote it, who took part and where keep their first values.
+    A held record has no message yet, so it takes edits and deletes at any time
+    while its session is active, and a discarded one keeps nothing to change.
     """
     record = models.IngestRecord
     message = models.Message
@@ -896,9 +1124,37 @@ async def _apply_changes(
         if session_names
         else ()
     )
+    # Sessions where a record has been released for derivation: a session can
+    # hold records of several sources (explicit `session_id`s), and the deriver
+    # reads a session's earlier messages as context, so a record still waiting
+    # there may already have been read.
+    started = set(
+        (
+            await db.scalars(
+                select(record.session_name)
+                .where(
+                    record.tenant_id == tenant_id,
+                    record.workspace_name == workspace_name,
+                    record.session_name.in_(session_names),
+                    record.derivation.in_(("pending", "queued")),
+                )
+                .distinct()
+            )
+        ).all()
+        if session_names
+        else ()
+    )
 
-    def refusal(row: _StoredRecord) -> IngestRejectionReason | None:
-        if not in_dry_run or row.derivation != "deferred":
+    def refusal(
+        row: _StoredRecord, source: str, source_instance: str
+    ) -> IngestRejectionReason | None:
+        if row.derivation == "discarded":
+            return None
+        if row.derivation == "held":
+            return None if row.session_name in active else "session_inactive"
+        if not dry_run.on(source, source_instance) or row.derivation != "deferred":
+            return "edited_after_derivation"
+        if row.session_name in started:
             return "edited_after_derivation"
         if row.message_public_id is None or row.message_public_id in embedded:
             return "edited_after_derivation"
@@ -916,15 +1172,49 @@ async def _apply_changes(
             )
             results[r.index] = _duplicate(r.index, row)
             continue
-        if (reason := refusal(row)) is not None:
+        if (
+            reason := refusal(row, r.record.source, r.record.source_instance)
+        ) is not None:
             results[r.index] = _rejected(r.index, reason)
             continue
+        held = row.derivation == "held"
         await db.execute(
             update(record)
             .where(record.tenant_id == tenant_id, record.id == row.id)
-            .values(content_sha256=r.sha256, revised_at=r.record.revised_at)
+            .values(
+                content_sha256=r.sha256,
+                revised_at=r.record.revised_at,
+                # The text and metadata, as an edit sets a message's; when and
+                # by whom keep their first values.
+                **(
+                    {
+                        "held_message": record.held_message.op("||")(
+                            func.jsonb_build_object(
+                                "content",
+                                r.record.content,
+                                "metadata",
+                                literal(r.record.metadata or {}, JSONB),
+                                "token_count",
+                                len(r.record.encoded_content),
+                            )
+                        )
+                    }
+                    if held
+                    else {}
+                ),
+            )
             .execution_options(synchronize_session=False)
         )
+        if row.derivation in ("held", "discarded"):
+            results[r.index] = schemas.IngestRecordResult(
+                index=r.index,
+                outcome="updated",
+                record_id=row.id,
+                session_id=row.session_name,
+                peer_id=row.peer_name,
+                derivation=row.derivation,
+            )
+            continue
         await db.execute(
             update(message)
             .where(
@@ -951,7 +1241,8 @@ async def _apply_changes(
     for d, row in sorted(
         classified.deletes, key=lambda c: c[1].id if c[1] is not None else ""
     ):
-        if not in_dry_run:
+        unwritten = row is not None and row.derivation in ("held", "discarded")
+        if not dry_run.on(d.record.source, d.record.source_instance) and not unwritten:
             results[d.index] = _rejected(d.index, "edited_after_derivation")
             continue
         if row is None:
@@ -981,7 +1272,9 @@ async def _apply_changes(
                 derivation="deleted",
             )
             continue
-        if (reason := refusal(row)) is not None:
+        if (
+            reason := refusal(row, d.record.source, d.record.source_instance)
+        ) is not None:
             results[d.index] = _rejected(d.index, reason)
             continue
         await db.execute(
@@ -990,17 +1283,19 @@ async def _apply_changes(
             .values(
                 derivation="deleted",
                 message_public_id=None,
+                held_message=None,
                 revised_at=d.record.revised_at or row.revised_at,
                 derivation_changed_at=func.statement_timestamp(),
             )
             .execution_options(synchronize_session=False)
         )
-        await db.execute(
-            delete(message).where(
-                message.tenant_id == tenant_id,
-                message.public_id == row.message_public_id,
+        if row.message_public_id is not None:
+            await db.execute(
+                delete(message).where(
+                    message.tenant_id == tenant_id,
+                    message.public_id == row.message_public_id,
+                )
             )
-        )
         results[d.index] = schemas.IngestRecordResult(
             index=d.index,
             outcome="deleted",
@@ -1118,13 +1413,16 @@ def _person_context(
 ) -> dict[str, Any]:
     """A person as received, keeping only what the source set.
 
-    The bot flag, handle and aliases appear only when the source sent them. The
+    The bot and linkable flags, handle and aliases appear only when the source set
+    them (`linkable` only when false). The
     email never does: only its workspace-scoped digest, which the identity
     suggestions compare.
     """
     unset = {"email"}
     if not person.bot:
         unset.add("bot")
+    if person.linkable:
+        unset.add("linkable")
     if person.handle is None:
         unset.add("handle")
     if not person.aliases:
@@ -1234,12 +1532,18 @@ async def _stored_records(
             table.derivation,
             table.message_public_id,
             table.session_name,
-            models.Message.peer_name,
+            # A held or discarded record has no message: its account's person.
+            func.coalesce(models.Message.peer_name, models.IngestPeerBinding.peer_name),
         )
         .outerjoin(
             models.Message,
             (models.Message.tenant_id == table.tenant_id)
             & (models.Message.public_id == table.message_public_id),
+        )
+        .outerjoin(
+            models.IngestPeerBinding,
+            (models.IngestPeerBinding.tenant_id == table.tenant_id)
+            & (models.IngestPeerBinding.id == table.author_binding_id),
         )
         .where(
             table.tenant_id == tenant_id,
@@ -1331,11 +1635,21 @@ def _owned_by(internal_metadata: dict[str, Any] | None, binding_id: str) -> bool
 
 
 class _Bound(NamedTuple):
-    """A binding: its id, the name it points at, and whether a person confirmed it."""
+    """A binding: its id, the name it points at, whether a person confirmed it,
+    and (a peer binding) whether its account is held or discarded."""
 
     id: str
     name: str
     confirmed: bool
+    admission: Admission = "admitted"
+
+
+def _admission(
+    held_at: datetime.datetime | None, discarded_at: datetime.datetime | None
+) -> Admission:
+    if discarded_at is not None:
+        return "discarded"
+    return "held" if held_at is not None else "admitted"
 
 
 def _trusted(
@@ -1364,7 +1678,13 @@ async def _binding(
         if model is models.IngestSessionBinding
         else models.IngestPeerBinding.peer_name
     )
-    statement = select(model.id, name_column, model.confirmed_at).where(
+    peer = models.IngestPeerBinding
+    statement = select(
+        model.id,
+        name_column,
+        model.confirmed_at,
+        *((peer.held_at, peer.discarded_at) if model is peer else ()),
+    ).where(
         model.tenant_id == tenant_id,
         model.workspace_name == workspace_name,
         model.source == key.source,
@@ -1375,7 +1695,10 @@ async def _binding(
     if for_update:
         statement = statement.with_for_update()
     row = (await db.execute(statement)).one_or_none()
-    return _Bound(row[0], row[1], row[2] is not None) if row is not None else None
+    if row is None:
+        return None
+    admission = _admission(row[3], row[4]) if model is peer else "admitted"
+    return _Bound(row[0], row[1], row[2] is not None, admission)
 
 
 async def _bind(
@@ -1385,8 +1708,11 @@ async def _bind(
     workspace_name: str,
     key: BindingKey,
     name: str,
+    *,
+    held: bool = False,
 ) -> tuple[_Bound, bool]:
-    """The binding for a key, created pointing at `name` if missing.
+    """The binding for a key, created pointing at `name` if missing, and held
+    when `held` (a peer binding only).
 
     Returns the binding and whether this call created it.
     """
@@ -1403,6 +1729,7 @@ async def _bind(
             key_kind=key.kind,
             key_value=key.value,
             **{name_field: name},
+            **({"held_at": func.statement_timestamp()} if held else {}),
         )
         .on_conflict_do_nothing(constraint=constraint)
         .returning(model.id)
@@ -1663,6 +1990,15 @@ async def _peer_metadata(
     return (row is not None, row[0] if row is not None else None)
 
 
+class _Peer(NamedTuple):
+    """A key's peer: its name, its binding (None for an explicit peer), and
+    whether its account's records are written."""
+
+    name: str
+    binding_id: str | None
+    admission: Admission
+
+
 async def _ensure_peer(
     db: AsyncSession,
     tenant_id: str,
@@ -1671,11 +2007,14 @@ async def _ensure_peer(
     outcome: IngestResult,
     *,
     bot: bool = False,
-) -> tuple[str, str | None]:
-    """The peer for a key, created if needed. Returns its name and binding.
+    hold: bool = False,
+) -> _Peer:
+    """The peer for a key, created if needed, with its binding and admission.
 
     A peer created for a bot has `observe_me` off: nothing is derived about it.
-    A peer that already exists keeps its configuration.
+    A peer that already exists keeps its configuration. With `hold`, an account
+    seen for the first time is held, unless the source marks it a bot; an
+    explicit peer is never held.
     """
     if isinstance(key, str):
         # Checked up front (_validate_explicit_peers): not a scope, and a name
@@ -1697,7 +2036,7 @@ async def _ensure_peer(
                     f"Peer {key} was linked into another person; send its records"
                     + " to that person's peer_id instead."
                 )
-        return key, None
+        return _Peer(key, None, "admitted")
 
     short, long = key.candidates()
     bound = await _binding(db, models.IngestPeerBinding, tenant_id, workspace_name, key)
@@ -1706,7 +2045,7 @@ async def _ensure_peer(
             db, tenant_id, workspace_name, bound.name
         )
         if _trusted(bound, metadata, exists):
-            return bound.name, bound.id
+            return _Peer(bound.name, bound.id, bound.admission)
         # Stale: the bound peer is gone (or its name now belongs to another peer).
         # Lock the binding and look again, so two batches recovering it one after
         # the other agree on one peer; then resolve afresh, as for a first sighting.
@@ -1724,10 +2063,16 @@ async def _ensure_peer(
             db, tenant_id, workspace_name, bound.name
         )
         if _trusted(bound, metadata, exists):
-            return bound.name, bound.id
+            return _Peer(bound.name, bound.id, bound.admission)
     else:
         bound, inserted = await _bind(
-            db, models.IngestPeerBinding, tenant_id, workspace_name, key, short
+            db,
+            models.IngestPeerBinding,
+            tenant_id,
+            workspace_name,
+            key,
+            short,
+            held=hold and not bot,
         )
         if not inserted:
             # A concurrent batch bound this key first and has committed.
@@ -1735,9 +2080,9 @@ async def _ensure_peer(
                 db, tenant_id, workspace_name, bound.name
             )
             if _trusted(bound, metadata, exists):
-                return bound.name, bound.id
+                return _Peer(bound.name, bound.id, bound.admission)
             raise IngestRaced
-    binding_id, name = bound.id, bound.name
+    binding_id, name, admission = bound.id, bound.name, bound.admission
 
     # The first candidate that is free, or already this binding's own peer.
     for candidate in (short, long):
@@ -1752,7 +2097,7 @@ async def _ensure_peer(
             )
             name = candidate
         if exists:
-            return candidate, binding_id
+            return _Peer(candidate, binding_id, admission)
         created = await db.scalar(
             pg_insert(models.Peer)
             .values(
@@ -1766,15 +2111,37 @@ async def _ensure_peer(
         )
         if created is not None:
             outcome.created_peers.append(candidate)
-            return candidate, binding_id
+            return _Peer(candidate, binding_id, admission)
         # Created meanwhile: by a concurrent batch recovering the same stale
         # binding (then it is this binding's peer), or by someone else.
         exists, metadata = await _peer_metadata(
             db, tenant_id, workspace_name, candidate
         )
         if exists and _owned_by(metadata, binding_id):
-            return candidate, binding_id
+            return _Peer(candidate, binding_id, admission)
     raise _Refused("name_conflict")
+
+
+def _claimed_derivation(admission: Admission) -> str:
+    """A newly claimed record's state: `pending` until its message is written."""
+    return "pending" if admission == "admitted" else admission
+
+
+def _held_message(r: _Record, *, deferred: bool) -> dict[str, Any]:
+    """What release writes as the record's message (`crud.ingest_hold`), in UTC.
+
+    `deferred`: the batch derives later, so a release leaves it `deferred`.
+    """
+    created_at = r.record.created_at or datetime.datetime.now(datetime.UTC)
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=datetime.UTC)
+    return {
+        "content": r.record.content,
+        "metadata": r.record.metadata or {},
+        "created_at": created_at.astimezone(datetime.UTC).isoformat(),
+        "token_count": len(r.record.encoded_content),
+        "deferred": deferred,
+    }
 
 
 async def _write_group(
@@ -1785,12 +2152,20 @@ async def _write_group(
     group: list[_Record],
     peer_names: dict[BindingKey | str, str | _Refused],
     peer_bindings: dict[BindingKey, str],
+    admissions: dict[BindingKey | str, Admission],
     results: dict[int, schemas.IngestRecordResult],
     basis: dict[_Identity, _StoredRecord],
+    *,
+    derivation_later: bool,
 ) -> list[_Record]:
     """Claim a session group's records and add its memberships.
 
-    Returns the group's records that are still to be written.
+    A record whose author is held is claimed `held`, its message kept on the
+    record; one whose author is discarded is claimed `discarded`. Held and
+    discarded accounts aren't added to the session.
+
+    Returns the group's records claimed here: the ones still to be written, and
+    the held and discarded ones.
     """
     # Claim, in sorted identity order. A conflict is a concurrent duplicate.
     for r in sorted(group, key=lambda r: r.identity_tuple):
@@ -1814,7 +2189,10 @@ async def _write_group(
                     and configuration.reasoning is not None
                     and configuration.reasoning.enabled is False
                 ),
-                derivation="pending",
+                derivation=_claimed_derivation(admissions[r.author_key]),
+                held_message=_held_message(r, deferred=derivation_later)
+                if admissions[r.author_key] == "held"
+                else None,
                 author_binding_id=peer_bindings.get(r.author_key)
                 if isinstance(r.author_key, BindingKey)
                 else None,
@@ -1847,8 +2225,9 @@ async def _write_group(
         {
             name
             for r in live
-            for name in (peer_names[k] for k in r.peer_keys())
-            if isinstance(name, str)
+            for k in r.peer_keys()
+            if admissions.get(k) == "admitted"
+            and isinstance(name := peer_names[k], str)
         }
     )
     try:
@@ -1897,10 +2276,55 @@ class Released:
     sessions: list[str]
 
 
+async def _deferred(
+    db: AsyncSession,
+    workspace_name: str,
+    *,
+    source: str | None = None,
+    source_instance: str | None = None,
+    created_before: datetime.datetime | None = None,
+) -> list[ColumnElement[bool]]:
+    """Which deferred records a derive call takes.
+
+    With `source` (and `source_instance`), every deferred record in a session
+    holding a record of that source (`ingest_estimate.source_sessions`): a
+    session is released whole, since releasing part of it would leave gaps its
+    summaries never cover. With
+    `created_before`, only records stored before then, so a confirmed estimate
+    doesn't release what arrived after it was read.
+    """
+    tenant_id = models.scoped_tenant_id()
+    record = models.IngestRecord
+    clauses: list[ColumnElement[bool]] = [
+        record.tenant_id == tenant_id,
+        record.workspace_name == workspace_name,
+        record.derivation == "deferred",
+    ]
+    if created_before is not None:
+        clauses.append(record.created_at < created_before)
+    if source is not None:
+        sessions = await source_sessions(
+            db, workspace_name, source, source_instance, created_before
+        )
+        clauses.append(session_in(record.session_name, sessions))
+    return clauses
+
+
 async def release_deferred(
-    db: AsyncSession, workspace_name: str, *, limit: int | None = None
+    db: AsyncSession,
+    workspace_name: str,
+    *,
+    limit: int | None = None,
+    source: str | None = None,
+    source_instance: str | None = None,
+    created_before: datetime.datetime | None = None,
 ) -> Released:
     """Make up to `limit` (default DERIVE_BATCH) deferred records `pending`, and commit.
+
+    `source`, `source_instance` and `created_before` narrow what is taken, as
+    `_deferred` describes. A release with `source` ends the dry run of that
+    source's instances (that one with `source_instance`); one without ends
+    every source's.
 
     Records are taken a session at a time, in session name order, and in
     message order within a session. The fence comes first, as for an ingest
@@ -1913,9 +2337,14 @@ async def release_deferred(
         DBAPIError: A lock timeout or another transient failure; nothing was
             committed and the caller may retry.
     """
-    # Releasing is deriving: it ends the workspace's dry run first, in a
+    # Releasing is deriving: it ends the dry runs it derives first, in a
     # transaction of its own.
-    await end_dry_run(db, workspace_name)
+    ending = (
+        None
+        if source is None
+        else await workspace_sources(db, workspace_name, source, source_instance)
+    )
+    await end_dry_run(db, workspace_name, ending)
     tenant_id = models.scoped_tenant_id()
     record = models.IngestRecord
     workspace_id = await db.scalar(
@@ -1937,14 +2366,19 @@ async def release_deferred(
     # message first: summaries cover sequence windows, and the summarizer skips a
     # message once a later summary exists, so a gap filled later is never
     # summarized. A record whose message is gone sorts last; the enqueuer drops it.
+    taken = await _deferred(
+        db,
+        workspace_name,
+        source=source,
+        source_instance=source_instance,
+        created_before=created_before,
+    )
     picked: list[tuple[str, str]] = []
     session_name: str | None = None
     while len(picked) < limit:
         session_name = await db.scalar(
             select(func.min(record.session_name)).where(
-                record.tenant_id == tenant_id,
-                record.workspace_name == workspace_name,
-                record.derivation == "deferred",
+                *taken,
                 *([record.session_name > session_name] if session_name else []),
             )
         )
@@ -1959,12 +2393,7 @@ async def release_deferred(
                     (message.tenant_id == record.tenant_id)
                     & (message.public_id == record.message_public_id),
                 )
-                .where(
-                    record.tenant_id == tenant_id,
-                    record.workspace_name == workspace_name,
-                    record.session_name == session_name,
-                    record.derivation == "deferred",
-                )
+                .where(*taken, record.session_name == session_name)
                 .order_by(message.seq_in_session.nulls_last(), record.id)
                 .limit(limit - len(picked))
             )
@@ -1976,15 +2405,20 @@ async def release_deferred(
 
     await take_workspace_fence(db, workspace_name, mode="shared")
     await take_session_fences(db, workspace_name, {session for _, session in picked})
-    # The dry run was ended above; a workspace deleted and created again since
-    # is in a new one, which the retry ends too.
-    derived_at = await db.scalar(
-        select(models.Workspace.ingest_derived_at).where(
-            models.Workspace.tenant_id == tenant_id,
-            models.Workspace.name == workspace_name,
+    # The dry runs were ended above; a workspace deleted and created again since
+    # is in new ones, and an instance of the source stored since is in its
+    # own, which the retry ends too.
+    state = await read_dry_run(db, workspace_name)
+    if state is None or (
+        state.derived_at is None
+        if source is None
+        else any(
+            state.on(*key)
+            for key in await workspace_sources(
+                db, workspace_name, source, source_instance
+            )
         )
-    )
-    if derived_at is None:
+    ):
         raise IngestRaced
     # Released records get their embedding rows now; a record stored before
     # deferral skipped embedding may have them already.
@@ -2047,16 +2481,29 @@ async def release_deferred(
     )
 
 
-async def count_deferred(db: AsyncSession, workspace_name: str) -> int:
-    """How many of the workspace's records are still `deferred`."""
-    record = models.IngestRecord
+async def count_deferred(
+    db: AsyncSession,
+    workspace_name: str,
+    *,
+    source: str | None = None,
+    source_instance: str | None = None,
+    created_before: datetime.datetime | None = None,
+) -> int:
+    """How many of the workspace's records are still `deferred`.
+
+    The filters narrow the count as they narrow `release_deferred`.
+    """
     count = await db.scalar(
         select(func.count())
-        .select_from(record)
+        .select_from(models.IngestRecord)
         .where(
-            record.tenant_id == models.scoped_tenant_id(),
-            record.workspace_name == workspace_name,
-            record.derivation == "deferred",
+            *await _deferred(
+                db,
+                workspace_name,
+                source=source,
+                source_instance=source_instance,
+                created_before=created_before,
+            )
         )
     )
     return int(count or 0)

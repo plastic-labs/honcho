@@ -11,12 +11,13 @@ import pytest
 from honcho_discord.follow import (
     Follower,
     GatewayEvents,
+    snowflake_at,
     snowflake_before,
     snowflake_time,
 )
 from honcho_discord.source import SOURCE
 
-from .fakes import BOT, GUILD, JESS, MAYA, FakeDiscord, client_for
+from .fakes import BOT, GUILD, JESS, MAYA, FakeDiscord, add_private, attach, client_for
 from .fakes import message as msg
 
 
@@ -169,6 +170,7 @@ def follow(
     *,
     channel_ids: set[str] | None = None,
     clock: Clock | None = None,
+    start_after: int = 0,
 ) -> tuple[Follower, Script]:
     script = Script(sink, steps)
     with client_for(fake) as client:
@@ -179,6 +181,7 @@ def follow(
             script,
             channel_ids=channel_ids,
             clock=clock or Clock(),
+            start_after=start_after,
         )
         follower.run()
     return follower, script
@@ -214,6 +217,39 @@ def test_a_restart_carries_on_from_the_saved_position() -> None:
     # What's at or before the cursor is read again as context only.
     assert sink.context_ids == ["1", "2", "3", "4", "5", "20", "30"]
     assert sink.cursors() == {"200": "8", "210": "30", "300": "20"}
+
+
+def test_a_first_run_reads_from_a_starting_id() -> None:
+    fake, sink = FakeDiscord(), FakeSink()
+    follow(fake, sink, [READY], channel_ids={"200", "210"}, start_after=5)
+
+    assert sink.ids() == ["6", "7", "20", "30"]
+
+
+def test_a_saved_position_wins_over_a_starting_id() -> None:
+    fake = FakeDiscord()
+    sink = FakeSink({"messages": {"200": "2", "300": "20", "210": "30"}})
+    follow(fake, sink, [READY], channel_ids={"200", "210"}, start_after=5)
+
+    assert sink.ids() == ["3", "4", "5", "6", "7"]
+
+
+def test_a_quiet_channel_keeps_the_starting_id_as_its_position() -> None:
+    fake, sink = FakeDiscord(), FakeSink()
+    follow(fake, sink, [READY], channel_ids={"200", "210"}, start_after=100)
+
+    assert sink.ids() == []
+    assert sink.cursors() == {"200": "100", "210": "100", "300": "100"}
+
+
+def test_a_date_is_the_first_message_id_made_at_it() -> None:
+    when = datetime.datetime(2026, 9, 11, tzinfo=datetime.UTC)
+
+    sid = snowflake_at(when)
+
+    assert snowflake_time(sid) == when
+    assert snowflake_time(sid - 1) < when
+    assert snowflake_at(datetime.datetime(2014, 1, 1, tzinfo=datetime.UTC)) == 0
 
 
 def test_catch_up_stops_at_the_newest_message_when_it_began() -> None:
@@ -808,3 +844,97 @@ def test_snowflakes_tell_time() -> None:
         2016, 4, 30, 10, 18, 25, 796000, tzinfo=datetime.UTC
     )
     assert snowflake_before(5, datetime.timedelta(hours=1)) == 0
+
+
+def test_a_message_is_settled_only_once_its_files_are() -> None:
+    fake, sink = FakeDiscord(), FakeSink()
+    file = attach(fake, "70", "plan.md", b"# Plan")
+    live = msg(9, "200", MAYA, "the plan", attachments=[file])
+    sink.held = {"9:attachment:70"}
+    follower, _ = follow(fake, sink, [READY, created(live)], channel_ids={"200"})
+
+    assert "9" in sink.ids()
+    # A restart from here reads the message, and so its file, again.
+    assert sink.cursors()["200"] == "8"
+
+    sink.held, sink.stop = set(), threading.Event()
+    fake.messages["200"].append(live)
+    follower, _ = follow(fake, sink, [READY], channel_ids={"200"})
+    assert "9:attachment:70" in sink.ids()
+    assert sink.cursors()["200"] == "9"
+    assert follower.stats.files == 1
+
+
+def test_a_deleted_or_edited_message_takes_its_files_with_it() -> None:
+    fake, sink = FakeDiscord(), FakeSink()
+    files = [attach(fake, aid, f"{aid}.md", b"text") for aid in ("70", "71")]
+    live = msg(9, "200", MAYA, "two files", attachments=files)
+    edited = {**live, "attachments": files[1:], "edited_timestamp": "2026-11-05"}
+    fake.messages["200"].append(edited)
+    follow(
+        fake,
+        sink,
+        [
+            READY,
+            lambda: fake.messages["200"].remove(edited),
+            created(live),
+            lambda: fake.messages["200"].append(edited),
+            ev("MESSAGE_UPDATE", **edited),
+            ev("MESSAGE_DELETE", id="9", channel_id="200"),
+        ],
+        channel_ids={"200"},
+    )
+
+    deleted = [r["source_id"] for r in sink.sent if r.get("op") == "delete"]
+    assert deleted == ["9:attachment:70", "9", "9:attachment:71"]
+    # The file still there wasn't downloaded again.
+    assert len(fake.file_requests) == 2
+
+
+def test_a_role_made_while_following_is_named() -> None:
+    fake, sink = FakeDiscord(), FakeSink()
+    follow(
+        fake,
+        sink,
+        [
+            READY,
+            ev("GUILD_ROLE_CREATE", role={"id": "51", "name": "design"}),
+            created(msg(9, "200", MAYA, "<@&50> <@&51> see <#300>")),
+        ],
+        channel_ids={"200"},
+    )
+
+    assert sink.sent[-1]["content"] == "@backend @design see #sso"
+
+
+def test_a_private_channel_is_not_named_while_following() -> None:
+    fake, sink = FakeDiscord(), FakeSink()
+    add_private(fake)
+    hidden = [{"id": GUILD, "type": 0, "allow": "0", "deny": "1024"}]
+    ask = "<#210> <#240> <#250>"
+    follow(
+        fake,
+        sink,
+        [
+            READY,
+            ev("CHANNEL_CREATE", id="250", type=0, name="open"),
+            created(msg(9, "200", MAYA, ask)),
+            # Made private since: its name is no longer everyone's to see.
+            ev(
+                "CHANNEL_UPDATE",
+                id="250",
+                type=0,
+                name="secret",
+                permission_overwrites=hidden,
+            ),
+            # A message in a channel that isn't followed looks it up.
+            created(msg(10, "240", MAYA, "psst")),
+            created(msg(11, "200", MAYA, ask)),
+        ],
+        channel_ids={"200"},
+    )
+
+    assert [r["content"] for r in sink.sent[-2:]] == [
+        "#random <#240> #open",
+        "#random <#240> <#250>",
+    ]

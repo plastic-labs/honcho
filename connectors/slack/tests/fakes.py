@@ -1,5 +1,6 @@
 """A fake Slack Web API, served the way Slack pages it, for the tests."""
 
+import email.utils
 from decimal import Decimal
 from typing import Any, final
 from urllib.parse import parse_qs
@@ -45,11 +46,16 @@ class FakeSlack:
         self.calls: list[str] = []
         self.rate_limit_next: set[str] = set()
         self.refuse: dict[str, str] = {}
+        # Slack's clock, sent as each answer's Date header; None sends none.
+        self.now: float | None = None
         self.users: list[dict[str, Any]] = [JESS, MAYA, CI]
         self.other_users: dict[str, dict[str, Any]] = {}
         self.bots: dict[str, dict[str, Any]] = {
             "B1DEPLOY": {"id": "B1DEPLOY", "name": "deploys"}
         }
+        # Shared files' bytes, by URL, and the requests made for them.
+        self.files: dict[str, bytes] = {}
+        self.file_requests: list[httpx.Request] = []
         self.channels: list[dict[str, Any]] = [
             {"id": "C1DEV", "name": "dev", "is_member": True},
             {"id": "C2RANDOM", "name": "random", "is_member": False},
@@ -110,6 +116,12 @@ class FakeSlack:
             ]
         }
 
+    def share(self, fid: str, name: str, body: bytes, **extra: Any) -> dict[str, Any]:
+        """A file the fake workspace serves."""
+        url = f"https://files.slack.com/files-pri/{TEAM}-{fid}/{name}"
+        self.files[url] = body
+        return {"id": fid, "name": name, "url_private": url, "size": len(body), **extra}
+
     def client(self) -> SlackClient:
         return SlackClient(
             "xoxb-test",
@@ -120,6 +132,12 @@ class FakeSlack:
     # Serving -------------------------------------------------------------------
 
     def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host != "slack.com":
+            self.file_requests.append(request)
+            body = self.files.get(str(request.url))
+            if body is None:  # what Slack answers a token without files:read
+                return httpx.Response(200, html="<html>Sign in</html>")
+            return httpx.Response(200, content=body)
         method = request.url.path.rsplit("/", 1)[-1]
         params = {k: v[0] for k, v in parse_qs(request.url.query.decode()).items()}
         self.calls.append(method)
@@ -138,7 +156,12 @@ class FakeSlack:
             "users.info": self._users_info,
             "bots.info": self._bots_info,
         }[method]
-        return httpx.Response(200, json={"ok": True, **handler(params)})
+        headers: dict[str, str] = {}
+        if self.now is not None:
+            headers["Date"] = email.utils.formatdate(self.now, usegmt=True)
+        return httpx.Response(
+            200, json={"ok": True, **handler(params)}, headers=headers
+        )
 
     def _paged(
         self, key: str, found: list[dict[str, Any]], params: dict[str, str]
@@ -154,7 +177,13 @@ class FakeSlack:
         }
 
     def _auth_test(self, _params: dict[str, str]) -> dict[str, Any]:
-        return {"team_id": TEAM, "team": "Team", "user_id": "U0APP", "bot_id": "B0APP"}
+        return {
+            "team_id": TEAM,
+            "team": "Team",
+            "user_id": "U0APP",
+            "bot_id": "B0APP",
+            "url": "https://team.slack.com/",
+        }
 
     def _conversations_list(self, params: dict[str, str]) -> dict[str, Any]:
         return self._paged("channels", self.channels, params)

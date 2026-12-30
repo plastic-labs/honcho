@@ -1,0 +1,223 @@
+name: Release hermes-plugin-honcho
+
+# Releases the Hermes plugin in hermes-plugin-honcho/.
+#
+# Hermes installs the plugin from its catalog entry
+# (NousResearch/hermes-agent, plugin-catalog/honcho.yaml), which pins a commit
+# SHA and the version that plugin.yaml carries at that commit. So unlike the npm
+# packages, the version is committed: bump plugin.yaml and pyproject.toml (and
+# run `uv lock` in tests/) in a PR, merge it, then dispatch this workflow on main
+# with the same version.
+#
+# The workflow checks the bump against the current catalog pin, runs the tests
+# and Hermes's own plugin validation, and creates a draft GitHub Release tagged
+# hermes-plugin-honcho-vX.Y.Z at this commit, never marked as the repo's latest.
+# Its job summary has the catalog change to propose on hermes-agent. Catalog pin
+# bumps are reviewed PRs there; publish the draft once that PR merges, which
+# also creates the tag.
+#
+# Re-dispatching a version whose release already targets this commit skips
+# the release and only writes the summary again.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, already in plugin.yaml on main (e.g. 1.4.0)"
+        type: string
+        required: true
+
+concurrency:
+  group: release-hermes-plugin-honcho
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  release:
+    # Dispatch runs the workflow definition from the selected ref; only the
+    # reviewed copy on main may cut a release.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # draft GitHub Release
+    env:
+      CATALOG_URL: https://raw.githubusercontent.com/NousResearch/hermes-agent/main/plugin-catalog/honcho.yaml
+    defaults:
+      run:
+        working-directory: hermes-plugin-honcho
+    steps:
+      # Full history, without file contents, to check that the new pin
+      # descends from the current one and to list the commits between them.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Validate version
+        id: version
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Whole-string match: [[ =~ ]] anchors reject embedded CR/LF, which
+          # a line-based grep would let through into GITHUB_OUTPUT. The
+          # catalog has no prerelease channel, so only stable versions.
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$VERSION' is not a stable X.Y.Z version"
+            exit 1
+          fi
+
+          # plugin.yaml is what the plugin reports at runtime (read the same
+          # way as client._plugin_version) and what the catalog lists.
+          MANIFEST="$(sed -n 's/^version:[[:space:]]*//p' plugin.yaml | head -n1 | tr -d "\"'[:space:]")"
+          PYPROJECT="$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["project"]["version"])' pyproject.toml)"
+          if [ "$MANIFEST" != "$VERSION" ] || [ "$PYPROJECT" != "$VERSION" ]; then
+            echo "::error::main has plugin.yaml at $MANIFEST and pyproject.toml at $PYPROJECT. Bump both to $VERSION (and run uv lock in tests/) in a PR, merge it, then dispatch again."
+            exit 1
+          fi
+
+          # The catalog entry is the version users can install today. Fail
+          # closed: without it there is nothing to compare against.
+          if ! ENTRY="$(curl -fsSL --retry 3 "$CATALOG_URL")"; then
+            echo "::error::Could not read the Hermes catalog entry at $CATALOG_URL"
+            exit 1
+          fi
+          PINNED_SHA="$(printf '%s\n' "$ENTRY" | sed -n 's/^sha:[[:space:]]*//p' | head -n1 | tr -d "\"'[:space:]")"
+          PINNED_VERSION="$(printf '%s\n' "$ENTRY" | sed -n 's/^version:[[:space:]]*//p' | head -n1 | tr -d "\"'[:space:]")"
+          if [[ ! "$PINNED_SHA" =~ ^[0-9a-f]{40}$ ]] || [[ ! "$PINNED_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "::error::Could not read sha and version from the catalog entry (got '$PINNED_SHA', '$PINNED_VERSION')"
+            exit 1
+          fi
+
+          if [ "$PINNED_SHA" != "$GITHUB_SHA" ]; then
+            # One version names one commit: the catalog label, the
+            # X-Honcho-Plugin header and the release tag all key on it.
+            PINNED_CORE="${PINNED_VERSION%%-*}"
+            HIGHEST="$(printf '%s\n%s\n' "$PINNED_CORE" "$VERSION" | sort -V | tail -n1)"
+            if [ "$PINNED_CORE" = "$VERSION" ] || [ "$HIGHEST" != "$VERSION" ]; then
+              echo "::error::The catalog pins $PINNED_VERSION at ${PINNED_SHA:0:7}. Bump plugin.yaml above it before releasing $GITHUB_SHA."
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor "$PINNED_SHA" "$GITHUB_SHA"; then
+              echo "::error::The catalog pin ${PINNED_SHA:0:7} is not an ancestor of this commit"
+              exit 1
+            fi
+          fi
+
+          # A release for this version must point at this commit; anything
+          # else would pair the tag with code the catalog PR doesn't pin. The
+          # list includes drafts, which have no tag yet. Lookups fail closed.
+          TAG="hermes-plugin-honcho-v$VERSION"
+          set +e
+          TARGET_OUT="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .target_commitish" 2>&1)"
+          TARGET_STATUS=$?
+          set -e
+          if [ "$TARGET_STATUS" -ne 0 ]; then
+            echo "::error::Release lookup for $TAG failed: $TARGET_OUT"
+            exit 1
+          elif [ -z "$TARGET_OUT" ]; then
+            EXISTS=false
+          elif [ "$TARGET_OUT" = "$GITHUB_SHA" ]; then
+            EXISTS=true
+          else
+            echo "::error::Release $TAG already targets $TARGET_OUT. Delete that draft to cut it from $GITHUB_SHA, or bump the version."
+            exit 1
+          fi
+
+          {
+            echo "version=$VERSION"
+            echo "tag=$TAG"
+            echo "exists=$EXISTS"
+            echo "pinned-sha=$PINNED_SHA"
+            echo "pinned-version=$PINNED_VERSION"
+          } >> "$GITHUB_OUTPUT"
+
+      # No cache: a release must not restore state that another workflow run
+      # could have written. uv installs the Python in tests/.python-version.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.32"
+          enable-cache: false
+
+      # The tests are their own uv project with a pinned Hermes install; see
+      # hermes-plugin-tests.yml.
+      - name: Install the test environment
+        working-directory: hermes-plugin-honcho/tests
+        run: uv sync --locked
+
+      - name: Run tests
+        working-directory: hermes-plugin-honcho/tests
+        run: uv run --locked pytest
+
+      # The check catalog CI runs on a pin, here on the tests' pinned Hermes.
+      - name: Validate the plugin with Hermes
+        working-directory: hermes-plugin-honcho/tests
+        run: |
+          HERMES_HOME="$(mktemp -d)"
+          export HERMES_HOME
+          uv run --locked hermes plugins validate ..
+
+      # Notes list the commits that touched the plugin since the catalog pin,
+      # which is the range catalog reviewers read.
+      - name: Write release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PINNED_SHA: ${{ steps.version.outputs.pinned-sha }}
+          PINNED_VERSION: ${{ steps.version.outputs.pinned-version }}
+        run: |
+          COMPARE="https://github.com/$GITHUB_REPOSITORY/compare/$PINNED_SHA...$GITHUB_SHA"
+          {
+            echo "Changes to \`hermes-plugin-honcho/\` since $PINNED_VERSION, the version the Hermes catalog pinned when this release was cut ([${PINNED_SHA:0:7}...${GITHUB_SHA:0:7}]($COMPARE)):"
+            echo
+            git log --no-merges --format="- %s (%h)" "$PINNED_SHA..$GITHUB_SHA" -- .
+          } > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+
+      # A draft release creates no tag until it is published. --target pins
+      # the tag to the commit the catalog PR will pin.
+      - name: Draft GitHub Release
+        if: steps.version.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --target "$GITHUB_SHA" \
+            --title "hermes-plugin-honcho v$VERSION" \
+            --latest=false \
+            --notes-file "$RUNNER_TEMP/notes.md"
+
+      # The catalog change itself is a PR on hermes-agent: SHA bumps are
+      # reviewed there, and the catalog accepts no tags or self-updates.
+      - name: Summarize the catalog change
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          PINNED_SHA: ${{ steps.version.outputs.pinned-sha }}
+        run: |
+          if [ ! -f docs/banner.png ]; then
+            echo "::warning::docs/banner.png is missing at this commit; the catalog image URL below won't resolve"
+          fi
+          {
+            echo "## Hermes catalog bump"
+            echo
+            echo "Draft release: [$TAG](https://github.com/$GITHUB_REPOSITORY/releases). Publish it once the catalog PR merges."
+            echo
+            echo "Propose this change to \`plugin-catalog/honcho.yaml\` ([edit on GitHub](https://github.com/NousResearch/hermes-agent/edit/main/plugin-catalog/honcho.yaml)), titled \`plugin-catalog: bump honcho to $VERSION (pin ${GITHUB_SHA:0:7})\`:"
+            echo
+            echo '```yaml'
+            echo "sha: $GITHUB_SHA"
+            echo "version: \"$VERSION\""
+            echo "image: https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/hermes-plugin-honcho/docs/banner.png"
+            echo '```'
+            echo
+            echo "Update the entry's description and capabilities too if this range changes what the plugin sends or registers."
+            echo
+            cat "$RUNNER_TEMP/notes.md"
+          } >> "$GITHUB_STEP_SUMMARY"

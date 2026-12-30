@@ -317,7 +317,9 @@ class DeriverMetricsPoller:
                     observer=due_dream.observer,
                     observed=due_dream.observed,
                     dream_type=due_dream.dream_type,
+                    # For configuration only, as in DreamScheduler.execute_dream.
                     session_name=due_dream.session_name,
+                    session_scoped=False,
                     trigger_reason="document_threshold",
                     delay_reason="api_poll",
                 )

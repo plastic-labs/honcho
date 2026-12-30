@@ -393,3 +393,52 @@ def test_a_slack_mention_with_a_label_names_the_bot() -> None:
 
     assert _ids(kept) == ["status", "ask", "answer"]
     assert held_back == 0
+
+
+def test_a_bots_file_goes_with_its_message() -> None:
+    def file(source_id: str, minute: int, message: str) -> dict[str, Any]:
+        record = _record(source_id, minute, RABBIT)
+        record["metadata"]["attachment_of"] = message
+        return record
+
+    records = [
+        _record("alone", 0, RABBIT),
+        file("alone:file", 0, "alone"),
+        _record("replied", 1, RABBIT),
+        file("replied:file", 1, "replied"),
+        _record("reply", 2, ALEX, reply_to="replied"),
+        _record("mentioned", 3, RABBIT),
+        file("mentioned:file:001", 3, "mentioned"),
+        file("mentioned:file:002", 3, "mentioned"),
+        _record(
+            "mention", 4, SAM, participants=[RABBIT], content="@coderabbitai thanks"
+        ),
+    ]
+
+    kept, held_back = filter_bot_records(records)
+
+    assert _ids(kept) == [
+        "replied",
+        "replied:file",
+        "reply",
+        "mentioned",
+        "mentioned:file:001",
+        "mentioned:file:002",
+        "mention",
+    ]
+    assert held_back == 2
+
+
+def test_an_edited_bot_messages_file_is_kept_with_either_version() -> None:
+    file = _record("answer:file", 1, RABBIT)
+    file["metadata"]["attachment_of"] = "answer"
+    records = [
+        _record("ask", 0, ALEX, participants=[RABBIT], content="@coderabbitai report"),
+        _record("answer", 1, RABBIT, content="first"),
+        _record("answer", 1, RABBIT, content="edited"),
+        file,
+    ]
+
+    kept, _ = filter_bot_records(records)
+
+    assert "answer:file" in _ids(kept)

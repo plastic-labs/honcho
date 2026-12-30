@@ -1,9 +1,8 @@
 name: Live LLM Tests
 
 on:
-  # Runs on main pushes that can affect the LLM transport (narrower than
-  # unified-tests' src/** — live provider calls aren't worth burning on
-  # changes that can't reach the backends).
+  # Runs on main pushes that can affect the LLM transport (live provider
+  # calls aren't worth burning on changes that can't reach the backends).
   push:
     branches: [main]
     paths:

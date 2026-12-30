@@ -1,8 +1,10 @@
 """conclusion_source_messages: written from DocumentCreate, merged on dedup, dropped with either end."""
 
+import datetime
+
 import pytest
 from nanoid import generate as generate_nanoid
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import crud, models, schemas
@@ -350,3 +352,342 @@ async def test_replacement_keeps_citations_from_a_reinforce_of_the_same_row(
     [doc] = await _live_documents(db_session, workspace_name)
     assert doc.content == "Ann likes coffee and tea"
     assert await _edges(db_session, doc.id) == [ids[0], ids[1]]
+
+
+# get_conclusion_source_messages: a conclusion's cited messages, through its sources.
+
+
+def _conclusion(
+    workspace_name: str,
+    peer_name: str,
+    *,
+    level: str = "explicit",
+    content: str = "a conclusion",
+    session_name: str | None = None,
+    source_message_ids: list[str] | None = None,
+    source_ids: list[str] | None = None,
+    internal_metadata: dict[str, object] | None = None,
+) -> models.Document:
+    return models.Document(
+        workspace_name=workspace_name,
+        observer=peer_name,
+        observed=peer_name,
+        content=content,
+        level=level,
+        session_name=session_name,
+        internal_metadata=internal_metadata or {},
+        source_message_ids=source_message_ids,
+        source_ids=source_ids,
+    )
+
+
+async def _add(db_session: AsyncSession, *documents: models.Document) -> list[str]:
+    """Insert the documents one at a time, so a source exists before its child."""
+    ids: list[str] = []
+    for document in documents:
+        db_session.add(document)
+        await db_session.flush()
+        ids.append(document.id)
+    await db_session.commit()
+    return ids
+
+
+async def test_an_explicit_conclusion_resolves_to_its_cited_messages_in_citation_order(
+    db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, peer = sample_data
+    workspace_name, peer_name = workspace.name, peer.name
+    session_name, _row_ids, ids = await _seed(db_session, workspace, peer)
+    (doc_id,) = await _add(
+        db_session,
+        _conclusion(
+            workspace_name,
+            peer_name,
+            content="likes tea",
+            session_name=session_name,
+            source_message_ids=[ids[1], ids[0]],
+        ),
+    )
+
+    got = await crud.get_conclusion_source_messages(
+        db_session,
+        workspace_name,
+        observer=peer_name,
+        observed=peer_name,
+        conclusion_ids=[doc_id],
+    )
+
+    assert [r.message_ids for r in got] == [[ids[1], ids[0]]]
+    assert got[0].session_names == frozenset({session_name})
+    assert (got[0].conclusion_id, got[0].content) == (doc_id, "likes tea")
+
+
+async def test_a_deductive_conclusion_resolves_through_its_premises(
+    db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, peer = sample_data
+    workspace_name, peer_name = workspace.name, peer.name
+    session_name, _row_ids, ids = await _seed(db_session, workspace, peer)
+    first, second = await _add(
+        db_session,
+        _conclusion(
+            workspace_name,
+            peer_name,
+            session_name=session_name,
+            source_message_ids=[ids[0]],
+        ),
+        _conclusion(
+            workspace_name,
+            peer_name,
+            session_name=session_name,
+            source_message_ids=[ids[1]],
+        ),
+    )
+    (deduction,) = await _add(
+        db_session,
+        _conclusion(
+            workspace_name, peer_name, level="deductive", source_ids=[second, first]
+        ),
+    )
+
+    got = await crud.get_conclusion_source_messages(
+        db_session,
+        workspace_name,
+        observer=peer_name,
+        observed=peer_name,
+        conclusion_ids=[deduction],
+    )
+
+    assert got[0].message_ids == [ids[1], ids[0]]
+    assert got[0].session_names == frozenset({session_name})
+
+
+async def test_an_inductive_conclusion_resolves_two_hops_down(
+    db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, peer = sample_data
+    workspace_name, peer_name = workspace.name, peer.name
+    session_name, _row_ids, ids = await _seed(db_session, workspace, peer)
+    (explicit,) = await _add(
+        db_session,
+        _conclusion(
+            workspace_name,
+            peer_name,
+            session_name=session_name,
+            source_message_ids=[ids[0]],
+        ),
+    )
+    (deduction,) = await _add(
+        db_session,
+        _conclusion(
+            workspace_name, peer_name, level="deductive", source_ids=[explicit]
+        ),
+    )
+    (induction,) = await _add(
+        db_session,
+        _conclusion(
+            workspace_name, peer_name, level="inductive", source_ids=[deduction]
+        ),
+    )
+
+    got = await crud.get_conclusion_source_messages(
+        db_session,
+        workspace_name,
+        observer=peer_name,
+        observed=peer_name,
+        conclusion_ids=[induction],
+    )
+
+    assert got[0].message_ids == [ids[0]]
+
+
+async def test_a_conclusion_from_another_peer_pair_is_not_resolved(
+    db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, peer = sample_data
+    workspace_name, peer_name = workspace.name, peer.name
+    session_name, _row_ids, ids = await _seed(db_session, workspace, peer)
+    other = models.Peer(name=str(generate_nanoid()), workspace_name=workspace_name)
+    db_session.add(other)
+    await db_session.flush()
+    other_name = other.name
+    db_session.add(
+        models.Collection(
+            workspace_name=workspace_name, observer=other_name, observed=other_name
+        )
+    )
+    (theirs,) = await _add(
+        db_session,
+        _conclusion(
+            workspace_name,
+            other_name,
+            session_name=session_name,
+            source_message_ids=[ids[0]],
+        ),
+    )
+    # A conclusion of this pair that names the other pair's as its source.
+    (mine,) = await _add(
+        db_session,
+        _conclusion(workspace_name, peer_name, level="deductive", source_ids=[theirs]),
+    )
+
+    got = await crud.get_conclusion_source_messages(
+        db_session,
+        workspace_name,
+        observer=peer_name,
+        observed=peer_name,
+        conclusion_ids=[theirs, mine],
+    )
+
+    assert [(r.conclusion_id, r.message_ids) for r in got] == [(mine, [])]
+
+
+async def test_a_deleted_conclusion_is_not_resolved(
+    db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, peer = sample_data
+    workspace_name, peer_name = workspace.name, peer.name
+    session_name, _row_ids, ids = await _seed(db_session, workspace, peer)
+    deleted = _conclusion(
+        workspace_name,
+        peer_name,
+        session_name=session_name,
+        source_message_ids=[ids[0]],
+    )
+    deleted.deleted_at = datetime.datetime.now(datetime.UTC)
+    (doc_id,) = await _add(db_session, deleted)
+
+    got = await crud.get_conclusion_source_messages(
+        db_session,
+        workspace_name,
+        observer=peer_name,
+        observed=peer_name,
+        conclusion_ids=[doc_id],
+    )
+
+    assert got == []
+
+
+async def test_unknown_ids_are_absent_and_request_order_is_kept(
+    db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, peer = sample_data
+    workspace_name, peer_name = workspace.name, peer.name
+    session_name, _row_ids, ids = await _seed(db_session, workspace, peer)
+    first, second = await _add(
+        db_session,
+        _conclusion(
+            workspace_name,
+            peer_name,
+            session_name=session_name,
+            source_message_ids=[ids[0]],
+        ),
+        _conclusion(
+            workspace_name,
+            peer_name,
+            session_name=session_name,
+            source_message_ids=[ids[1]],
+        ),
+    )
+
+    got = await crud.get_conclusion_source_messages(
+        db_session,
+        workspace_name,
+        observer=peer_name,
+        observed=peer_name,
+        conclusion_ids=[second, "x" * 21, first, second],
+    )
+
+    assert [r.conclusion_id for r in got] == [second, first]
+
+
+async def _resolve_one(
+    db_session: AsyncSession, workspace_name: str, peer_name: str, doc_id: str
+) -> list[str]:
+    (resolved,) = await crud.get_conclusion_source_messages(
+        db_session,
+        workspace_name,
+        observer=peer_name,
+        observed=peer_name,
+        conclusion_ids=[doc_id],
+    )
+    return resolved.message_ids
+
+
+async def test_an_uncited_explicit_conclusion_falls_back_to_its_batch_messages(
+    db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, peer = sample_data
+    workspace_name, peer_name = workspace.name, peer.name
+    session_name, row_ids, ids = await _seed(db_session, workspace, peer)
+    (doc_id,) = await _add(
+        db_session,
+        _conclusion(
+            workspace_name,
+            peer_name,
+            session_name=session_name,
+            internal_metadata={"message_ids": [row_ids[1], row_ids[0]]},
+        ),
+    )
+
+    assert await _resolve_one(db_session, workspace_name, peer_name, doc_id) == [
+        ids[0],
+        ids[1],
+    ]
+
+
+async def test_a_cited_conclusion_ignores_its_batch_messages(
+    db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, peer = sample_data
+    workspace_name, peer_name = workspace.name, peer.name
+    session_name, row_ids, ids = await _seed(db_session, workspace, peer)
+    (doc_id,) = await _add(
+        db_session,
+        _conclusion(
+            workspace_name,
+            peer_name,
+            session_name=session_name,
+            source_message_ids=[ids[1]],
+            internal_metadata={"message_ids": [row_ids[0]]},
+        ),
+    )
+
+    assert await _resolve_one(db_session, workspace_name, peer_name, doc_id) == [ids[1]]
+
+
+async def test_a_conclusion_with_neither_has_no_messages(
+    db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, peer = sample_data
+    workspace_name, peer_name = workspace.name, peer.name
+    session_name, _row_ids, _ids = await _seed(db_session, workspace, peer)
+    (doc_id,) = await _add(
+        db_session, _conclusion(workspace_name, peer_name, session_name=session_name)
+    )
+
+    assert await _resolve_one(db_session, workspace_name, peer_name, doc_id) == []
+
+
+async def test_the_fallback_skips_deleted_messages(
+    db_session: AsyncSession, sample_data: tuple[Workspace, Peer]
+):
+    workspace, peer = sample_data
+    workspace_name, peer_name = workspace.name, peer.name
+    session_name, row_ids, ids = await _seed(db_session, workspace, peer)
+    await db_session.execute(
+        update(models.Message)
+        .where(models.Message.id == row_ids[0])
+        .values(deleted_at=datetime.datetime.now(datetime.UTC))
+    )
+    (doc_id,) = await _add(
+        db_session,
+        _conclusion(
+            workspace_name,
+            peer_name,
+            session_name=session_name,
+            internal_metadata={"message_ids": row_ids},
+        ),
+    )
+
+    assert await _resolve_one(db_session, workspace_name, peer_name, doc_id) == [ids[1]]

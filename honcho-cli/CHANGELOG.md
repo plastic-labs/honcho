@@ -5,6 +5,53 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `honcho workspace outline` prints a short text map of the workspace: its recently active peers, scopes and sessions, with counts and times. `--full` lists every one, with exact times, and `--json` prints the rows as data. A server without workspace outlines is an `UNSUPPORTED_SERVER` error. Raise the `honcho-ai` minimum with the release that adds `Honcho.outline()` (#1792)
+- `honcho ingest status` lists the peers held for review in a section of their own, with their accounts, held records and how long they've been held, and says how to link, release or discard them: the peers list shows only the 50 with the most records, which can leave a held peer out. `--json` adds `held_peers`. (#1773)
+- `honcho install` finds Google Antigravity and links to its setup guide, a community plugin (#1812)
+- `--dry-run` on `honcho session delete` and `honcho conclusion delete` shows how many messages and conclusions would go, and their confirmation prompts show it too. `honcho workspace delete --dry-run` adds the counts, and says when active sessions would block the delete without `--cascade`. A server too old for `dry_run` is never sent one: `--dry-run` is an error there, and `workspace delete --dry-run` lists the sessions as before. Raise the `honcho-ai` minimum with the release that adds `delete(dry_run=True)`
+- The `session delete` and `conclusion delete` prompts, and every `--dry-run` (`workspace delete` too), stop with `DELETED_WITHOUT_CONFIRMATION` and exit 1 when the server ignored the dry run and deleted, instead of asking to confirm a delete that already happened or printing a preview
+
+### Changed
+
+- `honcho ingest derive` names the dry runs it ends, from the estimate, instead of warning that any derive ends the dry run of the whole workspace: with `--source`, that source's instances, and the other sources stay in theirs. `honcho ingest status` shows which sources are still in their dry run
+- `honcho ingest suggestions` and the status count leave out open same-peer suggestions whose accounts are already one peer, on a server that does; `--include-linked` lists them. (#1773)
+- The ingest commands list imported peers through `ingest_peers()` (`GET /ingest/peers`), so the CLI needs the honcho-ai release that renames `ingest_people()` and a server with `/ingest/peers`; raise its `honcho-ai` minimum with that release. `honcho ingest status` lists peers rather than people (its `--json` key is `peers`), and a reference that names no imported peer is `PEER_NOT_FOUND` (was `PERSON_NOT_FOUND`); run `honcho ingest status` again after upgrading so `link 1 2` numbers resolve. `honcho ingest decisions --person` is `--peer`, as the API calls it (#1759)
+- `honcho ingest status` shows derived and failed records next to queued ones, and `honcho ingest derive --watch` follows the workspace's released records ("48 derived · 10 to go") instead of every queued work unit, ending with how many were derived and failed once the queue is empty too. Against a server that doesn't report derived records it follows the queue as before (#1762)
+- `honcho ingest` says same peer for the same-person suggestion kind: `ingest status` lists "2 same peer (1 high)", `--kind same_peer` replaces `--kind same_person`, and suggestion and decision output use the new kind (#1765)
+
+### Fixed
+
+- Commands that only read or delete no longer create the workspace they're pointed at. The SDK get-or-creates the workspace before its first request, so `honcho workspace chat`, `peer list` or any other read with a mistyped `-w` created an empty workspace and answered from it. A missing workspace is now a `WORKSPACE_NOT_FOUND` error. `honcho message list` and `get`, `honcho conclusion list`, `search` and `delete`, and `honcho session remove-peers` no longer create a missing session or peer either, and `honcho doctor` reports a missing workspace or peer instead of creating it. A key that can't list workspaces skips the check and gets the server's answer; with one, `honcho workspace inspect` can still create its own workspace, and `honcho peer chat` a missing peer
+
+## [0.8.0] - 2026-12-14
+
+### Added
+
+- `honcho session receipt RECEIPT_ID [SESSION_ID]` shows a message write's receipt: its overall status (`pending`, `applied`, `failed` or `erased`) and how each representation and summary tier its work covers ended. `--wait SECONDS` waits for the work to end first, and prints the receipt as last read, still `pending` if the time ran out. `applied` means stored, not necessarily searchable yet. A receipt the session doesn't have, or one past retention, is a `RECEIPT_NOT_FOUND` error (#1720)
+- `honcho message create` prints the write's `receipt_id`, for `honcho session receipt` (#1720)
+- `honcho ingest decisions --record ID` lists the decisions about the account that wrote one record, which say why it is on its person. An ID that isn't in the workspace is a `RECORD_NOT_FOUND` error. The log shows `promoted` and `dropped` entries, and a dropped link shows the person its accounts went back to (#1667)
+- `honcho ingest estimate` shows the tokens deriving will use, per source: the first import (records and tokens waiting to be derived) and tokens per month at the pace of the last 7 and 30 days (`--days` to change the windows), marked `*` when a source has less history than the window. Only what will be modeled is counted. `--source` and `--source-instance` narrow it; `--json` prints the server's response (#1703)
+- `honcho ingest derive --source NAME` (with `--source-instance`) derives one source: every session holding its waiting records, whole (#1703)
+- `honcho ingest release REF...` and `honcho ingest discard REF...`: after the dry run, a new account's records are held for review; release writes a held person's records, discard drops them now and later. `honcho ingest status` says how many records are held and adds a `held` column to the people table (#1684)
+- `honcho doctor`'s queue health line and `honcho ingest derive`'s progress line show failed work units, which the server no longer counts as done (#1702)
+- A source for `honcho ingest from` can set `bots`, its own `--bots` default, for a source whose bot records are its content rather than noise nobody answered, such as a meeting notetaker's summaries. `--bots` given on the command line still wins (#1694)
+- `honcho peer list` shows each peer's `merged_into`, the peer an ingest link merged it into (a table column only when some peer was merged), and `honcho peer inspect` shows it too (#1691)
+
+### Changed
+
+- Requires `honcho-ai>=2.12.0`, the SDK release with the ingest estimate, release and discard methods the new commands call
+- `honcho ingest derive` shows the estimate and asks `Derive N records (T tokens)?` before releasing anything, warning while the dry run is on that any derive ends it for the whole workspace. It releases only what the estimate counted, so records arriving while you read it wait for the next derive. `--yes` skips the question; with `--json` or without a terminal it is required (`CONFIRMATION_REQUIRED` otherwise), so a script that ran `honcho ingest derive` adds `--yes`. Experimental commands may change like this (#1703)
+- `honcho ingest status` says `First import: T tokens to derive` with the tokens that will be modeled, from the estimate, instead of every waiting token. Against a server without the estimate it shows the old line (#1703)
+
+### Fixed
+
+- `honcho session delete` and the read-only session and peer commands (`session inspect`, `view`, `context`, `summaries`, `peers`, `search`, `representation`, `get-metadata`, `session list --peer`, and `peer inspect`, `card`, `chat`, `search`, `get-metadata`, `representation`) no longer create a session or peer that does not exist. A missing one is a not-found error (`SESSION_NOT_FOUND`, `PEER_NOT_FOUND`), raised before `session delete` asks for confirmation. A key scoped to a peer or session, which cannot list them, is not checked and gets the server's answer (#1734)
+- `honcho workspace delete` no longer creates a workspace that does not exist, which it did before asking for confirmation and on `--dry-run`. A missing workspace is a `WORKSPACE_NOT_FOUND` error and nothing is created. With a key that cannot list workspaces, the dry run says it could not confirm the workspace exists (#1685, #1732)
+
 ## [0.7.0] - 2026-12-04
 
 ### Added

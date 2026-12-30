@@ -1,0 +1,57 @@
+---
+title: "Google Antigravity"
+icon: "https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.95.1/icons/antigravity.svg"
+description: "Add AI-native memory to Google Antigravity"
+sidebarTitle: 'Antigravity'
+---
+
+[Google Antigravity](https://antigravity.google) is an agentic coding environment. The Honcho plugin gives it memory that carries across sessions and projects: your preferences, past decisions, and what you were working on. One install covers the Antigravity CLI, App, and IDE.
+
+## Getting Started
+
+The Honcho plugin is a community integration in early development, so commands and configuration keys may change. See the [plugin README](https://github.com/zaherg/agy-honcho) for full installation and configuration instructions.
+
+You need Bun or Node.js 20+, and a Honcho API key from [app.honcho.dev](https://app.honcho.dev) or a self-hosted Honcho server.
+
+1. Install the plugin from a terminal, then restart Antigravity:
+
+    ```bash
+    agy plugin install https://github.com/zaherg/agy-honcho
+    ```
+
+2. In Antigravity, run `/honcho:setup`. For a self-hosted server, run `/honcho:setup self-hosted`.
+3. Open `~/.honcho/config.json` and replace the placeholders under `hosts.agy` with your API key, and your server URL if you self-host. If your server has auth turned off, delete the `apiKey` field.
+4. Run `/honcho:status` to check the connection.
+
+<Warning>
+Don't paste your API key into an Antigravity chat. Antigravity saves chats to disk, and the plugin sends completed turns to Honcho.
+</Warning>
+
+## How It Works
+
+The plugin loads your peer card when a conversation starts and saves each completed turn to Honcho. It redacts common API key, token, and password formats before saving. For deeper recall, the agent calls MCP tools such as `honcho_chat` and `honcho_search`. If Honcho is unavailable, the agent continues normally.
+
+`/honcho:import` brings in past Antigravity conversations, after a dry run.
+
+## Sharing Memory With Other Integrations
+
+The plugin uses its own `agy` workspace by default, and a workspace is the isolation boundary. To share memory with another integration, set the same `workspace` and `peerName` for both in `~/.honcho/config.json`:
+
+```jsonc
+"hosts": {
+  "agy":         { "workspace": "shared", "peerName": "your-name" },
+  "claude_code": { "workspace": "shared", "peerName": "your-name" }
+}
+```
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Plugin Repository" icon="github" href="https://github.com/zaherg/agy-honcho">
+    Source code, installation, and full documentation.
+  </Card>
+
+  <Card title="Unified Memory Setup" icon="diagram-project" href="/v3/guides/recipes/unified-memory-setup">
+    Share one memory across your agents and tools.
+  </Card>
+</CardGroup>

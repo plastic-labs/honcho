@@ -1,5 +1,6 @@
 """Deriver and summarizer telemetry share one run id per batch and per summary."""
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -10,17 +11,27 @@ from tenacity import wait_none
 
 import src.telemetry.events as telemetry_events
 from src import models
-from src.config import ConfiguredModelSettings, FallbackModelSettings, settings
+from src.config import (
+    ConfiguredModelSettings,
+    EmbeddingModelConfig,
+    FallbackModelSettings,
+    settings,
+)
 from src.deriver import deriver
 from src.deriver.consumer import process_item, process_representation_batch
+from src.embedding_client import _EmbeddingClient  # pyright: ignore[reportPrivateUsage]
 from src.llm import api, capture, executor, runtime
 from src.llm.backend import CompletionResult, ProviderBackend
 from src.telemetry import trace_exporter
 from src.telemetry.events.agent import AgentToolSummaryCreatedEvent
 from src.telemetry.events.base import BaseEvent
-from src.telemetry.events.llm import LLMCallCompletedEvent
+from src.telemetry.events.llm import (
+    EmbeddingCallCompletedEvent,
+    EmbeddingCallPurpose,
+    LLMCallCompletedEvent,
+)
 from src.telemetry.events.representation import RepresentationCompletedEvent
-from src.telemetry.events.trace import LLMCallTracedEvent
+from src.telemetry.events.trace import EmbeddingCallTracedEvent, LLMCallTracedEvent
 from src.utils import summarizer
 from src.utils.config_helpers import get_configuration
 from src.utils.queue_payload import SummaryPayload
@@ -37,6 +48,7 @@ def events(monkeypatch: pytest.MonkeyPatch) -> list[BaseEvent]:
     """Every event the deriver, summarizer and LLM executor emit."""
     emitted: list[BaseEvent] = []
     monkeypatch.setattr(telemetry_events, "emit", emitted.append)
+    monkeypatch.setattr(telemetry_events, "emit_trace", emitted.append)
     monkeypatch.setattr(deriver, "emit", emitted.append)
     monkeypatch.setattr(summarizer, "emit", emitted.append)
     monkeypatch.setattr(settings.TELEMETRY, "TRACE_PAYLOADS_ENABLED", True)
@@ -47,15 +59,23 @@ def events(monkeypatch: pytest.MonkeyPatch) -> list[BaseEvent]:
     return emitted
 
 
+@pytest.fixture
+def explicit() -> list[str]:
+    """What the fake deriver model extracts from a batch: nothing, by default."""
+    return []
+
+
 @pytest.fixture(params=[False, True], ids=["primary", "retry-and-fallback"])
-def backend(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+def backend(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, explicit: list[str]
+) -> None:
     retry = request.param
 
     async def complete(**kwargs: Any) -> CompletionResult:
         if retry and runtime.current_attempt.get() < 3:
             raise TimeoutError("synthetic provider timeout")
         content = (
-            PromptRepresentation(explicit=[])
+            PromptRepresentation.model_validate({"explicit": explicit})
             if kwargs.get("response_format") is PromptRepresentation
             else "Synthetic conversation summary."
         )
@@ -75,6 +95,36 @@ def backend(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(runtime, "client_for_model_config", Mock(return_value=Mock()))
     monkeypatch.setattr(executor, "backend_for_provider", Mock(return_value=fake))
     monkeypatch.setattr(api, "wait_exponential", Mock(return_value=wait_none()))
+
+
+@pytest.fixture
+def embedding_provider(
+    monkeypatch: pytest.MonkeyPatch, mock_openai_embeddings: dict[str, AsyncMock]
+) -> None:
+    """Embed through the real client against a fake provider, so its events fire."""
+
+    class FakeEmbeddingsAPI:
+        async def create(self, **kwargs: Any) -> SimpleNamespace:
+            vector = [0.1] * settings.EMBEDDING.VECTOR_DIMENSIONS
+            return SimpleNamespace(
+                data=[SimpleNamespace(embedding=vector) for _ in kwargs["input"]]
+            )
+
+    class FakeOpenAIClient:
+        def __init__(self, **_kwargs: Any) -> None:
+            self.embeddings: FakeEmbeddingsAPI = FakeEmbeddingsAPI()
+
+    monkeypatch.setattr("openai.AsyncOpenAI", FakeOpenAIClient)
+    client = _EmbeddingClient(
+        EmbeddingModelConfig(
+            transport="openai", model="text-embedding-3-small", api_key="test-key"
+        ),
+        vector_dimensions=settings.EMBEDDING.VECTOR_DIMENSIONS,
+        max_input_tokens=settings.EMBEDDING.MAX_INPUT_TOKENS,
+        max_tokens_per_request=settings.EMBEDDING.MAX_TOKENS_PER_REQUEST,
+        send_dimensions=False,
+    )
+    mock_openai_embeddings["simple_batch_embed"].side_effect = client.simple_batch_embed
 
 
 @pytest.fixture
@@ -151,6 +201,55 @@ async def test_deriver_batch_events_share_one_run_id(
         # The run id rides on the completion event only: the call's context
         # still has no agent run_id, so trace exports keep their shape.
         assert {event.run_id for event in traced} == {None}
+        run_ids.append(completed.run_id)
+
+    assert len(set(run_ids)) == 2
+
+
+@pytest.mark.usefixtures("backend", "embedding_provider")
+@pytest.mark.parametrize("explicit", [["Alice likes green tea"]])
+async def test_deriver_batch_embedding_calls_carry_the_batch_run_id(
+    conversation: tuple[models.Session, list[models.Message]],
+    events: list[BaseEvent],
+    db_session: AsyncSession,
+) -> None:
+    session, messages = conversation
+    # The suite's collection mock returns an unsaved row; the save needs a real one.
+    db_session.add(
+        models.Collection(
+            workspace_name=session.workspace_name, observer="alice", observed="alice"
+        )
+    )
+    await db_session.commit()
+    configuration = get_configuration(None, session)
+    configuration.dream.enabled = False
+    run_ids: list[str] = []
+    for batch in (messages[:3], messages[3:]):
+        start = len(events)
+        await process_representation_batch(
+            messages=batch,
+            message_level_configuration=configuration,
+            observers=["alice"],
+            observed="alice",
+            queue_item_message_ids=[m.id for m in batch],
+            session_id=session.id,
+        )
+        emitted = events[start:]
+
+        (completed,) = _of(emitted, RepresentationCompletedEvent)
+        assert completed.run_id
+        assert completed.explicit_conclusion_count == 1
+        embedded = _of(emitted, EmbeddingCallCompletedEvent)
+        assert embedded
+        assert {call.run_id for call in embedded} == {completed.run_id}
+        assert {call.call_purpose for call in embedded} == {
+            EmbeddingCallPurpose.CREATE_OBSERVATIONS
+        }
+        # In the trace stream the embedding is a span of the batch's trace.
+        traced = _of(emitted, EmbeddingCallTracedEvent)
+        assert len(traced) == len(embedded)
+        assert {event.trace_id for event in traced} == {completed.run_id}
+        assert {event.parent_span_id for event in traced} == {completed.run_id}
         run_ids.append(completed.run_id)
 
     assert len(set(run_ids)) == 2

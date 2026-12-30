@@ -41,7 +41,13 @@ def _start_migrator(alembic_database: str) -> subprocess.Popen[str]:
     return subprocess.Popen(
         [sys.executable, "-m", "src.migrate"],
         cwd=PROJECT_ROOT,
-        env={**os.environ, "DB_CONNECTION_URI": alembic_database},
+        # src.config loads .env over the environment unless this is set, and a
+        # checkout's .env names the developer's own database, not the test one.
+        env={
+            **os.environ,
+            "DB_CONNECTION_URI": alembic_database,
+            "PYTHON_DOTENV_DISABLED": "1",
+        },
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,

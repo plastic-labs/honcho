@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import weakref
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
@@ -15,6 +15,7 @@ from src import crud, models, schemas
 from src.config import settings
 from src.crud.dream_history import DreamHistoryTarget
 from src.crud.lifecycle import live_message_row
+from src.db import tenant_context
 from src.dependencies import tracked_db
 from src.embedding_client import EmbeddingTokenLimitError, embedding_client
 from src.exceptions import ResourceNotFoundException
@@ -272,9 +273,9 @@ def _bounded_int(value: Any, default: int, *, lo: int = 1, hi: int) -> int:
 # ToolContext holds a reference to the lock (i.e., all executors for that
 # key have finished and been garbage collected). This prevents unbounded
 # growth over the lifetime of a long-running deriver process.
-_observation_locks: weakref.WeakValueDictionary[tuple[str, str, str], asyncio.Lock] = (
-    weakref.WeakValueDictionary()
-)
+_observation_locks: weakref.WeakValueDictionary[
+    tuple[str, str, str, str | None], asyncio.Lock
+] = weakref.WeakValueDictionary()
 _registry_lock = asyncio.Lock()
 
 
@@ -300,7 +301,9 @@ async def get_observation_lock(
     Returns:
         An asyncio.Lock shared by all executors for this combination
     """
-    key = (workspace_name, observer, observed)
+    # The names recur across tenants, so the bound tenant is part of the key:
+    # without it one tenant's writes wait on another's in a shared process.
+    key = (workspace_name, observer, observed, tenant_context.get())
     async with _registry_lock:
         lock = _observation_locks.get(key)
         if lock is None:
@@ -570,6 +573,21 @@ TOOLS: dict[str, dict[str, Any]] = {
                 },
             },
             "required": ["message_ids"],
+        },
+    },
+    "get_source_messages": {
+        "name": "get_source_messages",
+        "description": "Read the messages one or more conclusions were drawn from, with the message just before and after each. Pass conclusion IDs exactly as shown in [id:xxx]. A deductive or inductive conclusion is followed through its sources to the explicit conclusions beneath it. Use this to check what was actually said before building on a conclusion.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "observation_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "IDs of the conclusions to read the source messages of",
+                },
+            },
+            "required": ["observation_ids"],
         },
     },
     "search_messages": {
@@ -855,6 +873,40 @@ WORKSPACE_RECALL_TOOLS: frozenset[str] = frozenset(
     }
 )
 
+# Names the model calls for tools that only read. When every call in one model
+# response names one of these, a dialectic executor's calls run concurrently
+# (see ToolExecutor). A tool's advertised name can differ from its TOOLS key.
+READ_ONLY_TOOLS: frozenset[str] = frozenset(
+    TOOLS[key]["name"]
+    for key in (
+        "search_memory",
+        "search_memory_workspace",
+        "search_messages",
+        "grep_messages",
+        "get_observation_context",
+        "get_messages_by_date_range",
+        "search_messages_temporal",
+        "get_reasoning_chain",
+        "get_peer_card_by_name",
+    )
+)
+
+
+@dataclass(frozen=True)
+class ToolExecutor:
+    """An agent's tool executor.
+
+    The tool loop runs one response's calls concurrently when all of them are
+    in `read_only_tools`, and one after another otherwise.
+    """
+
+    execute: Callable[[str, dict[str, Any]], Awaitable[str]]
+    read_only_tools: frozenset[str] = frozenset()
+
+    async def __call__(self, tool_name: str, tool_input: dict[str, Any]) -> str:
+        return await self.execute(tool_name, tool_input)
+
+
 # Tools for the deduction specialist (dreamer phase 1)
 # Creates deductive observations from explicit observations, can delete duplicates
 # Includes message access for context and self-directed exploration
@@ -862,6 +914,7 @@ DEDUCTION_SPECIALIST_TOOLS: list[dict[str, Any]] = [
     # Discovery tools
     TOOLS["get_recent_observations"],
     TOOLS["search_memory"],
+    TOOLS["get_source_messages"],
     TOOLS["search_messages"],
     # Action tools
     TOOLS["create_observations_deductive"],
@@ -878,6 +931,7 @@ INDUCTION_SPECIALIST_TOOLS: list[dict[str, Any]] = [
     # Discovery tools
     TOOLS["get_recent_observations"],
     TOOLS["search_memory"],
+    TOOLS["get_source_messages"],
     TOOLS["search_messages"],
     # Action tools
     TOOLS["create_observations_inductive"],
@@ -1375,6 +1429,42 @@ class ToolContext:
     # History. Write handlers record their changes to it in the same
     # transaction as the change.
     history: DreamHistoryTarget | None = None
+    # Sessions message reads are limited to instead of `session_name` and the
+    # observer's memberships (a scope peer keeps its membership check), and on
+    # top of `session_allowlist`. None adds no limit; an empty list fails
+    # closed. Unlike `session_allowlist` it leaves conclusion recall alone. An
+    # unpinned dream sets it; `session_name` then only stamps what it writes.
+    message_session_allowlist: list[str] | None = None
+
+
+def _message_session(ctx: ToolContext) -> str | None:
+    """The one session message reads are limited to, or None when an allowlist scopes them."""
+    return None if ctx.message_session_allowlist is not None else ctx.session_name
+
+
+def _message_observer(ctx: ToolContext) -> str | None:
+    """The peer whose session memberships scope message reads, if any.
+
+    A message allowlist already names the sessions: an unpinned dream's, built
+    from the sessions its own conclusions came from, which the observer may not
+    have joined. A scope peer keeps its membership check either way.
+    """
+    if ctx.message_session_allowlist is not None and not is_scope_peer_name(
+        ctx.observer
+    ):
+        return None
+    return ctx.observer or None
+
+
+def _message_allowlist(ctx: ToolContext) -> list[str] | None:
+    """The sessions message reads may use: `session_allowlist` and
+    `message_session_allowlist` together, None when neither is set."""
+    if ctx.message_session_allowlist is None:
+        return ctx.session_allowlist
+    if ctx.session_allowlist is None:
+        return ctx.message_session_allowlist
+    allowed = set(ctx.session_allowlist)
+    return [s for s in ctx.message_session_allowlist if s in allowed]
 
 
 def _normalize_observation_id(obs_id: str) -> str:
@@ -2002,13 +2092,13 @@ async def _handle_search_memory(
             msg_original = 0
             snippets = await crud.search_messages(
                 workspace_name=ctx.workspace_name,
-                session_name=ctx.session_name,
+                session_name=_message_session(ctx),
                 query=query,
                 limit=limit,
                 context_window=0,
                 embedding=query_embedding,
-                observer=ctx.observer,
-                session_allowlist=ctx.session_allowlist,
+                observer=_message_observer(ctx),
+                session_allowlist=_message_allowlist(ctx),
             )
             _record_snippet_evidence(ctx, snippets)
             if snippets:
@@ -2052,10 +2142,10 @@ async def _handle_get_observation_context(
         messages = await get_observation_context(
             db,
             workspace_name=ctx.workspace_name,
-            session_name=ctx.session_name,
+            session_name=_message_session(ctx),
             message_ids=tool_input["message_ids"],
-            observer=ctx.observer or None,
-            session_allowlist=ctx.session_allowlist,
+            observer=_message_observer(ctx),
+            session_allowlist=_message_allowlist(ctx),
         )
         _record_message_evidence(ctx, messages)
         if not messages:
@@ -2072,6 +2162,202 @@ async def _handle_get_observation_context(
         )
     output = f"Retrieved {len(messages)} messages with context:\n{messages_text}"
     return _maybe_truncated_result(output)
+
+
+def _format_source_messages(
+    resolved: list[crud.ConclusionSourceMessages],
+    unresolved_ids: list[str],
+    messages: list[models.Message],
+) -> tuple[str, int, bool, int]:
+    """Lay out the messages read for `get_source_messages` under their conclusions.
+
+    Conclusions whose readable messages are the same share one group. A group
+    shows each of those messages with the one before and after it in its
+    session. Conclusions with no readable message are listed near the top with
+    their text, so the model still learns what they say and can search for
+    them; ids that named no conclusion are listed there too.
+
+    Output over ``MAX_TOOL_OUTPUT_CHARS`` keeps whole groups from the front and
+    ends with the ids of the conclusions left out, so the model can ask for
+    those again instead of guessing what was cut. A first group that is over
+    the limit alone is cut to fit, and the rest are still named.
+
+    Returns:
+        ``(text, conclusions_with_a_readable_message, was_truncated,
+        original_chars_before_truncation)``.
+    """
+    by_public_id = {message.public_id: message for message in messages}
+    by_position = {
+        (message.session_name, message.seq_in_session): message for message in messages
+    }
+    groups: dict[frozenset[str], list[crud.ConclusionSourceMessages]] = {}
+    unreadable: list[str] = []
+    for conclusion in resolved:
+        readable = frozenset(
+            message_id
+            for message_id in conclusion.message_ids
+            if message_id in by_public_id
+        )
+        if readable:
+            groups.setdefault(readable, []).append(conclusion)
+        else:
+            unreadable.append(f"[id:{conclusion.conclusion_id}] {conclusion.content}")
+    unreadable.extend(
+        f"id:{conclusion_id} (no conclusion with this id in this collection)"
+        for conclusion_id in unresolved_ids
+    )
+
+    unreadable_block = "\n".join(
+        [
+            "No readable source messages for:",
+            *unreadable,
+            "Use search_messages for these.",
+        ]
+    )
+    if not groups:
+        content, original_chars, was_truncated = _truncate_tool_output(unreadable_block)
+        return content, 0, was_truncated, original_chars
+
+    blocks: list[str] = []
+    block_ids: list[list[str]] = []
+    for readable, conclusions in groups.items():
+        turns: dict[tuple[str, int], models.Message] = {}
+        for message_id in readable:
+            cited = by_public_id[message_id]
+            for offset in (-1, 0, 1):
+                position = (cited.session_name, cited.seq_in_session + offset)
+                if position in by_position:
+                    turns[position] = by_position[position]
+        blocks.append(
+            "\n".join(
+                [
+                    "--- Messages behind:",
+                    *(f"[id:{c.conclusion_id}] {c.content}" for c in conclusions),
+                    "---",
+                    *(
+                        format_new_turn_with_timestamp(
+                            _truncate_message_content(message.content),
+                            message.created_at,
+                            message.peer_name,
+                        )
+                        for _, message in sorted(turns.items())
+                    ),
+                ]
+            )
+        )
+        block_ids.append([c.conclusion_id for c in conclusions])
+
+    with_messages = sum(len(conclusions) for conclusions in groups.values())
+    header = (
+        f"Source messages for {with_messages} of {with_messages + len(unreadable)} "
+        + "conclusions. These are raw messages with no observation ID - do not "
+        + "cite them in source_ids; cite the conclusions' ids."
+    )
+    if unreadable:
+        header += "\n" + unreadable_block
+    header += "\n\n"
+    full_output = header + "\n\n".join(blocks)
+    original_chars = len(full_output)
+    max_chars = settings.LLM.MAX_TOOL_OUTPUT_CHARS
+    if original_chars <= max_chars:
+        return full_output, with_messages, False, original_chars
+
+    def left_out_notice(shown: int) -> str:
+        left_out = [i for ids in block_ids[shown:] for i in ids]
+        if not left_out:
+            return ""
+        return (
+            "\n\n[Output limit reached. Not shown, ask again for: "
+            + ", ".join(f"id:{conclusion_id}" for conclusion_id in left_out)
+            + "]"
+        )
+
+    shown = 0
+    for count in range(1, len(blocks) + 1):
+        candidate = header + "\n\n".join(blocks[:count]) + left_out_notice(count)
+        if len(candidate) > max_chars:
+            break
+        shown = count
+    if shown == 0:
+        # The first group alone is over the limit: cut it, and still name the
+        # groups after it.
+        notice = left_out_notice(1)
+        cut = "\n[Cut at the output limit]"
+        room = max_chars - len(header) - len(cut) - len(notice)
+        if room <= 0:
+            return (
+                _truncate_tool_output(full_output, max_chars)[0],
+                with_messages,
+                True,
+                original_chars,
+            )
+        return (
+            header + blocks[0][:room] + cut + notice,
+            with_messages,
+            True,
+            original_chars,
+        )
+    return (
+        header + "\n\n".join(blocks[:shown]) + left_out_notice(shown),
+        with_messages,
+        True,
+        original_chars,
+    )
+
+
+async def _handle_get_source_messages(
+    ctx: ToolContext, tool_input: dict[str, Any]
+) -> "str | ToolResult":
+    """Handle get_source_messages tool."""
+    raw_ids: Any = tool_input.get("observation_ids")
+    requested = list(
+        dict.fromkeys(
+            _normalize_observation_id(raw_id)
+            for raw_id in cast(list[Any], raw_ids if isinstance(raw_ids, list) else [])
+            if isinstance(raw_id, str) and raw_id.strip()
+        )
+    )
+    if not requested:
+        return "ERROR: observation_ids must name at least one conclusion"
+
+    async with tracked_db("tool.get_source_messages", read_only=True) as db:
+        resolved = await crud.get_conclusion_source_messages(
+            db,
+            ctx.workspace_name,
+            observer=ctx.observer,
+            observed=ctx.observed,
+            conclusion_ids=requested,
+        )
+        # The same sessions any message read may use, cut down to the ones these
+        # conclusions came from: the query then names a few sessions however
+        # many the allowlist holds.
+        allowlist = _message_allowlist(ctx)
+        if allowlist is not None:
+            sessions = {name for r in resolved for name in r.session_names}
+            allowlist = sorted(sessions.intersection(allowlist))
+        messages = await get_observation_context(
+            db,
+            workspace_name=ctx.workspace_name,
+            session_name=_message_session(ctx),
+            message_ids=list(dict.fromkeys(m for r in resolved for m in r.message_ids)),
+            observer=_message_observer(ctx),
+            session_allowlist=allowlist,
+        )
+        _record_message_evidence(ctx, messages)
+        found = {r.conclusion_id for r in resolved}
+        content, with_messages, was_truncated, original_chars = _format_source_messages(
+            resolved, [i for i in requested if i not in found], messages
+        )
+
+    return ToolResult(
+        content=content,
+        metadata={
+            "results_count": len(messages),
+            "conclusions_requested": len(requested),
+            "conclusions_with_messages": with_messages,
+            **_truncation_metadata(was_truncated, original_chars),
+        },
+    )
 
 
 async def _handle_search_messages(
@@ -2093,13 +2379,13 @@ async def _handle_search_messages(
         query_embedding = await embedding_client.embed(query)
     snippets = await crud.search_messages(
         workspace_name=ctx.workspace_name,
-        session_name=ctx.session_name,
+        session_name=_message_session(ctx),
         query=query,
         limit=limit,
         context_window=2,
         embedding=query_embedding,
-        observer=ctx.observer or None,
-        session_allowlist=ctx.session_allowlist,
+        observer=_message_observer(ctx),
+        session_allowlist=_message_allowlist(ctx),
     )
     _record_snippet_evidence(ctx, snippets)
     search_meta: dict[str, Any] = {
@@ -2135,12 +2421,12 @@ async def _handle_grep_messages(
 
     snippets = await crud.grep_messages(
         workspace_name=ctx.workspace_name,
-        session_name=ctx.session_name,
+        session_name=_message_session(ctx),
         text=text,
         limit=limit,
         context_window=context_window,
-        observer=ctx.observer or None,
-        session_allowlist=ctx.session_allowlist,
+        observer=_message_observer(ctx),
+        session_allowlist=_message_allowlist(ctx),
     )
     _record_snippet_evidence(ctx, snippets)
     if not snippets:
@@ -2200,13 +2486,13 @@ async def _handle_get_messages_by_date_range(
         messages = await crud.get_messages_by_date_range(
             db,
             workspace_name=ctx.workspace_name,
-            session_name=ctx.session_name,
+            session_name=_message_session(ctx),
             after_date=after_date,
             before_date=before_date,
             limit=limit,
             order=order,
-            observer=ctx.observer or None,
-            session_allowlist=ctx.session_allowlist,
+            observer=_message_observer(ctx),
+            session_allowlist=_message_allowlist(ctx),
         )
         _record_message_evidence(ctx, messages)
         msg_count = len(messages)
@@ -2274,15 +2560,15 @@ async def _handle_search_messages_temporal(
         query_embedding = await embedding_client.embed(query)
     snippets = await crud.search_messages_temporal(
         workspace_name=ctx.workspace_name,
-        session_name=ctx.session_name,
+        session_name=_message_session(ctx),
         query=query,
         after_date=after_date,
         before_date=before_date,
         limit=limit,
         context_window=context_window,
-        session_allowlist=ctx.session_allowlist,
+        session_allowlist=_message_allowlist(ctx),
         embedding=query_embedding,
-        observer=ctx.observer or None,
+        observer=_message_observer(ctx),
     )
     _record_snippet_evidence(ctx, snippets)
     date_filter: list[str] = []
@@ -2670,6 +2956,7 @@ _TOOL_HANDLERS: dict[str, Callable[[ToolContext, dict[str, Any]], Any]] = {
     "edit_peer_card": _handle_edit_peer_card,
     "search_memory": _handle_search_memory,
     "get_observation_context": _handle_get_observation_context,
+    "get_source_messages": _handle_get_source_messages,
     "search_messages": _handle_search_messages,
     "grep_messages": _handle_grep_messages,
     "get_messages_by_date_range": _handle_get_messages_by_date_range,
@@ -2703,7 +2990,8 @@ async def create_tool_executor(
     handler_resolver: Callable[[str], Any] | None = None,
     evidence: EvidenceAccumulator | None = None,
     history: DreamHistoryTarget | None = None,
-) -> Callable[[str, dict[str, Any]], Any]:
+    message_session_allowlist: list[str] | None = None,
+) -> ToolExecutor:
     """
     Create a unified tool executor function for all agent operations.
 
@@ -2734,6 +3022,10 @@ async def create_tool_executor(
             not requested and nothing is collected.
         history: Dream run that write handlers record their changes to, for
             Representation History. None records nothing.
+        message_session_allowlist: When set, message tools read only these
+            sessions, without the observer-membership check (a scope peer
+            keeps it); conclusion tools are unaffected, and `session_name`
+            still stamps the conclusions the agent creates
 
     Returns:
         An async callable that executes tools with the captured context
@@ -2757,6 +3049,7 @@ async def create_tool_executor(
         parent_category=parent_category,
         evidence=evidence,
         history=history,
+        message_session_allowlist=message_session_allowlist,
     )
 
     async def execute_tool(tool_name: str, tool_input: dict[str, Any]) -> str:
@@ -2891,7 +3184,15 @@ async def create_tool_executor(
 
         return result_str
 
-    return execute_tool
+    # Dialectic tools only read, so a dialectic response's calls can overlap.
+    # The dreamer's executor records each call in its dream history, so its
+    # calls stay in order.
+    return ToolExecutor(
+        execute_tool,
+        read_only_tools=READ_ONLY_TOOLS
+        if parent_category == "dialectic"
+        else frozenset(),
+    )
 
 
 def _dispatch_captured_tool_call(
@@ -3241,7 +3542,7 @@ async def create_workspace_tool_executor(
     agent_type: str | None = None,
     parent_category: str | None = None,
     evidence: EvidenceAccumulator | None = None,
-) -> Callable[[str, dict[str, Any]], Any]:
+) -> ToolExecutor:
     """Tool executor for workspace-level operations (no bound peer pair).
 
     Reuses create_tool_executor's telemetry/error plumbing via the

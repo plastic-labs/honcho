@@ -7,13 +7,15 @@ of each item's rank in each list, then summing these reciprocal ranks.
 
 import re
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import date, datetime
 from typing import Any, TypeVar
 
 from psycopg.errors import QueryCanceled
 from sqlalchemy import (
+    TEXT,
     BigInteger,
     ColumnElement,
     DateTime,
@@ -27,8 +29,17 @@ from sqlalchemy import (
     select,
     text,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql import operators
+from sqlalchemy.sql.elements import (
+    BinaryExpression,
+    BindParameter,
+    BooleanClauseList,
+    ColumnClause,
+    Grouping,
+)
 
 from src import models
 from src.config import settings
@@ -383,6 +394,192 @@ def message_text_condition(query: str, *, use_fts: bool) -> ColumnElement[bool]:
     return condition
 
 
+@dataclass(frozen=True)
+class MessageTextScope:
+    """Conditions every row of a message statement meets, which the search
+    function applies alongside the text match. ``None`` imposes nothing.
+
+    ``created_from`` and ``created_to`` are inclusive: a strict bound in the
+    statement is passed as the inclusive one, which the statement's own filter
+    then tightens. ``windows`` are the memberships of a peer whose perspective
+    the search takes, as ``(session, joined_at, left_at)``: a message counts
+    only if it was written in one of them.
+    """
+
+    sessions: list[str] | None = None
+    peers: list[str] | None = None
+    created_from: datetime | date | str | None = None
+    created_to: datetime | date | str | None = None
+    windows: list[tuple[str, datetime, datetime | None]] | None = None
+
+
+def _ungrouped(clause: ColumnElement[Any]) -> ColumnElement[Any]:
+    """``clause`` without the parentheses around it."""
+    while isinstance(clause, Grouping):
+        inner = clause.element
+        if not isinstance(inner, ColumnElement):
+            break
+        clause = inner
+    return clause
+
+
+def _conjuncts(clause: ColumnElement[Any]) -> Iterator[ColumnElement[Any]]:
+    """The terms of ``clause`` that every row it admits must satisfy."""
+    clause = _ungrouped(clause)
+    if isinstance(clause, BooleanClauseList) and clause.operator is operators.and_:
+        for term in clause.clauses:
+            yield from _conjuncts(term)
+    else:
+        yield clause
+
+
+def _bound_value(term: BinaryExpression[Any]) -> Any:
+    right = term.right
+    if not isinstance(right, BindParameter):
+        return None
+    return right.effective_value
+
+
+def _term_scope(term: ColumnElement[Any]) -> MessageTextScope:
+    """What one comparison on a messages column requires of every row."""
+    if not isinstance(term, BinaryExpression):
+        return MessageTextScope()
+    column = term.left
+    if (
+        not isinstance(column, ColumnClause)
+        or column.table is not models.Message.__table__
+    ):
+        return MessageTextScope()
+    value = _bound_value(term)
+    operator = term.operator
+    if column.name in ("session_name", "peer_name"):
+        if operator is operators.eq and isinstance(value, str):
+            names = [value]
+        elif (
+            operator is operators.in_op
+            and isinstance(value, list | tuple)
+            and all(isinstance(v, str) for v in value)  # pyright: ignore[reportUnknownVariableType]
+        ):
+            names = [str(v) for v in value]  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        else:
+            return MessageTextScope()
+        if column.name == "session_name":
+            return MessageTextScope(sessions=names)
+        return MessageTextScope(peers=names)
+    if column.name == "created_at" and isinstance(value, datetime | date | str):
+        created_from = (
+            value if operator in (operators.ge, operators.gt, operators.eq) else None
+        )
+        created_to = (
+            value if operator in (operators.le, operators.lt, operators.eq) else None
+        )
+        return MessageTextScope(created_from=created_from, created_to=created_to)
+    return MessageTextScope()
+
+
+def _instant(value: datetime | date | str) -> datetime | None:
+    """A time bound as a datetime that can be ordered, or None if it can't be read."""
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _outermost(
+    values: list[datetime | date | str | None], *, earliest: bool
+) -> datetime | date | str | None:
+    """The earliest (or latest) of the bounds, or None when one is missing or
+    they can't all be ordered (an unreadable time, or naive beside aware)."""
+    instants: list[tuple[datetime, datetime | date | str]] = []
+    for value in values:
+        instant = _instant(value) if value is not None else None
+        if instant is None:
+            return None
+        instants.append((instant, value))  # pyright: ignore[reportArgumentType]
+    if not instants or len({i.tzinfo is None for i, _ in instants}) > 1:
+        return None
+    chosen = (
+        min(instants, key=lambda pair: pair[0])
+        if earliest
+        else max(instants, key=lambda pair: pair[0])
+    )
+    return chosen[1]
+
+
+def _either(branches: list[MessageTextScope]) -> MessageTextScope:
+    """What every row of an OR of ``branches`` meets: the union of the sessions or
+    authors every branch names, and the span from the earliest start to the latest
+    end every branch bounds. A dimension some branch leaves open stays open."""
+
+    def union(lists: list[list[str] | None]) -> list[str] | None:
+        if not lists or any(names is None for names in lists):
+            return None
+        return list(dict.fromkeys(name for names in lists for name in names or []))
+
+    return MessageTextScope(
+        sessions=union([b.sessions for b in branches]),
+        peers=union([b.peers for b in branches]),
+        created_from=_outermost([b.created_from for b in branches], earliest=True),
+        created_to=_outermost([b.created_to for b in branches], earliest=False),
+    )
+
+
+def _clause_scope(clause: ColumnElement[Any]) -> MessageTextScope:
+    """What every row ``clause`` admits must meet, read from its top-level AND.
+
+    An OR there contributes what all of its branches share (``_either``); a
+    condition under NOT, or on another table or an alias of messages, contributes
+    nothing. When a column has several such conditions, the first is used.
+    """
+    sessions: list[str] | None = None
+    peers: list[str] | None = None
+    created_from: datetime | date | str | None = None
+    created_to: datetime | date | str | None = None
+    for term in _conjuncts(clause):
+        if isinstance(term, BooleanClauseList) and term.operator is operators.or_:
+            found = _either([_clause_scope(branch) for branch in term.clauses])
+        else:
+            found = _term_scope(term)
+        sessions = found.sessions if sessions is None else sessions
+        peers = found.peers if peers is None else peers
+        created_from = found.created_from if created_from is None else created_from
+        created_to = found.created_to if created_to is None else created_to
+    return MessageTextScope(sessions, peers, created_from, created_to)
+
+
+def message_text_scope(stmt: Select[Any]) -> MessageTextScope:
+    """The session, author and creation-time conditions of ``stmt`` that hold
+    for every row it returns (``_clause_scope``)."""
+    where = stmt.whereclause
+    if where is None:
+        return MessageTextScope()
+    return _clause_scope(where)
+
+
+async def perspective_windows(
+    db: AsyncSession, workspace_name: str, peer_name: str
+) -> list[tuple[str, datetime, datetime | None]]:
+    """The live memberships of ``peer_name`` in the workspace, as
+    ``(session, joined_at, left_at)``: the windows the ``peer_perspective`` join
+    of ``search`` admits messages from."""
+    from src.crud.lifecycle import live_session_peer_row
+
+    membership = session_peers_table.c
+    rows = await db.execute(
+        select(membership.session_name, membership.joined_at, membership.left_at)
+        .where(live_session_peer_row())
+        .where(membership.tenant_id == models.scoped_tenant_id())
+        .where(membership.workspace_name == workspace_name)
+        .where(membership.peer_name == peer_name)
+        .order_by(membership.session_name, membership.joined_at)
+    )
+    return [(row[0], row[1], row[2]) for row in rows.all()]
+
+
 def message_text_page(
     workspace_name: str,
     query: str,
@@ -390,20 +587,37 @@ def message_text_page(
     use_fts: bool,
     after: tuple[float, datetime, int] | None,
     limit: int,
+    scope: MessageTextScope | None = None,
 ) -> Select[tuple[int, datetime, float]]:
-    """One page of ``(id, created_at, rank)`` from ``message_text_matches_page``."""
+    """One page of ``(id, created_at, rank)`` from ``message_text_search_page``."""
     pattern = f"%{escape_ilike_pattern(query)}%"
     rank, created_at, id_ = after if after is not None else (None, None, None)
+    scope = scope or MessageTextScope()
+    timestamp = DateTime(timezone=True)
+    windows = scope.windows
     page = (
         getattr(func, settings.DB.SCHEMA)
-        .message_text_matches_page(
+        .message_text_search_page(
             models.scoped_tenant_id(),
             workspace_name,
             query,
             pattern,
             use_fts,
+            cast(scope.sessions, ARRAY(TEXT)),
+            cast(scope.peers, ARRAY(TEXT)),
+            cast(scope.created_from, timestamp),
+            cast(scope.created_to, timestamp),
+            cast([w[0] for w in windows] if windows is not None else None, ARRAY(TEXT)),
+            cast(
+                [w[1] for w in windows] if windows is not None else None,
+                ARRAY(timestamp),
+            ),
+            cast(
+                [w[2] for w in windows] if windows is not None else None,
+                ARRAY(timestamp),
+            ),
             cast(rank, Float),
-            cast(created_at, DateTime(timezone=True)),
+            cast(created_at, timestamp),
             cast(id_, BigInteger),
             cast(limit, Integer),
         )
@@ -420,11 +634,31 @@ async def matching_messages(
     *,
     use_fts: bool,
     limit: int,
+    perspective: str | None = None,
 ) -> list[models.Message]:
     """The first ``limit`` messages of ``stmt`` whose content matches ``query``,
-    under row-level security."""
+    under row-level security.
+
+    Pages through the search function's matches in rank order, narrowed by the
+    conditions ``message_text_scope`` reads from ``stmt``, and keeps the rows
+    ``stmt`` admits. ``perspective`` names the peer whose membership windows
+    ``stmt`` joins (``search``'s ``peer_perspective``): the pages are narrowed to
+    those windows too.
+    """
     found: list[models.Message] = []
     after: tuple[float, datetime, int] | None = None
+    scope = message_text_scope(stmt)
+    if perspective is not None:
+        await bound_search_statement(db)
+        windows = await perspective_windows(db, workspace_name, perspective)
+        member_sessions = list(dict.fromkeys(window[0] for window in windows))
+        if scope.sessions is not None:
+            member = set(member_sessions)
+            member_sessions = [s for s in scope.sessions if s in member]
+        if not member_sessions:
+            # The join admits no message of a peer that is in no session.
+            return []
+        scope = replace(scope, sessions=member_sessions, windows=windows)
     while len(found) < limit:
         await bound_search_statement(db)
         page = (
@@ -435,6 +669,7 @@ async def matching_messages(
                     use_fts=use_fts,
                     after=after,
                     limit=TEXT_MATCH_PAGE_SIZE,
+                    scope=scope,
                 )
             )
         ).all()
@@ -459,6 +694,7 @@ async def _fulltext_search(
     stmt: Select[tuple[models.Message]],
     limit: int,
     workspace_name: str | None = None,
+    peer_perspective: str | None = None,
 ) -> list[models.Message]:
     """
     Perform full-text search using PostgreSQL FTS and ILIKE fallback.
@@ -469,6 +705,7 @@ async def _fulltext_search(
         stmt: Base SQL query conditions
         limit: Maximum number of results to return
         workspace_name: The workspace the statement is scoped to, if known
+        peer_perspective: The peer whose membership windows ``stmt`` joins, if any
 
     Returns:
         list of messages ordered by text search relevance
@@ -480,7 +717,13 @@ async def _fulltext_search(
 
     if settings.MULTI_TENANT and workspace_name is not None:
         return await matching_messages(
-            db, stmt, workspace_name, query, use_fts=not has_special_chars, limit=limit
+            db,
+            stmt,
+            workspace_name,
+            query,
+            use_fts=not has_special_chars,
+            limit=limit,
+            perspective=peer_perspective,
         )
 
     if has_special_chars:
@@ -651,6 +894,7 @@ async def search(
             stmt=stmt,
             limit=limit * 2,
             workspace_name=workspace_name,
+            peer_perspective=peer_perspective_name,
         )
         search_results.append(fulltext_results)
 
