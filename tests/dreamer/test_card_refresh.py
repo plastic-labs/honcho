@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src import models
 from src.config import settings
+from src.crud.peer_card import PeerCardState
 from src.deriver.enqueue import enqueue_dream
 from src.dreamer.orchestrator import DreamResult, process_dream
 from src.dreamer.specialists import CardRefreshSpecialist
@@ -316,13 +317,13 @@ class TestCardRefreshSpecialist:
             output_tokens=5,
             finish_reasons=["stop"],
         )
-        mock_get_peer_card = AsyncMock(return_value=stored_card)
+        mock_get_peer_card = AsyncMock(return_value=PeerCardState(card=stored_card))
         mock_llm_call = AsyncMock(return_value=mock_response)
 
         with (
             patch("src.dreamer.specialists.crud.get_peer", new=AsyncMock()),
             patch(
-                "src.dreamer.specialists.crud.get_peer_card",
+                "src.dreamer.specialists.crud.get_peer_card_state",
                 new=mock_get_peer_card,
             ),
             patch(

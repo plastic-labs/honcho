@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from src.config import settings
+from src.crud.peer_card import PeerCardState
 from src.dreamer.specialists import DeductionSpecialist, InductionSpecialist
 from src.llm import HonchoLLMCallResponse
 
@@ -156,8 +157,8 @@ async def test_deduction_specialist_uses_nested_model_config(
             new=AsyncMock(),
         ),
         patch(
-            "src.dreamer.specialists.crud.get_peer_card",
-            new=AsyncMock(return_value=None),
+            "src.dreamer.specialists.crud.get_peer_card_state",
+            new=AsyncMock(return_value=PeerCardState()),
         ),
         patch(
             "src.dreamer.specialists.create_tool_executor",

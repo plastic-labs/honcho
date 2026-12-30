@@ -699,7 +699,7 @@ async def set_peer_card(
         peer_card=peer_card_data.peer_card,
         observer=peer_id,
         observed=observed,
-        erase_history=True,
+        user_written=True,
     )
     await db.commit()
     await card_write.post_commit()

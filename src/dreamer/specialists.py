@@ -23,6 +23,7 @@ from nanoid import generate as generate_nanoid
 from src import crud
 from src.config import ConfiguredModelSettings, settings
 from src.crud.dream_history import DreamHistoryTarget
+from src.crud.peer_card import PeerCardGuard
 from src.dependencies import tracked_db
 from src.dreamer.working_memory import (
     UPDATE_NOTES_TOOL,
@@ -448,6 +449,7 @@ The target observee has no peer card yet. {self.empty_peer_card_instruction}
         state: DreamState | None = None,
         history: DreamHistoryTarget | None = None,
         message_session_allowlist: list[str] | None = None,
+        peer_card_guard: PeerCardGuard | None = None,
     ) -> SpecialistResult:
         """
         Run the specialist agent.
@@ -544,12 +546,11 @@ The target observee has no peer card yet. {self.empty_peer_card_instruction}
                 # mode): the card must be reconstructed from observations only.
                 current_peer_card: list[str] | None = None
                 if peer_card_enabled and self.inject_peer_card:
-                    current_peer_card = await crud.get_peer_card(
-                        db,
-                        workspace_name=workspace_name,
-                        observer=observer,
-                        observed=observed,
+                    # From the row: a cached card can be older than the guard.
+                    card_state = await crud.get_peer_card_state(
+                        db, workspace_name, observer=observer, observed=observed
                     )
+                    current_peer_card = card_state.card
 
                 memory_counts: str | None = None
                 if working_memory:
@@ -621,6 +622,7 @@ The target observee has no peer card yet. {self.empty_peer_card_instruction}
                 observed=observed,
                 session_name=session_name,
                 message_session_allowlist=message_session_allowlist,
+                peer_card_guard=peer_card_guard,
                 include_observation_ids=True,
                 configuration=configuration,
                 run_id=run_id,

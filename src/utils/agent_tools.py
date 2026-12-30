@@ -15,6 +15,7 @@ from src import crud, models, schemas
 from src.config import settings
 from src.crud.dream_history import DreamHistoryTarget
 from src.crud.lifecycle import live_message_row
+from src.crud.peer_card import PeerCardGuard, PeerCardResetError, peer_card_entry_key
 from src.db import tenant_context
 from src.dependencies import tracked_db
 from src.embedding_client import EmbeddingTokenLimitError, embedding_client
@@ -79,11 +80,6 @@ def _validate_peer_card_entry(line: str) -> bool:
             body = line[len(prefix_with_space) :].strip()
             return bool(body)
     return False
-
-
-def _peer_card_entry_key(line: str) -> str:
-    """Case- and whitespace-insensitive identity of a peer card entry."""
-    return " ".join(line.lower().split())
 
 
 # Rejected entries echoed back to the model so it can correct them; capped to
@@ -153,7 +149,7 @@ def _normalize_peer_card_entries(items: list[str]) -> _NormalizedPeerCardEntries
                 line[:80],
             )
             continue
-        key = _peer_card_entry_key(line)
+        key = peer_card_entry_key(line)
         if key in seen:
             continue
         seen.add(key)
@@ -1435,6 +1431,8 @@ class ToolContext:
     # closed. Unlike `session_allowlist` it leaves conclusion recall alone. An
     # unpinned dream sets it; `session_name` then only stamps what it writes.
     message_session_allowlist: list[str] | None = None
+    # Set for a dream: its card writes are refused once the card is reset.
+    peer_card_guard: PeerCardGuard | None = None
 
 
 def _message_session(ctx: ToolContext) -> str | None:
@@ -1721,6 +1719,13 @@ async def _handle_create_observations_inductive(
     )
 
 
+_PEER_CARD_RESET = (
+    "Not applied: the peer card was reset after this run started, because something it "
+    "may rest on was deleted or the card was set by hand. Don't write the card again in "
+    "this run."
+)
+
+
 async def _handle_update_peer_card(
     ctx: ToolContext, tool_input: dict[str, Any]
 ) -> "str | ToolResult":
@@ -1782,14 +1787,18 @@ async def _handle_update_peer_card(
         normalized_peer_card = normalized_peer_card[:MAX_PEER_CARD_FACTS]
 
     async with ctx.db_lock, tracked_db("tool.update_peer_card") as db:
-        card_write = await crud.set_peer_card(
-            db,
-            workspace_name=ctx.workspace_name,
-            peer_card=normalized_peer_card,
-            observer=ctx.observer,
-            observed=ctx.observed,
-            history=ctx.history,
-        )
+        try:
+            card_write = await crud.set_peer_card(
+                db,
+                workspace_name=ctx.workspace_name,
+                peer_card=normalized_peer_card,
+                observer=ctx.observer,
+                observed=ctx.observed,
+                history=ctx.history,
+                guard=ctx.peer_card_guard,
+            )
+        except PeerCardResetError:
+            return _PEER_CARD_RESET
         await db.commit()
         await card_write.post_commit()
     logger.info(
@@ -1863,29 +1872,35 @@ async def _handle_edit_peer_card(
             return additions.rejection_feedback(f"all {additions.rejected_count}")
         return "Nothing to edit: pass entries in `add` or `remove`."
 
-    removal_keys = {_peer_card_entry_key(line) for line in removals}
+    removal_keys = {peer_card_entry_key(line) for line in removals}
     async with ctx.db_lock, tracked_db("tool.edit_peer_card") as db:
-        current = (
-            await crud.get_peer_card_for_update(
-                db,
-                ctx.workspace_name,
-                observer=ctx.observer,
-                observed=ctx.observed,
-            )
-            or []
+        stored = await crud.get_peer_card_state(
+            db,
+            ctx.workspace_name,
+            observer=ctx.observer,
+            observed=ctx.observed,
+            for_update=True,
         )
-        current_keys = {_peer_card_entry_key(line) for line in current}
+        # Before any feedback on the edit: against a card reset since the run started,
+        # that feedback would send the run back to retry from its stale prompt.
+        if (
+            ctx.peer_card_guard is not None
+            and ctx.peer_card_guard.epoch != stored.epoch
+        ):
+            return _PEER_CARD_RESET
+        current = stored.card or []
+        current_keys = {peer_card_entry_key(line) for line in current}
         unmatched = [
-            line for line in removals if _peer_card_entry_key(line) not in current_keys
+            line for line in removals if peer_card_entry_key(line) not in current_keys
         ]
         kept = [
-            line for line in current if _peer_card_entry_key(line) not in removal_keys
+            line for line in current if peer_card_entry_key(line) not in removal_keys
         ]
-        kept_keys = {_peer_card_entry_key(line) for line in kept}
+        kept_keys = {peer_card_entry_key(line) for line in kept}
         added = [
             line
             for line in additions.entries
-            if _peer_card_entry_key(line) not in kept_keys
+            if peer_card_entry_key(line) not in kept_keys
         ]
         new_card = kept + added
         removed_count = len(current) - len(kept)
@@ -1935,14 +1950,18 @@ async def _handle_edit_peer_card(
         if not new_card:
             return f"Not applied: this edit would leave the card empty.{suffix}"
 
-        card_write = await crud.set_peer_card(
-            db,
-            workspace_name=ctx.workspace_name,
-            peer_card=new_card,
-            observer=ctx.observer,
-            observed=ctx.observed,
-            history=ctx.history,
-        )
+        try:
+            card_write = await crud.set_peer_card(
+                db,
+                workspace_name=ctx.workspace_name,
+                peer_card=new_card,
+                observer=ctx.observer,
+                observed=ctx.observed,
+                history=ctx.history,
+                guard=ctx.peer_card_guard,
+            )
+        except PeerCardResetError:
+            return _PEER_CARD_RESET
         await db.commit()
         await card_write.post_commit()
     logger.info(
@@ -2991,6 +3010,7 @@ async def create_tool_executor(
     evidence: EvidenceAccumulator | None = None,
     history: DreamHistoryTarget | None = None,
     message_session_allowlist: list[str] | None = None,
+    peer_card_guard: PeerCardGuard | None = None,
 ) -> ToolExecutor:
     """
     Create a unified tool executor function for all agent operations.
@@ -3026,6 +3046,8 @@ async def create_tool_executor(
             sessions, without the observer-membership check (a scope peer
             keeps it); conclusion tools are unaffected, and `session_name`
             still stamps the conclusions the agent creates
+        peer_card_guard: What the dream saw of the peer card when it started.
+            Card writes are refused once it no longer holds
 
     Returns:
         An async callable that executes tools with the captured context
@@ -3050,6 +3072,7 @@ async def create_tool_executor(
         evidence=evidence,
         history=history,
         message_session_allowlist=message_session_allowlist,
+        peer_card_guard=peer_card_guard,
     )
 
     async def execute_tool(tool_name: str, tool_input: dict[str, Any]) -> str:

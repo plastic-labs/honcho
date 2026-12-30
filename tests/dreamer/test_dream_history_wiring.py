@@ -13,6 +13,7 @@ from src import crud, models
 from src.config import settings
 from src.crud.document import DocumentLevelSummary
 from src.crud.dream_history import DreamHistoryTarget
+from src.crud.peer_card import PeerCardState
 from src.dreamer import orchestrator
 from src.dreamer.specialists import SPECIALISTS, DeductionSpecialist, SpecialistResult
 from src.llm import HonchoLLMCallResponse
@@ -21,6 +22,7 @@ from src.utils.agent_tools import (
     ToolContext,
     _handle_create_observations_deductive,  # pyright: ignore[reportPrivateUsage]
     _handle_delete_observations,  # pyright: ignore[reportPrivateUsage]
+    _handle_edit_peer_card,  # pyright: ignore[reportPrivateUsage]
     _handle_update_peer_card,  # pyright: ignore[reportPrivateUsage]
 )
 
@@ -109,6 +111,112 @@ async def test_dream_tool_writes_record_to_the_run(
     assert (detail.created_count, detail.removed_count) == (1, 1)
 
 
+@pytest.mark.parametrize(
+    ("handler", "tool_input"),
+    [
+        (_handle_update_peer_card, {"content": ["IDENTITY: Name: Ann"]}),
+        (
+            _handle_edit_peer_card,
+            {"add": ["ATTRIBUTE: Role: Chef"], "remove": ["IDENTITY: Name: Bo"]},
+        ),
+        # A removal the reset card lacks must read as a reset, not as a typo to retry.
+        (
+            _handle_edit_peer_card,
+            {"add": ["ATTRIBUTE: Role: Chef"], "remove": ["IDENTITY: Name: Ann"]},
+        ),
+    ],
+)
+async def test_a_dream_cannot_write_a_card_reset_after_it_started(
+    db_session: AsyncSession,
+    sample_data: tuple[models.Workspace, models.Peer],
+    handler: Any,
+    tool_input: dict[str, Any],
+):
+    workspace, peer = sample_data
+    name = peer.name
+    guard = await crud.get_peer_card_guard(
+        db_session, workspace.name, observer=name, observed=name
+    )
+    await crud.set_peer_card(
+        db_session,
+        workspace.name,
+        ["IDENTITY: Name: Bo"],
+        user_written=True,
+        observer=name,
+        observed=name,
+    )
+    await db_session.commit()
+    ctx = ToolContext(
+        workspace_name=workspace.name,
+        session_name=None,
+        current_messages=None,
+        include_observation_ids=True,
+        db_lock=asyncio.Lock(),
+        peer_card_guard=guard,
+        observer=name,
+        observed=name,
+    )
+
+    answer = await handler(ctx, tool_input)
+
+    assert isinstance(answer, str)
+    assert answer.startswith("Not applied: the peer card was reset")
+    state = await crud.get_peer_card_state(
+        db_session, workspace.name, observer=name, observed=name
+    )
+    assert state.card == ["IDENTITY: Name: Bo"]
+
+
+@pytest.mark.parametrize("dream_type", ["omni", "card_refresh"])
+async def test_a_running_dream_cannot_overwrite_a_card_set_through_the_api(
+    db_session: AsyncSession,
+    sample_data: tuple[Workspace, Peer],
+    monkeypatch: pytest.MonkeyPatch,
+    dream_type: str,
+):
+    """The guard reaches the real tools of every specialist, from the orchestrator."""
+    monkeypatch.setattr(settings.DREAM.SURPRISAL, "ENABLED", False)
+    workspace_name, name = sample_data[0].name, sample_data[1].name
+    answers: list[str] = []
+
+    async def model(**kwargs: Any) -> HonchoLLMCallResponse[str]:
+        if not answers:
+            await crud.set_peer_card(
+                db_session,
+                workspace_name,
+                ["IDENTITY: Name: Bo"],
+                user_written=True,
+                observer=name,
+                observed=name,
+            )
+            await db_session.commit()
+        answers.append(
+            await kwargs["tool_executor"](
+                "update_peer_card", {"content": ["IDENTITY: Name: Ann"]}
+            )
+        )
+        return HonchoLLMCallResponse(
+            content="DONE", input_tokens=1, output_tokens=1, finish_reasons=["stop"]
+        )
+
+    run = (
+        orchestrator.run_dream
+        if dream_type == "omni"
+        else orchestrator.run_card_refresh_dream
+    )
+    with patch("src.dreamer.specialists.honcho_llm_call", new=model):
+        await run(workspace_name, name, name, dream_type=dream_type)
+
+    # An omni dream runs two specialists, and both started from the old card.
+    assert len(answers) == (2 if dream_type == "omni" else 1)
+    for answer in answers:
+        assert answer.startswith("Not applied: the peer card was reset")
+    state = await crud.get_peer_card_state(
+        db_session, workspace_name, observer=name, observed=name
+    )
+    assert state.card == ["IDENTITY: Name: Bo"]
+
+
 async def test_specialist_hands_its_name_and_the_run_to_the_executor():
     llm_call = AsyncMock(
         return_value=HonchoLLMCallResponse(
@@ -119,7 +227,10 @@ async def test_specialist_hands_its_name_and_the_run_to_the_executor():
     with (
         patch("src.dreamer.specialists.tracked_db") as tracked_db,
         patch("src.dreamer.specialists.crud.get_peer", new=AsyncMock()),
-        patch("src.dreamer.specialists.crud.get_peer_card", new=AsyncMock()),
+        patch(
+            "src.dreamer.specialists.crud.get_peer_card_state",
+            new=AsyncMock(return_value=PeerCardState()),
+        ),
         patch(
             "src.dreamer.specialists.crud.summarize_documents_by_level",
             new=AsyncMock(
