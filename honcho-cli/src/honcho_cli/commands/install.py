@@ -39,7 +39,13 @@ from honcho_cli.agents import (
     detect_all,
 )
 from honcho_cli.branding import BRAND, ICON_FAIL, ICON_OK, ICON_RUN
-from honcho_cli.config import CONFIG_FILE, DEFAULT_BASE_URL, CLIConfig
+from honcho_cli.common import save_config
+from honcho_cli.config import (
+    CONFIG_FILE,
+    DEFAULT_BASE_URL,
+    CLIConfig,
+    write_config_atomic,
+)
 from honcho_cli.output import print_error, print_result, set_json_mode, use_json
 
 _console = Console(stderr=True)
@@ -121,7 +127,7 @@ def _saved_key() -> str:
 
 def _save_key(cfg: CLIConfig, key: str) -> None:
     cfg.api_key = key
-    cfg.save()
+    save_config(cfg)
     _console.print(f"  {ICON_OK} [dim]Saved the API key to {CONFIG_FILE}[/dim]")
 
 
@@ -212,11 +218,17 @@ def _ensure_peer_name(interactive: bool) -> None:
         if interactive
         else ""
     )
+    # The prompt can take a while; merge into what the file holds now so a
+    # plugin's write in the meantime isn't undone.
+    data = _read_config()
+    if data is None:
+        _console.print(
+            f"  [yellow]![/yellow] Couldn't read {CONFIG_FILE}, so no peerName was saved."
+        )
+        return
     data["peerName"] = name or default
     CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    CONFIG_FILE.write_text(json.dumps(data, indent=2) + "\n")
-    with contextlib.suppress(OSError):
-        os.chmod(CONFIG_FILE, 0o600)
+    write_config_atomic(data)
     _console.print(
         f"  {ICON_OK} [dim]Agents will call you {data['peerName']} (peerName in {CONFIG_FILE})[/dim]"
     )
