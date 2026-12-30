@@ -68,6 +68,15 @@ def pack(package: str, root: Path) -> tuple[dict[str, dict[str, str]], Path]:
     return manifest, archive
 
 
+def add_dev(consumer: Path, versions: dict[str, str], *names: str) -> None:
+    # Written to package.json because cmd.exe strips the ^ from npm.cmd's arguments.
+    path = consumer / "package.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["devDependencies"] = {name: versions[name] for name in names}
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    run(["npm", "install", "--no-audit", "--no-fund"], consumer)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", choices=PACKAGES, required=True)
@@ -93,8 +102,7 @@ def main() -> None:
         if package in ("sdk", "harness-plugin-core"):
             # Installed after the smoke run, so they can't hide a missing dependency.
             # The SDK's types use Node's Buffer, so its users need @types/node.
-            tools = [f"{name}@{dev[name]}" for name in ("typescript", "@types/node")]
-            run(["npm", "install", "--no-audit", "--no-fund", *tools], consumer)
+            add_dev(consumer, dev, "typescript", "@types/node")
             (consumer / "types.mts").write_text(
                 f'export * from "{manifest["name"]}"\n', encoding="utf-8"
             )
@@ -102,8 +110,7 @@ def main() -> None:
             options = "--noEmit --strict --target es2022 --module nodenext --types node"
             run(["node", tsc, *options.split(), "types.mts"], consumer)
         if package == "kilo-honcho":
-            host = [f"{name}@{dev[name]}" for name in KILO_HOST_PACKAGES]
-            run(["npm", "install", "--no-audit", "--no-fund", *host], consumer)
+            add_dev(consumer, dev, *KILO_HOST_PACKAGES)
             run(["bun", smoke, "kilo-honcho-tui"], consumer)
         print(f"{manifest['name']}: passed", flush=True)
 
