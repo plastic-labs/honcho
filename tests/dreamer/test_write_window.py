@@ -5,6 +5,7 @@ import pytest
 
 from src.config import settings
 from src.crud.document import DocumentLevelSummary
+from src.crud.peer_card import PeerCardState
 from src.dreamer.specialists import (
     SEARCH_TOOL_NAMES,
     CardRefreshSpecialist,
@@ -93,7 +94,10 @@ async def _run(
     with (
         patch("src.dreamer.specialists.tracked_db") as tracked_db,
         patch("src.dreamer.specialists.crud.get_peer", new=AsyncMock()),
-        patch("src.dreamer.specialists.crud.get_peer_card", new=AsyncMock()),
+        patch(
+            "src.dreamer.specialists.crud.get_peer_card_state",
+            new=AsyncMock(return_value=PeerCardState()),
+        ),
         patch(
             "src.dreamer.specialists.crud.summarize_documents_by_level",
             new=AsyncMock(

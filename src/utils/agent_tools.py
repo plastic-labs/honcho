@@ -1874,15 +1874,14 @@ async def _handle_edit_peer_card(
 
     removal_keys = {peer_card_entry_key(line) for line in removals}
     async with ctx.db_lock, tracked_db("tool.edit_peer_card") as db:
-        current = (
-            await crud.get_peer_card_for_update(
-                db,
-                ctx.workspace_name,
-                observer=ctx.observer,
-                observed=ctx.observed,
-            )
-            or []
+        stored = await crud.get_peer_card_state(
+            db,
+            ctx.workspace_name,
+            observer=ctx.observer,
+            observed=ctx.observed,
+            for_update=True,
         )
+        current = stored.card or []
         current_keys = {peer_card_entry_key(line) for line in current}
         unmatched = [
             line for line in removals if peer_card_entry_key(line) not in current_keys

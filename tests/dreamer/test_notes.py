@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src import crud, models
 from src.config import settings
 from src.crud.document import DocumentLevelSummary
+from src.crud.peer_card import PeerCardState
 from src.dreamer.specialists import DeductionSpecialist
 from src.dreamer.working_memory import (
     NOTES_KEY,
@@ -278,7 +279,10 @@ async def _run(state: DreamState | None) -> tuple[Any, Any]:
     with (
         patch("src.dreamer.specialists.tracked_db") as tracked_db,
         patch("src.dreamer.specialists.crud.get_peer", new=AsyncMock()),
-        patch("src.dreamer.specialists.crud.get_peer_card", new=AsyncMock()),
+        patch(
+            "src.dreamer.specialists.crud.get_peer_card_state",
+            new=AsyncMock(return_value=PeerCardState()),
+        ),
         patch(
             "src.dreamer.specialists.crud.summarize_documents_by_level",
             new=AsyncMock(

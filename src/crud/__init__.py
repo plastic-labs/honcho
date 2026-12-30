@@ -77,7 +77,6 @@ from .peer_card import (
     PeerCardGuard,
     PeerCardResetError,
     get_peer_card,
-    get_peer_card_for_update,
     get_peer_card_guard,
     get_peer_card_state,
     set_peer_card,
@@ -215,7 +214,6 @@ __all__ = [
     "get_sessions_for_peer",
     # Peer Card
     "get_peer_card",
-    "get_peer_card_for_update",
     "get_peer_card_guard",
     "get_peer_card_state",
     "PeerCardGuard",

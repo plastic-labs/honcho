@@ -546,13 +546,11 @@ The target observee has no peer card yet. {self.empty_peer_card_instruction}
                 # mode): the card must be reconstructed from observations only.
                 current_peer_card: list[str] | None = None
                 if peer_card_enabled and self.inject_peer_card:
-                    current_peer_card = await crud.get_peer_card(
-                        db,
-                        workspace_name=workspace_name,
-                        observer=observer,
-                        observed=observed,
-                        use_cache=False,
+                    # From the row: a cached card can be older than the guard.
+                    card_state = await crud.get_peer_card_state(
+                        db, workspace_name, observer=observer, observed=observed
                     )
+                    current_peer_card = card_state.card
 
                 memory_counts: str | None = None
                 if working_memory:

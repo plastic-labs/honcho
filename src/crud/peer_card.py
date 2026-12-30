@@ -124,7 +124,6 @@ async def get_peer_card(
     *,
     observer: str,
     observed: str,
-    use_cache: bool = True,
 ) -> list[str] | None:
     """
     Get peer card from internal_metadata.
@@ -136,8 +135,6 @@ async def get_peer_card(
         workspace_name: Name of the workspace
         observed: Peer name of the peer described in the peer card
         observer: Peer name of the observer
-        use_cache: Read through the peer cache. A dream reads the row instead: a
-            cached card older than its `PeerCardGuard` would pass the guard
 
     Returns:
         The peer's card text if present, otherwise None.
@@ -146,11 +143,6 @@ async def get_peer_card(
         ResourceNotFoundException: If the peer does not exist.
     """
     peer = await get_peer(db, workspace_name, observer)
-    if not use_cache:
-        state = await get_peer_card_state(
-            db, workspace_name, observer=observer, observed=observed
-        )
-        return state.card
     return cast(
         list[str] | None,
         peer.internal_metadata.get(
@@ -295,39 +287,6 @@ def _merged_metadata(patch: dict[str, Any]) -> ColumnElement[Any]:
             PEER_CARD_STATE_KEY, stored_states.op("||")(literal(states, JSONB))
         )
     )
-
-
-async def get_peer_card_for_update(
-    db: AsyncSession,
-    workspace_name: str,
-    *,
-    observer: str,
-    observed: str,
-) -> list[str] | None:
-    """
-    Read a peer card from the database and lock the observer's row.
-
-    For a read-modify-write of the card: the caller computes the new card and
-    writes it with ``set_peer_card`` in the same transaction, so no concurrent
-    write can land in between. Reads the row, not the peer cache.
-
-    Args:
-        db: Database session (a write session; the lock is held until commit)
-        workspace_name: Name of the workspace
-        observer: Peer name of the observer
-        observed: Peer name of the peer described in the peer card
-
-    Returns:
-        The card, or None when there is none or the observer does not exist yet.
-    """
-    label = construct_peer_card_label(observer=observer, observed=observed)
-    card = await db.scalar(
-        select(models.Peer.internal_metadata[label])
-        .where(models.Peer.workspace_name == workspace_name)
-        .where(models.Peer.name == observer)
-        .with_for_update()
-    )
-    return cast(list[str] | None, card)
 
 
 def construct_peer_card_label(*, observer: str, observed: str) -> str:
