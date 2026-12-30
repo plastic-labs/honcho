@@ -1034,7 +1034,7 @@ honcho session view [<session_id>]
 
 Start a local Honcho stack (API, deriver, Postgres, Redis).
 
-Requires Docker. Uses cloud LLM providers. Does not change the CLI's
+Compose requires Docker; native runs a local checkout. Does not change the CLI's
 configured server URL — pass HONCHO_BASE_URL to talk to this stack.
 ``--setup basic`` or ``--setup advanced`` runs an interactive config wizard.
 
@@ -1042,6 +1042,24 @@ configured server URL — pass HONCHO_BASE_URL to talk to this stack.
 honcho start
 ```
 
+<ParamField path="--backend" type="string">
+  compose (default for new profiles) or native.
+</ParamField>
+<ParamField path="--source" type="string">
+  Honcho checkout for the native backend (defaults to current checkout).
+</ParamField>
+<ParamField path="--dependencies" type="string">
+  Native dependencies: external (default) or docker.
+</ParamField>
+<ParamField path="--mode" type="string" default="processes">
+  Native topology (currently processes).
+</ParamField>
+<ParamField path="--migrate" type="boolean">
+  Apply migrations to external native dependencies before starting.
+</ParamField>
+<ParamField path="--api-workers" type="string" default="1">
+  Native API worker processes.
+</ParamField>
 <ParamField path="--profile" type="string" default="local">
   Local stack profile name.
 </ParamField>
@@ -1061,7 +1079,7 @@ honcho start
   Honcho image to pull and pin by digest (default: ghcr.io/plastic-labs/honcho:latest).
 </ParamField>
 <ParamField path="--timeout" type="string" default="180">
-  Seconds to wait for /health after compose up.
+  Seconds to wait for startup and /health.
 </ParamField>
 
 ## honcho status
